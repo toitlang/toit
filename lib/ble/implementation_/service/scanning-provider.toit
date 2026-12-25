@@ -136,6 +136,7 @@ class ScanSession extends rpc.Session:
           scan-error_ = failure
           reports_.finish (failure and failure.stringify)
           ended_.set true
+          leave-slot_
 
   is-released -> bool: return is-closed and ended_.has-value and released_
 

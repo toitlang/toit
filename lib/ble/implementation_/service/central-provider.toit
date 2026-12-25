@@ -244,6 +244,7 @@ class ConnectionSession extends rpc.Session:
           // lifetime or terminate an otherwise healthy shared controller.
           cleanup-error_ = cleanup-error_ or security-error
           ended_.set true
+          leave-slot_
 
   connect_ provider/Provider info/hci.Capabilities address/ByteArray type/int timeout/int mtu/int:
     link := host_.connect address --address-type=type --timeout=(Duration --us=timeout)

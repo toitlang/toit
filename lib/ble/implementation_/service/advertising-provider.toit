@@ -247,6 +247,7 @@ class AdvertisingSession extends rpc.Session:
           changes_.fail (error_ ? error_.stringify : "BLE_ADVERTISING_CLOSED")
           if not ready_.has-value: ready_.set false
           ended_.set true
+          leave-slot_
 
   is-released -> bool: return is-closed and ended_.has-value and released_
 
