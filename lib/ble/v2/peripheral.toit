@@ -404,6 +404,9 @@ class Peripheral:
       if error:
         // Advertising is bounded by the provider; start over.
         if error == "DEADLINE_EXCEEDED" or error == "GATT_REQUESTS_CLOSED": continue
+        // The central left before the connection was set up, which is common
+        // at the edge of the range. Wait for the next one.
+        if error is string and (error as string).starts-with "HCI_CONNECTION_LOST": continue
         throw error
       return start-link_ session handles (peer-of_ peer[0] peer[1])
 
