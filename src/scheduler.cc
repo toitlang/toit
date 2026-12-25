@@ -783,7 +783,11 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
       // TODO(kasper): Would it be meaningful to clear the KILL
       // signal bits here like the other cases?
     } else if (signals & Process::PREEMPT) {
-      result = Interpreter::Result(Interpreter::Result::PREEMPTED);
+      // The process may just have asked for a deep sleep or a reset. It doesn't
+      // ask again.
+      if (result.state() == Interpreter::Result::YIELDED) {
+        result = Interpreter::Result(Interpreter::Result::PREEMPTED);
+      }
       process->clear_signal(Process::PREEMPT);
     } else {
       UNREACHABLE();
@@ -866,12 +870,15 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
     }
 
     case Interpreter::Result::DEEP_SLEEP: {
+      // A garbage collection may be waiting for this process to stop.
+      wait_for_any_gc_to_complete(locker, process, Process::RUNNING);
       ExitState exit(EXIT_DEEP_SLEEP, result.value());
       terminate_execution(locker, exit);
       break;
     }
 
     case Interpreter::Result::RESET: {
+      wait_for_any_gc_to_complete(locker, process, Process::RUNNING);
       ExitState exit(EXIT_RESET);
       terminate_execution(locker, exit);
       break;
