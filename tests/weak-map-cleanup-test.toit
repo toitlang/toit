@@ -27,6 +27,8 @@ main:
   test-emptied
   test-new-keys
   test-iteration
+  test-emptied-iteration
+  test-emptied-update
 
 collect-garbage -> none:
   process-stats --gc
@@ -98,3 +100,45 @@ test-iteration:
     wait-for-cleanup
   expect-equals (List 10: it * 10) seen
   expect-equals 10 weak.size
+
+/**
+Tests that an iteration survives when the cleanup removes all entries.
+*/
+test-emptied-iteration:
+  [false, true].do: | reversed/bool |
+    weak := Map.weak
+    keep-alive := List 100: "value $it"
+    // A large gap in the middle.
+    100.repeat: weak[it] = 30 <= it < 60 ? "$it" : keep-alive[it]
+    collect-garbage
+    wait-for-cleanup
+    expect-equals 70 weak.size
+
+    count := 0
+    block := : | key value |
+      count++
+      if count == 50:
+        keep-alive = []
+        value = null
+        collect-garbage
+      else if count > 50:
+        expect-null value
+        wait-for-cleanup
+        expect-equals 0 weak.size
+        // A lookup of another task doesn't disturb the iteration either.
+        expect-not (weak.contains key)
+    if reversed: weak.do --reversed block
+    else: weak.do block
+    expect-equals 51 count
+
+/**
+Tests that a key can be added while the cleanup removes all other entries.
+*/
+test-emptied-update:
+  weak := Map.weak
+  100.repeat: weak[it] = "value $it"
+  collect-garbage
+  value := weak.update "key" --init=(: wait-for-cleanup; "initial") (: "updated $it")
+  expect-equals "updated initial" value
+  expect-equals 1 weak.size
+  expect-equals value weak["key"]

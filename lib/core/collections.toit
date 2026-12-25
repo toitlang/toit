@@ -2927,9 +2927,10 @@ class Map extends HashedInsertionOrderedCollection_:
         backing[position] = SMALL-TOMBSTONE_
         backing[position + 1] = SMALL-TOMBSTONE_
         size_--
-      // Don't squeeze out the deleted positions here: another task might be
-      // iterating over the map.  $grow-index_ does it when a key is added.
-      if size_ == 0 and length != 0: became-empty_
+      // Don't squeeze out the deleted positions here, and don't release the
+      // backing of a map that is empty now: another task might be iterating
+      // over the map, or adding a key.  $grow-index_ does it when the index is
+      // full.
 
   /**
   Constructs a Map with a given $size.
