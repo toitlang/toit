@@ -98,6 +98,7 @@ PRIMITIVE(info) {
 PRIMITIVE(erase) {
   PRIVILEGED;
   ARGS(word, offset, word, size);
+  if (FlashRegistry::allocation(offset) != null) FlashRegistry::invalidate(offset);
   return Smi::from(FlashRegistry::erase_chunk(offset, size));
 }
 

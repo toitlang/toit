@@ -59,6 +59,15 @@ const FlashAllocation* FlashRegistry::allocation(word offset) {
   return result;
 }
 
+#ifndef TOIT_ZEPHYR
+void FlashRegistry::invalidate(word offset) {
+  // The smallest unit that can be written to encrypted flash.
+  uint8 zeros[FLASH_SEGMENT_SIZE] = { 0, };
+  // It doesn't matter if this fails, since the page is erased next.
+  write_chunk(zeros, offset, sizeof(zeros));
+}
+#endif
+
 static bool is_erased_unaligned(const uint8* memory, word from, word to) {
   for (word i = from; i < to; i++) {
     if (memory[i] != 0xff) return false;

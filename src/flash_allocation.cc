@@ -79,6 +79,18 @@ word FlashAllocation::size() const {
   return size;
 }
 
+bool FlashAllocation::is_valid() const {
+  if (!header_.is_valid(false)) return false;
+  word available = FlashRegistry::allocations_size() - FlashRegistry::offset(this) - size_no_assets();
+  if (available < 0) return false;
+  if (!is_program() || !program_has_assets()) return true;
+  // The checksum of the header doesn't cover the length of the assets. If it is damaged,
+  // then the registry can't find the allocations behind this one.
+  if (available < static_cast<word>(sizeof(uint32))) return false;
+  uint32 assets_length = *reinterpret_cast<const uint32*>(reinterpret_cast<uword>(this) + size_no_assets());
+  return assets_length <= static_cast<uword>(available) - sizeof(uint32);
+}
+
 bool FlashAllocation::Header::is_valid(bool embedded) const {
   if (marker_ != FORMAT_MARKER || size_in_pages_ == 0) return false;
   if (embedded) {
@@ -98,6 +110,8 @@ bool FlashAllocation::Header::is_valid(bool embedded) const {
 bool FlashAllocation::commit(const void* memory, word size, const Header* header) {
   if (static_cast<unsigned>(size) < sizeof(Header)) return false;
   uint32 offset = FlashRegistry::offset(memory);
+  // The contents must be stored before the header makes them valid.
+  FlashRegistry::flush();
   bool success = FlashRegistry::write_chunk(header, offset, sizeof(Header));
   FlashRegistry::flush();
   return success && static_cast<const FlashAllocation*>(memory)->is_valid();
