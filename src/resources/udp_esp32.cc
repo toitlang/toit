@@ -39,7 +39,11 @@
 
 namespace toit {
 
+// The amount of memory that a socket may use for received packets.
 const int MAX_QUEUE_SIZE = 1024 * 8;
+
+// The maximal payload of a UDP packet over IPv4.
+const int MAX_PAYLOAD_SIZE = 65535 - 20 - 8;
 
 class Packet : public LinkedFifo<Packet>::Element {
  public:
@@ -76,6 +80,15 @@ class Packet : public LinkedFifo<Packet>::Element {
   u16_t port_;
 };
 
+class MulticastMembership : public LinkedFifo<MulticastMembership>::Element {
+ public:
+  explicit MulticastMembership(ip4_addr_t group) : group_(group) {}
+  const ip4_addr_t* group() const { return &group_; }
+
+ private:
+  ip4_addr_t group_;
+};
+
 class UdpSocket : public Resource {
  public:
   TAG(UdpSocket);
@@ -92,6 +105,7 @@ class UdpSocket : public Resource {
   ~UdpSocket() {
     ASSERT(upcb_ == null);
     ASSERT(packets_.is_empty());
+    ASSERT(memberships_.is_empty());
     ASSERT(spare_packet_ == null);
   }
 
@@ -100,6 +114,13 @@ class UdpSocket : public Resource {
     tcpip_untimeout(on_send_unblock, this);
 #else
     sys_untimeout(on_send_unblock, this);
+#endif
+#ifndef TOIT_EC618
+    // LwIP doesn't know which socket joined a group.
+    while (auto membership = memberships_.remove_first()) {
+      igmp_leavegroup(ip_2_ip4(IP_ADDR_ANY), membership->group());
+      delete membership;
+    }
 #endif
     if (upcb_) {
       udp_recv(upcb_, null, null);
@@ -137,15 +158,44 @@ class UdpSocket : public Resource {
 
   udp_pcb* upcb() { return upcb_; }
 
+#ifndef TOIT_EC618
+  err_t join_group(ip4_addr_t group) {
+    MulticastMembership* membership = _new MulticastMembership(group);
+    if (membership == null) return ERR_MEM;
+    err_t err = igmp_joingroup(ip_2_ip4(IP_ADDR_ANY), &group);
+    if (err != ERR_OK) {
+      delete membership;
+      return err;
+    }
+    memberships_.append(membership);
+    return ERR_OK;
+  }
+
+  err_t leave_group(ip4_addr_t group) {
+    MulticastMembership* membership = memberships_.remove_where([&](MulticastMembership* m) -> bool {
+      return ip4_addr_cmp(m->group(), &group);
+    });
+    if (membership == null) return ERR_VAL;
+    delete membership;
+    return igmp_leavegroup(ip_2_ip4(IP_ADDR_ANY), &group);
+  }
+#endif
+
+  // Small packets need much more memory than their payload.
+  static int memory_usage(Packet* packet) {
+    const int MALLOC_OVERHEAD = 8;
+    return packet->pbuf()->tot_len + sizeof(struct pbuf) + sizeof(Packet) + 2 * MALLOC_OVERHEAD;
+  }
+
   void queue_packet(Packet* packet) {
-    buffered_bytes_ += packet->pbuf()->len;
+    buffered_bytes_ += memory_usage(packet);
     packets_.append(packet);
   }
 
   void take_packet() {
     Packet* packet = packets_.remove_first();
     if (packet != null) {
-      buffered_bytes_ -= packet->pbuf()->len;
+      buffered_bytes_ -= memory_usage(packet);
       if (spare_packet_ == null) {
         packet->clear();
         spare_packet_ = packet;
@@ -166,6 +216,7 @@ class UdpSocket : public Resource {
 
   udp_pcb* upcb_;
   LinkedFifo<Packet> packets_;
+  LinkedFifo<MulticastMembership> memberships_;
   // This often contains a spare packet object, which reduces the frequency of
   // the unfortunate case where we have to drop a packet because we can't
   // allocate this little management struct.
@@ -468,6 +519,8 @@ PRIMITIVE(send) {
 
   content += from;
   to -= from;
+  // The size of a pbuf has only 16 bits.
+  if (to > MAX_PAYLOAD_SIZE) FAIL(OUT_OF_BOUNDS);
 
   ip_addr_t addr;
   if (address != process->null_object()) {
@@ -647,7 +700,7 @@ PRIMITIVE(set_option) {
 #ifdef TOIT_EC618
         err_t err = ERR_VAL;  // Multicast is not supported on EC618.
 #else
-        err_t err = igmp_joingroup(ip_2_ip4(IP_ADDR_ANY), ip_2_ip4(&group_addr));
+        err_t err = capture.socket->join_group(*ip_2_ip4(&group_addr));
 #endif
         if (err != ERR_OK) return lwip_error(capture.process, err);
         break;
@@ -667,7 +720,7 @@ PRIMITIVE(set_option) {
 #ifdef TOIT_EC618
         err_t err = ERR_VAL;  // Multicast is not supported on EC618.
 #else
-        err_t err = igmp_leavegroup(ip_2_ip4(IP_ADDR_ANY), ip_2_ip4(&group_addr));
+        err_t err = capture.socket->leave_group(*ip_2_ip4(&group_addr));
 #endif
         if (err != ERR_OK) return lwip_error(capture.process, err);
         break;
