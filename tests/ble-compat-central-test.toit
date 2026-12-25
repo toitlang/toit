@@ -57,7 +57,8 @@ run -> none:
   adapter := Adapter
   central := adapter.central
   expect-equals [] central.bonded-peers
-  identifier := #[1, 1, 2, 3, 4, 5, 6]
+  // The address type, then the address with the most significant byte first.
+  identifier := #[1, 6, 5, 4, 3, 2, 1]
   device := central.connect identifier
   expect-equals identifier device.identifier
   expect (device.mtu >= 23)
