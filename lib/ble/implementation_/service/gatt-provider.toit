@@ -279,6 +279,7 @@ class Session extends rpc.Session:
           transport-cleanup-error_ = transport-cleanup-error_ or join-error or
               (controller_ and controller_.close-error)
           resources-released_ = transport-cleanup-error_ == null
+          leave-slot_
 
   is-released -> bool:
     if not is-closed: return false

@@ -138,12 +138,12 @@ class Database:
     if not immutable-layout:
       handle := add-characteristic #[5, 0x2a] --indicate --value=#[1, 0, 0xff, 0xff]
       service-changed-cccd_ = handle + 1
-      (attribute_ handle).application-value = false
+      (attribute_ handle).remove-flags Attribute_.APPLICATION-VALUE
     if caching:
       client-features_ = add-characteristic #[0x29, 0x2b] --read --write --value=#[0]
-      (attribute_ client-features_).application-value = false
+      (attribute_ client-features_).remove-flags Attribute_.APPLICATION-VALUE
       database-hash_ = add-characteristic #[0x2a, 0x2b] --read --value=(ByteArray 16)
-      (attribute_ database-hash_).application-value = false
+      (attribute_ database-hash_).remove-flags Attribute_.APPLICATION-VALUE
 
   /** Returns the configured maximum application value size (at most 512 bytes). */
   value-limit -> int: return value-limit_
@@ -196,7 +196,7 @@ class Database:
   add-service uuid/ByteArray --secondary/bool=false -> int:
     check-building_ 1
     uuid = normalize_ uuid
-    service_ = add_ #[secondary ? 1 : 0, 0x28] uuid true false
+    service_ = add_ (secondary ? SECONDARY-SERVICE_ : PRIMARY-SERVICE_) uuid true false
     characteristic_ = 0
     return service_
 
@@ -256,24 +256,21 @@ class Database:
     declaration[0] = properties
     io.LITTLE-ENDIAN.put-uint16 declaration 1 handle
     declaration.replace 3 uuid
-    add_ #[3, 0x28] declaration true false
+    add_ CHARACTERISTIC-DECLARATION_ declaration true false
     add_ uuid value read write
-    attribute := attribute_ handle
-    attribute.encrypted = encrypted or authenticated
-    attribute.authenticated = authenticated
-    attribute.application-value = true
-    attribute.notifiable = notify
-    attribute.indicatable = indicate
-    attribute.dynamic-read = dynamic-read
-    attribute.validate-write = validate-write
-    attribute.command-writable = write-command
+    security := security-flags_ --encrypted=encrypted --authenticated=authenticated
+    (attribute_ handle).add-flags security | Attribute_.APPLICATION-VALUE
+        | (notify ? Attribute_.NOTIFIABLE : 0)
+        | (indicate ? Attribute_.INDICATABLE : 0)
+        | (dynamic-read ? Attribute_.DYNAMIC-READ : 0)
+        | (validate-write ? Attribute_.VALIDATE-WRITE : 0)
+        | (write-command ? Attribute_.COMMAND-WRITABLE : 0)
     if notify or indicate:
       subscribable_++
-      cccd := add_ #[2, 0x29] #[0, 0] true true
+      cccd := add_ CLIENT-CONFIGURATION_ #[0, 0] true true
       descriptor := attributes_[cccd - 1] as Attribute_
       descriptor.notifies = handle
-      descriptor.encrypted = attribute.encrypted
-      descriptor.authenticated = attribute.authenticated
+      descriptor.add-flags security
     characteristic_ = handle
     return handle
 
@@ -312,11 +309,9 @@ class Database:
       // Prepared descriptor writes do not advertise Reliable Write on the value.
       add_ #[0, 0x29] #[2, 0] true false
     handle := add_ uuid value read write
-    attribute := attribute_ handle
-    attribute.application-value = true
-    attribute.encrypted = encrypted or authenticated
-    attribute.authenticated = authenticated
-    attribute.user-description = description
+    (attribute_ handle).add-flags Attribute_.APPLICATION-VALUE
+        | (security-flags_ --encrypted=encrypted --authenticated=authenticated)
+        | (description ? Attribute_.USER-DESCRIPTION : 0)
     if description and write: (attribute_ (characteristic - 1)).value[0] |= 0x80
     return handle
 
@@ -417,10 +412,15 @@ class Database:
     if sealed_: throw "GATT_DATABASE_SEALED"
     if attributes_.size + count > attribute-limit_: throw "GATT_DATABASE_FULL"
 
+  /** Adds an attribute, copying $value. The $uuid must not change anymore. */
   add_ uuid/ByteArray value/ByteArray read/bool write/bool -> int:
     handle := attributes_.size + 1
-    attributes_.add (Attribute_ handle (copy_ uuid) (copy_ value) read write)
+    attributes_.add (Attribute_ handle uuid (copy_ value) read write)
     return handle
+
+  static security-flags_ --encrypted/bool --authenticated/bool -> int:
+    return (encrypted or authenticated ? Attribute_.ENCRYPTED : 0)
+        | (authenticated ? Attribute_.AUTHENTICATED : 0)
 
   attribute_ handle/int -> Attribute_?:
     if not 1 <= handle <= attributes_.size: return null
@@ -495,24 +495,55 @@ class ConfigurationMigration:
     changed := after_.tracks-change_ subscriptions features
     return after_.encode-cccd_ subscriptions --changed=changed --features=features
 
+// The types of attributes that this library adds itself. All databases share
+// these arrays.
+PRIMARY-SERVICE_ ::= #[0, 0x28]
+SECONDARY-SERVICE_ ::= #[1, 0x28]
+CHARACTERISTIC-DECLARATION_ ::= #[3, 0x28]
+CLIENT-CONFIGURATION_ ::= #[2, 0x29]
+
+/**
+An attribute of a $Database.
+
+Every session has a database of its own, with two or three attributes for each
+  characteristic. That's why the properties share one field.
+*/
 class Attribute_:
+  static READABLE ::= 1 << 0
+  static WRITABLE ::= 1 << 1
+  static COMMAND-WRITABLE ::= 1 << 2
+  static ENCRYPTED ::= 1 << 3
+  static AUTHENTICATED ::= 1 << 4
+  static APPLICATION-VALUE ::= 1 << 5
+  static NOTIFIABLE ::= 1 << 6
+  static INDICATABLE ::= 1 << 7
+  static DYNAMIC-READ ::= 1 << 8
+  static VALIDATE-WRITE ::= 1 << 9
+  static USER-DESCRIPTION ::= 1 << 10
+
   handle/int
   uuid/ByteArray
   value/ByteArray := ?
-  readable/bool
-  writable/bool
-  command-writable/bool := false
-  encrypted/bool := false
-  authenticated/bool := false
+  flags_/int := ?
   notifies/int := 0
-  application-value/bool := false
-  notifiable/bool := false
-  indicatable/bool := false
-  dynamic-read/bool := false
-  validate-write/bool := false
-  user-description/bool := false
 
-  constructor .handle .uuid .value .readable .writable:
+  constructor .handle .uuid .value readable/bool writable/bool:
+    flags_ = (readable ? READABLE : 0) | (writable ? WRITABLE : 0)
+
+  add-flags flags/int -> none: flags_ |= flags
+  remove-flags flags/int -> none: flags_ &= ~flags
+
+  readable -> bool: return flags_ & READABLE != 0
+  writable -> bool: return flags_ & WRITABLE != 0
+  command-writable -> bool: return flags_ & COMMAND-WRITABLE != 0
+  encrypted -> bool: return flags_ & ENCRYPTED != 0
+  authenticated -> bool: return flags_ & AUTHENTICATED != 0
+  application-value -> bool: return flags_ & APPLICATION-VALUE != 0
+  notifiable -> bool: return flags_ & NOTIFIABLE != 0
+  indicatable -> bool: return flags_ & INDICATABLE != 0
+  dynamic-read -> bool: return flags_ & DYNAMIC-READ != 0
+  validate-write -> bool: return flags_ & VALIDATE-WRITE != 0
+  user-description -> bool: return flags_ & USER-DESCRIPTION != 0
 
 /** A reply valid only during its handler block and before its deadline. */
 class Request:
@@ -1094,7 +1125,6 @@ class Session:
 
   execute_ queued/List [validate] -> ByteArray:
     staged := {:}
-    writes := []
     subscriptions := subscriptions_.copy
     features := client-features_
     queued.do: | pdu/ByteArray |
@@ -1119,8 +1149,9 @@ class Session:
         if next.is-empty or client-features_ & ~next[0] != 0:
           return error_ ATT-EXECUTE-WRITE-REQUEST_ handle ERR-VALUE-NOT-ALLOWED_
         features = client-features_ | (next[0] & Database.ROBUST-CACHING)
+      // Only the latest state counts: a value can come in 29 fragments, and
+      // keeping the state after each of them would take several kilobytes.
       staged[handle] = next
-      writes.add (AcceptedWrite_ handle next)
     committed := []
     staged.do: | handle/int value/ByteArray | committed.add (AcceptedWrite_ handle value)
     committed.do: | entry/AcceptedWrite_ |
@@ -1142,14 +1173,14 @@ class Session:
     // called while committing the transaction, including repeated handles.
     response := #[ATT-EXECUTE-WRITE-RESPONSE_]
     if cccd-store_ and (features != client-features_ or
-        (writes.any: | entry/AcceptedWrite_ | (database_.attribute_ entry.handle).notifies != 0)):
+        (committed.any: | entry/AcceptedWrite_ | (database_.attribute_ entry.handle).notifies != 0)):
       save-cccd_ subscriptions service-changed-pending_ --features=features
       committed.do: | entry/AcceptedWrite_ |
         if (security-error_ (database_.attribute_ entry.handle)) != 0:
           close
           throw "GATT_INSUFFICIENT_SECURITY"
     critical-do --no-respect-deadline:
-      writes.do: | entry/AcceptedWrite_ |
+      committed.do: | entry/AcceptedWrite_ |
         attribute := database_.attribute_ entry.handle
         if attribute.notifies == 0 and entry.handle != database_.client-features_: attribute.value = entry.value
       subscriptions_ = subscriptions

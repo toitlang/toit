@@ -124,6 +124,8 @@ main:
       second.close
       peripheral.close
       ended.get
+      // The provider doesn't keep the memory of sessions that ended.
+      while (provider.sessions_.any: it != null): sleep --ms=1
     finally:
       adapter.close
       responder.cancel

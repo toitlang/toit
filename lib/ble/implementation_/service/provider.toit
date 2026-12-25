@@ -153,6 +153,15 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
     finally:
       opening_ = false
 
+  /**
+  Drops $session, so that its memory is free before the next one starts.
+
+  Its database and protocol state can take several kilobytes.
+  */
+  forget-session_ session/Session -> none:
+    slot := sessions_.index-of session
+    if slot >= 0: sessions_[slot] = null
+
   handle index/int arguments/any --gid/int --client/int -> any:
     if index == api.CAPABILITIES:
       if arguments != null: throw "INVALID_ARGUMENT"
@@ -255,6 +264,7 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
 class Session extends services.ServiceResource:
   requests/bridge.Requests
   owner-client/int
+  slot-owner_/Provider
 
   /** Reports whether this resource can share a central host. */
   is-central -> bool: return false
@@ -264,11 +274,20 @@ class Session extends services.ServiceResource:
 
   constructor provider/Provider client/int --value-limit/int=20:
     owner-client = client
+    slot-owner_ = provider
     requests = bridge.Requests --value-limit=value-limit
     super provider client
 
   /** Reports whether closure has also released implementation resources. */
   is-released -> bool: return is-closed
+
+  /**
+  Gives up the session's slot if it $is-released.
+
+  Subclasses that release their resources in a task call this at its end.
+  */
+  leave-slot_ -> none:
+    if is-released: slot-owner_.forget-session_ this
 
   /** Checks whether application requests can be pulled yet. */
   check-serving -> none:
@@ -279,3 +298,4 @@ class Session extends services.ServiceResource:
 
   on-closed -> none:
     requests.close
+    leave-slot_
