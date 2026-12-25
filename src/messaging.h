@@ -407,6 +407,7 @@ class TisonDecoder : public MessageDecoder {
   Object* decode();
 };
 
+// Once started, the handler must live until its process has been deleted.
 class ExternalSystemMessageHandler : private ProcessRunner {
  public:
   ExternalSystemMessageHandler(VM* vm) : vm_(vm), process_(null) {}
@@ -467,8 +468,12 @@ class ExternalSystemMessageHandler : private ProcessRunner {
   void collect_garbage(bool try_hard);
 
  protected:
-  // Ends the process of this message handler.
-  void end_process();
+  // Ends the process of this message handler. Returns false if there is no
+  // process (anymore).
+  bool end_process();
+
+  // Called by the scheduler, without any lock.
+  virtual void on_process_deleted() override { process_ = null; }
 
   // Send a message to a specific pid, using Scheduler::send_message.
   // Returns the message_err_t code. Otherwise this is the same as 'send'.
@@ -482,6 +487,9 @@ class ExternalSystemMessageHandler : private ProcessRunner {
  private:
   VM* vm_;
   Process* process_;
+  // Other threads may send messages while the VM deletes the process.
+  int pid_ = -1;
+  int gid_ = -1;
 
   // Called by the scheduler.
   virtual Interpreter::Result run() override;

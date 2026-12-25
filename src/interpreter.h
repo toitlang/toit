@@ -225,8 +225,8 @@ class ProcessRunner {
  public:
   virtual Interpreter::Result run() = 0;
   virtual void set_process(Process* process) = 0;
-  // Called when the process has been deleted. May delete the runner.
-  virtual void on_process_deleted() {}
+  // Called at the end of the destructor of the process. May delete the runner.
+  virtual void on_process_deleted() = 0;
 };
 
 double double_add(double a, double b);

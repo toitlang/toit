@@ -108,7 +108,13 @@ typedef toit_err_t (*toit_msg_on_request_cb_t)(void* user_data,
  * @brief Callback type for when the message handler is removed.
  *
  * This callback is called when the message handler is removed from the system. At this
- * point, the user data is no longer needed and can be freed.
+ * point, the user data is no longer needed and can be freed. No other callback of the
+ * handler is running, and none is called anymore. The context of the handler, and
+ * handles of requests that it received, must not be used after this callback.
+ *
+ * The callback is typically called on a thread of the Toit system, after
+ * `toit_msg_remove_handler` has returned. It isn't called for handlers that are still
+ * registered when the Toit system shuts down.
  *
  * @param user_data The user data passed to `toit_msg_add_handler`.
  * @return toit_err_t The result of the callback. Must be `TOIT_OK`.
@@ -168,12 +174,21 @@ toit_err_t toit_msg_add_handler(const char* id,
 /**
  * @brief Requests the removal of a message handler.
  *
- * Once the message handler is removed, the `on_removed` callback will be called.
+ * This function may be called from any thread, and from the callbacks of the handler.
+ * It requires a running Toit VM.
+ *
+ * The handler doesn't receive new messages anymore, and messages that are still waiting
+ * are dropped. The senders of dropped requests don't get a reply. A callback that is
+ * running on another thread is not interrupted.
+ *
+ * Once the message handler is removed, the `on_removed` callback will be called. This
+ * may be before or after this function returns. Don't free the user data before that.
  *
  * @param context The context of the message handler.
  * @return toit_err_t
- *     - TOIT_OK: The message handler was removed successfully.
- *     - TOIT_ERR_NOT_FOUND: The message handler was not found.
+ *     - TOIT_OK: The message handler is being removed.
+ *     - TOIT_ERR_NOT_FOUND: The message handler was not found, or has already been
+ *       removed.
  */
 toit_err_t toit_msg_remove_handler(toit_msg_context_t* context);
 

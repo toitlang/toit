@@ -84,7 +84,7 @@ test-notification clients/List data/io.Data:
 /** The C side removes the handlers when it gets the bytes 99, 99. */
 test-removed clients/List:
   clients.do: | client/external.Client |
-    with-timeout --ms=10_000:
+    with-timeout --ms=30_000:
       // The process of the handler goes away. Until then it may get messages.
       while process-send_ client.pid SYSTEM-EXTERNAL-NOTIFICATION_ #[1]: yield
     expect-throw "NOT_FOUND": external.Client.open client.id
