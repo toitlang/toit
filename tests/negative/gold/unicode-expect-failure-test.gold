@@ -13,7 +13,7 @@ Expected <╒════╤════════╕
 │ no   header │
 └────┴────────┘
 >
-  0: catch.<block>             <sdk>/core/exceptions.toit:78:10
+  0: catch.<block>             <sdk>/core/exceptions.toit:82:10
   1: catch                     <sdk>/core/exceptions.toit:72:1
   2: expect                    <sdk>/expect.toit:21:3
   3: expect-equals             <sdk>/expect.toit:36:5
