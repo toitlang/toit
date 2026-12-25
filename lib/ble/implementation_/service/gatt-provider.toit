@@ -392,8 +392,9 @@ class Session extends rpc.Session:
       if not server_: throw "GATT_NOT_CONNECTED"
       return server_.notify arguments[0] --no-truncate
     if index == api.NOTIFY-VALUES:
-      if arguments.size != 2 or arguments[1] is not ByteArray: throw "INVALID_ARGUMENT"
+      if not 2 <= arguments.size <= 3 or arguments[1] is not ByteArray: throw "INVALID_ARGUMENT"
       packed/ByteArray := arguments[1]
+      truncate/bool := arguments.size == 3 and arguments[2] == true
       if packed.size > 32 * 514: throw "INVALID_ARGUMENT"
       if not server_: throw "GATT_NOT_CONNECTED"
       sent := 0
@@ -405,18 +406,18 @@ class Session extends rpc.Session:
         if length > 512 or offset + length > packed.size: throw "INVALID_ARGUMENT"
         database_.set-value arguments[0] packed[offset..offset + length]
         offset += length
-        if not (server_.notify arguments[0] --no-truncate): return sent
+        if not (server_.notify arguments[0] --truncate=truncate): return sent
         sent++
       return sent
     if index == api.INDICATE:
-      if arguments.size != 2: throw "INVALID_ARGUMENT"
+      if not 2 <= arguments.size <= 3: throw "INVALID_ARGUMENT"
       if not server_: throw "GATT_NOT_CONNECTED"
       if indication_ or submitting-indication_: throw "GATT_INDICATION_BUSY"
       submitting-indication_ = true
       try:
         indication_ = server_.indicate arguments[0]
             --timeout=(Duration --us=arguments[1])
-            --no-truncate
+            --truncate=(arguments.size == 3 and arguments[2] == true)
         if not indication_: return null
         return ++indication-token_
       finally:
