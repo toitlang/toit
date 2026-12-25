@@ -3,6 +3,7 @@
 // found in the lib/LICENSE file.
 
 import monitor
+import system.trace show send-trace-message
 import ..system.services show ServiceManager_
 
 // How many tasks are alive?
@@ -367,34 +368,30 @@ class Task_ implements Task:
     cancelation.
   */
   evaluate-and-trace_ [block] -> none:
-    traced := false
+    // Doesn't use 'catch' for the trace: the block would need more stack, and the
+    // stack of a new task is small.
     try:
-      catch block
-          --trace=:
-            true
-          --unwind=:
-            // The --trace block is invoked before
-            // the --unwind block, so we only get
-            // here if tracing did not cause an
-            // exception itself.
-            traced = true
-            true
+      block.call
     finally: | is-exception exception |
-      // Release any acquired timer resource. We
-      // probably do not need it going forward and
-      // it will be re-acquired on demand.
-      close-timer_
-      // Check if we need to consume any cancelation
-      // errors and try to print a helpful message
-      // if we failed to trace the exception in the
-      // first attempt.
-      if is-exception:
-        value := exception.value
-        if is-canceled_ and value == CANCELED-ERROR:
-          return
-        else if not traced:
+      is-cancelation := is-exception and is-canceled_ and exception.value == CANCELED-ERROR
+      try:
+        if is-exception and not is-cancelation:
+          stack := exception.trace
+          if stack:
+            exception.trace = null  // Avoid reporting the same stack trace multiple times.
+            send-trace-message stack
+      finally: | is-trace-exception trace-exception |
+        // Release any acquired timer resource. We
+        // probably do not need it going forward and
+        // it will be re-acquired on demand.
+        close-timer_
+        // Consume any cancelation errors.
+        if is-cancelation: return
+        // Try to print a helpful message if tracing
+        // the exception caused an exception itself.
+        if is-trace-exception:
           write-on-stdout_ "Uncaught exception: " false
-          print_ value
+          print_ trace-exception.value
 
   // Suspends this task, which must be the running one, and returns when it
   // has been resumed and runs again.
