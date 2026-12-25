@@ -50,6 +50,43 @@ TLS sockets. External classes that implement `tcp.Socket` must provide its
 getter and setter. Proxied keepalive requires a provider with the new
 socket option.
 
+## Connectivity and closure
+
+The Toit stack keeps the network handle open while Wi-Fi reassociates or
+DHCP reacquires a lease. An open handle alone says nothing about whether
+the link is up. Use `on-connectivity-changed` to observe local connectivity
+and `on-closed` for terminal closure. Older providers such as the lwIP
+Wi-Fi service still close on disconnection.
+
+```toit
+import net
+
+watch network/net.Client:
+  network.on-closed:: print "Network closed"
+  if network.supports-connectivity-events:
+    network.on-connectivity-changed:: | state/net.Connectivity |
+      if not state.link-up: print "Link down"
+      else if not state.address: print "Waiting for an address"
+      else: print "Local address $(state.address)"
+```
+
+Each handle can have one listener. Registration delivers an asynchronous
+initial snapshot. Subsequent snapshots report changes to the link or the
+preferred local address (IPv4, falling back to IPv6). Renewing the same
+address is silent. While a listener is busy, only the latest pending state
+is retained. Pass null to unregister. Closing a handle cancels pending
+delivery. An already running callback can finish.
+
+`state.is-connected` means the link is up and an address is configured.
+This includes IPv6 link-local addresses. It does not guarantee Internet
+access or survival of an existing socket. A static IP can remain configured
+with the link down.
+
+The same API is available directly on `StackNetwork`. For a generic
+`net.Interface`, check for `net.ConnectivityInterface` before testing
+`supports-connectivity-events`. Network clients use a capability bit in
+the connect reply so older providers receive no subscription requests.
+
 ## Ethernet in QEMU
 
 The [OpenETH test](../tests/qemu/README.md#run-ethernet-with-the-toit-tcpip-stack)

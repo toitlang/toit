@@ -85,6 +85,8 @@ test-tcp-network network/net.Interface:
 test-close service/FakeNetworkServiceProvider:
   3.repeat:
     network := open-fake
+    expect-not network.supports-connectivity-events
+    expect-throw "UNSUPPORTED": network.on-connectivity-changed:: | _ | null
     service.network.close
     yield
     expect network.is-closed

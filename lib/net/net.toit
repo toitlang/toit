@@ -8,6 +8,7 @@ import .udp as udp
 
 import .ip-address
 import .socket-address
+import .connectivity
 
 import .modules.dns as dns-module
 import .modules.tcp as tcp-module
@@ -17,7 +18,7 @@ import system.api.network show NetworkService NetworkServiceClient
 import system.base.network show NetworkServiceClientBase
 import system.base.network show NetworkResourceProxy
 
-export IpAddress SocketAddress
+export IpAddress SocketAddress Connectivity
 
 service_/NetworkServiceClient? ::= (NetworkServiceClient).open
     --if-absent=: null
@@ -47,8 +48,29 @@ interface Interface implements udp.Interface tcp.Interface:
 
   close -> none
 
-class Client extends NetworkResourceProxy implements Interface udp.MulticastInterface:
+/** An interface that can report changes in local connectivity. */
+interface ConnectivityInterface extends Interface:
+  /** Whether the underlying provider supports connectivity notifications. */
+  supports-connectivity-events -> bool
+
+  /**
+  Calls $lambda asynchronously with a $Connectivity snapshot on registration
+    and whenever the link or preferred local IP address changes.
+
+  Changes may coalesce while a callback is pending. The callback runs
+    serially and may use the network. A temporary outage leaves the
+    interface open. Use $on-closed for terminal closure.
+
+  Pass null to unregister. A second listener throws `ALREADY_IN_USE`.
+    Registering on a closed interface throws `NETWORK_CLOSED`, and a
+    provider without event support throws `UNSUPPORTED`.
+  */
+  on-connectivity-changed lambda/Lambda? -> none
+
+class Client extends NetworkResourceProxy implements ConnectivityInterface udp.MulticastInterface:
   name/string
+  connectivity-listener_/ConnectivityListener_? := null
+  connectivity-token_/int := 0
 
   // The proxy mask contains bits for all the operations that must be
   // proxied through the service client. The service definition tells the
@@ -170,5 +192,39 @@ class Client extends NetworkResourceProxy implements Interface udp.MulticastInte
     result.listen "0.0.0.0" port
     return result
 
+  supports-connectivity-events -> bool:
+    return (proxy-mask & NetworkService.PROXY-CONNECTIVITY) != 0
+
+  on-connectivity-changed lambda/Lambda? -> none:
+    client := client_ as NetworkServiceClientBase
+    if not lambda:
+      if not connectivity-listener_: return
+      connectivity-listener_.cancel
+      connectivity-listener_ = null
+      if not is-closed: client.watch-connectivity_ handle_ null
+      return
+    if is-closed: throw "NETWORK_CLOSED"
+    if not supports-connectivity-events: throw "UNSUPPORTED"
+    if connectivity-listener_: throw "ALREADY_IN_USE"
+    // Install first. The initial notification can arrive before the RPC reply.
+    listener := ConnectivityListener_ lambda
+    connectivity-listener_ = listener
+    try:
+      client.watch-connectivity_ handle_ ++connectivity-token_
+    finally: | failed _ |
+      if failed and identical listener connectivity-listener_:
+        listener.cancel
+        connectivity-listener_ = null
+
+  close-handle_ -> int?:
+    if connectivity-listener_: connectivity-listener_.cancel
+    connectivity-listener_ = null
+    return super
+
   on-notified_ notification/any -> none:
-    if notification == NetworkService.NOTIFY-CLOSED: close-handle_
+    if notification == NetworkService.NOTIFY-CLOSED:
+      close-handle_
+    else if connectivity-listener_ and notification is List and notification.size == 4 and
+        notification[0] == NetworkService.NOTIFY-CONNECTIVITY and notification[1] == connectivity-token_:
+      // Ignore notifications still in flight from an earlier registration.
+      connectivity-listener_.update notification[2] notification[3]
