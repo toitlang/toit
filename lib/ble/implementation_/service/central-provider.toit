@@ -132,6 +132,7 @@ abstract class Provider extends scanning-provider.Provider implements shared.Fac
     reference after all setup, protocol and link cleanup has finished.
   */
   reserve-shared-host_ -> shared.Host:
+    if pool_: pool_.flush-failed
     if not pool_ or pool_.released:
       pool_ = shared.Host this
           --receive-acl-packets=receive-acl-packets
