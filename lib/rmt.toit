@@ -1132,7 +1132,10 @@ class ChannelInOut:
           --open-drain=open-drain
           --pull-up=pull-up
     finally:
-      if not out_: critical-do --no-respect-deadline: close
+      if not out_:
+        critical-do --no-respect-deadline:
+          close
+          remove-finalizer this
     // The channels can be used without this object.
     remove-finalizer this
 
