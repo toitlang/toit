@@ -67,9 +67,17 @@ BOOT-SH ::= """
 # Compute the directory of this script and use it as the PREFIX.
 PREFIX=\$(cd -- "\$(dirname -- "\${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 
+# Atomically updates the 'current' file, so that losing power can't leave an empty one.
+set_current() {
+  echo "\$1" > "\$PREFIX/current.new"
+  # Make sure that the pointer and the firmware it points to are stored.
+  sync
+  mv -f "\$PREFIX/current.new" "\$PREFIX/current"
+}
+
 # Create the 'current' file, pointing to 'ota0' if it doesn't exist yet.
 if [ ! -e "\$PREFIX/current" ]; then
-  echo "ota0" > \$PREFIX/current
+  set_current ota0
 fi
 
 for (( ; ; )); do
@@ -135,7 +143,7 @@ for (( ; ; )); do
     # Move the scratch in place.
     mv \$PREFIX/scratch \$PREFIX/\$next
     # Update the current pointer.
-    echo \$next > \$PREFIX/current
+    set_current \$next
     # Switch the current and next variables.
     tmp=\$next
     next=\$current
@@ -165,7 +173,7 @@ for (( ; ; )); do
         echo "****************************************"
       fi
       # Update the current pointer.
-      echo \$next > \$PREFIX/current
+      set_current \$next
       # Switch the current and next variables.
       tmp=\$next
       next=\$current
