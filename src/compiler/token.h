@@ -246,6 +246,8 @@ enum Precedence {
   IN(run_task__, "__run-task_")                                          \
   IN(start_run__, "__start-run_")                                        \
   IN(start_existing_run__, "__start-existing-run_")                      \
+  IN(start_runs__, "__start-runs_")                                      \
+  IN(start_existing_runs__, "__start-existing-runs_")                    \
   IN(start__, "__start_")                                                \
   IN(become__, "__become_")                                              \
   IN(become_from_run__, "__become-from-run_")                            \
@@ -254,7 +256,8 @@ enum Precedence {
   IN(try_await_in__, "__try-await-in_")                                  \
   IN(event__, "__event_")                                                \
   IN(event_in__, "__event-in_")                                          \
-  IN(protected__, "__protected_")                                        \
+  IN(enter_hook__, "__enter-hook_")                                      \
+  IN(leave_hook__, "__leave-hook_")                                      \
   IN(no_inner_state__, "__no-inner-state_")                              \
   I(extends)                                                             \
   I(implements)                                                          \

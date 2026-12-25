@@ -15,6 +15,7 @@ main:
   with-timeout --ms=20_000:
     test-run
     test-run-of-outer-state
+    test-run-in-one-state
     test-run-starts-after-chain
     test-run-ends-by-itself
     test-run-with-block
@@ -135,6 +136,50 @@ test-run-of-outer-state:
   check-log ["one", true]
   sleep --ms=3
   check-log []
+
+/**
+A machine in which only one inner state has a `run`, and no state has `enter` or
+  `leave`.
+*/
+statemachine OneRun:
+  go target/string -> none:
+    if target == "plain": become plain
+    if target == "other": become other
+    if target == "runner": become runner
+  ticks := 0
+
+  initial state plain:
+  state outer:
+    initial state other:
+    state runner:
+      run:
+        try:
+          while true:
+            ticks++
+            sleep --ms=1
+        finally:
+          log.add "stopped"
+
+test-run-in-one-state:
+  machine := OneRun
+  machine.go "other"
+  sleep --ms=3
+  expect-equals 0 machine.ticks
+  machine.go "runner"
+  wait-until: machine.ticks > 1
+  check-log []
+  // The code is stopped before the event returns.
+  machine.go "other"
+  check-log ["stopped"]
+  ticks := machine.ticks
+  sleep --ms=3
+  expect-equals ticks machine.ticks
+  // It starts again, also when the state is entered from the outside.
+  machine.go "plain"
+  machine.go "runner"
+  wait-until: machine.ticks > ticks
+  machine.go "plain"
+  check-log ["stopped"]
 
 statemachine Chain:
   initial state start:

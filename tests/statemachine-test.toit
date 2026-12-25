@@ -31,6 +31,8 @@ main:
   test-become-from-machine
   test-exceptions
   test-initial-failure
+  test-partial-hooks
+  test-partial-hooks-fail
   test-generic-calls
   test-static
   test-two-machines
@@ -639,6 +641,163 @@ statemachine InitialFailure:
 test-initial-failure:
   expect-throw "INNER": InitialFailure
   check-log ["enter outer", "leave inner", "leave outer"]
+
+/**
+A machine in which every state only has some of `enter` and `leave`.
+
+A change of the state only runs what the states have. The names of the states
+  say what they have: `e` for `enter` and `l` for `leave`.
+*/
+statemachine PartialHooks:
+  go target/string -> none:
+    if target == "plain": become plain
+    if target == "e": become e
+    if target == "l": become l
+    if target == "deep": become inner
+    if target == "deep-l": become inner-l
+    if target == "chain": become chain
+    if target == "outer-l": become outer-l
+  sibling -> none:
+  where -> string: return "?"
+  touch -> string: return where
+
+  initial state plain:
+    where: return "plain"
+
+  state e:
+    where: return "e"
+    enter: log.add "+e"
+
+  state l:
+    where: return "l"
+    leave: log.add "-l"
+
+  // Neither `enter` nor `leave`, but inner states that have them.
+  state outer:
+    where: return "outer"
+    state middle-e:
+      enter: log.add "+middle-e in $touch"
+      state inner:
+        where: return "inner"
+        sibling: become inner-l
+      state inner-l:
+        where: return "inner-l"
+        leave: log.add "-inner-l"
+        sibling: become inner
+
+  // The `become` of an `enter` is followed, although the next state has no `enter`.
+  state chain:
+    enter:
+      log.add "+chain"
+      become inner-e
+
+  state outer-l:
+    where: return "outer-l"
+    leave: log.add "-outer-l"
+    initial state inner-plain:
+    state inner-e:
+      where: return "inner-e"
+      enter: log.add "+inner-e"
+
+test-partial-hooks:
+  machine := PartialHooks
+  check-log []
+  machine.go "e"
+  check-log ["+e"]
+  machine.go "plain"
+  check-log []
+  machine.go "l"
+  check-log []
+  machine.go "plain"
+  check-log ["-l"]
+  // Only the state in the middle has an `enter`. The machine is already in the
+  // innermost state when it runs.
+  machine.go "deep"
+  check-log ["+middle-e in inner"]
+  expect-equals "inner" machine.where
+  // The states in the middle and outside stay active.
+  machine.sibling
+  check-log []
+  expect-equals "inner-l" machine.where
+  machine.sibling
+  check-log ["-inner-l"]
+  expect-equals "inner" machine.where
+  machine.go "l"
+  check-log []
+  machine.go "deep-l"
+  check-log ["-l", "+middle-e in inner-l"]
+  machine.go "chain"
+  check-log ["-inner-l", "+chain", "+inner-e"]
+  expect-equals "inner-e" machine.where
+  machine.go "outer-l"
+  // Leaves the outer state and enters it again.
+  check-log ["-outer-l"]
+  expect-equals "outer-l" machine.where
+  machine.go "plain"
+  check-log ["-outer-l"]
+  expect-equals "plain" machine.where
+
+statemachine PartialHooksFail:
+  go target/string -> none:
+    if target == "plain": become plain
+    if target == "bad-enter": become bad-enter
+    if target == "bad-leave": become bad-leave
+    if target == "nested": become inner
+    if target == "both": become bad-enter-inner
+  where -> string: return "?"
+
+  initial state plain:
+    where: return "plain"
+
+  state bad-enter:
+    where: return "bad-enter"
+    enter:
+      // Doesn't count, as the `enter` fails.
+      to-plain
+      throw "ENTER"
+    // The `become` only leaves this method.
+    to-plain: become plain
+
+  state bad-leave:
+    where: return "bad-leave"
+    leave: throw "LEAVE"
+
+  state outer:
+    state bad-middle:
+      enter: throw "MIDDLE"
+      state inner:
+        where: return "inner"
+        enter: log.add "+inner"
+        leave: log.add "-inner"
+
+  state bad-leave-outer:
+    leave: throw "LEAVE OUTER"
+    state bad-enter-inner:
+      where: return "bad-enter-inner"
+      enter: throw "ENTER INNER"
+
+test-partial-hooks-fail:
+  machine := PartialHooksFail
+  // The change is completed, and then the exception is thrown.
+  expect-throw "ENTER": machine.go "bad-enter"
+  expect-equals "bad-enter" machine.where
+  machine.go "bad-leave"
+  expect-throw "LEAVE": machine.go "plain"
+  expect-equals "plain" machine.where
+  // The inner state is entered, although the `enter` of its outer state failed.
+  expect-throw "MIDDLE": machine.go "nested"
+  expect-equals "inner" machine.where
+  check-log ["+inner"]
+  // The first exception wins.
+  expect-throw "ENTER INNER": machine.go "both"
+  check-log ["-inner"]
+  expect-equals "bad-enter-inner" machine.where
+  expect-throw "LEAVE OUTER": machine.go "bad-enter"
+  expect-equals "bad-enter" machine.where
+  // The machine still works.
+  machine.go "plain"
+  expect-equals "plain" machine.where
+  check-log []
 
 test-generic-calls:
   machine/any := Door

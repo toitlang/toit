@@ -45,6 +45,14 @@ namespace compiler {
 // called inside of an event, call the first variant. `__event_` notices if the task
 // already owns the machine.
 //
+// The code of `enter` and `leave` is put into a block that the machine calls:
+//
+//     __enter_ -> none: __machine_.__enter-hook_: <body>
+//
+// The machine catches the exception there. A state without `enter` or `leave` thus
+// only costs a call of an empty method when the state changes. In the same way, only
+// states with `run`, and their machines, override the methods that start the tasks.
+//
 // The objects of the states are never visible to the program. Their members get selectors
 // that nothing else uses. Otherwise, a state with an event `open` would keep all methods
 // with this name in the program, and the tree-shaker could never remove the variant for
@@ -174,12 +182,15 @@ MethodInstance* find_method(Class* klass, Symbol name) {
   UNREACHABLE();
 }
 
-/// Creates the override that starts the code of `run`.
-MethodInstance* create_start_run(Class* klass) {
-  auto state_class = klass;
-  while (!state_class->is_runtime_class()) state_class = state_class->super();
-  auto declaration = find_method(state_class, Symbols::start_run__);
-  auto target = find_method(state_class, Symbols::start_existing_run__);
+/// Creates an override of the runtime's method [name] that calls its method [target_name].
+///
+/// The runtime uses this for work that only some states or machines need: the
+/// method is empty, and the classes that need the work override it.
+MethodInstance* create_override(Class* klass, Symbol name, Symbol target_name) {
+  auto runtime_class = klass;
+  while (!runtime_class->is_runtime_class()) runtime_class = runtime_class->super();
+  auto declaration = find_method(runtime_class, name);
+  auto target = find_method(runtime_class, target_name);
   bool is_abstract;
   auto result = zone_new<MethodInstance>(declaration->name(),
                                          klass,
@@ -191,6 +202,15 @@ MethodInstance* create_start_run(Class* klass) {
   auto parameters = copy_parameters(declaration->parameters());
   result->set_parameters(parameters);
   result->set_body(zone_new<Return>(forward(target, parameters), false, klass->range()));
+  return result;
+}
+
+/// The field of a state that contains its machine.
+///
+/// The class of a state extends the class with this field.
+Field* machine_field_of(Class* state_class) {
+  auto result = state_class->super()->fields()[0];
+  ASSERT(result->name() == Symbols::machine__);
   return result;
 }
 
@@ -206,6 +226,9 @@ Expression* call_with_block(Expression* receiver, Symbol name, Expression* argum
 void add_statemachine_events(Program* program) {
   CallVisitor calls;
   program->accept(&calls);
+
+  // The machines that have a state with `run`.
+  Set<Class*> machines_with_run;
 
   for (auto klass : program->classes()) {
     ListBuilder<MethodInstance*> new_methods;
@@ -227,9 +250,11 @@ void add_statemachine_events(Program* program) {
         case StateMachineKind::EVENT_OVERRIDE:
           break;
 
-        case StateMachineKind::HOOK_RUN:
-          new_methods.add(create_start_run(klass));
+        case StateMachineKind::HOOK_RUN: {
+          new_methods.add(create_override(klass, Symbols::start_run__, Symbols::start_existing_run__));
+          machines_with_run.insert(machine_field_of(klass)->type().klass());
           break;
+        }
 
         case StateMachineKind::EVENT:
         case StateMachineKind::EVENT_DISPATCH: {
@@ -255,9 +280,7 @@ void add_statemachine_events(Program* program) {
           auto event = create_variant(method, variant_name);
           auto parameters = copy_parameters(method->parameters());
           event->set_parameters(parameters);
-          // The class of a state extends the class with the field for the machine.
-          auto machine_field = klass->super()->fields()[0];
-          ASSERT(machine_field->name() == Symbols::machine__);
+          auto machine_field = machine_field_of(klass);
           auto self = [&](int depth) { return zone_new<ReferenceLocal>(parameters[0], depth, range); };
           auto call = forward(method, parameters);
           if (method->statemachine_kind() == StateMachineKind::STATE_DISPATCHED) {
@@ -281,10 +304,15 @@ void add_statemachine_events(Program* program) {
         }
 
         case StateMachineKind::HOOK: {
-          if (method->name() != Symbols::leave__) break;
+          // The code protects itself against exceptions. This way, states without
+          // `enter` or `leave` don't need a `try` when the state changes.
+          bool is_enter = method->name() == Symbols::enter__;
+          ASSERT(is_enter || method->name() == Symbols::leave__);
+          auto machine_field = machine_field_of(klass);
           wrap_body_in_block(method, [&](Code* code) {
             auto self = zone_new<ReferenceLocal>(method->parameters()[0], 0, range);
-            return call_with_block(self, Symbols::protected__, null, code);
+            auto machine = zone_new<FieldLoad>(self, machine_field, range);
+            return call_with_block(machine, is_enter ? Symbols::enter_hook__ : Symbols::leave_hook__, null, code);
           });
           break;
         }
@@ -293,6 +321,14 @@ void add_statemachine_events(Program* program) {
     if (new_methods.is_empty()) continue;
     new_methods.add(klass->methods());
     klass->replace_methods(new_methods.build());
+  }
+
+  // Only these machines look for code to start when the state changes.
+  for (auto machine : machines_with_run) {
+    ListBuilder<MethodInstance*> methods;
+    methods.add(create_override(machine, Symbols::start_runs__, Symbols::start_existing_runs__));
+    methods.add(machine->methods());
+    machine->replace_methods(methods.build());
   }
 }
 

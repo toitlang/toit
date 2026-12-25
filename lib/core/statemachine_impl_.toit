@@ -46,7 +46,11 @@ class __StateMachine__:
     try:
       result = block.call
     finally: | is-exception _ |
-      if not __is-lent-to_ self:
+      change := __change_
+      if not change:
+        // The common case: the event didn't change the state.
+        __release_ self
+      else if not identical change.lent-to_ self:
         // The state doesn't change if there was an exception.
         if is-exception: __change_ = null
         __finish_ self
@@ -103,6 +107,8 @@ class __StateMachine__:
 
   __release_ self/Task_ -> none:
     __owner_ = null
+    // The common case: no task ever had to wait for this machine.
+    if not __queues_: return
     if not __resume_ --state-changed: return
     // Otherwise, a task that calls the machine in a loop could starve the others.
     if self.critical-count_ == 0 and not identical self self.next-running_: yield-to-next_
@@ -207,8 +213,9 @@ class __StateMachine__:
       if not is-started:
         // Nobody will be able to use this machine, so it must not keep any resources.
         if not identical __owner_ self: __acquire_ self
-        __change_ = __StateChange__ null
-        __leave-until_ null __change_ self
+        change := __StateChange__ null
+        __change_ = change
+        __leave-until_ null change self
         __change_ = null
         __release_ self
 
@@ -247,34 +254,60 @@ class __StateMachine__:
   Changes the state.
 
   The change is completed in any case. The first exception of `enter` and `leave` is
-    stored in the $change.
+    stored in the $change, which is the $__change_ of the machine.
+
+  A state only costs time for what it has: the code of `enter` and `leave` protects
+    itself (see $__enter-hook_ and $__leave-hook_), and only machines with `run` start
+    tasks (see $__start-runs_).
   */
   __change-state_ change/__StateChange__ self/Task_ -> none:
     while next := change.next_:
       // Find the outer state that stays active.
-      common := next.__parent_
+      parent := next.__parent_
+      common := parent
       while common and not __is-active_ common: common = common.__parent_
       // As `next_` is still set, a `become` is an error while leaving.
       __leave-until_ common change self
       change.next_ = null
       __state_ = next
-      __enter-from_ next common change
-    change.try_: __start-runs_ __state_
+      // The outer states that weren't active are entered first.
+      if not identical parent common: __enter-from_ parent common
+      next.__enter_
+    __start-runs_
 
   __leave-until_ common/__State__? change/__StateChange__ self/Task_ -> none:
     while not identical __state_ common:
       state/__State__ := __state_
       run/__StateRun__? := state.__run-task_
       if run: run.stop_ change self
-      change.try_: state.__leave_
+      state.__leave_
       __state_ = state.__parent_
 
-  __enter-from_ state/__State__? common/__State__? change/__StateChange__ -> none:
-    if identical state common: return
-    __enter-from_ state.__parent_ common change
+  /** Enters the $state and its outer states, up to the state $common, which is active. */
+  __enter-from_ state/__State__ common/__State__? -> none:
+    parent := state.__parent_
+    if not identical parent common: __enter-from_ parent common
+    state.__enter_
+
+  /**
+  Runs the code of `enter`. The compiler puts the code of every `enter` into the $block.
+
+  The exception of a failing `enter` is thrown when the change is complete.
+  */
+  __enter-hook_ [block] -> none:
+    change := __change_
     next := change.next_
     // If `enter` fails, then its `become` doesn't count.
-    if not (change.try_: state.__enter_): change.next_ = next
+    if not (change.try_ block): change.next_ = next
+
+  /**
+  Runs the code of `leave`. The compiler puts the code of every `leave` into the $block.
+
+  The cleanup must not be interrupted. Its exception is thrown when the change is
+    complete.
+  */
+  __leave-hook_ [block] -> none:
+    __change_.try_: critical-do --no-respect-deadline: block.call
 
   __is-active_ state/__State__ -> bool:
     current/__State__? := __state_
@@ -283,10 +316,21 @@ class __StateMachine__:
       current = current.__parent_
     return false
 
-  /** Starts the `run` code of all active states, unless it was already started. */
-  __start-runs_ state/__State__? -> none:
+  /**
+  Starts the `run` code of all active states, unless it was already started.
+
+  Only machines with a `run` have an override. Otherwise, a change of the state doesn't
+    need to look for code to start.
+  */
+  __start-runs_ -> none:
+
+  /** The implementation of $__start-runs_ for machines with `run`. */
+  __start-existing-runs_ -> none:
+    __change_.try_: __start-runs-from_ __state_
+
+  __start-runs-from_ state/__State__? -> none:
     if not state: return
-    __start-runs_ state.__parent_
+    __start-runs-from_ state.__parent_
     state.__start-run_ this
 
   __no-inner-state_ -> any:
@@ -317,6 +361,7 @@ class __State__:
   /** The outer state. */
   __parent_ -> __State__?: return null
 
+  // The code of `enter` and `leave`. See $__StateMachine__.__enter-hook_.
   __enter_ -> none:
   __leave_ -> none:
 
@@ -335,10 +380,6 @@ class __State__:
   /** The implementation of $__start-run_ for states with `run`. */
   __start-existing-run_ machine/__StateMachine__ -> none:
     if not __run-task_: __run-task_ = __StateRun__ machine this
-
-  /** Runs the code of `leave`. The cleanup must not be interrupted. */
-  __protected_ [block]:
-    critical-do --no-respect-deadline: block.call
 
 /** The task for the `run` code of a state. */
 class __StateRun__:
