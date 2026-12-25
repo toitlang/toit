@@ -162,9 +162,11 @@ class TcpSocket extends TcpSocket_ with io.CloseableInMixin io.CloseableOutMixin
     error := catch:
       ensure-state_ TOIT-TCP-WRITE_ --error-bits=(TOIT-TCP-ERROR_ | TOIT-TCP-CLOSE_) --failure=failure
     if error:
-      // LwIP uses the same error code, ERR_CON, for connection refused and
-      // connection closed.
-      if error == "Connection closed": throw "Connection refused"
+      // LwIP doesn't have specific errors for connections that can't be
+      // established: the other side resets the connection if it refuses it, and
+      // LwIP gives up on the connection if there is no answer.
+      if error == "Connection reset by peer": throw "Connection refused"
+      if error == "Connection closed": throw "Connection timed out"
       throw error
 
   /** Deprecated. Use $(in).read. */

@@ -67,47 +67,35 @@ bool needs_gc = false;
 
 #if (defined(TOIT_FREERTOS) && defined(CONFIG_TOIT_ENABLE_IP)) || defined(TOIT_USE_LWIP)
 
-static bool is_toit_error(int err) {
-  return FIRST_TOIT_ERROR >= err && err >= LAST_TOIT_ERROR;
-}
-
 String* lwip_strerror(Process* process, err_t err) {
-  // Normal codes returned by LWIP, but LWIP does not have string versions
-  // unless it is compiled with debug options.
-  static const char* error_names[] = {
-             "OK",                       /* ERR_OK          0  */
-             "Out of memory (lwip)",     /* ERR_MEM        -1  */
-             "Buffer error",             /* ERR_BUF        -2  */
-             "Timeout",                  /* ERR_TIMEOUT    -3  */
-             "Routing problem",          /* ERR_RTE        -4  */
-             "Operation in progress",    /* ERR_INPROGRESS -5  */
-             "Illegal value",            /* ERR_VAL        -6  */
-             "Operation would block",    /* ERR_WOULDBLOCK -7  */
-             "Address in use",           /* ERR_USE        -8  */
-             "Already connecting",       /* ERR_ALREADY    -9  */
-             "Conn already established", /* ERR_ISCONN     -10 */
-             "Connection aborted",       /* ERR_ABRT       -11 */
-             "Connection reset",         /* ERR_RST        -12 */
-             "Connection closed",        /* ERR_CLSD       -13 */
-             "Connection closed",        /* ERR_CONN       -14 */
-             "Illegal argument",         /* ERR_ARG        -15 */
-             "Low-level netif error",    /* ERR_IF         -16 */
-  };
-
-  static const char* custom_strerr[] = {
-             "Host name lookup failure",                 /* ERR_NAME_LOOKUP_FAILURE -126  */
-             "Connection closed due to memory pressure", /* ERR_MEM_NON_RECOVERABLE -127 */
-  };
-
+  // LwIP does not have string versions unless it is compiled with debug
+  // options. The numbers of the errors depend on the version of LwIP, so always
+  // use the names.
   const char* str = "Unknown network error";
-
-  if (err <= 0 && static_cast<unsigned>(-err) < sizeof(error_names) / sizeof(error_names[0])) {
-    str = error_names[-err];
-  } else if (is_toit_error(err)) {
-    unsigned index = FIRST_TOIT_ERROR - err;
-    if (index < sizeof(custom_strerr) / sizeof(custom_strerr[0])) {
-      str = custom_strerr[index];
-    }
+  switch (err) {
+    case ERR_OK:         str = "OK"; break;
+    case ERR_MEM:        str = "Out of memory (lwip)"; break;
+    case ERR_BUF:        str = "Buffer error"; break;
+    case ERR_TIMEOUT:    str = "Timeout"; break;
+    case ERR_RTE:        str = "Routing problem"; break;
+    case ERR_INPROGRESS: str = "Operation in progress"; break;
+    case ERR_VAL:        str = "Illegal value"; break;
+    case ERR_WOULDBLOCK: str = "Operation would block"; break;
+    case ERR_USE:        str = "Address in use"; break;
+    case ERR_ALREADY:    str = "Already connecting"; break;
+    case ERR_ISCONN:     str = "Conn already established"; break;
+    case ERR_CONN:       str = "Not connected"; break;
+    case ERR_IF:         str = "Low-level netif error"; break;
+    // LwIP gave up on the connection, for example after too many retransmits.
+    // Libraries know this message as a sign of a lost connection.
+    case ERR_ABRT:       str = "Connection closed"; break;
+    // The same message as on Linux.
+    case ERR_RST:        str = "Connection reset by peer"; break;
+    case ERR_CLSD:       str = "Connection closed"; break;
+    case ERR_ARG:        str = "Illegal argument"; break;
+    case ERR_NAME_LOOKUP_FAILURE: str = "Host name lookup failure"; break;
+    case ERR_MEM_NON_RECOVERABLE: str = "Connection closed due to memory pressure"; break;
+    default: break;
   }
   return process->allocate_string(str);
 }
