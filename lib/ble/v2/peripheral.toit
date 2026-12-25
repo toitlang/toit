@@ -252,6 +252,31 @@ class Characteristic:
       return true
     throw "BLE_CLOSED"
 
+  /**
+  Sets the value and sends it to each central in the way it subscribed to.
+
+  Used by the older `ble` library, whose `write` didn't depend on what the
+    connected centrals do: a central gets as much of the value as fits its MTU,
+    and one that can't receive it doesn't keep it from the others.
+  */
+  send-to-subscribers_ value/ByteArray -> none:
+    if value.size > 512: throw "INVALID_ARGUMENT"
+    value_ = value.copy
+    receipts := []
+    service.server.connections_.do: | link/PeripheralLink_ |
+      handle := link.handle-of this
+      if not handle: continue.do
+      // A central that leaves meanwhile is left to its own cleanup.
+      catch:
+        // Like in NimBLE, notifications win if the central wants both.
+        if notify_ and (link.session.notify-values handle [value_] --truncate) != 0: continue.do
+        if indicate_:
+          link.session.set-value handle value_
+          receipt := link.session.indicate handle --truncate
+          if receipt: receipts.add receipt
+    // Only now, as a central may take long to confirm.
+    receipts.do: | receipt/rpc.Indication | catch: receipt.wait
+
   /** Adds a descriptor with a fixed or centrally writable value. */
   add-descriptor uuid/BleUuid --value/ByteArray=#[] --read/bool=true --write/bool=false
       --security/int=SECURITY-NONE -> Descriptor:

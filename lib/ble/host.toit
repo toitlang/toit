@@ -413,14 +413,7 @@ class HostLocalCharacteristic_ extends LocalCharacteristic:
     if not notifies and not indicates:
       if set-value: characteristic.value = bytes
       return
-    if notifies:
-      characteristic.notify bytes
-    else:
-      peripheral := peripheral_.peripheral_
-      if peripheral:
-        peripheral.connections.do: | connection/v2.Connection |
-          // A central that leaves meanwhile is left to its own cleanup.
-          catch: characteristic.indicate bytes --to=connection
+    characteristic.send-to-subscribers_ bytes
     if not set-value: characteristic.value = previous
 
   read_ -> ByteArray: return written_.take

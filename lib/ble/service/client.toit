@@ -888,8 +888,11 @@ class Session extends services.ServiceResourceProxy with GattClient:
     throws GATT_VALUE_EXCEEDS_MTU before anything after it is sent. Returns
     the number sent, which is smaller than $values when the peer is not
     subscribed at the time.
+
+  If $truncate is true, sends the part of each value that fits instead of
+    throwing GATT_VALUE_EXCEEDS_MTU.
   */
-  notify-values handle/int values/List -> int:
+  notify-values handle/int values/List --truncate/bool=false -> int:
     if not 1 <= values.size <= 32: throw "INVALID_ARGUMENT"
     // One length-prefixed buffer: the RPC layer carries a single large byte
     // array better than a list of them.
@@ -903,17 +906,20 @@ class Session extends services.ServiceResourceProxy with GattClient:
       io.LITTLE-ENDIAN.put-uint16 packed offset value.size
       packed.replace (offset + 2) value
       offset += 2 + value.size
-    return connection_.call_ api.NOTIFY-VALUES [handle_, handle, packed]
+    return connection_.call_ api.NOTIFY-VALUES
+        truncate ? [handle_, handle, packed, true] : [handle_, handle, packed]
 
   /**
   Submits a complete value snapshot, or returns null when not subscribed.
 
   Only one receipt may be outstanding until its wait completes. The value must
-    fit the negotiated MTU minus three bytes. The provider owns the confirmation
-    deadline, at most thirty seconds, even if the caller cancels its wait.
+    fit the negotiated MTU minus three bytes, unless $truncate is true. The
+    provider owns the confirmation deadline, at most thirty seconds, even if the
+    caller cancels its wait.
   */
-  indicate handle/int --timeout/Duration=(Duration --s=30) -> Indication?:
-    token := connection_.call_ api.INDICATE [handle_, handle, timeout.in-us]
+  indicate handle/int --timeout/Duration=(Duration --s=30) --truncate/bool=false -> Indication?:
+    token := connection_.call_ api.INDICATE
+        truncate ? [handle_, handle, timeout.in-us, true] : [handle_, handle, timeout.in-us]
     if token == null: return null
     return Indication this token
 

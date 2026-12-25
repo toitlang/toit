@@ -19,7 +19,7 @@ Providers (`ble.implementation_.service.provider` and its variants) and the
 SELECTOR ::= services.ServiceSelector
     --uuid="9d28731e-2a9f-4b19-adf7-39717fae7622"
     --major=0
-    --minor=32
+    --minor=33
 
 OPEN ::= 0
 NEXT ::= 1
