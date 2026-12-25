@@ -346,8 +346,8 @@ class Datagram:
 
 class Service:
   send-mutex_/monitor.Mutex ::= monitor.Mutex
-  resource_ := ?
-  state_ := ?
+  resource_ := null
+  state_ := null
   rate_/int
   channel/int
 
@@ -403,8 +403,14 @@ class Service:
     key-data := key ? key.data : #[]
     if rate and rate < 0: throw "INVALID_ARGUMENT"
     rate_ = rate
+    // First, so that somebody closes the service if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    add-finalizer this:: close
     resource_ = espnow-create_ resource-group_ key-data channel buffer-byte-size queue-size
-    state_ = ResourceState_ resource-group_ resource_
+    try:
+      state_ = ResourceState_ resource-group_ resource_
+    finally:
+      if not state_: close
 
   /**
   Closes this service.
@@ -414,9 +420,10 @@ class Service:
   close -> none:
     if not resource_: return
     critical-do:
-      state_.dispose
+      if state_: state_.dispose
       espnow-close_ resource_
       resource_ = null
+      remove-finalizer this
 
   /**
   Deprecated. The $wait flag is ignored.
