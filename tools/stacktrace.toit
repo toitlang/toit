@@ -51,11 +51,13 @@ build-command -> cli.Command:
   return cmd
 
 decode-stacktrace invocation/cli.Invocation:
+  ui := invocation.cli.ui
   disassemble := invocation["disassemble"]
   objdump-exe := invocation["objdump"]
   objdump / io.Reader? := null
   symbols-only := false
   elf-file := invocation[ELF-FILE]
+  if not file.is-file elf-file: ui.abort "File not found: '$elf-file'."
   elf-size := file.size elf-file
   exception := catch:
     flags := disassemble ? "-dC" : "-tC"
@@ -63,13 +65,15 @@ decode-stacktrace invocation/cli.Invocation:
         pipe.from objdump-exe flags elf-file
     objdump.ensure-buffered (min 1000 elf-size) // Read once to see if objdump understands the file.
   if exception:
-    throw "$exception: $objdump-exe"
+    ui.abort "Failed to run '$objdump-exe' ($exception). Use '--objdump' to provide the one of the toolchain."
   symbols := []
   disassembly-lines := {:}
   while line := objdump.read-line:
     if line.size < 11: continue
     if line[8] == ' ':
-      address := int.parse --radix=16 line[0..8]
+      address := int.parse --radix=16 line[0..8] --if-error=: -1
+      // Not a symbol. For example "architecture: ...".
+      if address == -1: continue
       if disassemble:
         // Line format: nnnnnnnn <symbol>:
         if line[9] != '<': continue
@@ -87,9 +91,8 @@ decode-stacktrace invocation/cli.Invocation:
         symbols.add symbol
     else if disassemble and line[8] == ':':
       // Line format: nnnnnnnn:      0898    l32i.n  a9, a8, 0
-      8.repeat:
-        if not '0' <= line[it] <= '9' and not 'a' <= line[it] <= 'f': continue
-      address := int.parse --radix=16 line[0..8]
+      address := int.parse --radix=16 line[0..8] --if-error=: -1
+      if address == -1: continue
       disassembly-lines[address] = line
 
   backtrace / string? := null
@@ -98,9 +101,10 @@ decode-stacktrace invocation/cli.Invocation:
       with-timeout --ms=2000:
         backtrace = (io.Reader.adapt pipe.stdin).read-line
     if error == "DEADLINE_EXCEEDED":
-      throw "Timed out waiting for stdin"
+      ui.abort "No backtrace on the standard input."
     if error:
-      throw error
+      ui.abort "Failed to read the backtrace from the standard input: $error."
+    if not backtrace: ui.abort "No backtrace on the standard input."
   else:
     backtrace = invocation["backtrace"]
     if not (backtrace.starts-with "Backtrace:"):
@@ -131,7 +135,7 @@ decode-stacktrace invocation/cli.Invocation:
     40106620:	0a2d      	mov.n	a2, a10
   ...
   */
-  backtrace-do backtrace symbols: | address symbol |
+  backtrace-do backtrace symbols --ui=ui: | address symbol |
     name := "(unknown)"
     if disassemble: print ""
     if symbol:
@@ -153,15 +157,16 @@ decode-stacktrace invocation/cli.Invocation:
           print "$star $disassembly-lines[add]"
     if disassemble: print ""
 
-backtrace-do backtrace/string symbols/List [block]:
+backtrace-do backtrace/string symbols/List --ui/cli.Ui [block]:
   if not backtrace.starts-with "Backtrace:":
-    print "Invalid backtrace: $backtrace. Doesn't start with 'Backtrace:'"
-    throw "INVALID_BACKTRACE"
+    ui.abort "Invalid backtrace: '$backtrace'. Doesn't start with 'Backtrace:'."
   backtrace[10..].split " ": | pair |
     if pair.contains ":":
       if not pair.starts-with "0x":
-        throw "Can't parse address: $pair"
-      address := int.parse --radix=16 pair[2..pair.index-of ":"]
+        ui.abort "Can't parse address: '$pair'."
+      address := int.parse --radix=16 pair[2..pair.index-of ":"] --if-error=:
+        ui.abort "Can't parse address: '$pair'."
+        unreachable
       symbol := null
       symbols.do: | candidate |
         if candidate.address <= address and (not symbol or candidate.address > symbol.address):

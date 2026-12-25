@@ -717,13 +717,17 @@ property-get invocation/cli.Invocation -> none:
 
   entries := envelope.entries
   entry := entries.get AR-ENTRY-PROPERTIES
-  if not entry: return
+  if not entry:
+    if key: ui.emit --warning "No such property: $key"
+    return
 
   properties := json.decode entry
   result := null
   if key:
     if properties.contains key:
       result = properties.get key
+    else:
+      ui.emit --warning "No such property: $key"
   else:
     filtered := properties.filter: not it.starts-with "\$"
     ui.emit --result (json.stringify filtered)
@@ -735,6 +739,8 @@ property-get invocation/cli.Invocation -> none:
 
 property-remove invocation/cli.Invocation -> none:
   properties-update-with-key invocation: | properties/Map? key/string |
+    if not properties or not properties.contains key:
+      invocation.cli.ui.emit --warning "No such property: $key"
     if properties: properties.remove key
     properties
 

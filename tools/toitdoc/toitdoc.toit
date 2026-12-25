@@ -161,7 +161,7 @@ Warn the user if the given uris are in multiple projects.
 warn-if-not-one-project documents/lsp.Documents --ui/Ui -> none:
   project-uris := documents.all-project-uris
   if project-uris.is-empty:
-    throw "No project found."
+    ui.abort "No project found."
 
   if project-uris.size > 1:
     paths := project-uris.map: | it | lsp.to-path it
@@ -224,6 +224,8 @@ toitdoc invocation/cli.Invocation --toit/string --sdk-path/string? -> ByteArray:
     source = "$sdk-path/lib/toit/lib"
   else if not source:
     source = directory.cwd
+  else if not file.is-file source and not file.is-directory source:
+    ui.abort "Source not found: '$source'."
 
   root-path/string := ?
   if file.is-directory source:
@@ -275,6 +277,7 @@ toitdoc invocation/cli.Invocation --toit/string --sdk-path/string? -> ByteArray:
   if not sdk-uri.ends-with "/": sdk-uri = "$sdk-uri/"
 
   paths := collect-files source
+  if paths.is-empty: ui.abort "No Toit files found in '$source'."
   uris := paths.map: lsp.to-uri (fs.to-absolute it)
 
   documents := lsp.compute-summaries --uris=uris --toit=toit --sdk-path=sdk-path
@@ -305,7 +308,9 @@ toitdoc invocation/cli.Invocation --toit/string --sdk-path/string? -> ByteArray:
 toitdoc-build invocation/cli.Invocation --toit/string --sdk-path/string?:
   output/cli.OutFile := invocation["output"]
   encoded := toitdoc invocation --toit=toit --sdk-path=sdk-path
-  output.do: | writer/io.Writer | writer.write encoded
+  exception := catch:
+    output.do: | writer/io.Writer | writer.write encoded
+  if exception: invocation.cli.ui.abort "Failed to write the documentation: $exception."
 
 toitdoc-serve invocation/cli.Invocation --toit/string --sdk-path/string?:
   port := invocation["port"]

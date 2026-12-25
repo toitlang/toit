@@ -102,6 +102,8 @@ migrate invocation/cli.Invocation toitc/string?:
 
   ui := invocation.cli.ui
 
+  sources.do: | source/string | check-file-exists source --ui=ui
+
   if not toitc:
     toitc = find-toitc-from-jag --ui=ui
 
@@ -164,11 +166,15 @@ migrate invocation/cli.Invocation toitc/string?:
 
     file.write-contents --path=path content
 
+check-file-exists path/string --ui/cli.Ui -> none:
+  if not file.is-file path: ui.abort "File not found: '$path'."
+
 rename-files invocation/cli.Invocation:
   git := invocation["git"]
   sources := invocation["source"]
 
   sources.do: | path/string |
+    check-file-exists path --ui=invocation.cli.ui
     new-path := build-kebab-path path
     if new-path == path: continue.do
     if git:

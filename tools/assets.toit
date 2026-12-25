@@ -102,7 +102,8 @@ add-asset invocation/cli.Invocation -> none:
     if invocation["format"] != "binary":
       decoded := null
       exception := catch: decoded = json.decode asset
-      if not decoded:
+      // The asset can also be 'null' or 'false'.
+      if exception:
         cli.ui.abort "Unable to decode '$path' as JSON. ($exception)"
       if invocation["format"] == "ubjson":
         asset = ubjson.encode decoded
