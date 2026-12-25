@@ -467,6 +467,9 @@ class ExternalSystemMessageHandler : private ProcessRunner {
   void collect_garbage(bool try_hard);
 
  protected:
+  // Ends the process of this message handler.
+  void end_process();
+
   // Send a message to a specific pid, using Scheduler::send_message.
   // Returns the message_err_t code. Otherwise this is the same as 'send'.
   //

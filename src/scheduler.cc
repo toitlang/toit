@@ -453,6 +453,12 @@ bool Scheduler::is_running(const Program* program) {
   return false;
 }
 
+void Scheduler::kill(Process* process) {
+  Locker locker(mutex_);
+  process->signal(Process::KILL);
+  process_ready(locker, process);
+}
+
 bool Scheduler::kill(const Program* program) {
   Locker locker(mutex_);
   for (ProcessGroup* group : groups_) {
@@ -813,7 +819,8 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
 
     case Interpreter::Result::YIELDED:
       wait_for_any_gc_to_complete(locker, process, Process::IDLE);
-      if (process->has_messages()) {
+      // An external process may have been killed while we waited.
+      if (process->has_messages() || process->signals() != 0) {
         process_ready(locker, process);
       }
       break;

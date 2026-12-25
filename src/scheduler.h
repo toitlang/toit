@@ -123,6 +123,9 @@ class Scheduler {
   // Determine if a given program is still running.
   bool is_running(const Program* program);
 
+  // Send a kill signal to the given process.
+  void kill(Process* process);
+
   // Send a kill signal to all processes running the given program.
   bool kill(const Program* program);
 

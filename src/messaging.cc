@@ -1063,6 +1063,8 @@ message_err_t ExternalSystemMessageHandler::send_(int pid, int type, MessageEnco
 Interpreter::Result ExternalSystemMessageHandler::run() {
   Process* process = process_;
   while (true) {
+    // The process has been killed.
+    if (process->signals() != 0) return Interpreter::Result(Interpreter::Result::PREEMPTED);
     Message* message = process->peek_message();
     if (message == null) {
       return Interpreter::Result(Interpreter::Result::YIELDED);
@@ -1111,6 +1113,10 @@ Interpreter::Result ExternalSystemMessageHandler::run() {
 void ExternalSystemMessageHandler::set_process(Process* process) {
   ASSERT(process_ == null);
   process_ = process;
+}
+
+void ExternalSystemMessageHandler::end_process() {
+  if (process_) vm_->scheduler()->kill(process_);
 }
 
 void ExternalSystemMessageHandler::collect_garbage(bool try_hard) {
@@ -1176,6 +1182,17 @@ class ExternalMessageHandler : public ExternalSystemMessageHandler {
     return reinterpret_cast<toit_msg_context_t*>(this);
   }
 
+  // Ends the process. It may be running or have messages, so the handler is
+  // deleted when the process is gone.
+  void remove() {
+    is_removed_ = true;
+    end_process();
+  }
+
+  void on_process_deleted() override {
+    if (is_removed_) delete this;
+  }
+
   bool on_failed_allocation(word length) override {
     collect_garbage(true);
     return true;
@@ -1184,6 +1201,7 @@ class ExternalMessageHandler : public ExternalSystemMessageHandler {
  private:
   void* user_context_;
   toit_msg_cbs_t callbacks_;
+  bool is_removed_ = false;
 };
 
 struct IdHandlerEntry {
@@ -1238,6 +1256,7 @@ void create_and_start_external_message_handlers(VM* vm) {
 
 int pid_for_external_id(String* id) {
   auto c_id = id->as_cstr();
+  Locker locker(OS::global_mutex());  // The handler may be removed.
   for (int i = 0; i < id_handler_entry_mapping_length; i++) {
     auto entry = id_handler_entry_mapping[i];
     if (strcmp(c_id, entry.id) == 0) {
@@ -1270,13 +1289,14 @@ toit_err_t toit_msg_add_handler(const char* id,
 }
 
 toit_err_t toit_msg_remove_handler(toit_msg_context_t* context) {
-  // TODO(florian): this lookup and removal should be protected by a lock.
+  toit::ExternalThreadScope thread_scope;
+  toit::Locker locker(toit::OS::global_mutex());
   for (int i = 0; i < toit::id_handler_entry_mapping_length; i++) {
     auto entry = toit::id_handler_entry_mapping[i];
     if (toit::void_cast(entry.handler) == toit::void_cast(context)) {
       auto handler = entry.handler;
       toit::id_handler_entry_mapping[i].handler = null;
-      delete handler;
+      handler->remove();
       return TOIT_OK;
     }
   }
