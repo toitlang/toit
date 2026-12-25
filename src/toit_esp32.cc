@@ -46,6 +46,7 @@
 #include "flash_registry.h"
 #include "scheduler.h"
 #include "rtc_memory_esp32.h"
+#include "ulp_esp32.h"
 #include "vm.h"
 #include "objects_inline.h"
 #include "third_party/dartino/gc_metadata.h"
@@ -185,13 +186,15 @@ static void start() {
   // Clear them now.
   for (int i = 0; i < SOC_GPIO_PIN_COUNT; i++) {
     gpio_num_t pin = static_cast<gpio_num_t>(i);
-    if (rtc_gpio_is_valid_gpio(pin)) {
+    // Pins that are used by the ULP must keep their configuration.
+    if (rtc_gpio_is_valid_gpio(pin) && !Ulp::owns_pin(i)) {
       rtc_gpio_deinit(pin);
       rtc_gpio_pullup_dis(pin);
       rtc_gpio_pulldown_dis(pin);
     }
   }
 #endif
+  Ulp::on_deep_sleep_start();
   RtcMemory::on_deep_sleep_start();
   esp_deep_sleep_start();
 }
