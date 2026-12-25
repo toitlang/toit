@@ -67,7 +67,11 @@ class FixedPoint implements Comparable:
     throw "INVALID_TYPE"
 
   common_ other [block] -> any:
-    if other is int or other is float:
+    if other is float:
+      // Multiplying the float would round it. The division gives the float that
+      // is closest to this number, which is also what the literal evaluates to.
+      return block.call to-float other decimals
+    if other is int:
       other *= MULTIPLIERS_[decimals]
       return block.call value other decimals
     if other is FixedPoint:
@@ -192,11 +196,33 @@ class FixedPoint implements Comparable:
         decimals
         int-part * MULTIPLIERS_[decimals]
     if radix != 10: throw "Can't parse fixed-point non-decimal numbers"
-    decimals = decimals or to - 1 - dot
+    fraction-size := to - 1 - dot
+    decimals = decimals or fraction-size
+    if fraction-size <= decimals < MULTIPLIERS_.size:
+      // Avoid the detour through a float, which only has about 16 digits.
+      fraction := parse-digits_ str (dot + 1) to
+      if fraction:
+        fraction *= MULTIPLIERS_[decimals - fraction-size]
+        if str[from] == '-': fraction = -fraction
+        return FixedPoint.private_
+          decimals
+          int-part * MULTIPLIERS_[decimals] + fraction
     if from != 0 or to != str.size:
       str = str.copy from to
     float-representation := float.parse str
     return FixedPoint --decimals=decimals float-representation
+
+  /**
+  Returns the value of the decimal digits in the given range.
+  Returns null if there are other characters, like an exponent.
+  */
+  static parse-digits_ str/string from/int to/int -> int?:
+    result := 0
+    for i := from; i < to; i++:
+      c := str.at --raw i
+      if not '0' <= c <= '9': return null
+      result = result * 10 + c - '0'
+    return result
 
   stringify -> string:
     if value == 0: return "0"
