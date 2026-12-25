@@ -201,10 +201,10 @@ test-close-wakes-readers:
     client.close
     // Closing a listener wakes accept.
     result := monitor.Latch
-    task:: result.set (server.accept == null)
+    task:: result.set (catch: server.accept)
     sleep --ms=20
     server.close
-    expect result.get
+    expect-equals "NOT_CONNECTED" result.get
   finally:
     networks.close
 

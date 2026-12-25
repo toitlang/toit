@@ -743,7 +743,7 @@ class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.
     return convert-to-socket-address_ (client.socket-local-address handle_)
 
   accept -> tcp.Socket?:
-    if is-closed: return null
+    if is-closed: throw "NOT_CONNECTED"
     handle := handle_
     client ::= client_ as NetworkServiceClientBase
     socket ::= client.tcp-accept handle

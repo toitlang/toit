@@ -734,13 +734,13 @@ class TcpServerSocket_ implements net-tcp.ServerSocket:
     return network_.reactor_.command: | stack/Stack _ |
       net.SocketAddress (StackNetwork.bound-address_ stack) listener.local-port
 
-  accept -> net-tcp.Socket?:
+  accept -> net-tcp.Socket:
     while true:
       listener := listener_
-      if not listener: return null
+      if not listener: throw "NOT_CONNECTED"
       socket := TcpSocket_ network_
       connection := network_.reactor_.command --if-open: | stack/Stack _ |
-        if not listener_: return null
+        if not listener_: throw "NOT_CONNECTED"
         connection := stack.tcp-accept listener
         if connection: connection.owner = socket
         else: signal_.clear-readable
@@ -749,8 +749,8 @@ class TcpServerSocket_ implements net-tcp.ServerSocket:
         socket.connection__ = connection
         socket.signal_.notify --connected
         return socket
-      if network_.reactor_.is-closed: return null
-      if not signal_.wait-readable: return null
+      if network_.reactor_.is-closed: throw "NOT_CONNECTED"
+      if not signal_.wait-readable: throw "NOT_CONNECTED"
 
   close -> none:
     listener := listener_
