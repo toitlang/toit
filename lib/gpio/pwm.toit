@@ -180,7 +180,8 @@ class PwmChannel:
   */
   close:
     if not channel_: return
-    pwm-close-channel_ pwm_.pwm_ channel_
+    // Closing the PWM also closes its channels.
+    if pwm_.pwm_: pwm-close-channel_ pwm_.pwm_ channel_
     channel_ = null
 
 pwm-init_ frequency max-frequency:

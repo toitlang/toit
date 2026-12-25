@@ -267,7 +267,9 @@ class Port extends Object with io.InMixin implements reader.Reader:
   write data/io.Data from/int=0 to/int=data.byte-size --break-length=0 --wait=false -> int:
     size := to - from
     while from < to:
-      from += try-write_ data from to --break-length=break-length
+      written := try-write_ data from to --break-length=break-length
+      from += written
+      if written == 0: wait-for-more-room_
 
     if wait: flush_
 
@@ -287,8 +289,10 @@ class Port extends Object with io.InMixin implements reader.Reader:
 
   read_ -> ByteArray?:
     while true:
-      if not uart_: return null
       state_.clear-state READ-STATE_ | ERROR-STATE_
+      // Check after the call to 'clear-state', since it can yield to a task that
+      // closes the port.
+      if not uart_: return null
       data := uart-read_ uart_
       if data and data.size > 0: return data
       state_.wait-for-state READ-STATE_ | ERROR-STATE_
@@ -305,15 +309,15 @@ class Port extends Object with io.InMixin implements reader.Reader:
 
   flush_ -> none:
     while true:
-      if not uart_: throw "CLOSED"
       state_.clear-state WRITE-STATE_ | ERROR-STATE_
+      if not uart_: throw "CLOSED"
       flushed := uart-wait-tx_ uart_
       if flushed: return
       state_.wait-for-state WRITE-STATE_ | ERROR-STATE_
 
   try-write_ data/io.Data from/int=0 to/int=data.byte-size --break-length=0:
-    if not uart_: throw "CLOSED"
     state_.clear-state WRITE-STATE_ | ERROR-STATE_
+    if not uart_: throw "CLOSED"
     return uart-write_ uart_ data from to break-length
 
   wait-for-more-room_ -> none:
