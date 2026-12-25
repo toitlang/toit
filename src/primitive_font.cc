@@ -39,6 +39,7 @@ namespace toit {
 bool FontBlock::verify(const uint8* data, uint32 length, const char* name, int* hash_error) {
   *hash_error = 0;
   // Sanity checks - is it a font file?
+  if (length <= 40) return false;
   // TODO: If we support big endian then this needs fixing.
   if (Utils::read_unaligned_uint32(data) != 0x7017f097) return false;
   if (Utils::read_unaligned_uint32(data + 4) != length) return false;
@@ -143,28 +144,21 @@ MODULE_IMPLEMENTATION(font, MODULE_FONT)
 extern const uint8 FONT_PAGE_BasicLatin[1588];
 extern const uint8 FONT_PAGE_ToitLogo[235];
 
-static const FontCharacter* create_replacement(int code_point);
-
-const FontCharacter* Font::get_char(int cp, bool substitue_mojibake) {
+const FontCharacter* Font::find_char(int cp) {
   int hashed = (cp >> _CACHE_GRANULARITY_BITS) ^ (cp >> 6) ^ (cp >> 10) ^ (cp >> 14);
   hashed &= _CACHE_SIZE - 1;
   if (!_does_section_match(cache_[hashed], cp)) {
     const FontCharacter* c = _get_section_for_code_point(cp);
-    if (c == null) {
-      if (substitue_mojibake)
-        return create_replacement(cp);
-      else
-        return null;
-    }
+    if (c == null) return null;
     cache_[hashed] = c;
   }
   const FontCharacter* c = cache_[hashed];
   while (c != null) {
     if (c->code_point() == cp) return c;
-    if (!_does_section_match(c, cp)) return create_replacement(cp);
+    if (!_does_section_match(c, cp)) return null;
     c = c ->next();
   }
-  return create_replacement(cp);
+  return null;
 }
 
 const FontCharacter* Font::_get_section_for_code_point(int code_point) {
@@ -275,17 +269,7 @@ static const int REPLACEMENT_DATA_SIZE = 2 * REPLACEMENT_CHAR_HEIGHT;
 static const int REPLACEMENT_ENCODED_SIZE = (int)(REPLACEMENT_DATA_SIZE * 1.25 + 0.99);
 static const int REPLACEMENT_CODE_POINT_OFFSET = 5;
 static const int BITMAP_OFFSET = 9;
-static uint8 replacement[] = {
-  REPLACEMENT_CHAR_WIDTH + 2,    // Pixel width.
-  REPLACEMENT_CHAR_WIDTH,        // Bounding box.
-  REPLACEMENT_CHAR_HEIGHT, 0, 0, // Bounding box
-  0, 0, 0,      // Code point will be patched in here, in 3-byte form.
-  REPLACEMENT_ENCODED_SIZE,      // Size of the replacement data.
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // We will emit 10 bits per byte of bitmap
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // data so this is plenty of space.
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-};
+static const int REPLACEMENT_SIZE = BITMAP_OFFSET + REPLACEMENT_ENCODED_SIZE;
 
 static void replacement_nibble(uint8* start, int bits, int x) {
   while (x >= 8) {
@@ -309,10 +293,19 @@ static void replacement_render(uint8* start, int digit, int x) {
   }
 }
 
-static void set_replacement(int code_point) {
+// Creates a character that shows the hexadecimal code point.
+// The caller provides the memory (at least REPLACEMENT_SIZE bytes), since several
+// processes can draw at the same time.
+static const FontCharacter* create_replacement(int code_point, uint8* replacement) {
+  replacement[0] = REPLACEMENT_CHAR_WIDTH + 2;  // Pixel width.
+  replacement[1] = REPLACEMENT_CHAR_WIDTH;      // Bounding box.
+  replacement[2] = REPLACEMENT_CHAR_HEIGHT;
+  replacement[3] = 0;
+  replacement[4] = 0;
   replacement[REPLACEMENT_CODE_POINT_OFFSET] = (code_point >> 16) | 0xc0;
   replacement[REPLACEMENT_CODE_POINT_OFFSET + 1] = code_point >> 8;
   replacement[REPLACEMENT_CODE_POINT_OFFSET + 2] = code_point >> 0;
+  replacement[REPLACEMENT_CODE_POINT_OFFSET + 3] = REPLACEMENT_ENCODED_SIZE;
   uint8 bitmap[REPLACEMENT_DATA_SIZE];
   memset(bitmap, 0, sizeof(bitmap));
 
@@ -356,11 +349,7 @@ static void set_replacement(int code_point) {
     }
   }
   if (bits_output != 0) *compressed_image_data++ = accumulator;
-  ASSERT(compressed_image_data = replacement + BITMAP_OFFSET + REPLACEMENT_ENCODED_SIZE);
-}
-
-static const FontCharacter* create_replacement(int code_point) {
-  set_replacement(code_point);
+  ASSERT(compressed_image_data == replacement + REPLACEMENT_SIZE);
   return reinterpret_cast<FontCharacter*>(replacement);
 }
 
@@ -546,8 +535,7 @@ PRIMITIVE(contains) {
 #else
   ARGS(Font, font, int, code_point);
   if (code_point < 0 || code_point > Utils::MAX_UNICODE) FAIL(OUT_OF_RANGE);
-  const bool mojibake = false;
-  const FontCharacter* fc = font->get_char(code_point, mojibake);
+  const FontCharacter* fc = font->find_char(code_point);
   return BOOL(fc != null);
 #endif
 }
@@ -578,10 +566,9 @@ void iterate_font_characters(Blob bytes, Font* font, const std::function<void (c
       }
       i += nbytes - 1;
     }
-    const FontCharacter* fc = font->get_char(c);
-    if (fc != null) {
-      f(fc);
-    }
+    const FontCharacter* fc = font->find_char(c);
+    uint8 replacement[REPLACEMENT_SIZE];
+    f(fc != null ? fc : create_replacement(c, replacement));
   }
 }
 
