@@ -1,0 +1,178 @@
+tests/negative/esp32-ulp-test.toit:24:22: warning: Deprecated constructor of 'Pin'. Provide --input or --output. For peripheral libraries, provide the integer GPIO number instead of a Pin
+NO-DIRECTION ::= gpio.Pin 26
+                     ^~~~
+tests/negative/esp32-ulp-test.toit:51:13: error: ULP code: the code must be given as a literal lambda ('::')
+  ulp.spawn code --period=(Duration --ms=1)
+            ^~~~
+tests/negative/esp32-ulp-test.toit:52:44: error: ULP code: the lambda must not have any parameters
+  ulp.spawn --period=(Duration --ms=1):: | x | A.value = x
+                                           ^
+tests/negative/esp32-ulp-test.toit:55:28: error: ULP code: integers must be in the range -32768 to 32767
+  ulp.compile_:: A.value = 32768
+                           ^~~~~
+tests/negative/esp32-ulp-test.toit:56:28: error: ULP code: integers must be in the range -32768 to 32767
+  ulp.compile_:: A.value = constant
+                           ^~~~~~~~
+tests/negative/esp32-ulp-test.toit:57:23: error: ULP code: only integers and booleans are supported
+  ulp.compile_:: x := "foo"
+                      ^~~~~
+tests/negative/esp32-ulp-test.toit:58:23: error: ULP code: the global 'text' can't be used, as it isn't a constant. Use 'ulp.Shared' for values that change
+  ulp.compile_:: x := text
+                      ^~~~
+tests/negative/esp32-ulp-test.toit:59:23: error: ULP code: 'create-list-literal-from-array_' can't be called, as the type of 'array' isn't 'int' or 'bool'
+  ulp.compile_:: x := []
+                      ^
+tests/negative/esp32-ulp-test.toit:60:23: error: ULP code: objects can't be allocated
+  ulp.compile_:: x := SomeClass
+                      ^~~~~~~~~
+tests/negative/esp32-ulp-test.toit:61:20: error: ULP code: 'null' isn't supported
+  ulp.compile_:: x := null
+                   ^~
+tests/negative/esp32-ulp-test.toit:64:16: error: ULP code: only integers and booleans are supported
+    x/float := 0.0
+               ^~~
+tests/negative/esp32-ulp-test.toit:67:9: error: ULP code: expected an int, but got a bool
+    x = true
+        ^~~~
+tests/negative/esp32-ulp-test.toit:70:36: error: ULP code: '*' isn't supported by the coprocessor
+  ulp.compile_:: A.value = A.value * 2
+                                   ^
+tests/negative/esp32-ulp-test.toit:71:36: error: ULP code: '/' isn't supported by the coprocessor
+  ulp.compile_:: A.value = A.value / 2
+                                   ^
+tests/negative/esp32-ulp-test.toit:72:35: error: ULP code: the shift amount must be a constant
+  ulp.compile_:: A.value = 1 << A.value
+                                  ^~~~~
+tests/negative/esp32-ulp-test.toit:73:39: error: ULP code: the shift amount must be in the range 0 to 15
+  ulp.compile_:: A.value = A.value << 16
+                                      ^~
+tests/negative/esp32-ulp-test.toit:74:36: error: ULP code: 'sign' isn't supported
+  ulp.compile_:: A.value = A.value.sign
+                                   ^~~~
+tests/negative/esp32-ulp-test.toit:75:29: error: ULP code: type checks aren't supported
+  ulp.compile_:: if A.value is int: A.value = 1
+                            ^~
+tests/negative/esp32-ulp-test.toit:78:28: error: ULP code: the global 'mutable-global' can't be used, as it isn't a constant. Use 'ulp.Shared' for values that change
+  ulp.compile_:: A.value = mutable-global
+                           ^~~~~~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:79:33: error: ULP code: globals can't be changed. Use 'ulp.Shared' instead
+  ulp.compile_:: mutable-global = 3
+                                ^
+tests/negative/esp32-ulp-test.toit:84:15: error: ULP code: the captured variable 'changed' must not be changed. Use 'ulp.Shared' instead
+  ulp.compile_:: A.value = changed
+              ^~~~~~~~~~~~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:86:15: error: ULP code: the captured variable 'captured' must not be changed. Use 'ulp.Shared' instead
+  ulp.compile_:: captured = 5
+              ^~~~~~~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:87:43: error: ULP code: the captured variable 'x' needs a type annotation ('int' or 'bool')
+  untyped-capture := :: | x | ulp.compile_:: A.value = x
+                                          ^~~~~~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:90:15: error: ULP code: the captured variable 'bad-capture' must have type 'int' or 'bool'
+  ulp.compile_:: x := bad-capture
+              ^~~~~~~~~~~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:93:18: error: ULP code: 'print' can't be called, as the type of 'message' isn't 'int' or 'bool'
+  ulp.compile_:: print "foo"
+                 ^~~~~
+tests/negative/esp32-ulp-test.toit:94:18: error: ULP code: use 'ulp.yield' to pause the program
+  ulp.compile_:: sleep --ms=10
+                 ^~~~~
+tests/negative/esp32-ulp-test.toit:95:28: error: ULP code: 'untyped' can't be called, as the type of 'x' isn't 'int' or 'bool'
+  ulp.compile_:: A.value = untyped 5
+                           ^~~~~~~
+tests/negative/esp32-ulp-test.toit:96:28: error: ULP code: this expression doesn't have a value
+  ulp.compile_:: A.value = no-return-type 5
+                           ^~~~~~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:97:28: error: ULP code: 'optional' can't be called, as it has blocks or optional parameters
+  ulp.compile_:: A.value = optional
+                           ^~~~~~~~
+tests/negative/esp32-ulp-test.toit:98:18: error: ULP code: 'with-block' can't be called, as it has blocks or optional parameters
+  ulp.compile_:: with-block: A.value = 1
+                 ^~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:99:18: error: ULP code: 'with-string' can't be called, as the type of 'x' isn't 'int' or 'bool'
+  ulp.compile_:: with-string "foo"
+                 ^~~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:40:1: error: ULP code: the function 'recursive' is recursive
+recursive x/int -> int:
+^~~~~~~~~
+tests/negative/esp32-ulp-test.toit:101:21: error: ULP code: 'enable-wakeup' can't be called on the ULP
+  ulp.compile_:: ulp.enable-wakeup
+                    ^~~~~~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:102:32: error: ULP code: the argument must be a constant in the range 1 to 10000
+  ulp.compile_:: ulp.wait-us A.value
+                               ^~~~~
+tests/negative/esp32-ulp-test.toit:103:26: error: ULP code: only literals can be thrown
+  ulp.compile_:: throw A.value
+                         ^~~~~
+tests/negative/esp32-ulp-test.toit:105:5: error: ULP code: 'try' isn't supported
+    try: A.value = 1
+    ^~~
+tests/negative/esp32-ulp-test.toit:107:18: error: ULP code: 'catch' can't be called, as it has blocks or optional parameters
+  ulp.compile_:: catch: A.value = 1
+                 ^~~~~
+tests/negative/esp32-ulp-test.toit:110:35: error: ULP code: the pin must be opened with '--input'
+  ulp.compile_:: A.value = OUTPUT.get
+                                  ^~~
+tests/negative/esp32-ulp-test.toit:111:24: error: ULP code: the pin must be opened with '--output'
+  ulp.compile_:: INPUT.set 1
+                       ^~~
+tests/negative/esp32-ulp-test.toit:112:34: error: ULP code: 'num' can't be used on the ULP
+  ulp.compile_:: A.value = INPUT.num
+                                 ^~~
+tests/negative/esp32-ulp-test.toit:11:13: error: ULP code: pin 99 can't be used by the ULP
+BAD-PIN ::= gpio.Pin 99 --input
+            ^~~~
+tests/negative/esp32-ulp-test.toit:12:16: error: ULP code: pin 34 can't be used as output
+BAD-OUTPUT ::= gpio.Pin 34 --output
+               ^~~~
+tests/negative/esp32-ulp-test.toit:13:13: error: ULP code: pin 25 can't be used as analog input by the ULP
+BAD-ADC ::= ulp.Adc 25
+            ^~~
+tests/negative/esp32-ulp-test.toit:14:13: error: ULP code: these pins can't be used for I2C by the ULP
+BAD-BUS ::= ulp.I2c --sda=34 --scl=33
+            ^~~
+tests/negative/esp32-ulp-test.toit:21:28: error: ULP code: the argument 'num' must be a constant
+COMPUTED-PIN ::= gpio.Pin (compute) --input
+                           ^~~~~~~
+tests/negative/esp32-ulp-test.toit:22:58: error: ULP code: the argument 'pull-up' must be a constant
+COMPUTED-PULL ::= gpio.Pin 27 --input --pull-up=(compute == 27)
+                                                         ^~
+tests/negative/esp32-ulp-test.toit:23:14: error: ULP code: pin 36 doesn't have pull resistors
+BAD-PULL ::= gpio.Pin 36 --input --pull-up
+             ^~~~
+tests/negative/esp32-ulp-test.toit:24:18: error: ULP code: the pin must be opened with '--input' or '--output'
+NO-DIRECTION ::= gpio.Pin 26
+                 ^~~~
+tests/negative/esp32-ulp-test.toit:25:1: error: ULP code: the global 'MUTABLE-PIN' must be final
+MUTABLE-PIN := gpio.Pin 26 --input
+^~~~~~~~~~~
+tests/negative/esp32-ulp-test.toit:122:26: error: ULP code: 'set' isn't supported
+  ulp.compile_:: VIRTUAL.set 1
+                         ^~~
+tests/negative/esp32-ulp-test.toit:123:24: error: ULP code: 'wait-for' can't be used on the ULP
+  ulp.compile_:: INPUT.wait-for 1
+                       ^~~~~~~~
+tests/negative/esp32-ulp-test.toit:124:25: error: ULP code: 'configure' can't be used on the ULP
+  ulp.compile_:: OUTPUT.configure --input
+                        ^~~~~~~~~
+tests/negative/esp32-ulp-test.toit:125:24: error: ULP code: 'set-pull' can't be used on the ULP
+  ulp.compile_:: INPUT.set-pull --up
+                       ^~~~~~~~
+tests/negative/esp32-ulp-test.toit:126:24: error: ULP code: 'close' can't be used on the ULP
+  ulp.compile_:: INPUT.close
+                       ^~~~~
+tests/negative/esp32-ulp-test.toit:16:17: error: ULP code: pin 5 can't be used by the ULP together with the other pins
+RV-ONLY-PIN ::= gpio.Pin 5 --input
+                ^~~~
+tests/negative/esp32-ulp-test.toit:17:15: error: ULP code: pin 2 is used by more than one resource
+DUP-PIN-1 ::= gpio.Pin 2 --input
+              ^~~~
+tests/negative/esp32-ulp-test.toit:19:13: error: ULP code: pin 2 is used by more than one resource
+DUP-BUS ::= ulp.I2c --sda=2 --scl=4
+            ^~~
+tests/negative/esp32-ulp-test.toit:132:38: error: ULP code: 'get' isn't supported
+  ulp.compile_:: A.value = LINUX-PIN.get
+                                     ^~~
+tests/negative/esp32-ulp-test.toit:135:15: error: ULP code: the program is too big. It needs 1407 words, but only 1024 are available
+  ulp.compile_::
+              ^
+Compilation failed
