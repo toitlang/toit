@@ -891,11 +891,13 @@ class In extends Channel_:
 
     result := null
     state_.wait-until:
-      if is-reading_: result = rmt-receive_ resource_
+      if is-reading_:
+        result = rmt-receive_ resource_
+        // Other tasks that wait for the data must see that it is gone.
+        if result: is-reading_ = false
       result or not is-reading_
-    if not resource_: throw "CLOSED"
-    if not result: throw "INVALID_STATE"  // Another task has reset the channel.
-    is-reading_ = false
+    // Another task might have closed or reset the channel, or received the data.
+    if not result: throw (resource_ ? "INVALID_STATE" : "CLOSED")
     return Signals.from-bytes result --resolution=resolution
 
   /**
