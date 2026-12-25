@@ -65,12 +65,23 @@ class HostAdapter_ extends Adapter:
     if not 23 <= mtu <= 517: throw "INVALID_ARGUMENT"
     preferred-mtu_ = mtu
 
-/** The identifier of a peer: its address type, then its address (the native ESP32 shape). */
+/**
+The identifier of a peer: its address type, then its address with the most
+  significant byte first (the native ESP32 shape).
+
+Programs store these identifiers, or have them in their source code. The
+  order of $v2.Address is the other way round.
+*/
 identifier_ address/v2.Address -> ByteArray:
-  identifier := ByteArray 7
-  identifier[0] = address.type
-  identifier.replace 1 address.bytes
-  return identifier
+  bytes := address.bytes
+  return ByteArray 7: it == 0 ? address.type : bytes[6 - it]
+
+/** The address of an identifier, with or without the address type. */
+address-of_ identifier/ByteArray -> v2.Address:
+  if not 6 <= identifier.size <= 7: throw "INVALID_ARGUMENT"
+  last := identifier.size - 1
+  return v2.Address (ByteArray 6: identifier[last - it])
+      --type=(identifier.size == 7 ? identifier[0] : v2.Address.PUBLIC)
 
 // ---------------------------------------------------------------------------
 // Central role.
@@ -91,14 +102,7 @@ class HostCentral_ extends Central:
 
   connect_ identifier/any secure/bool -> RemoteDevice:
     if identifier is not ByteArray: throw "INVALID_ARGUMENT"
-    bytes/ByteArray := identifier
-    address/v2.Address := ?
-    if bytes.size == 7:
-      address = v2.Address bytes[1..] --type=bytes[0]
-    else if bytes.size == 6:
-      address = v2.Address bytes
-    else:
-      throw "INVALID_ARGUMENT"
+    address := address-of_ identifier
     connection := host-adapter_.adapter_.connect address
         --mtu=host-adapter_.preferred-mtu_
         --security=(secure ? v2.SECURITY-ENCRYPTED : v2.SECURITY-NONE)
@@ -121,7 +125,7 @@ class HostCentral_ extends Central:
       block.call (RemoteScannedDevice identifier (report.rssi or 0)
           --is-connectable=connectable
           --is-scan-response=report.is-scan-response
-          --address-bytes=address.bytes
+          --address-bytes=identifier[1..]
           --address-type=address.type
           (AdvertisementData.raw_ report.bytes --connectable=connectable))  // @no-warn
       true

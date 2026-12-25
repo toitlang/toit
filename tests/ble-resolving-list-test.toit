@@ -149,7 +149,8 @@ through-package:
     adapter.set-preferred-mtu 23
     central := adapter.central
     peers := central.bonded-peers
-    expect-equals [#[3] + IDENTITY] peers
+    // The most significant byte of the address is first.
+    expect-equals [#[3] + (ByteArray 6: IDENTITY[5 - it])] peers
     device := central.connect peers[0]
     device.close
     ended.get
