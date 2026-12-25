@@ -900,6 +900,9 @@ class Device implements serial.Device:
 
   /** Closes this device and releases the I2C address. */
   close -> none:
+    // Without a resource the constructor failed. Then the finalizer calls this method,
+    // and must not wait for the bus.
+    if not resource_: return
     bus := bus_
     if not bus: return
     bus.mutex_.do:
@@ -907,10 +910,11 @@ class Device implements serial.Device:
 
   close-native_ -> none:
     if not resource_: return
-    i2c-device-close_ resource_
-    resource_ = null
+    // First, so that a second call can still do it if there isn't enough memory now.
     // If there wasn't enough memory for the entry, then a newer device might have it.
     if (bus_.devices_.get key_) == this: bus_.devices_.remove key_
+    i2c-device-close_ resource_
+    resource_ = null
     bus_ = null
     remove-finalizer this
 

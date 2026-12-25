@@ -1078,12 +1078,9 @@ The $in channel is created before the $out channel, which is required for
   open-drain output to work.
 */
 class ChannelInOut:
-  /** The input channel. */
-  in /In
-  /** The output channel. */
-  out /Out
-  /** The shared pin both channels drive. */
-  pin /gpio.Pin
+  in_ /In? := null
+  out_ /Out? := null
+  pin_ /gpio.Pin? := null
   // Whether this object created the pin from an integer and must close it again.
   owns-pin_ /bool
 
@@ -1113,32 +1110,46 @@ class ChannelInOut:
     // it themselves; a deprecated gpio.Pin is shared directly (the caller owns
     // it). The pin is passed through an `any` variable so the channels'
     // deprecated-Pin warning doesn't trigger.
-    if pin is int:
-      this.pin = gpio.Pin pin --input
-      owns-pin_ = true
-    else:
-      this.pin = pin as gpio.Pin
-      owns-pin_ = false
+    owns-pin_ = pin is int
+    // First, so that somebody closes the pin and the channels if there isn't enough
+    // memory for the steps after the reservation of the pin. The 'finally' below often
+    // fails then, too.
+    add-finalizer this:: close
+    pin_ = owns-pin_ ? (gpio.Pin pin --input) : (pin as gpio.Pin)
     // Both channels receive the shared pin (through an `any` variable so their
     // deprecated-Pin warning doesn't trigger). Passing a gpio.Pin makes each
     // channel call the primitive with the negative "already reserved" encoding,
     // so neither reserves the pin itself -- the shared pin holds the single
     // reservation. This negative-encoding path must be kept even once the
     // user-facing gpio.Pin form is removed.
-    shared /any := this.pin
-    // The input channel must be created before the output channel for open-drain.
-    in = In shared --resolution=resolution --memory-blocks=in-memory-blocks
-    out = Out shared
-        --resolution=resolution
-        --memory-blocks=out-memory-blocks
-        --open-drain=open-drain
-        --pull-up=pull-up
+    shared /any := pin_
+    try:
+      // The input channel must be created before the output channel for open-drain.
+      in_ = In shared --resolution=resolution --memory-blocks=in-memory-blocks
+      out_ = Out shared
+          --resolution=resolution
+          --memory-blocks=out-memory-blocks
+          --open-drain=open-drain
+          --pull-up=pull-up
+    finally:
+      if not out_: critical-do --no-respect-deadline: close
+    // The channels can be used without this object.
+    remove-finalizer this
+
+  /** The input channel. */
+  in -> In: return in_
+
+  /** The output channel. */
+  out -> Out: return out_
+
+  /** The shared pin both channels drive. */
+  pin -> gpio.Pin: return pin_
 
   /** Closes both channels, and the pin if this object created it. */
   close -> none:
-    in.close
-    out.close
-    if owns-pin_: pin.close
+    if in_: in_.close
+    if out_: out_.close
+    if owns-pin_ and pin_: pin_.close
 
 /**
 Synchronizes the output of multiple $Out channels.

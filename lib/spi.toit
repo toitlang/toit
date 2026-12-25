@@ -823,7 +823,9 @@ class Device_ extends DeviceBase_:
   close:
     if owning-bus-task_: throw "INVALID_STATE"
     bus := spi_
-    if not bus: return
+    // Without a native device the constructor failed. Then the finalizer calls this
+    // method, and must not wait for a task that has reserved the bus.
+    if not bus or not device_: return
     if identical bus.reservation-owner_ Task.current: throw "INVALID_STATE"
     bus.reservation-mutex_.do:
       close-under-reservation_
@@ -833,9 +835,11 @@ class Device_ extends DeviceBase_:
       if not device_: return
       critical-do --no-respect-deadline:
         if state_: state_.dispose
+        // Before the native device is closed, so that a second call can still do it if
+        // there isn't enough memory now.
+        spi_.devices_.remove this
         spi-device-close_ spi_.spi_ device_
         device_ = null
-        spi_.devices_.remove this
         spi_ = null
         remove-finalizer this
 
