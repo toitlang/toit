@@ -67,82 +67,71 @@ UnorderedMap<Class*, QueryableClass> build_queryables_from_resolution_shapes(Pro
 
   UnorderedMap<Class*, QueryableClass> result;
 
-  for (int phase = 0; phase < 3; phase++) {
-    // Classes are sorted such that all supers are before their subclasses.
-    // Similarly, within mixins, all mixins that are mixed in are before the mixin
-    // that uses them. For example, for `mixin M2 extends M1 with M3` the mixins
-    // `M1` and `M3` are before `M2`.
-    // However, mixins are after classes that mix them in (`class A extends B with M1`).
-    // Therefore we run in three phases:
-    // - start by doing the 'Object' root class. We need it for mixins so we have the Object methods.
-    // - the second phase only does mixins.
-    // - the third the rest.
-    // This way we know that all our dependencies (super and mixins) have already
-    // been handled.
-    for (auto klass : program->classes()) {
-      if (phase == 0 && klass != object_class) {
-        // The 'Object' class is the first in the list of program classes.
-        // If we are here, then we already dealt with it.
-        ASSERT(!result[object_class].methods().empty());
-        break;  // Go to next phase.
-      }
-      if (phase != 0 && klass == object_class) continue;
-      // Second phase only does mixins.
-      if (phase == 1 && !klass->is_mixin()) continue;
-      // Third phase the rest.
-      if (phase == 2 && klass->is_mixin()) continue;
+  // Adds a method for the given selector. Replaces methods that were added earlier.
+  auto add_method = [](QueryableClass::SelectorMap& methods,
+                       Selector<PlainShape> selector,
+                       ir::Method* method,
+                       bool is_from_mixin) {
+    // An abstract method of a mixin doesn't hide the implementation of the superclass or of
+    // another mixin.
+    if (is_from_mixin && method->is_abstract() && methods.lookup(selector) != null) return;
+    methods[selector] = method;
+  };
 
-      QueryableClass::SelectorMap methods;
+  // Adds the methods that are declared in the class or mixin itself.
+  auto add_own_methods = [&](QueryableClass::SelectorMap& methods, Class* klass, bool is_from_mixin) {
+    for (auto method : klass->methods()) {
+      if (!include_abstracts && method->is_abstract()) continue;
+      auto name = method->name();
+      auto method_shape = method->resolution_shape();
+      auto plain_shape = method_shape.to_plain_shape();
 
-      if (klass->super() != null) {
-        // We know we already dealt with the super, because the classes are sorted
-        //   by inheritance.
-        // Insert the superclass methods first, and then overwrite the ones that this class has.
-        ASSERT(result.find(klass->super()) != result.end());
-        methods.add_all(result[klass->super()].methods());
-      } else if (klass != object_class) {
-        // Interface or Mixin.
-        // Add the Object methods as they have to be available for every object.
-        methods.add_all(result[object_class].methods());
+      if (!method_shape.has_optional_parameters()) {
+        // No need to see which versions of the method-shape are needed.
+        add_method(methods, Selector<PlainShape>(name, plain_shape), method, is_from_mixin);
+        continue;
       }
 
-      for (auto mixin : klass->mixins()) {
-        // We do mixins first, and also have sorted mixins in such a way
-        // that their "parents" are always first.
-        // The mixin must thus already be handled.
-        ASSERT(result.find(mixin) != result.end());
-        methods.add_all(result[mixin].methods());
+      auto probe = invoked_selectors.find(name);
+      if (probe == invoked_selectors.end()) {
+        // Not called at all. We can just ignore it.
+        continue;
       }
 
-      for (auto method : klass->methods()) {
-        if (!include_abstracts && method->is_abstract()) continue;
-        auto name = method->name();
-        auto method_shape = method->resolution_shape();
-        auto plain_shape = method_shape.to_plain_shape();
-
-        if (!method_shape.has_optional_parameters()) {
-          // No need to see which versions of the method-shape are needed.
-          Selector<PlainShape> selector(name, plain_shape);
-          methods[selector] = method;
-          continue;
-        }
-
-        auto probe = invoked_selectors.find(name);
-        if (probe == invoked_selectors.end()) {
-          // Not called at all. We can just ignore it.
-          continue;
-        }
-
-        for (auto call_shape : probe->second) {
-          if (method_shape.accepts(call_shape)) {
-            Selector<PlainShape> selector(name, call_shape.to_plain_shape());
-            methods[selector] = method;
-          }
+      for (auto call_shape : probe->second) {
+        if (method_shape.accepts(call_shape)) {
+          add_method(methods, Selector<PlainShape>(name, call_shape.to_plain_shape()), method, is_from_mixin);
         }
       }
-
-      result[klass] = QueryableClass(klass, methods);
     }
+  };
+
+  // Classes are sorted such that all supers are before their subclasses. The 'Object' class
+  // is the first one.
+  for (auto klass : program->classes()) {
+    QueryableClass::SelectorMap methods;
+
+    if (klass->super() != null) {
+      // Insert the superclass methods first, and then overwrite the ones that this class has.
+      ASSERT(result.find(klass->super()) != result.end());
+      methods.add_all(result[klass->super()].methods());
+    } else if (klass != object_class) {
+      // Interface or Mixin.
+      // Add the Object methods as they have to be available for every object.
+      methods.add_all(result[object_class].methods());
+    }
+
+    // The list of mixins is flattened, and the first mixin shadows the methods of later
+    // mixins (and of the superclass). Later additions replace earlier ones, so we have to
+    // go through the list backwards.
+    auto mixins = klass->mixins();
+    for (int i = mixins.length() - 1; i >= 0; i--) {
+      add_own_methods(methods, mixins[i], true);
+    }
+
+    add_own_methods(methods, klass, false);
+
+    result[klass] = QueryableClass(klass, methods);
   }
   return result;
 }
