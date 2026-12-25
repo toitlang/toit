@@ -35,6 +35,9 @@ class Container:
   image/ContainerImage ::= ?
   gid_/int ::= ?
   pids_/Set? := null
+  // Set as soon as the container is being stopped. It has stopped when all its
+  // processes are gone.
+  exit-code_/int? := null
   resources/Set ::= {}
 
   constructor .image .gid_:
@@ -57,33 +60,52 @@ class Container:
 
   stop -> none:
     if not pids_: throw "Not started"
+    kill-all_ 0
+
+  /**
+  Kills all processes.
+
+  The system deletes a process and its resources before it sends the message that
+    the process has terminated. Whoever waits for this container must only be
+    told after that. Otherwise the resources might still be in use.
+
+  Does nothing for processes that are already being killed. If a call has failed, for
+    example because there wasn't enough memory, then the next one kills the others.
+  */
+  kill-all_ code/int -> none:
     if pids_.is-empty: return
+    if not exit-code_: exit-code_ = code
     pids_.do: container-kill-pid_ it
-    pids_.clear
-    image.manager.on-container-stop_ this 0
-    resources.do: it.on-container-stop 0
 
   send-event event/any:
     if not pids_: throw "Not started"
     if pids_.is-empty: return
     resources.do: it.send-event event
 
+  /** Called when the system has already deleted all processes. */
   on-stop_ -> none:
-    pids_.do: on-process-stop_ it 0
+    pids_.clear
+    on-all-processes-stopped_
 
   on-process-start_ pid/int -> none:
     assert: not pids_.is-empty
     pids_.add pid
+    // The process was spawned while we killed the others.
+    if exit-code_: container-kill-pid_ pid
 
   on-process-stop_ pid/int error/int -> none:
     pids_.remove pid
-    if error != 0:
-      pids_.do: container-kill-pid_ it
-      pids_.clear
-    else if not pids_.is-empty:
-      return
-    image.manager.on-container-stop_ this error
-    resources.do: it.on-container-stop error
+    if error != 0 and not exit-code_:
+      // The system doesn't have to wait for the other processes if it restarts.
+      image.manager.on-container-error_ this error
+      exit-code_ = error
+      kill-all_ error
+    if pids_.is-empty: on-all-processes-stopped_
+
+  on-all-processes-stopped_ -> none:
+    code := exit-code_ or 0
+    image.manager.on-container-stop_ this
+    resources.do: it.on-container-stop code
 
 class ContainerResource extends ServiceResource:
   container/Container
@@ -372,13 +394,13 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     containers.remove container.id
     if containers.is-empty: containers-by-image_.remove image-id
 
-  on-container-stop_ container/Container error/int -> none:
-    unregister-container_ container
+  on-container-error_ container/Container error/int -> none:
     // If we've got an error in an image that run with the run.critical
     // flag, we treat that as a fatal error and terminate the system process.
-    if error != 0 and container.image.run-critical:
-      done_.set error
-      return
+    if container.image.run-critical and not done_.has-value: done_.set error
+
+  on-container-stop_ container/Container -> none:
+    unregister-container_ container
     // TODO(kasper): We are supposed to always have a running system process. Maybe
     // we can generalize this handling and support background processes that do not
     // restrict us from exiting?

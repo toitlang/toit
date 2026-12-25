@@ -6,6 +6,7 @@
 
 import expect show *
 import system
+import system.api.containers show ContainerService
 import uuid
 
 import ..system.containers
@@ -17,6 +18,7 @@ class TestImage extends ContainerImage:
 
   id/uuid.Uuid
   spawn-fails/bool := false
+  flags/int := 0
 
   constructor manager/ContainerManager name/string:
     id = uuid.Uuid.uuid5 "container-manager-test" name
@@ -38,15 +40,44 @@ terminate manager/ContainerManager container/Container -> none:
   container.pids_.to-list.do: | pid/int |
     manager.on-message SYSTEM-TERMINATED_ container.id pid 0
 
+/** Adds a process that doesn't exist, as if the container had spawned it. */
+add-process container/Container -> int:
+  pid := TestImage.next-pid_++
+  container.pids_.add pid
+  return pid
+
+/** Somebody who waits for a container. */
+class Waiter:
+  codes/List ::= []
+  hash-code/int ::= 0
+
+  on-container-stop code/int -> none:
+    codes.add code
+
+/** Processes that can't all be killed the first time, as if there wasn't enough memory. */
+class FailingSet extends Set:
+  is-failing/bool := true
+
+  do [block] -> none:
+    super: | pid/int |
+      if is-failing:
+        is-failing = false
+        throw "OUT_OF_MEMORY"
+      block.call pid
+
 main:
   manager := ContainerManager FlashRegistry.scan SystemServiceManager
   system-image := TestImage manager "system"
   manager.register-system-image system-image
   system-image.load.start
 
+  test-critical-error manager
   test-normal-exit manager
   test-failed-start manager
   test-uninstall manager
+  test-stop manager
+  test-stop-fails manager
+  test-error manager
   test-late-spawn manager
   exit 0  // The installed service providers keep the process alive.
 
@@ -97,18 +128,105 @@ test-uninstall manager/ContainerManager:
   expect-equals 1 manager.containers-by-id_.size
 
 /**
+The system releases the resources of a process before it tells the manager that the
+  process has terminated. Nobody may learn earlier that a container has stopped.
+*/
+test-stop manager/ContainerManager:
+  image := TestImage manager "stop"
+  container := image.load
+  waiter := Waiter
+  container.resources.add waiter
+  container.start
+  first/int := container.pids_.first
+  second := add-process container
+  container.stop
+  container.stop
+  expect-equals [] waiter.codes
+  manager.on-message SYSTEM-TERMINATED_ container.id first 0
+  expect-equals [] waiter.codes
+  expect-identical container (manager.lookup-container container.id)
+  // The exit code of a killed process doesn't matter.
+  manager.on-message SYSTEM-TERMINATED_ container.id second 1
+  expect-equals [0] waiter.codes
+  expect-null (manager.lookup-container container.id)
+  // Stopping it again does nothing.
+  container.stop
+  expect-equals [0] waiter.codes
+
+/** If stopping a container fails, then it can be stopped again. */
+test-stop-fails manager/ContainerManager:
+  image := TestImage manager "stop-fails"
+  container := image.load
+  waiter := Waiter
+  container.resources.add waiter
+  container.start
+  // A real process, in the group of this test.
+  child := spawn:: sleep --ms=60_000
+  container.pids_ = FailingSet
+  container.pids_.add child.id
+  expect-throw "OUT_OF_MEMORY": container.stop
+  expect (is-running child.id)
+  container.stop
+  with-timeout --ms=10_000:
+    while is-running child.id: sleep --ms=10
+  manager.on-message SYSTEM-TERMINATED_ container.id child.id 0
+  expect-equals [0] waiter.codes
+
+/** An error in one process stops the others. */
+test-error manager/ContainerManager:
+  image := TestImage manager "error"
+  container := image.load
+  waiter := Waiter
+  container.resources.add waiter
+  container.start
+  first/int := container.pids_.first
+  second := add-process container
+  manager.on-message SYSTEM-TERMINATED_ container.id second 42
+  expect-equals [] waiter.codes
+  manager.on-message SYSTEM-TERMINATED_ container.id first 0
+  expect-equals [42] waiter.codes
+  expect-null (manager.lookup-container container.id)
+
+/** The system doesn't wait for the other processes after an error of a critical container. */
+test-critical-error manager/ContainerManager:
+  image := TestImage manager "critical"
+  image.flags = ContainerService.FLAG-RUN-CRITICAL
+  container := image.load
+  container.start
+  first/int := container.pids_.first
+  second := add-process container
+  expect-not manager.done_.has-value
+  manager.on-message SYSTEM-TERMINATED_ container.id second 42
+  expect-equals 42 manager.done_.get
+  manager.on-message SYSTEM-TERMINATED_ container.id first 0
+  expect-equals 42 manager.done_.get
+
+/**
 A process that is spawned while its container is being stopped must not
   survive.
 */
 test-late-spawn manager/ContainerManager:
   image := TestImage manager "late-spawn"
   container := image.load
+  waiter := Waiter
+  container.resources.add waiter
   container.start
+  first/int := container.pids_.first
   container.stop
 
   // The process of this test is in group 0, and so are its children.
   child := spawn:: sleep --ms=60_000
   // The manager learns about the child after the container was stopped.
+  manager.on-message SYSTEM-SPAWNED_ container.id child.id null
+  with-timeout --ms=10_000:
+    while is-running child.id: sleep --ms=10
+  manager.on-message SYSTEM-TERMINATED_ container.id first 0
+  expect-equals [] waiter.codes
+  manager.on-message SYSTEM-TERMINATED_ container.id child.id 0
+  expect-equals [0] waiter.codes
+
+  // The same if the container is already gone.
+  child = spawn:: sleep --ms=60_000
   manager.on-message SYSTEM-SPAWNED_ container.id child.id null
   with-timeout --ms=10_000:
     while is-running child.id: sleep --ms=10
