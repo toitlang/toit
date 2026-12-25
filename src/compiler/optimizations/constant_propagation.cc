@@ -16,6 +16,7 @@
 #include "../zone.h"
 
 #include "constant_propagation.h"
+#include "typecheck.h"
 
 #include <math.h>
 
@@ -77,8 +78,9 @@ static Literal* inlined_value_for(Expression* expression) {
 
 class FoldingInliningVisitor : public ReplacingVisitor {
  public:
-  FoldingInliningVisitor(const UnorderedSet<Global*>& mutated_globals)
-      : mutated_globals_(mutated_globals) {}
+  FoldingInliningVisitor(const UnorderedSet<Global*>& mutated_globals, List<Type> literal_types)
+      : mutated_globals_(mutated_globals)
+      , literal_types_(literal_types) {}
 
   Expression* visit_ReferenceGlobal(ReferenceGlobal* node) {
     node = ReplacingVisitor::visit_ReferenceGlobal(node)->as_ReferenceGlobal();
@@ -123,6 +125,13 @@ class FoldingInliningVisitor : public ReplacingVisitor {
     return node;
   }
 
+  /// Drops the checks of literals, so that typed globals can still be inlined.
+  Expression* visit_Typecheck(Typecheck* node) {
+    node = ReplacingVisitor::visit_Typecheck(node)->as_Typecheck();
+    if (!node->is_as_check() || !node->expression()->is_Literal()) return node;
+    return optimize_typecheck(node, null, null, literal_types_);
+  }
+
   Expression* visit_Not(Not* node) {
     node = ReplacingVisitor::visit_Not(node)->as_Not();
     auto value = node->value();
@@ -150,6 +159,7 @@ class FoldingInliningVisitor : public ReplacingVisitor {
 
  private:
   UnorderedSet<Global*> mutated_globals_;
+  List<Type> literal_types_;
 
   Expression* fold_int_int(int64 left, int64 right, Symbol selector, Source::Range range);
   Expression* fold_float_float(double left, double right, Symbol selector, Source::Range range);
@@ -286,7 +296,7 @@ void propagate_constants(Program* program) {
   }
   auto sorted = builder.build();
 
-  FoldingInliningVisitor folding_visitor(mutated_globals);
+  FoldingInliningVisitor folding_visitor(mutated_globals, program->literal_types());
   for (auto global : sorted) {
     folding_visitor.visit(global);
   }
