@@ -81,7 +81,7 @@ class Target:
   static READY-STATE_ ::= 1 << 0
   static DONE-STATE_ ::= 1 << 1
 
-  resource_ := ?
+  resource_ := null
   state_ := null
   mutex_/monitor.Mutex ::= monitor.Mutex
   close-mutex_/monitor.Mutex ::= monitor.Mutex
@@ -136,7 +136,10 @@ class Target:
         and system.architecture == system.ARCHITECTURE-ESP32:
       if miso or (mode & 1) != 0: throw "INVALID_ARGUMENT"
 
-    resource := spi-target-create_
+    // First, so that somebody closes the target if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    add-finalizer this:: finalize_
+    resource_ = spi-target-create_
         spi-target-resource-group_
         (mosi or -1)
         (miso or -1)
@@ -147,20 +150,10 @@ class Target:
         receive-lsb-first
         max-transfer-size
         dma
-    resource_ = resource
-    state/monitor.ResourceState_? := null
-    initialized := false
     try:
-      state = monitor.ResourceState_ spi-target-resource-group_ resource
-      state_ = state
-      add-finalizer this:: finalize_
-      initialized = true
+      state_ = monitor.ResourceState_ spi-target-resource-group_ resource_
     finally:
-      if not initialized:
-        critical-do --no-respect-deadline:
-          if state: state.dispose
-          spi-target-close_ spi-target-resource-group_ resource
-          resource_ = null
+      if not state_: close
 
   /**
   Arms and waits for one full-duplex SPI transaction.
@@ -269,7 +262,7 @@ class Target:
           state_.wait-for-state DONE-STATE_
       mutex_.do:
         critical-do --no-respect-deadline:
-          state_.dispose
+          if state_: state_.dispose
           spi-target-close_ spi-target-resource-group_ resource_
           resource_ = null
           remove-finalizer this
@@ -319,7 +312,7 @@ class BufferTarget:
   static STOPPED-STATE_ ::= 1 << 3
   static ARMED-STATE_ ::= 1 << 4
 
-  resource_ := ?
+  resource_ := null
   state_ := null
   close-mutex_/monitor.Mutex ::= monitor.Mutex
   receive-mutex_/monitor.Mutex ::= monitor.Mutex
@@ -377,7 +370,10 @@ class BufferTarget:
     size = buffer-size
     can-receive_ = mosi != null
     can-transmit_ = miso != null
-    resource := spi-buffer-target-create_
+    // First, so that somebody closes the target if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    add-finalizer this:: close
+    resource_ = spi-buffer-target-create_
         spi-target-resource-group_
         (mosi or -1)
         (miso or -1)
@@ -389,26 +385,15 @@ class BufferTarget:
         receive-queue-depth
         response
         dma
-    resource_ = resource
-    state/monitor.ResourceState_? := null
-    finalizer-added := false
     initialized := false
     try:
-      state = monitor.ResourceState_ spi-target-resource-group_ resource
-      state_ = state
-      add-finalizer this:: close
-      finalizer-added = true
-      spi-buffer-target-arm_ resource
+      state_ = monitor.ResourceState_ spi-target-resource-group_ resource_
+      spi-buffer-target-arm_ resource_
       critical-do --no-respect-deadline:
-        state.wait-for-state ARMED-STATE_
+        state_.wait-for-state ARMED-STATE_
       initialized = true
     finally:
-      if not initialized:
-        critical-do --no-respect-deadline:
-          if state: state.dispose
-          spi-buffer-target-close_ spi-target-resource-group_ resource false
-          resource_ = null
-          if finalizer-added: remove-finalizer this
+      if not initialized: close
 
   /** Returns the response byte stored at $index. */
   operator [] index/int -> int:
@@ -480,8 +465,8 @@ class BufferTarget:
       if not resource_: return
       critical-do --no-respect-deadline:
         wait-for-callback := spi-buffer-target-close_ spi-target-resource-group_ resource_ true
-        if wait-for-callback: state_.wait-for-state STOPPED-STATE_
-        state_.dispose
+        if wait-for-callback and state_: state_.wait-for-state STOPPED-STATE_
+        if state_: state_.dispose
         spi-buffer-target-close_ spi-target-resource-group_ resource_ false
         resource_ = null
         remove-finalizer this
@@ -622,22 +607,16 @@ class Bus:
 
     return reservation-mutex_.do:
       if not spi_ or closing_: throw "CLOSED"
-      d := spi-device_ spi_ cs-num dc-num command-bits address-bits frequency mode cs-setup-cycles cs-hold-cycles
-      result/Device_? := null
+      result := Device_.init_ this:
+        spi-device_ spi_ cs-num dc-num command-bits address-bits frequency mode cs-setup-cycles cs-hold-cycles
       registered := false
       try:
-        created := Device_.init_ this d
-        result = created
-        devices_.add created
+        devices_.add result
         registered = true
-        return created
+        return result
       finally:
         if not registered:
-          critical-do --no-respect-deadline:
-            if result:
-              result.close-under-reservation_
-            else:
-              spi-device-close_ spi_ d
+          critical-do --no-respect-deadline: result.close-under-reservation_
 
 /**
 A device connected with SPI.
@@ -804,8 +783,8 @@ class Device_ extends DeviceBase_:
   static TRANSFER-DONE_ ::= 1 << 0
 
   spi_ := ?
-  device_ := ?
-  state_/monitor.ResourceState_ ::= ?
+  device_ := null
+  state_/monitor.ResourceState_? := null
   transfer-mutex_/monitor.Mutex ::= monitor.Mutex
   owning-bus-task_/Task? := null
 
@@ -819,22 +798,26 @@ class Device_ extends DeviceBase_:
       add-finalizer this:: close
       initialized = true
     finally:
-      // Bus.device closes the native device if this constructor throws. Drop
+      // The caller closes the native device if this constructor throws. Drop
       // the notifier first so it cannot retain a proxy to that deleted state.
       if not initialized:
         critical-do --no-respect-deadline: state_.dispose
 
-  constructor.init_ .spi_ .device_:
-    state_ = monitor.ResourceState_ spi_.spi_ device_
-    initialized := false
+  /**
+  Constructs a device for the native device that the $create block returns.
+
+  The caller must hold the reservation mutex of the bus.
+  */
+  constructor.init_ .spi_ [create]:
+    // First, so that somebody closes the device if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    add-finalizer this:: close
+    device_ = create.call
     try:
-      add-finalizer this:: close
-      initialized = true
+      state_ = monitor.ResourceState_ spi_.spi_ device_
     finally:
-      // Bus.device closes the native device if this constructor throws. Drop
-      // the notifier first so it cannot retain a proxy to that deleted state.
-      if not initialized:
-        critical-do --no-respect-deadline: state_.dispose
+      if not state_:
+        critical-do --no-respect-deadline: close-under-reservation_
 
   /** See $Device.close. */
   close:
@@ -849,7 +832,7 @@ class Device_ extends DeviceBase_:
     transfer-mutex_.do:
       if not device_: return
       critical-do --no-respect-deadline:
-        state_.dispose
+        if state_: state_.dispose
         spi-device-close_ spi_.spi_ device_
         device_ = null
         spi_.devices_.remove this
@@ -920,25 +903,29 @@ class DevicePath_ extends DeviceBase_:
 
   static resource-group_ ::= spi-linux-init_
 
-  resource_/ByteArray? := ?
-  state_/monitor.ResourceState_
+  resource_/ByteArray? := null
+  state_/monitor.ResourceState_? := null
   // We can't enforce that the bus is reserved, but the `keep-cs-active` is only
   // allowed if the user requested to reserve the bus.
   reserved_/bool := false
 
   constructor --path/string --frequency/int --mode/int:
-    resource_ = spi-linux-open_ resource-group_ path frequency mode
-    state_ = monitor.ResourceState_ resource-group_ resource_
+    // First, so that somebody closes the device if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
     add-finalizer this:: close
+    resource_ = spi-linux-open_ resource-group_ path frequency mode
+    try:
+      state_ = monitor.ResourceState_ resource-group_ resource_
+    finally:
+      if not state_: close
 
   close:
-    resource := resource_
-    if not resource: return
+    if not resource_: return
     critical-do:
-      state_.dispose
+      if state_: state_.dispose
+      spi-linux-close_ resource_
       resource_ = null
       remove-finalizer this
-      spi-linux-close_ resource
 
   transfer
       data/ByteArray

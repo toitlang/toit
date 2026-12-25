@@ -550,7 +550,7 @@ class Pin_ extends PinBase:
   static resource-group_ ::= gpio-init_
 
   resource_/ByteArray? := null
-  state_/monitor.ResourceState_? ::= null
+  state_/monitor.ResourceState_? := null
 
   /**
   See $(Pin.constructor num).
@@ -563,12 +563,17 @@ class Pin_ extends PinBase:
       --open-drain/bool=false
       --allow-restricted/bool=false
       --value/int=0:
-    resource_ = gpio-use_ resource-group_ num allow-restricted
-    // TODO(anders): Ideally we would create this resource ad-hoc, in input-mode.
-    state_ = monitor.ResourceState_ resource-group_ resource_
     super num
-    if input or output:
-      try:
+    // First, so that somebody releases the pin if there isn't enough memory for the
+    // steps after its reservation. The 'finally' below often fails then, too.
+    // Once it is constructed, a pin stays reserved until it is closed explicitly.
+    add-finalizer this:: close
+    resource_ = gpio-use_ resource-group_ num allow-restricted
+    initialized := false
+    try:
+      // TODO(anders): Ideally we would create this resource ad-hoc, in input-mode.
+      state_ = monitor.ResourceState_ resource-group_ resource_
+      if input or output:
         configure
             --input=input
             --output=output
@@ -576,8 +581,10 @@ class Pin_ extends PinBase:
             --pull-up=pull-up
             --open-drain=open-drain
             --value=value
-      finally: | is-exception _ |
-        if is-exception: close
+      initialized = true
+    finally:
+      if not initialized: close
+    remove-finalizer this
 
   /**
   See $Pin.close.
@@ -585,9 +592,10 @@ class Pin_ extends PinBase:
   close:
     if not resource_: return
     critical-do:
-      state_.dispose
+      if state_: state_.dispose
       gpio-unuse_ resource-group_ resource_
       resource_ = null
+      remove-finalizer this
 
   /**
   See $Pin.configure.
@@ -787,14 +795,15 @@ class Chip:
   The path to the GPIO chip.
   */
   path/string
-  resource_/ByteArray? := ?
+  resource_/ByteArray? := null
   name_/string? := null
   label_/string? := null
   line-count_/int? := null
 
   constructor .path:
-    resource_ = gpio-linux-chip-new_ resource-group_ path
+    // First, so that somebody closes the chip if there isn't enough memory for it.
     add-finalizer this:: close
+    resource_ = gpio-linux-chip-new_ resource-group_ path
 
   /**
   Lists all GPIO chips on the system.
@@ -838,18 +847,17 @@ class Chip:
   */
   close:
     if resource_:
-      resource := resource_
+      gpio-linux-chip-close_ resource_
       resource_ = null
       remove-finalizer this
-      gpio-linux-chip-close_ resource
 
 class PinLinux_ extends PinBase:
   static GPIO-STATE-EDGE-TRIGGERED_ ::= 1
 
   static resource-group_ ::= gpio-linux-pin-init_
 
-  state_/monitor.ResourceState_?
-  resource_/ByteArray? := ?
+  state_/monitor.ResourceState_? := null
+  resource_/ByteArray? := null
 
   constructor
       offset/int
@@ -860,6 +868,10 @@ class PinLinux_ extends PinBase:
       --pull-down/bool=false
       --open-drain/bool=false
       --value/int=0:
+    super offset
+    // First, so that somebody closes the pin if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    add-finalizer this:: close
     resource_ = gpio-linux-pin-new_
         resource-group_
         chip.resource_
@@ -870,18 +882,18 @@ class PinLinux_ extends PinBase:
         output
         open-drain
         value
-    state_ = monitor.ResourceState_ resource-group_ resource_
-    super offset
-    add-finalizer this:: close
+    try:
+      state_ = monitor.ResourceState_ resource-group_ resource_
+    finally:
+      if not state_: close
 
   close -> none:
     if not resource_: return
     critical-do:
-      resource := resource_
+      if state_: state_.dispose
+      gpio-linux-pin-close_ resource_
       resource_ = null
       remove-finalizer this
-      state_.dispose
-      gpio-linux-pin-close_ resource
 
   configure_ -> none
       --input/bool

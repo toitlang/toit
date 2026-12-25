@@ -101,7 +101,7 @@ class Unit:
   static STATE_STARTED_ ::= 1
   static STATE_CLOSED_  ::= 2
 
-  unit-resource_ /ByteArray? := ?
+  unit-resource_ /ByteArray? := null
   state_ /int := STATE_STOPPED_
 
   /**
@@ -178,13 +178,18 @@ class Unit:
     // Use 0 (and invalid value) to indicate to the primitive that the max range should be used.
     if not low: low = 0
     if not high: high = 0
-    unit-resource_ = pcnt-new-unit_ resource-freeing-module_ low high glitch-filter-ns
+    // First, so that somebody closes the unit if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
     add-finalizer this:: close
-    channels.do: | channel/Channel |
-      pcnt-new-channel_ unit-resource_ (gpio.to-pin-num_ channel.pin) \
-          channel.on-positive-edge channel.on-negative-edge \
-          (gpio.to-pin-num_ channel.control-pin) channel.when-control-low channel.when-control-high
-    if start: this.start
+    unit-resource_ = pcnt-new-unit_ resource-freeing-module_ low high glitch-filter-ns
+    try:
+      channels.do: | channel/Channel |
+        pcnt-new-channel_ unit-resource_ (gpio.to-pin-num_ channel.pin) \
+            channel.on-positive-edge channel.on-negative-edge \
+            (gpio.to-pin-num_ channel.control-pin) channel.when-control-low channel.when-control-high
+      if start: this.start
+    finally: | is-exception _ |
+      if is-exception: close
 
   /** Whether this unit is closed. */
   is-closed -> bool:
@@ -201,11 +206,10 @@ class Unit:
   */
   close:
     if is-closed: return
+    if unit-resource_: pcnt-close-unit_ unit-resource_
+    unit-resource_ = null
     state_ = STATE_CLOSED_
     remove-finalizer this
-    unit-resource := unit-resource_
-    unit-resource_ = null
-    pcnt-close-unit_ unit-resource
 
   /**
   The value of the counter.

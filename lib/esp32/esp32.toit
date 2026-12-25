@@ -363,7 +363,7 @@ class PmLock:
   static dump -> none:
     #primitive.esp32.pm-locks-dump
 
-  resource_ /ByteArray? := ?
+  resource_ /ByteArray? := null
 
   constructor.cpu-frequency name/string:
     return PmLock.private_ CPU-FREQUENCY_ name
@@ -375,8 +375,9 @@ class PmLock:
     return PmLock.private_ NO-LIGHT-SLEEP_ name
 
   constructor.private_ type/int name/string:
-    resource_ = pm-lock-new_ resource-freeing-module_ type name
+    // First, so that somebody closes the lock if there isn't enough memory for it.
     add-finalizer this:: close
+    resource_ = pm-lock-new_ resource-freeing-module_ type name
 
   close -> none:
     if not resource_: return

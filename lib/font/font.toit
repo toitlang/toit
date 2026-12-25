@@ -3,7 +3,7 @@
 // found in the lib/LICENSE file.
 
 class Font:
-  proxy_ := ?
+  proxy_ := null
   hash-code / int ::= hash-code-counter_++
 
   static hash-code-counter_ := 1234
@@ -11,8 +11,9 @@ class Font:
   proxy: return proxy_
 
   constructor.get font-name/string:
-    proxy_ = font-get_ resource-freeing-module_ font-name
+    // First, so that somebody releases the font if there isn't enough memory for it.
     add-finalizer this:: this.finalize_
+    proxy_ = font-get_ resource-freeing-module_ font-name
 
   /**
   Constructs a font with support for selected Unicode blocks.
@@ -23,8 +24,9 @@ class Font:
     // The primitive takes a small array (not a list) of byte arrays, so we
     // convert to that.
     array := Array_.from unicode-blocks
-    proxy_ = font-get-nonbuiltin_ resource-freeing-module_ array
+    // First, so that somebody releases the font if there isn't enough memory for it.
     add-finalizer this:: this.finalize_
+    proxy_ = font-get-nonbuiltin_ resource-freeing-module_ array
 
   /**
   Constructs a font with support for a single range of Unicode code points.
@@ -37,8 +39,9 @@ class Font:
     // The primitive takes a small array (not a list) of byte arrays, so we
     // convert to that.
     array := create-array_ glyph-byte-data
-    proxy_ = font-get-nonbuiltin_ resource-freeing-module_ array
+    // First, so that somebody releases the font if there isn't enough memory for it.
     add-finalizer this:: this.finalize_
+    proxy_ = font-get-nonbuiltin_ resource-freeing-module_ array
 
   /**
   The bounding box of the given string $str in this font.
@@ -65,9 +68,9 @@ class Font:
 
   close:
     if proxy_:
-      remove-finalizer this
       font-delete_ proxy_
       proxy_ = null
+      remove-finalizer this
 
   finalize_:
     if proxy_:

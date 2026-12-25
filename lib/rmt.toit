@@ -715,20 +715,34 @@ abstract class Channel_:
   static CHANNEL-KIND-OUTPUT_ ::= 1
   static CHANNEL-KIND-OUTPUT-OPEN-DRAIN_ ::= 2
 
-  state_/ResourceState_
+  state_/ResourceState_? := null
 
-  resource_ /ByteArray? := ?
+  resource_ /ByteArray? := null
 
-  constructor.from-sub_ .resource_:
-    state_ = ResourceState_ resource-group_ resource_
-    reset
+  /**
+  Constructs a channel for the native channel that the $create block returns.
+
+  Calls $set-up right after the creation.
+  */
+  constructor.from-sub_ [--create] [--set-up]:
+    // First, so that somebody closes the channel if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
     add-finalizer this:: close
+    resource_ = create.call
+    initialized := false
+    try:
+      set-up.call
+      state_ = ResourceState_ resource-group_ resource_
+      reset
+      initialized = true
+    finally:
+      if not initialized: close
 
   /** Closes the channel. */
   close -> none:
     if not resource_: return
     critical-do:
-      state_.dispose
+      if state_: state_.dispose
       rmt-channel-delete_ resource-group_ resource_
       resource_ = null
       remove-finalizer this
@@ -819,27 +833,21 @@ class In extends Channel_:
     memory-blocks_ = memory-blocks
     // Each hw symbol is 4 bytes (2 signals).
     hw-symbols := (memory-blocks * BYTES-PER-MEMORY-BLOCK) >> 2
-    resource := rmt-channel-new_
-        resource-group_
-        (gpio.to-pin-num_ pin)
-        resolution
-        hw-symbols
-        Channel_.CHANNEL-KIND-INPUT_
-        pull-up
-        dma
-    // For the new (integer) API the primitive applies the pull when it owns the
-    // pin. For a deprecated $gpio.Pin the pin owns its own configuration.
-    if pin is gpio.Pin:
-      pin.set-pull --up=pull-up --off=(not pull-up)
-    super.from-sub_ resource
-
-  /** Closes the channel. */
-  close -> none:
-    if not resource_: return
-    critical-do:
-      state_.dispose
-      rmt-channel-delete_ resource-group_ resource_
-      resource_ = null
+    super.from-sub_
+        --create=:
+          rmt-channel-new_
+              resource-group_
+              (gpio.to-pin-num_ pin)
+              resolution
+              hw-symbols
+              Channel_.CHANNEL-KIND-INPUT_
+              pull-up
+              dma
+        --set-up=:
+          // For the new (integer) API the primitive applies the pull when it owns the
+          // pin. For a deprecated $gpio.Pin the pin owns its own configuration.
+          if pin is gpio.Pin:
+            pin.set-pull --up=pull-up --off=(not pull-up)
 
   reset -> none:
     super
@@ -960,19 +968,21 @@ class Out extends Channel_:
     // Each hw symbol is 4 bytes (2 signals).
     hw-symbols := (memory-blocks * BYTES-PER-MEMORY-BLOCK) >> 2
     kind := open-drain ? Channel_.CHANNEL-KIND-OUTPUT-OPEN-DRAIN_ : Channel_.CHANNEL-KIND-OUTPUT_
-    resource := rmt-channel-new_
-        resource-group_
-        (gpio.to-pin-num_ pin)
-        resolution
-        hw-symbols
-        kind
-        pull-up
-        dma
-    // For the new (integer) API the primitive applies the pull when it owns the
-    // pin. For a deprecated $gpio.Pin the pin owns its own configuration.
-    if open-drain and pin is gpio.Pin:
-      pin.set-pull --up=pull-up --off=(not pull-up)
-    super.from-sub_ resource
+    super.from-sub_
+        --create=:
+          rmt-channel-new_
+              resource-group_
+              (gpio.to-pin-num_ pin)
+              resolution
+              hw-symbols
+              kind
+              pull-up
+              dma
+        --set-up=:
+          // For the new (integer) API the primitive applies the pull when it owns the
+          // pin. For a deprecated $gpio.Pin the pin owns its own configuration.
+          if open-drain and pin is gpio.Pin:
+            pin.set-pull --up=pull-up --off=(not pull-up)
 
   /**
   Transmits the given $signals.
@@ -1137,7 +1147,7 @@ Not all hardware supports this feature. The ESP32 does not, but the ESP32C3, ESP
   ESP32P4, ESP32S2, and ESP32S3 do.
 */
 class SynchronizationManager:
-  resource_ /ByteArray? := ?
+  resource_ /ByteArray? := null
 
   /**
   Creates a sync manager for the given $channels.
@@ -1152,9 +1162,9 @@ class SynchronizationManager:
       channel := channels[it]
       if channel is not Out: throw "INVALID_ARGUMENT"
       channel.resource_
-    resource_ = rmt_sync_manager_new_ resource-freeing-module_ array
-
+    // First, so that somebody closes the manager if there isn't enough memory for it.
     add-finalizer this:: close
+    resource_ = rmt_sync_manager_new_ resource-freeing-module_ array
 
   /**
   Closes the synchronization manager.
@@ -1231,9 +1241,9 @@ class Encoder:
   is-closed_/bool := false
 
   constructor.from-bytes_ bytes/ByteArray:
-    bake_ bytes
-
+    // First, so that somebody closes the encoder if there isn't enough memory for it.
     add-finalizer this:: close
+    bake_ bytes
 
   /**
   Constructs an encoder for the given $patterns.
@@ -1330,10 +1340,9 @@ class Encoder:
 
   close:
     if is-closed_: return
-    resource := resource_
+    if resource_: rmt-encoder-delete_ resource-freeing-module_ resource_
     resource_ = null
     is-closed_ = true
-    if resource: rmt-encoder-delete_ resource-freeing-module_ resource
     remove-finalizer this
 
   bake_ bytes/ByteArray:
