@@ -6,14 +6,15 @@
 
 #if !defined(TOIT_EMBEDDED)
 
-#ifdef TOIT_WINDOWS
-#include <windows.h>
-#else
+#ifndef TOIT_WINDOWS
 #include <errno.h>
 #include <poll.h>
 #include <unistd.h>
 #endif
 
+#ifdef TOIT_WINDOWS
+#include "stdin_win.h"
+#endif
 #include "stdio_host.h"
 
 namespace toit {
@@ -39,6 +40,18 @@ bool StdinEventSource::start() {
   stopping_ = false;
   size_ = -1;
   error_ = 0;
+#ifdef TOIT_WINDOWS
+  input_event_ = CreateEvent(NULL, true, false, NULL);
+  if (input_event_ == NULL) return false;
+  HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+  HANDLE copy = INVALID_HANDLE_VALUE;
+  // Without a valid handle the first read reports the error.
+  if (input != NULL && input != INVALID_HANDLE_VALUE &&
+      !DuplicateHandle(GetCurrentProcess(), input, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+    copy = INVALID_HANDLE_VALUE;
+  }
+  StandardInputReader::instance()->attach(input_event_, copy);
+#endif
   return spawn();
 }
 
@@ -48,8 +61,16 @@ void StdinEventSource::stop() {
     stopping_ = true;
     OS::signal_all(changed_);
   }
+#ifdef TOIT_WINDOWS
+  SetEvent(input_event_);
+  join();
+  StandardInputReader::instance()->detach(input_event_);
+  CloseHandle(input_event_);
+  input_event_ = NULL;
+#else
   cancel();
   join();
+#endif
 }
 
 void StdinEventSource::on_register_resource(Locker& locker, Resource* resource) {
@@ -101,12 +122,26 @@ void StdinEventSource::entry() {
     {
       Unlocker unlock(locker);
 #ifdef TOIT_WINDOWS
-      DWORD count = 0;
-      HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-      BOOL success = input != INVALID_HANDLE_VALUE &&
-          ReadFile(input, buffer_, BUFFER_SIZE, &count, NULL);
-      if (!success) error = GetLastError();
-      read_count = success ? static_cast<int>(count) : -1;
+      StandardInputReader* reader = StandardInputReader::instance();
+      while (true) {
+        ResetEvent(input_event_);
+        read_count = 0;
+        if (stopping_) break;
+        DWORD last_error = 0;
+        int available = reader->prepare_read(BUFFER_SIZE, &last_error);
+        if (available > 0) {
+          read_count = reader->consume(buffer_, BUFFER_SIZE);
+          if (read_count > 0) break;
+        } else if (available == 0) {
+          break;
+        } else if (available == -2) {
+          error = last_error;
+          read_count = -1;
+          break;
+        } else {
+          WaitForSingleObject(input_event_, INFINITE);
+        }
+      }
 #else
       while (true) {
         do {
