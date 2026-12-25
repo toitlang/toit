@@ -69,6 +69,10 @@ class GitProtocol_:
   static INFO-REFS-SUFFIX_ ::= "/info/refs?service=git-upload-pack"
   static REDIRECT-STATUS-CODES_ ::= {301, 302, 303, 307, 308}
   static MAX-REDIRECTS_ ::= 10
+  static MAX-ATTEMPTS_ ::= 3
+  static RETRY-DELAY-MS_ ::= 500
+  // Longer than the timeout of a TLS handshake.
+  static RETRY-PERIOD-US_ ::= 15_000_000
 
   network_/net.Client? := ?
   client_/http.Client? := ?
@@ -105,22 +109,21 @@ class GitProtocol_:
   */
   load-server-info url/string -> ServerInfo_:
     return server-info-cache_.get url --init=:
-      response/http.Response? := null
-      request-url := "$url$INFO-REFS-SUFFIX_"
-      redirects := 0
-      while true:
-        response = client_.get
-            --uri=request-url
-            --headers=version-2-header_
-            --no-follow-redirects
-        if not REDIRECT-STATUS-CODES_.contains response.status-code: break
-        if redirects++ == MAX-REDIRECTS_: throw "Too many redirects for $url"
-        request-url = redirected-url_ request-url (response.headers.single "Location")
+      request-url := ""
+      lines := request_ url:
+        request-url = "$url$INFO-REFS-SUFFIX_"
+        redirects := 0
+        response/http.Response? := null
+        while true:
+          response = client_.get
+              --uri=request-url
+              --headers=version-2-header_
+              --no-follow-redirects
+          if not REDIRECT-STATUS-CODES_.contains response.status-code: break
+          if redirects++ == MAX-REDIRECTS_: throw "Too many redirects for $url"
+          request-url = redirected-url_ request-url (response.headers.single "Location")
+        response
 
-      if response.status-code != 200:
-        throw "Invalid repository $url, $response.status-message"
-
-      lines := parse-response_ response
       capabilities := {:}
       lines.do:
         if it is ByteArray:
@@ -145,16 +148,39 @@ class GitProtocol_:
       throw "Insecure redirect of $url to $location"
     return location
 
+  /**
+  Returns the lines of the response to a request to the repository at $url.
+
+  Calls $send to send the request. Sends it again if the connection fails, or
+    if the server reports a problem on its side. None of the requests of this
+    class changes anything on the server.
+  */
+  request_ url/string [send] -> List:
+    start := Time.monotonic-us
+    for attempt := 1; true; attempt++:
+      response/http.Response? := null
+      lines/List? := null
+      error := catch --unwind=(: is-last-attempt_ attempt start):
+        response = send.call
+        if response.status-code == http.STATUS-OK: lines = parse-response_ response
+      if lines: return lines
+      if not error:
+        is-server-error := response.status-code >= http.STATUS-INTERNAL-SERVER-ERROR
+        if not is-server-error or (is-last-attempt_ attempt start):
+          throw "Invalid repository $url, $response.status-message"
+      sleep --ms=RETRY-DELAY-MS_ * attempt
+
+  static is-last-attempt_ attempt/int start/int -> bool:
+    // Don't let users wait for several timeouts if they aren't connected.
+    return attempt == MAX-ATTEMPTS_ or Time.monotonic-us - start > RETRY-PERIOD-US_
+
   load-refs url/string -> Map:
-    refs-response := client_.post (pack-command_ "ls-refs" [] [])
-        --uri="$url/git-upload-pack"
-        --headers=version-2-header_
-        --content-type=UPLOAD-PACK-REQUEST-CONTENT-TYPE_
+    lines := request_ url:
+      client_.post (pack-command_ "ls-refs" [] [])
+          --uri="$url/git-upload-pack"
+          --headers=version-2-header_
+          --content-type=UPLOAD-PACK-REQUEST-CONTENT-TYPE_
 
-    if refs-response.status-code != 200:
-      throw "Invalid repository $url, $refs-response.status-message"
-
-    lines := parse-response_ refs-response
     if lines.is-empty: throw "Invalid refs response for $url"
     refs := Map
     lines.do:
@@ -173,15 +199,11 @@ class GitProtocol_:
     arguments := ["no-progress", "want $ref-hash"]
     if capabilities.contains "fetch" and capabilities["fetch"].contains "shallow": arguments.add "deepen 1"
     arguments.add "done"
-    fetch-response := client_.post (pack-command_ "fetch" ["object-format=sha1", "agent=toit"] arguments)
-        --uri="$url/git-upload-pack"
-        --headers=version-2-header_
-        --content-type=UPLOAD-PACK-REQUEST-CONTENT-TYPE_
-
-    if fetch-response.status-code != 200:
-      throw "Invalid repository $url, $fetch-response.status-message"
-
-    lines := parse-response_ fetch-response
+    lines := request_ url:
+      client_.post (pack-command_ "fetch" ["object-format=sha1", "agent=toit"] arguments)
+          --uri="$url/git-upload-pack"
+          --headers=version-2-header_
+          --content-type=UPLOAD-PACK-REQUEST-CONTENT-TYPE_
 
     reading-data-lines := false
     buffer := io.Buffer
