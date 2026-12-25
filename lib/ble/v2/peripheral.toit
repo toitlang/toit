@@ -46,7 +46,8 @@ class GattServer:
 
   services -> List: return services_.copy
 
-  connections_ -> List: return peripheral_ ? peripheral_.links_ : []
+  // A copy, since a central can leave while the caller sends to another one.
+  connections_ -> List: return peripheral_ ? peripheral_.links_.copy : []
 
   /**
   The attributes the provider's database needs, its nine default ones
@@ -245,10 +246,9 @@ class Characteristic:
       if link.connection != to: continue.do
       handle := link.handle-of this
       if not handle: return false
-      link.session.set-value handle value_
-      receipt := link.session.indicate handle
+      receipt := link.indicate handle value
       if not receipt: return false
-      receipt.wait
+      link.wait-confirmed receipt
       return true
     throw "BLE_CLOSED"
 
@@ -262,20 +262,19 @@ class Characteristic:
   send-to-subscribers_ value/ByteArray -> none:
     if value.size > 512: throw "INVALID_ARGUMENT"
     value_ = value.copy
-    receipts := []
+    receipts := {:}  // From PeripheralLink_ to rpc.Indication.
     service.server.connections_.do: | link/PeripheralLink_ |
       handle := link.handle-of this
       if not handle: continue.do
       // A central that leaves meanwhile is left to its own cleanup.
       catch:
         // Like in NimBLE, notifications win if the central wants both.
-        if notify_ and (link.session.notify-values handle [value_] --truncate) != 0: continue.do
+        if notify_ and (link.session.notify-values handle [value] --truncate) != 0: continue.do
         if indicate_:
-          link.session.set-value handle value_
-          receipt := link.session.indicate handle --truncate
-          if receipt: receipts.add receipt
+          receipt := link.indicate handle value --truncate
+          if receipt: receipts[link] = receipt
     // Only now, as a central may take long to confirm.
-    receipts.do: | receipt/rpc.Indication | catch: receipt.wait
+    receipts.do: | link/PeripheralLink_ receipt/rpc.Indication | catch: link.wait-confirmed receipt
 
   /** Adds a descriptor with a fixed or centrally writable value. */
   add-descriptor uuid/BleUuid --value/ByteArray=#[] --read/bool=true --write/bool=false
@@ -475,12 +474,41 @@ class PeripheralLink_:
   session/rpc.Session
   handles_/Map
   worker_/Task? := null
+  // The last indication, until its confirmation or failure was seen.
+  indication_/rpc.Indication? := null
+  indicating_/monitor.Mutex ::= monitor.Mutex
 
   constructor .connection .session .handles_:
 
   handle-of element -> int?:
     handles_.do: | handle/int value | if value == element: return handle
     return null
+
+  /**
+  Sets the value of $handle and indicates it.
+
+  Returns null if the central has not subscribed. Otherwise the caller should
+    use $wait-confirmed.
+
+  Only one indication may be under way on a link, so this waits for the previous
+    one, even if the task that sent it doesn't wait for it anymore.
+  */
+  indicate handle/int value/ByteArray --truncate/bool=false -> rpc.Indication?:
+    return indicating_.do:
+      previous := indication_
+      if previous:
+        catch --unwind=(: indication_ == previous): wait-confirmed previous
+      session.set-value handle value
+      indication_ = session.indicate handle --truncate=truncate
+      indication_
+
+  /** Waits until the central has confirmed the indication. */
+  wait-confirmed receipt/rpc.Indication -> none:
+    error := catch: receipt.wait
+    // An interrupted wait doesn't end the indication.
+    if error != DEADLINE-EXCEEDED-ERROR and error != CANCELED-ERROR and indication_ == receipt:
+      indication_ = null
+    if error: throw error
 
   serve_ -> none:
     worker_ = task --background --name="BLE peripheral requests"::
