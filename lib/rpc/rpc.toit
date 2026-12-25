@@ -97,6 +97,9 @@ monitor RpcSynchronizer_:
 
   calls_/Map ::= {:}
   id_/int := 0
+  // Whether there are finished calls that couldn't be removed, because there wasn't
+  // enough memory.
+  has-finished-calls_/bool := false
 
   send pid/int --interruptible-call/RpcCall_?=null [send] -> any:
     id := id_
@@ -104,13 +107,36 @@ monitor RpcSynchronizer_:
 
     call := interruptible-call or (RpcCall_ pid)
     calls := calls_
+    if has-finished-calls_:
+      // Also removes calls whose callers haven't continued yet. They don't need the map.
+      calls.filter --in-place: | _ call/RpcCall_ | identical EMPTY call.result
+      has-finished-calls_ = false
     is-sent := false
     try:
       calls[id] = call
       // Lock is kept during the non-blocking send.
       is-sent = send.call id pid
       if is-sent: await: not identical EMPTY call.result
-    finally: | is-exception _ |
+    finally: | is-exception exception |
+      // A result that has arrived must not be lost: the caller can't close a resource that
+      // it doesn't know, and telling the other side to do that needs memory. So neither
+      // running out of memory while waking up nor while removing the call matters. There
+      // might not even be enough stack for a small call like 'is-out-of-memory_'.
+      value := is-exception ? exception.value : null
+      result := call.result
+      if not identical EMPTY result and result is not RpcException_:
+        if not is-exception
+            or identical value "OUT_OF_MEMORY"
+            or identical value "ALLOCATION_FAILED"
+            or identical value "MALLOC_FAILED":
+          is-removed := false
+          try:
+            calls.remove id
+            is-removed = true
+          finally:
+            // Other calls might be in the same situation, so don't just remember the ID.
+            if not is-removed: has-finished-calls_ = true
+            return result
       try:
         // Nobody takes the result anymore. This isn't only the case for timeouts and
         // cancelations. Waiting can also run out of memory. If the other side doesn't
@@ -130,9 +156,7 @@ monitor RpcSynchronizer_:
         calls.remove id
 
     result := call.result
-    if result is not RpcException_:
-      if not identical EMPTY result: return result
-      throw "NO_SUCH_PROCESS"
+    if result is not RpcException_: throw "NO_SUCH_PROCESS"
     exception := result.exception
     if exception == CANCELED-ERROR: Task.current.cancel
     trace := result.trace
