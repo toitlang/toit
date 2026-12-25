@@ -36,6 +36,10 @@ main:
     test-starvation
     test-become-loses
 
+/** Waits for the $condition. The tests must not depend on the precision of the timers. */
+wait-until [condition]:
+  while not condition.call: sleep --ms=1
+
 check-log expected/List -> none:
   expect-list-equals expected log
   log = []
@@ -201,7 +205,7 @@ statemachine Local:
 
 test-local-events:
   machine := Local
-  sleep --ms=1
+  wait-until: log.size == 1
   // The state waits for `run`, which still can call its methods.
   machine.leave-it
   check-log [2, null]
@@ -278,7 +282,7 @@ statemachine NotCanceled:
 
 test-enter-is-not-canceled:
   machine := NotCanceled
-  sleep --ms=10
+  wait-until: log.size == 3
   check-log ["leave", "enter: false", "after go: true"]
 
 statemachine Protected:
@@ -302,7 +306,7 @@ test-leave-is-protected:
     finally: machine.go
   yield
   canceled.cancel
-  sleep --ms=10
+  wait-until: log.size == 2
   check-log ["left", "enter"]
 
 statemachine InitialFailure:

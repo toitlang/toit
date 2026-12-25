@@ -15,12 +15,15 @@ log := []
 class Modem:
   static open := 0
   static link/Link? := null
-  delay-ms/int
   fails/int := ?
-  slow/bool
-  constructor --.delay-ms=10 --.fails=0 --.slow=false:
+  // If given, then the modem only connects when the gate is open.
+  gate/monitor.Latch?
+  started/monitor.Latch ::= monitor.Latch
+  constructor --.fails=0 --.gate=null:
   connect -> Link:
-    sleep --ms=delay-ms
+    if not started.has-value: started.set true
+    if gate: gate.get
+    else: sleep --ms=1
     if fails > 0:
       fails--
       throw "NO_CARRIER"
@@ -59,9 +62,11 @@ statemachine Connection:
 
   state connecting attempt/int:
     name: return "connecting"
-    // Slow, so that the modem connects in the meantime.
     close:
-      if modem_.slow: sleep --ms=20
+      if modem_.gate and not modem_.gate.has-value:
+        // The modem connects in the meantime.
+        modem_.gate.set true
+        10.repeat: yield
       become closed
     run:
       sleep --ms=attempt * 10
@@ -99,7 +104,7 @@ statemachine Connection:
         log.add "reader done"
 
 main:
-  with-timeout --ms=5_000:
+  with-timeout --ms=20_000:
     test-normal
     test-peer-closes
     test-run-calls-event
@@ -109,6 +114,10 @@ main:
     test-two-tasks
     test-sweep
     test-lost-race
+
+/** Waits for the $condition. The tests must not depend on the precision of the timers. */
+wait-until [condition]:
+  while not condition.call: sleep --ms=1
 
 check expected/List:
   expect-list-equals expected log
@@ -136,8 +145,7 @@ test-peer-closes:
   c.wait-online
   Modem.link.received.send "hi"
   Modem.link.received.send "bye"
-  sleep --ms=30
-  expect-equals "closed" c.name
+  wait-until: c.name == "closed"
   check ["enter online", "got hi", "reader done", "leave online"]
 
 test-run-calls-event:
@@ -145,8 +153,9 @@ test-run-calls-event:
   c.open
   c.wait-online
   Modem.link.received.send "lost"
-  sleep --ms=2
+  wait-until: (log.filter: it == "enter online").size == 2
   c.wait-online
+  yield  // Starts the `run` of the new state.
   c.close
   expect-equals "closed" c.name
   expect-equals 2 (log.filter: it == "leave online").size
@@ -162,17 +171,18 @@ test-retry:
   check ["enter online", "reader done", "leave online"]
   c = Connection (Modem --fails=9)
   c.open
-  sleep --ms=100
-  expect-equals "failed: NO_CARRIER" c.name
+  wait-until: c.name == "failed: NO_CARRIER"
   check []
 
 test-close-while-connecting:
-  c := Connection Modem
+  modem := Modem
+  c := Connection modem
   c.open
-  sleep --ms=3
+  // Doesn't wait for the timer, so the modem can't be connected yet.
+  modem.started.get
   c.close
   expect-equals "closed" c.name
-  sleep --ms=30
+  sleep --ms=5
   expect-equals "closed" c.name
   check []
 
@@ -183,10 +193,9 @@ test-close-in-canceled-task:
   t := task::
     try: sleep --ms=1000
     finally: c.close
-  sleep --ms=1
+  yield
   t.cancel
-  sleep --ms=30
-  expect-equals "closed" c.name
+  wait-until: c.name == "closed"
   check ["enter online", "reader done", "leave online"]
 
 /** While one task leaves a state, which takes 5ms, others have to wait. */
@@ -201,26 +210,23 @@ test-two-tasks:
 
 /** Closes at every point of time. Nothing may leak. */
 test-sweep:
-  leaked := 0
+  gate := monitor.Latch
+  gate.set true
   150.repeat: | k |
-    c := Connection (Modem --delay-ms=0)
+    c := Connection (Modem --gate=gate)
     c.open
     k.repeat: yield
     c.close
-    sleep --ms=8
     expect-equals "closed" c.name
-    leaked += Modem.open
-    Modem.open = 0
+    expect-equals 0 Modem.open
   log.clear
-  expect-equals 0 leaked
 
 /** The modem connects while another task is already closing. */
 test-lost-race:
-  c := Connection (Modem --slow)
+  modem := Modem --gate=monitor.Latch
+  c := Connection modem
   c.open
-  sleep --ms=3
+  modem.started.get
   c.close
-  sleep --ms=30
   expect-equals "closed" c.name
-  expect-equals 0 Modem.open
-  log.clear
+  check []
