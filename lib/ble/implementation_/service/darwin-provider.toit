@@ -51,7 +51,7 @@ class Provider extends rpc.Provider:
   capabilities -> List:
     flags := api.CAP-SCAN | api.CAP-CONTINUOUS-SCAN | api.CAP-GATT-CENTRAL | api.CAP-GATT-PERIPHERAL |
         api.CAP-ADVERTISING | api.CAP-MIXED-ROLES
-    return [flags, 60_000_000, 512, 517, 8]
+    return [flags, api.MAX-SCAN-DURATION-US, 512, 517, 8]
 
   central-session-limit -> int: return 8
   peripheral-session-limit -> int: return 1

@@ -97,7 +97,7 @@ abstract class Provider extends central-provider.Provider:
     sessions := mixed-role-sessions
         ? central-session-limit + peripheral-session-limit
         : (max central-session-limit peripheral-session-limit)
-    return [flags, 60_000_000, 512, 517, sessions]
+    return [flags, api.MAX-SCAN-DURATION-US, 512, 517, sessions]
 
   /** Creates a fresh, bounded database for an application session. */
   create-database_ -> attributes.Database: return attributes.Database.with-defaults --caching

@@ -98,6 +98,9 @@ CAP-ADVERTISING ::= 8
 CAP-CONTINUOUS-SCAN ::= 16
 CAP-MIXED-ROLES ::= 32
 
+// The longest finite scan: what fits into 31 bits of milliseconds, about 24 days.
+MAX-SCAN-DURATION-US ::= 0x7fff_ffff * 1000
+
 READ ::= 1
 VALIDATE-WRITE ::= 2
 WRITTEN ::= 3

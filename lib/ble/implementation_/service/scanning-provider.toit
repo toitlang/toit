@@ -70,7 +70,7 @@ abstract class Provider extends advertising-provider.Provider:
         --statistics=statistics
         --local-random-address=scan-local-random-address
 
-  capabilities -> List: return [api.CAP-ADVERTISING | api.CAP-SCAN | api.CAP-CONTINUOUS-SCAN, 60_000_000, 0, 0, 1]
+  capabilities -> List: return [api.CAP-ADVERTISING | api.CAP-SCAN | api.CAP-CONTINUOUS-SCAN, api.MAX-SCAN-DURATION-US, 0, 0, 1]
 
   create-session_ client/int -> rpc.Session:
     throw "GATT_UNSUPPORTED_SERVICE_OPERATION"
@@ -84,7 +84,7 @@ abstract class Provider extends advertising-provider.Provider:
     duplicates/bool := arguments[4]
     uuid/ByteArray? := arguments[5]
     limited/bool := arguments.size == 7 ? arguments[6] : false
-    if (duration != null and not 1 <= duration <= 60_000_000) or not 4 <= window <= interval <= 0x4000:
+    if (duration != null and not 1 <= duration <= api.MAX-SCAN-DURATION-US) or not 4 <= window <= interval <= 0x4000:
       throw "INVALID_ARGUMENT"
     if uuid and uuid.size != 2 and uuid.size != 4 and uuid.size != 16: throw "INVALID_ARGUMENT"
     return ScanSession this client duration active interval window duplicates uuid limited

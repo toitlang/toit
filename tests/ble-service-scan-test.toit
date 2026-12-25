@@ -35,7 +35,7 @@ run mode/string --unbounded/bool=false --private/bool=false:
   expect capabilities.continuous-scanning
   expect-equals 512 capabilities.max-value-size
   expect-equals 517 capabilities.max-mtu
-  expect-equals 60_000_000 capabilities.max-scan-duration.in-us
+  expect-equals 0x7fff_ffff capabilities.max-scan-duration.in-ms
   expect-equals 1 capabilities.max-sessions
   entered := monitor.Latch
   result := monitor.Latch
@@ -67,7 +67,7 @@ run mode/string --unbounded/bool=false --private/bool=false:
   try:
     expect-throw "INVALID_ARGUMENT": first.scan --duration=(Duration --us=0): unreachable
     expect-throw "INVALID_ARGUMENT": first.scan --duration=(Duration --us=-1): unreachable
-    expect-throw "INVALID_ARGUMENT": first.scan --duration=(Duration --us=60_000_001): unreachable
+    expect-throw "INVALID_ARGUMENT": first.scan --duration=(Duration --ms=0x8000_0000): unreachable
     worker = task::
       stats := null
       error := catch:
@@ -146,7 +146,7 @@ scan-only-capabilities:
     expect (not capabilities.gatt-peripheral)
     expect-equals 0 capabilities.max-value-size
     expect-equals 0 capabilities.max-mtu
-    expect-equals 60_000_000 capabilities.max-scan-duration.in-us
+    expect-equals 0x7fff_ffff capabilities.max-scan-duration.in-ms
     expect-equals 1 capabilities.max-sessions
     expect-throw "GATT_UNSUPPORTED_SERVICE_OPERATION": client.configure
     expect-throw "GATT_UNSUPPORTED_SERVICE_OPERATION": client.session

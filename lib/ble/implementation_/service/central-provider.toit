@@ -48,7 +48,7 @@ abstract class Provider extends scanning-provider.Provider implements shared.Fac
   */
   receive-acl-packets -> int: return 0
 
-  capabilities -> List: return [api.CAP-ADVERTISING | api.CAP-SCAN | api.CAP-CONTINUOUS-SCAN | api.CAP-GATT-CENTRAL, 60_000_000, 512, 517, central-session-limit]
+  capabilities -> List: return [api.CAP-ADVERTISING | api.CAP-SCAN | api.CAP-CONTINUOUS-SCAN | api.CAP-GATT-CENTRAL, api.MAX-SCAN-DURATION-US, 512, 517, central-session-limit]
 
   /**
   Whether central-role links apply a peripheral's valid connection parameter
