@@ -36,6 +36,8 @@ interface NetworkService:
   static PROXY-UDP        /int ::= 1 << 2
   static PROXY-TCP        /int ::= 1 << 3
   static PROXY-QUARANTINE /int ::= 1 << 4
+  // Only send WATCH-CONNECTIVITY-INDEX when the provider advertises this bit.
+  static PROXY-CONNECTIVITY /int ::= 1 << 5
 
   /**
   The socket options can be read or written using $socket-get-option
@@ -57,6 +59,8 @@ interface NetworkService:
     and consequently $ServiceResourceProxy.on-notified_.
   */
   static NOTIFY-CLOSED /int ::= 200
+  // [NOTIFY-CONNECTIVITY, subscription token, link up, preferred IP bytes or null].
+  static NOTIFY-CONNECTIVITY /int ::= 201
 
   // The connect call returns a handle to the network resource and
   // the proxy mask bits in a list. The proxy mask bits indicate
@@ -73,6 +77,9 @@ interface NetworkService:
 
   quarantine name/string -> none
   static QUARANTINE-INDEX /int ::= 3
+
+  // [network handle, subscription token or null to stop].
+  static WATCH-CONNECTIVITY-INDEX /int ::= 4
 
   udp-open handle/int port/int? -> int
   static UDP-OPEN-INDEX /int ::= 100
