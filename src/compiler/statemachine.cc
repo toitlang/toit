@@ -848,7 +848,7 @@ Class* Translator::create_machine() {
                                range);
     dispatch->set_toitdoc(method->toitdoc());
     dispatch->set_outline_range(method->outline_range());
-    dispatch->set_statemachine_kind(StateMachineKind::EVENT);
+    dispatch->set_statemachine_kind(StateMachineKind::EVENT_DISPATCH);
     members.add(dispatch);
   }
   if (!has_constructor && initial_ != null) {
@@ -1051,10 +1051,6 @@ Class* Translator::create_state(State* state) {
                              hook_range);
       task->set_outline_range(hook_range);
       members.add(task);
-      auto yes = with_range(zone_new<LiteralBoolean>(true), hook_range);
-      auto body = ListBuilder<Expression*>::build(with_range(zone_new<Return>(yes), hook_range));
-      members.add(create_method(Symbols::has_run__, hook_range, null, false, List<Parameter*>(), body,
-                                StateMachineKind::GENERATED));
     } else {
       add_method(hook, name == Symbols::enter ? Symbols::enter__ : Symbols::leave__,
                  identifier(Symbols::none, hook_range), List<Parameter*>(),

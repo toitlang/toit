@@ -259,6 +259,8 @@ class MethodResolver : public ast::Visitor {
   ir::Expression* _state_ref(ir::Class* klass, Source::Range range);
   /// The target for calling the given instance method (or field) without a receiver.
   ir::Dot* _member_dot(ir::Method* member, Source::Range range);
+  /// Creates the target for a call with an explicit receiver.
+  ir::Dot* _receiver_dot(ir::Expression* receiver, Symbol selector);
   ir::Expression* _call_member(ir::Method* member, CallBuilder& call_builder, Source::Range range);
   ir::Expression* _call_super_in_state(ast::Node* ast_target, CallBuilder& call_builder);
   /// Creates the object for the given state, and, if necessary, for its outer and inner states.

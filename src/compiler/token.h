@@ -244,7 +244,8 @@ enum Precedence {
   IN(leave__, "__leave_")                                                \
   IN(run__, "__run_")                                                    \
   IN(run_task__, "__run-task_")                                          \
-  IN(has_run__, "__has-run_")                                            \
+  IN(start_run__, "__start-run_")                                        \
+  IN(start_existing_run__, "__start-existing-run_")                      \
   IN(start__, "__start_")                                                \
   IN(become__, "__become_")                                              \
   IN(become_from_run__, "__become-from-run_")                            \

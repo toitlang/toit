@@ -44,10 +44,22 @@ namespace compiler {
 // Calls that the resolver doesn't know about, like `machine.foo`, or a block that is
 // called inside of an event, call the first variant. `__event_` notices if the task
 // already owns the machine.
+//
+// The objects of the states are never visible to the program. Their members get selectors
+// that nothing else uses. Otherwise, a state with an event `open` would keep all methods
+// with this name in the program, and the tree-shaker could never remove the variant for
+// calls from the outside.
 
 using namespace ir;
 
 namespace {  // Anonymous.
+
+CallVirtual* load_active_state(Expression* machine, Source::Range range) {
+  return zone_new<CallVirtual>(zone_new<Dot>(machine, Symbols::state__),
+                               CallShape::for_instance_getter(),
+                               List<Expression*>(),
+                               range);
+}
 
 /// Collects the calls, and switches them to the correct variant.
 class CallVisitor : public TraversingVisitor {
@@ -55,8 +67,32 @@ class CallVisitor : public TraversingVisitor {
   void visit_CallVirtual(CallVirtual* node) {
     TraversingVisitor::visit_CallVirtual(node);
     auto dot = node->target();
-    if (dot->event_mode() == Dot::PLAIN) return;
-    dot->replace_selector(variant_for(dot->selector()));
+    switch (dot->event_mode()) {
+      case Dot::PLAIN:
+        return;
+
+      case Dot::STATE_MEMBER:
+        dot->replace_selector(state_member(dot->selector()));
+        break;
+
+      case Dot::IN_EVENT: {
+        auto member = dot->member();
+        bool only_dispatches = member->statemachine_kind() == StateMachineKind::EVENT_DISPATCH &&
+            // The method of the machine computes the default values.
+            !member->resolution_shape().has_optional_parameters();
+        if (only_dispatches) {
+          dot->replace_receiver(load_active_state(dot->receiver(), node->range()));
+          dot->replace_selector(state_member(dot->selector()));
+        } else {
+          dot->replace_selector(find_or_create(variants_, dot->selector()));
+        }
+        break;
+      }
+
+      case Dot::NEW_EVENT:
+        dot->replace_selector(find_or_create(variants_, dot->selector()));
+        break;
+    }
     dot->set_event_mode(Dot::PLAIN);
   }
 
@@ -66,18 +102,26 @@ class CallVisitor : public TraversingVisitor {
     return probe == variants_.end() ? Symbol::invalid() : probe->second;
   }
 
- private:
-  // Machine and state methods use the same map. If a method in a state has the same
-  //   name as a method of another statemachine, then this only leads to unused methods,
-  //   which are removed by the tree-shaker.
-  UnorderedMap<Symbol, Symbol> variants_;
+  /// The selector of a member that states have.
+  Symbol state_member(Symbol name) {
+    // The runtime uses these fields.
+    if (name == Symbols::machine__ || name == Symbols::parent__ || name == Symbols::run_task__) return name;
+    return find_or_create(state_members_, name);
+  }
 
-  Symbol variant_for(Symbol name) {
-    auto probe = variants_.find(name);
-    if (probe != variants_.end()) return probe->second;
+ private:
+  // The maps are for all statemachines. If a method has the same name as a method of
+  //   another statemachine, then this only leads to unused methods, which are removed
+  //   by the tree-shaker.
+  UnorderedMap<Symbol, Symbol> variants_;
+  UnorderedMap<Symbol, Symbol> state_members_;
+
+  static Symbol find_or_create(UnorderedMap<Symbol, Symbol>& map, Symbol name) {
+    auto probe = map.find(name);
+    if (probe != map.end()) return probe->second;
     // Different symbol, but the same text, so that stack traces are readable.
     auto fresh = Symbol::fresh(name);
-    variants_.add(name, fresh);
+    map.add(name, fresh);
     return fresh;
   }
 };
@@ -123,6 +167,33 @@ Expression* forward(MethodInstance* target, List<Parameter*> parameters) {
   return zone_new<CallStatic>(zone_new<ReferenceMethod>(target, range), shape, arguments, range);
 }
 
+MethodInstance* find_method(Class* klass, Symbol name) {
+  for (auto method : klass->methods()) {
+    if (method->name() == name) return method;
+  }
+  UNREACHABLE();
+}
+
+/// Creates the override that starts the code of `run`.
+MethodInstance* create_start_run(Class* klass) {
+  auto state_class = klass;
+  while (!state_class->is_runtime_class()) state_class = state_class->super();
+  auto declaration = find_method(state_class, Symbols::start_run__);
+  auto target = find_method(state_class, Symbols::start_existing_run__);
+  bool is_abstract;
+  auto result = zone_new<MethodInstance>(declaration->name(),
+                                         klass,
+                                         declaration->resolution_shape(),
+                                         is_abstract = false,
+                                         klass->range(),
+                                         klass->outline_range());
+  result->set_return_type(declaration->return_type());
+  auto parameters = copy_parameters(declaration->parameters());
+  result->set_parameters(parameters);
+  result->set_body(zone_new<Return>(forward(target, parameters), false, klass->range()));
+  return result;
+}
+
 Expression* call_with_block(Expression* receiver, Symbol name, Expression* argument, Code* code) {
   CallBuilder builder(code->range());
   if (argument != null) builder.add_argument(argument, Symbol::invalid());
@@ -138,20 +209,30 @@ void add_statemachine_events(Program* program) {
 
   for (auto klass : program->classes()) {
     ListBuilder<MethodInstance*> new_methods;
+    bool is_state = is_state_class(klass);
     for (auto method : klass->methods()) {
+      auto variant_name = calls.existing_variant(method->name());
+      bool is_hook = method->statemachine_kind() == StateMachineKind::HOOK ||
+          method->statemachine_kind() == StateMachineKind::HOOK_RUN;
+      if (is_state && !is_hook) {
+        method->replace_name(calls.state_member(method->name()));
+      }
       if (!method->has_body()) continue;
       auto range = method->range();
-      auto variant_name = calls.existing_variant(method->name());
 
       switch (method->statemachine_kind()) {
         case StateMachineKind::NONE:
         case StateMachineKind::GENERATED:
         case StateMachineKind::EVENT_DEFAULT:
         case StateMachineKind::EVENT_OVERRIDE:
-        case StateMachineKind::HOOK_RUN:
           break;
 
-        case StateMachineKind::EVENT: {
+        case StateMachineKind::HOOK_RUN:
+          new_methods.add(create_start_run(klass));
+          break;
+
+        case StateMachineKind::EVENT:
+        case StateMachineKind::EVENT_DISPATCH: {
           if (variant_name.is_valid()) {
             auto body = create_variant(method, variant_name);
             body->set_parameters(method->parameters());
@@ -184,10 +265,7 @@ void add_statemachine_events(Program* program) {
             auto static_call = call->as_CallStatic();
             auto arguments = static_call->arguments();
             auto machine = zone_new<FieldLoad>(self(0), machine_field, range);
-            auto innermost = zone_new<CallVirtual>(zone_new<Dot>(machine, Symbols::state__),
-                                              CallShape::for_instance_getter(),
-                                              List<Expression*>(),
-                                              range);
+            auto innermost = load_active_state(machine, range);
             call = zone_new<CallVirtual>(zone_new<Dot>(innermost, method->name()),
                                     static_call->shape(),
                                     arguments.sublist(1, arguments.length()),

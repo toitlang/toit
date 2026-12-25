@@ -258,7 +258,8 @@ class __StateMachine__:
   __leave-until_ common/__State__? change/__StateChange__ self/Task_ -> none:
     while not identical __state_ common:
       state/__State__ := __state_
-      __stop-run_ state change self
+      run/__StateRun__? := state.__run-task_
+      if run: run.stop_ change self
       change.try_: state.__leave_
       __state_ = state.__parent_
 
@@ -280,25 +281,7 @@ class __StateMachine__:
   __start-runs_ state/__State__? -> none:
     if not state: return
     __start-runs_ state.__parent_
-    if state.__has-run_ and not state.__run-task_:
-      state.__run-task_ = __StateRun__ this state
-
-  /** Cancels the `run` code of the $state, and waits until its cleanup is done. */
-  __stop-run_ state/__State__ change/__StateChange__ self/Task_ -> none:
-    run/__StateRun__? := state.__run-task_
-    if not run or run.is-done_: return
-    run.is-stopped_ = true
-    if identical run.task_ self:
-      // The code itself called a method that changes the state. It can only be canceled
-      //   after that.
-      change.cancels-self_ = true
-      return
-    // The cleanup may call the machine, although this event isn't finished.
-    __owner_ = change.lent-to_ = run.task_
-    run.task_.cancel
-    while not run.is-done_: __waiting-tasks_.await_ self
-    change.lent-to_ = null
-    __owner_ = self
+    state.__start-run_ this
 
   __no-inner-state_ -> any:
     throw "NO_INNER_STATE"
@@ -331,10 +314,21 @@ class __State__:
   __enter_ -> none:
   __leave_ -> none:
 
-  __has-run_ -> bool: return false
   __run_ -> none:
   __run-task_ -> __StateRun__?: return null
   __run-task_= task/__StateRun__ -> none:
+
+  /**
+  Starts the `run` code, unless it was already started.
+
+  Only states with `run` have an override. Otherwise, $__StateRun__ isn't needed, and
+    isn't part of the program.
+  */
+  __start-run_ machine/__StateMachine__ -> none:
+
+  /** The implementation of $__start-run_ for states with `run`. */
+  __start-existing-run_ machine/__StateMachine__ -> none:
+    if not __run-task_: __run-task_ = __StateRun__ machine this
 
   /** Runs the code of `leave`. The cleanup must not be interrupted. */
   __protected_ [block]:
@@ -366,6 +360,22 @@ class __StateRun__:
         // The code ended with a `become`.
         if is-exception: machine.__change_ = null
         machine.__finish_ self
+
+  /** Cancels the code, and waits until its cleanup is done. */
+  stop_ change/__StateChange__ self/Task_ -> none:
+    if is-done_: return
+    is-stopped_ = true
+    if identical task_ self:
+      // The code itself called a method that changes the state. It can only be canceled
+      //   after that.
+      change.cancels-self_ = true
+      return
+    // The cleanup may call the machine, although this event isn't finished.
+    machine_.__owner_ = change.lent-to_ = task_
+    task_.cancel
+    while not is-done_: machine_.__waiting-tasks_.await_ self
+    change.lent-to_ = null
+    machine_.__owner_ = self
 
   call_ -> none:
     catch --unwind=(: not (it == "STATE_CHANGED" and is-stopped_)):

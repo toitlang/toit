@@ -21,6 +21,7 @@ namespace compiler {
 enum class StateMachineKind {
   NONE,
   EVENT,             // A method of the machine.
+  EVENT_DISPATCH,    // As EVENT, but only calls the implementation of the active state.
   EVENT_DEFAULT,     // The machine's own implementation of an event that states override.
   EVENT_OVERRIDE,    // A state's implementation of an event.
   STATE_LOCAL,       // A method that only exists in a state.

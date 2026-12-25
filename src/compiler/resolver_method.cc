@@ -2509,6 +2509,7 @@ bool MethodResolver::_is_in_event() {
   if (in_state_ && method_->is_constructor()) return true;
   switch (method_->statemachine_kind()) {
     case StateMachineKind::EVENT:
+    case StateMachineKind::EVENT_DISPATCH:
     case StateMachineKind::EVENT_DEFAULT:
     case StateMachineKind::EVENT_OVERRIDE:
     case StateMachineKind::STATE_LOCAL:
@@ -2563,7 +2564,7 @@ ir::Dot* MethodResolver::_member_dot(ir::Method* member, Source::Range range) {
   if (state_info_ == null) return zone_new<ir::Dot>(_this_ref(range), name);
 
   bool in_event = _is_in_event();
-  auto mode = ir::Dot::PLAIN;
+  auto mode = ir::Dot::STATE_MEMBER;
   ir::Expression* receiver;
   switch (member->statemachine_kind()) {
     case StateMachineKind::STATE_LOCAL:
@@ -2588,8 +2589,11 @@ ir::Dot* MethodResolver::_member_dot(ir::Method* member, Source::Range range) {
       if (is_state_field) {
         receiver = _state_ref(member->holder(), range);
       } else {
+        mode = ir::Dot::PLAIN;
         receiver = _machine_ref(range);
-        if (in_event && member->statemachine_kind() == StateMachineKind::EVENT) mode = ir::Dot::IN_EVENT;
+        bool is_event = member->statemachine_kind() == StateMachineKind::EVENT ||
+            member->statemachine_kind() == StateMachineKind::EVENT_DISPATCH;
+        if (in_event && is_event) mode = ir::Dot::IN_EVENT;
       }
       break;
     }
@@ -2597,6 +2601,20 @@ ir::Dot* MethodResolver::_member_dot(ir::Method* member, Source::Range range) {
   auto result = zone_new<ir::Dot>(receiver, name);
   result->set_event_mode(mode);
   result->set_member(member);
+  return result;
+}
+
+ir::Dot* MethodResolver::_receiver_dot(ir::Expression* receiver, Symbol selector) {
+  auto result = zone_new<ir::Dot>(receiver, selector);
+  // Generated methods call the active state, or the outer state.
+  bool is_forwarder = method_->statemachine_kind() == StateMachineKind::EVENT_DISPATCH ||
+      method_->statemachine_kind() == StateMachineKind::GENERATED;
+  if (is_forwarder && receiver->is_CallVirtual()) {
+    auto called = receiver->as_CallVirtual()->target()->selector();
+    if (called == Symbols::state__ || called == Symbols::parent__) {
+      result->set_event_mode(ir::Dot::STATE_MEMBER);
+    }
+  }
   return result;
 }
 
@@ -3032,7 +3050,7 @@ void MethodResolver::_visit_potential_call_dot(ast::Dot* ast_dot,
       Symbol lsp_name = named_lsp_selection == null ? Symbol::invalid() : named_lsp_selection->data();
       ir_dot = zone_new<ir::LspSelectionDot>(receiver, selector, lsp_name);
     } else {
-      ir_dot = zone_new<ir::Dot>(receiver, selector);
+      ir_dot = _receiver_dot(receiver, selector);
     }
     push(call_builder.call_instance(ir_dot, ast_dot->name()->selection_range()));
   }
@@ -4281,7 +4299,7 @@ ir::Expression* MethodResolver::_assign_dot(ast::Binary* node,
       ir::Dot* result = zone_new<ir::LspSelectionDot>(receiver, selector, Symbol::invalid());
       return result;
     } else {
-      return zone_new<ir::Dot>(receiver, selector);
+      return _receiver_dot(receiver, selector);
     }
   };
 

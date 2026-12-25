@@ -667,6 +667,9 @@ class Method : public Node {
     parameters_ = parameters;
   }
 
+  /// Only allowed if all calls are changed, too.
+  void replace_name(Symbol name) { name_ = name; }
+
   /// Returns the syntactic holder of this method.
   /// Static functions that are declared inside a class have a holder.
   Class* holder() const { return holder_; }
@@ -679,7 +682,7 @@ class Method : public Node {
   }
 
  private:
-  const Symbol name_;
+  Symbol name_;
   Class* holder_;
 
   Type return_type_;
@@ -1578,9 +1581,10 @@ class Dot : public Node {
   ///
   /// See `add_statemachine_events`.
   enum EventMode {
-    PLAIN,      // As any other method.
-    IN_EVENT,   // The caller already owns the machine.
-    NEW_EVENT,  // A method of a state, by a caller that doesn't own the machine.
+    PLAIN,         // As any other method.
+    IN_EVENT,      // A method of the machine, by a caller that already owns the machine.
+    NEW_EVENT,     // A method of a state, by a caller that doesn't own the machine.
+    STATE_MEMBER,  // A field, or a method of a state, by a caller that owns the machine.
   };
   EventMode event_mode() const { return event_mode_; }
   void set_event_mode(EventMode mode) { event_mode_ = mode; }
