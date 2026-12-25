@@ -234,21 +234,18 @@ class Session:
     else if symmetric-session_ or tls-group_:
       throw "TLS_ALREADY_HANDSHAKEN"
 
-    handshake-in-progress_ = monitor.Latch
-
     if session-state:
+      handshake-in-progress_ = monitor.Latch
       try:
         result := (ToitHandshake_ this).handshake
         set-up-symmetric-session_ result
         // Connected.
         return
       finally: | is-exception exception |
-        // If the task that is doing the handshake gets canceled,
-        // we have to be careful and clean up anyway.
-        critical-do:
-          value := is-exception ? exception.value : null
-          handshake-in-progress_.set value --exception=is-exception
-          handshake-in-progress_ = null
+        value := is-exception ? exception.value : null
+        latch := handshake-in-progress_
+        handshake-in-progress_ = null
+        latch.set-without-yield_ value --exception=is-exception
 
     tls-group := is-server ? tls-group-server_ : tls-group-client_
 
@@ -256,6 +253,9 @@ class Session:
     token-state/monitor.ResourceState_? := null
     tls := null
     tls-state/monitor.ResourceState_? := null
+    // Nothing may throw between this line and the 'try'. Otherwise other tasks would
+    // wait for a handshake that never ends.
+    handshake-in-progress_ = monitor.Latch
     try:
       group := tls-group.use
 
@@ -286,37 +286,42 @@ class Session:
       if not symmetric-session_: add-finalizer this:: close
 
     finally: | is-exception exception |
-      // If the task that is doing the handshake gets canceled,
-      // we have to be careful and clean up anyway.
+      // There might not be any memory left. If the token isn't released, then no
+      // task of any process can do a handshake anymore. The steps are in an order,
+      // so that those that need the least stack and memory come first. None of
+      // them yields, so a cancelation can't interrupt them.
+      if is-exception: reader_ = null
+
+      // Release the handshake token if we managed to create it. The token
+      // is a resource of the TLS group, so this must happen before the
+      // group can be torn down by the last 'unuse' below.
+      if token: tls-token-release_ token
+
+      if is-exception or symmetric-session_ != null:
+        // We do not need the resources any more. Either
+        // because we're running in Toit mode using a
+        // symmetric session or because we failed to do
+        // the handshake.
+        if tls: tls-close_ tls
+        tls_ = null
+        tls-group.unuse
+      else:
+        // Delay the closing of the TLS group and resource
+        // until $close is called.
+        tls-group_ = tls-group
+
+      // Mark the handshake as no longer in progress and
+      // send back any exception to whoever may be waiting
+      // for the handshake to complete.
+      latch := handshake-in-progress_
+      handshake-in-progress_ = null
+      latch.set-without-yield_ (is-exception ? exception : null)
+          --exception=is-exception
+
+      // If this runs out of memory, then the finalizers of the states do it.
       critical-do:
         if token-state: token-state.dispose
         if tls-state: tls-state.dispose
-        if is-exception: reader_ = null
-
-        // Release the handshake token if we managed to create it. The token
-        // is a resource of the TLS group, so this must happen before the
-        // group can be torn down by the last 'unuse' below.
-        if token: tls-token-release_ token
-
-        if is-exception or symmetric-session_ != null:
-          // We do not need the resources any more. Either
-          // because we're running in Toit mode using a
-          // symmetric session or because we failed to do
-          // the handshake.
-          if tls: tls-close_ tls
-          tls-group.unuse
-          tls_ = null
-        else:
-          // Delay the closing of the TLS group and resource
-          // until $close is called.
-          tls-group_ = tls-group
-
-        // Mark the handshake as no longer in progress and
-        // send back any exception to whoever may be waiting
-        // for the handshake to complete.
-        handshake-in-progress_.set (is-exception ? exception : null)
-            --exception=is-exception
-        handshake-in-progress_ = null
 
   handshake_ tls-state/monitor.ResourceState_ --session-state/ByteArray?=null -> none:
     root-certificates.do: | root-certificate |
