@@ -39,8 +39,8 @@ simple-server network/net.Client ready:
   ready.send server.local-address.port
   socket := server.accept
 
-  while data := socket.read:
-    socket.write data;
+  while data := socket.in.read:
+    socket.out.write data
 
   socket.close
   server.close

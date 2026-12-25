@@ -867,6 +867,15 @@ void MethodResolver::resolve_fill_global() {
                          list_of(id_call),
                          range);
   } else {
+    auto global = method_->as_Global();
+    if (global->has_explicit_type() && global->return_type().is_class()) {
+      auto type = global->return_type();
+      initial_value = zone_new<ir::Typecheck>(ir::Typecheck::GLOBAL_AS_CHECK,
+                                              initial_value,
+                                              type,
+                                              type.klass()->name(),
+                                              range);
+    }
     body = zone_new<ir::Return>(initial_value, false, range);
   }
   method_->set_body(zone_new<ir::Sequence>(list_of(body), range));
