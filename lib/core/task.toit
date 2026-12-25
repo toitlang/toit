@@ -551,6 +551,49 @@ wait-for-memory_ -> none:
         return
 
 /**
+Lets other tasks run, so that they can release memory.
+
+Called when the current task has caught an exception from a lack of memory. The task
+  probably tries again. If there isn't even enough memory to sleep before that, it
+  would otherwise never let the other tasks run.
+
+The caller must have used $reserve-stack_, as the stack might not be able to grow. This
+  function then doesn't throw.
+*/
+let-others-release-memory_ -> none:
+  // The other tasks might wait for a timer. Resume the tasks of all notifications that
+  // have arrived, also of those behind a message for which there isn't enough memory.
+  // Resuming a task too early is harmless. The notifications stay: $process-messages_
+  // handles them when one of these tasks waits again. Calling 'notify_' here might need
+  // more stack than the caller has reserved.
+  for i := -1; true; i++:
+    monitor := i < 0 ? pending-message_ : (task-notification_ i false)
+    if monitor is __Monitor__: monitor.resume_ --state-changed
+    else if i >= 0: break
+  self := Task_.current
+  next := self.next-running_
+  if not identical self next: task-transfer-to_ next false
+
+/**
+Reserves stack for the case that the caller has to handle a failure.
+
+If the stack can't grow because of a lack of memory, then a function that handles the
+  exception can't even call small functions. The interpreter checks at the start of each
+  function whether there is enough stack for everything that the function pushes, which
+  includes the arguments of this call. The functions that handle the exception can then
+  use that space. If there isn't enough, then the caller fails at its start, before it
+  has changed anything.
+
+Must be in a branch that is never taken: the call itself isn't needed, and only costs time.
+
+The arguments are enough for $let-others-release-memory_ called by $catch, which is
+  currently the deepest use.
+*/
+reserve-stack_ -> none
+    a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23:
+  unreachable
+
+/**
 Stops the whole process for about 20ms.
 Doesn't need any memory.
 */

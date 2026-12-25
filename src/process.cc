@@ -320,13 +320,14 @@ void Process::remove_first_message() {
   delete message;
 }
 
-Object* Process::first_notification(bool remove) {
+Object* Process::notification(int index, bool remove) {
   Locker locker(OS::process_mutex());
   for (Message* message : messages_) {
     if (!message->is_object_notify()) continue;
     ObjectNotifyMessage* object_notify = static_cast<ObjectNotifyMessage*>(message);
     ObjectNotifier* notifier = object_notify->object_notifier();
     if (notifier == null || notifier->object() == null_object()) continue;
+    if (index-- > 0) continue;
     if (remove) {
       messages_.remove(message);
       // The notifier owns the message and can use it again.

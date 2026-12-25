@@ -206,7 +206,7 @@ TYPE_PRIMITIVE_BOOL(task_has_messages)
 // Returns monitors and lambdas, which can't be expressed in terms of the
 // classes known to the primitives yet, in addition to arrays and null.
 TYPE_PRIMITIVE_ANY(task_receive_message)
-TYPE_PRIMITIVE_ANY(task_first_notification)
+TYPE_PRIMITIVE_ANY(task_notification)
 TYPE_PRIMITIVE_NULL(task_block_process)
 TYPE_PRIMITIVE_TASK(task_new)
 

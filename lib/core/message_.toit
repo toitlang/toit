@@ -171,10 +171,10 @@ Used if there isn't enough memory for other messages. Notifications, for example
   timers, don't need any, and the tasks that they wake might release some.
 */
 deliver-notifications_ -> none:
-  while notification := task-first-notification_ false:
+  while notification := task-notification_ 0 false:
     notification.notify_
     // Not earlier, as the call above might need a larger stack and fail.
-    task-first-notification_ true
+    task-notification_ 0 true
 
 monitor MessageProcessor_:
   static IDLE-TIME-MS /int ::= 100
@@ -281,9 +281,10 @@ task-receive-message_:
   #primitive.core.task-receive-message
 
 /**
-Returns the monitor of the first notification, or null if there is none.
+Returns the monitor of the notification with the given $index, or null if there aren't
+  that many.
 
-Skips other messages. Removes the notification if $remove is true.
+Doesn't count other messages. Removes the notification if $remove is true.
 */
-task-first-notification_ remove/bool:
-  #primitive.core.task-first-notification
+task-notification_ index/int remove/bool:
+  #primitive.core.task-notification

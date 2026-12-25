@@ -2494,9 +2494,9 @@ PRIMITIVE(task_receive_message) {
 
 // Returns the monitor of the first notification, even if other messages are in
 // front of it. Doesn't allocate.
-PRIMITIVE(task_first_notification) {
-  ARGS(bool, remove)
-  Object* monitor = process->first_notification(remove);
+PRIMITIVE(task_notification) {
+  ARGS(int, index, bool, remove)
+  Object* monitor = process->notification(index, remove);
   return monitor ? monitor : process->null_object();
 }
 

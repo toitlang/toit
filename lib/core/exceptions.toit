@@ -74,6 +74,10 @@ catch --trace/bool=false --unwind/bool=false [block]:
   // because the stack can't grow, then there isn't enough stack to call anything
   // here, and a new exception would escape from this function. Reading fields
   // doesn't need any stack.
+
+  // To be able to let other tasks run if there isn't enough memory.
+  if not Task_.current:  // Never true.
+    reserve-stack_ 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
   try:
     block.call
     return null
@@ -95,6 +99,12 @@ catch --trace/bool=false --unwind/bool=false [block]:
         if not unwind:
           deadline := self.deadline_
           if deadline and Time.monotonic-us >= deadline: throw DEADLINE-EXCEEDED-ERROR
+          // Without 'is-out-of-memory_', as there might not be enough stack for a call.
+          if self.critical-count_ == 0 and
+              (identical value "OUT_OF_MEMORY"
+                or identical value "ALLOCATION_FAILED"
+                or identical value "MALLOC_FAILED"):
+            let-others-release-memory_
           return value
 
 /**
@@ -142,6 +152,9 @@ The $unwind block decides whether unwinding should continue in case of a
   value. If $unwind call returns true, then unwinding continues.
 */
 catch [--trace] [--unwind] [block]:
+  // To be able to let other tasks run if there isn't enough memory.
+  if not Task_.current:  // Never true.
+    reserve-stack_ 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
   try:
     block.call
     return null
@@ -162,6 +175,8 @@ catch [--trace] [--unwind] [block]:
         if not unwind.call value stack:
           deadline := self.deadline
           if deadline and Time.monotonic-us >= deadline: throw DEADLINE-EXCEEDED-ERROR
+          if self.critical-count_ == 0 and is-out-of-memory_ value:
+            let-others-release-memory_
           return value
 
 /**
