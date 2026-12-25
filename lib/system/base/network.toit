@@ -692,7 +692,7 @@ class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.
   The provider might already have accepted one when a timeout or a cancelation
     interrupts the call. The next call returns this connection then.
   */
-  accept -> tcp.Socket?:
+  accept -> tcp.Socket:
     client ::= client_ as NetworkServiceClientBase
     return accept-mutex_.do:
       handle := handle_
