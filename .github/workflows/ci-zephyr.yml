@@ -49,10 +49,13 @@ jobs:
       - name: Set up pinned Zephyr dependencies
         run: bash tools/zephyr/setup.sh
       - name: Install the Zephyr Arm SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           sdk="$GITHUB_WORKSPACE/.cache/zephyr-sdk"
           (cd .cache/zephyr-workspace && ../zephyr-venv/bin/west sdk install \
-            --install-dir "$sdk" --gnu-toolchains arm-zephyr-eabi --no-hosttools)
+            --install-dir "$sdk" --gnu-toolchains arm-zephyr-eabi --no-hosttools \
+            --personal-access-token "$GH_TOKEN")
           echo "ZEPHYR_SDK_INSTALL_DIR=$sdk" >> "$GITHUB_ENV"
           echo "ZEPHYR_TOOLCHAIN_VARIANT=zephyr" >> "$GITHUB_ENV"
       - name: Build the pinned SWD debugger
