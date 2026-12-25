@@ -102,6 +102,21 @@ Notes:
   `Failed test dependencies: setup-board…`. That is not the same as a real
   test failure.
 
+### Tests for the ULP
+
+The tests for the ULP coprocessor of the original ESP32 (`ulp-*.toit`) need a
+firmware that supports it. They use the same boards as the other ESP32 tests, and
+are thus not part of `make test-hw`:
+
+```bash
+tests/esp32/build-ulp-envelope.sh
+export ESP32_ULP_ENVELOPE=$PWD/build/esp32-ulp/firmware.envelope
+make test-hw-esp32-ulp
+```
+
+This leaves the ULP firmware on the boards. The setup tests of the other targets
+replace it again. Use `-C esp32-ulp` to run a single test with `ctest`.
+
 ## Typical failure modes
 
 - **`FILE_NOT_FOUND: ""`** in the setup test → you forgot `ESP32_ENVELOPE` or
