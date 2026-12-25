@@ -56,6 +56,8 @@ abstract class Reader implements old-reader.Reader:
   */
   clear -> none:
     buffered_ = null
+    // The bytes that were already consumed stay processed.
+    processed-without-first-array_ += first-array-position_
     first-array-position_ = 0
 
   /**
@@ -183,14 +185,18 @@ abstract class Reader implements old-reader.Reader:
 
   Returns the number of bytes skipped including the $delimiter.
 
-  If $to is given, then the search is limited to the given range.
-  If $throw-if-absent is true and the $delimiter is not in the remaining data, throws.
+  If $to is given, then the search is limited to the next $to bytes. No other bytes
+    are skipped.
+  If $throw-if-absent is true and the $delimiter is not in the searched data, throws.
   If $throw-if-absent is false (the default) and the $delimiter is not in the
-    remaining data, skips all remaining data.
+    searched data, skips all of the searched data.
   */
   skip-up-to delimiter/int --to/int?=null --throw-if-absent/bool=false -> int:
     skipped := 0
     while true:
+      if to and to <= 0:
+        if throw-if-absent: throw UNEXPECTED-END-OF-READER
+        return skipped
       buffered := buffered_
       if not buffered or buffered.size == 0:
         if not more_:
@@ -200,7 +206,7 @@ abstract class Reader implements old-reader.Reader:
         // it was null. Read the field again.
         buffered = buffered_
       start := first-array-position_
-      while buffered.size > 0:
+      while buffered.size > 0 and (not to or to > 0):
         chunk := buffered.first
         chunk-size := chunk.size
         end := to ? min (start + to) chunk-size : chunk-size
@@ -214,6 +220,12 @@ abstract class Reader implements old-reader.Reader:
           else:
             first-array-position_ = next
           return skipped + next - start
+        if end != chunk-size:
+          // Reached the end of the range.
+          first-array-position_ = end
+          skipped += end - start
+          to = 0
+          break
         if to: to -= chunk-size - start
         skipped += chunk-size - start
         processed-without-first-array_ += chunk-size
@@ -442,8 +454,11 @@ abstract class Reader implements old-reader.Reader:
   read-string --max-size/int?=null -> string?:
     if max-size and max-size < 0: throw "INVALID_ARGUMENT"
     if not buffered_ or buffered_.size == 0:
-      array := read_
-      if array == null: return null
+      array := null
+      while true:
+        array = read_
+        if array == null: return null
+        if array.size != 0: break
       // Instead of adding the array to the arrays we may just be able more
       // efficiently pass it on in string from.
       if (max-size == null or array.size <= max-size) and array[array.size - 1] <= 0x7f:
