@@ -89,8 +89,7 @@ class SocketResourceGroup : public ResourceGroup {
   }
 
   void close_socket(int id) {
-    // The actual close syscall will take place in the event loop in
-    // epoll_linux.cc.
+    // The event source also closes the descriptor.
     unregister_id(id);
   }
 
