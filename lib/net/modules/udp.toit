@@ -323,7 +323,7 @@ udp-receive_ udp-resource-group id output:
 udp-send_ udp-resource-group id data from to address port:
   #primitive.udp.send: | error |
     if error != "WRONG_BYTES_TYPE": throw error
-    bytes := ByteArray.from data
+    bytes := ByteArray.from data from to
     return udp-send_ udp-resource-group id bytes 0 bytes.size address port
 
 udp-error-number_ id:
