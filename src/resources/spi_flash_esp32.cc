@@ -19,6 +19,8 @@
 
 #include "../resource.h"
 #include "../objects_inline.h"
+#include "../os.h"
+#include "../process.h"
 #include "../vm.h"
 #include "spi_esp32.h"
 #include "gpio_esp32.h"
@@ -147,7 +149,13 @@ PRIMITIVE(init_sdcard) {
       .use_one_fat = false,
   };
   sdmmc_card_t* card;
+  // ESP-IDF formats the card while it mounts it. For big cards that takes longer than a
+  // process may run without returning to the scheduler, and the scheduler would reboot
+  // the device in the middle of the formatting. Suspend that check.
+  // Without formatting the mounting is quick.
+  if (format_if_mount_failed) process->clear_run_timestamp();
   esp_err_t ret = esp_vfs_fat_sdspi_mount(mount_point, &host, &slot_config, &mount_config, &card);
+  if (format_if_mount_failed) process->set_run_timestamp(OS::get_monotonic_time());
   if (ret != ESP_OK) {
     group->tear_down();
     return Primitive::os_error(ret, process);
