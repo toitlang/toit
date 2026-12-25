@@ -103,6 +103,8 @@ The stack core never calls back into the owner; it appends effects here and
 */
 class Effects:
   effects_/Deque := Deque
+  // The reactor samples the final link and address together after the batch.
+  connectivity-changed_/bool := false
   /** Requests notification for every ACK freeing send space, even with no writer waiting. */
   notify-write-progress/bool := false
   /** Requests notification for every delivery of in-order bytes. */
@@ -138,6 +140,7 @@ class Effects:
     effects_.add (AddressConflictEffect hardware-address.copy)
 
   configuration-changed configuration/Ipv4Configuration? reason/string -> none:
+    connectivity-changed_ = true
     effects_.add (ConfigurationChangedEffect configuration reason)
 
   udp-readable endpoint/UdpEndpoint -> none:
