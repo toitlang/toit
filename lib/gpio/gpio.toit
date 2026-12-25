@@ -567,8 +567,8 @@ class Pin_ extends PinBase:
     // First, so that somebody releases the pin if there isn't enough memory for the
     // steps after its reservation. The 'finally' below often fails then, too.
     // Once it is constructed, a pin stays reserved until it is closed explicitly.
-    add-finalizer this:: close
-    resource_ = gpio-use_ resource-group_ num allow-restricted
+    resource_ = create-with-finalizer_ this (:: close):
+      gpio-use_ resource-group_ num allow-restricted
     initialized := false
     try:
       // TODO(anders): Ideally we would create this resource ad-hoc, in input-mode.
@@ -802,8 +802,8 @@ class Chip:
 
   constructor .path:
     // First, so that somebody closes the chip if there isn't enough memory for it.
-    add-finalizer this:: close
-    resource_ = gpio-linux-chip-new_ resource-group_ path
+    resource_ = create-with-finalizer_ this (:: close):
+      gpio-linux-chip-new_ resource-group_ path
 
   /**
   Lists all GPIO chips on the system.
@@ -871,17 +871,17 @@ class PinLinux_ extends PinBase:
     super offset
     // First, so that somebody closes the pin if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: close
-    resource_ = gpio-linux-pin-new_
-        resource-group_
-        chip.resource_
-        offset
-        pull-up
-        pull-down
-        input
-        output
-        open-drain
-        value
+    resource_ = create-with-finalizer_ this (:: close):
+      gpio-linux-pin-new_
+          resource-group_
+          chip.resource_
+          offset
+          pull-up
+          pull-down
+          input
+          output
+          open-drain
+          value
     try:
       state_ = monitor.ResourceState_ resource-group_ resource_
     finally:

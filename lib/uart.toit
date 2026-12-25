@@ -128,19 +128,19 @@ class Port extends Object with io.InMixin implements reader.Reader:
     if large-buffers == null: large-buffers = high-priority
     if large-buffers:
       tx-flags |= 16
-    add-close-finalizer_
-    uart_ = uart-create_
-      resource-group_
-      gpio.to-pin-num_ tx
-      gpio.to-pin-num_ rx
-      gpio.to-pin-num_ rts
-      gpio.to-pin-num_ cts
-      baud-rate
-      data-bits
-      stop-bits.value_
-      parity
-      tx-flags
-      mode
+    uart_ = create-with-finalizer_ this (:: close):
+      uart-create_
+          resource-group_
+          gpio.to-pin-num_ tx
+          gpio.to-pin-num_ rx
+          gpio.to-pin-num_ rts
+          gpio.to-pin-num_ cts
+          baud-rate
+          data-bits
+          stop-bits.value_
+          parity
+          tx-flags
+          mode
     create-state_
 
   /**
@@ -171,8 +171,8 @@ class Port extends Object with io.InMixin implements reader.Reader:
   constructor.console --large-buffers/bool=false:
     rx-buffer-size := large-buffers ? 4096 : 768
     tx-buffer-size := 1024
-    add-close-finalizer_
-    uart_ = uart-create-console_ resource-group_ rx-buffer-size tx-buffer-size
+    uart_ = create-with-finalizer_ this (:: close):
+      uart-create-console_ resource-group_ rx-buffer-size tx-buffer-size
     create-state_
 
   /**
@@ -195,21 +195,16 @@ class Port extends Object with io.InMixin implements reader.Reader:
       --stop-bits/StopBits=STOP-BITS-1
       --parity/int=PARITY-DISABLED:
     group := resource-group_
-    add-close-finalizer_
-    uart_ = uart-create-path_ group device baud-rate data-bits stop-bits.value_ parity
+    uart_ = create-with-finalizer_ this (:: close):
+      uart-create-path_ group device baud-rate data-bits stop-bits.value_ parity
     create-state_
 
   /**
-  Adds the finalizer.
+  Creates the state for the native port. Closes this port if that fails.
 
-  Must be called before the native port is created, so that somebody closes the port
-    if there isn't enough memory for the steps after its creation. The 'finally' in
-    $create-state_ often fails then, too.
+  If there isn't enough memory, then closing it often fails, too. Then the finalizer does it
+    later. That's why it is added before the native port is created.
   */
-  add-close-finalizer_ -> none:
-    add-finalizer this:: close
-
-  /** Creates the state for the native port. Closes this port if that fails. */
   create-state_ -> none:
     try:
       state_ = ResourceState_ resource-group_ uart_

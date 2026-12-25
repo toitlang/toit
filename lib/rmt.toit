@@ -727,8 +727,8 @@ abstract class Channel_:
   constructor.from-sub_ [--create] [--set-up]:
     // First, so that somebody closes the channel if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: close
-    resource_ = create.call
+    resource_ = create-with-finalizer_ this (:: close):
+      create.call
     initialized := false
     try:
       set-up.call
@@ -1114,8 +1114,8 @@ class ChannelInOut:
     // First, so that somebody closes the pin and the channels if there isn't enough
     // memory for the steps after the reservation of the pin. The 'finally' below often
     // fails then, too.
-    add-finalizer this:: close
-    pin_ = owns-pin_ ? (gpio.Pin pin --input) : (pin as gpio.Pin)
+    pin_ = create-with-finalizer_ this (:: close):
+      owns-pin_ ? (gpio.Pin pin --input) : (pin as gpio.Pin)
     // Both channels receive the shared pin (through an `any` variable so their
     // deprecated-Pin warning doesn't trigger). Passing a gpio.Pin makes each
     // channel call the primitive with the negative "already reserved" encoding,
@@ -1174,8 +1174,8 @@ class SynchronizationManager:
       if channel is not Out: throw "INVALID_ARGUMENT"
       channel.resource_
     // First, so that somebody closes the manager if there isn't enough memory for it.
-    add-finalizer this:: close
-    resource_ = rmt_sync_manager_new_ resource-freeing-module_ array
+    resource_ = create-with-finalizer_ this (:: close):
+      rmt_sync_manager_new_ resource-freeing-module_ array
 
   /**
   Closes the synchronization manager.
@@ -1253,8 +1253,7 @@ class Encoder:
 
   constructor.from-bytes_ bytes/ByteArray:
     // First, so that somebody closes the encoder if there isn't enough memory for it.
-    add-finalizer this:: close
-    bake_ bytes
+    create-with-finalizer_ this (:: close): bake_ bytes
 
   /**
   Constructs an encoder for the given $patterns.

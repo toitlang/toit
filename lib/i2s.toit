@@ -405,15 +405,15 @@ class Bus:
 
     // First, so that somebody closes the channel if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: close
-    i2s_ = i2s-create_
-        resource-group_
-        (gpio.to-pin-num_ tx)
-        (gpio.to-pin-num_ rx)
-        (gpio.to-pin-num_ mclk)
-        (gpio.to-pin-num_ sck)
-        (gpio.to-pin-num_ ws)
-        master
+    i2s_ = create-with-finalizer_ this (:: close):
+      i2s-create_
+          resource-group_
+          (gpio.to-pin-num_ tx)
+          (gpio.to-pin-num_ rx)
+          (gpio.to-pin-num_ mclk)
+          (gpio.to-pin-num_ sck)
+          (gpio.to-pin-num_ ws)
+          master
     try:
       state_ = ResourceState_ resource-group_ i2s_
     finally:

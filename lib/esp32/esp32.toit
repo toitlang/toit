@@ -376,8 +376,8 @@ class PmLock:
 
   constructor.private_ type/int name/string:
     // First, so that somebody closes the lock if there isn't enough memory for it.
-    add-finalizer this:: close
-    resource_ = pm-lock-new_ resource-freeing-module_ type name
+    resource_ = create-with-finalizer_ this (:: close):
+      pm-lock-new_ resource-freeing-module_ type name
 
   close -> none:
     if not resource_: return

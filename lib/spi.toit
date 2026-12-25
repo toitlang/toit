@@ -138,18 +138,18 @@ class Target:
 
     // First, so that somebody closes the target if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: finalize_
-    resource_ = spi-target-create_
-        spi-target-resource-group_
-        (mosi or -1)
-        (miso or -1)
-        clock
-        cs
-        mode
-        transmit-lsb-first
-        receive-lsb-first
-        max-transfer-size
-        dma
+    resource_ = create-with-finalizer_ this (:: finalize_):
+      spi-target-create_
+          spi-target-resource-group_
+          (mosi or -1)
+          (miso or -1)
+          clock
+          cs
+          mode
+          transmit-lsb-first
+          receive-lsb-first
+          max-transfer-size
+          dma
     try:
       state_ = monitor.ResourceState_ spi-target-resource-group_ resource_
     finally:
@@ -372,19 +372,19 @@ class BufferTarget:
     can-transmit_ = miso != null
     // First, so that somebody closes the target if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: close
-    resource_ = spi-buffer-target-create_
-        spi-target-resource-group_
-        (mosi or -1)
-        (miso or -1)
-        clock
-        cs
-        mode
-        transmit-lsb-first
-        receive-lsb-first
-        receive-queue-depth
-        response
-        dma
+    resource_ = create-with-finalizer_ this (:: close):
+      spi-buffer-target-create_
+          spi-target-resource-group_
+          (mosi or -1)
+          (miso or -1)
+          clock
+          cs
+          mode
+          transmit-lsb-first
+          receive-lsb-first
+          receive-queue-depth
+          response
+          dma
     initialized := false
     try:
       state_ = monitor.ResourceState_ spi-target-resource-group_ resource_
@@ -811,8 +811,8 @@ class Device_ extends DeviceBase_:
   constructor.init_ .spi_ [create]:
     // First, so that somebody closes the device if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: close
-    device_ = create.call
+    device_ = create-with-finalizer_ this (:: close):
+      create.call
     try:
       state_ = monitor.ResourceState_ spi_.spi_ device_
     finally:
@@ -916,8 +916,8 @@ class DevicePath_ extends DeviceBase_:
   constructor --path/string --frequency/int --mode/int:
     // First, so that somebody closes the device if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: close
-    resource_ = spi-linux-open_ resource-group_ path frequency mode
+    resource_ = create-with-finalizer_ this (:: close):
+      spi-linux-open_ resource-group_ path frequency mode
     try:
       state_ = monitor.ResourceState_ resource-group_ resource_
     finally:

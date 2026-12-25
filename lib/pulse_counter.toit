@@ -180,8 +180,8 @@ class Unit:
     if not high: high = 0
     // First, so that somebody closes the unit if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: close
-    unit-resource_ = pcnt-new-unit_ resource-freeing-module_ low high glitch-filter-ns
+    unit-resource_ = create-with-finalizer_ this (:: close):
+      pcnt-new-unit_ resource-freeing-module_ low high glitch-filter-ns
     try:
       channels.do: | channel/Channel |
         pcnt-new-channel_ unit-resource_ (gpio.to-pin-num_ channel.pin) \

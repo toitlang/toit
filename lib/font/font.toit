@@ -12,8 +12,8 @@ class Font:
 
   constructor.get font-name/string:
     // First, so that somebody releases the font if there isn't enough memory for it.
-    add-finalizer this:: this.finalize_
-    proxy_ = font-get_ resource-freeing-module_ font-name
+    proxy_ = create-with-finalizer_ this (:: this.finalize_):
+      font-get_ resource-freeing-module_ font-name
 
   /**
   Constructs a font with support for selected Unicode blocks.
@@ -25,8 +25,8 @@ class Font:
     // convert to that.
     array := Array_.from unicode-blocks
     // First, so that somebody releases the font if there isn't enough memory for it.
-    add-finalizer this:: this.finalize_
-    proxy_ = font-get-nonbuiltin_ resource-freeing-module_ array
+    proxy_ = create-with-finalizer_ this (:: this.finalize_):
+      font-get-nonbuiltin_ resource-freeing-module_ array
 
   /**
   Constructs a font with support for a single range of Unicode code points.
@@ -40,8 +40,8 @@ class Font:
     // convert to that.
     array := create-array_ glyph-byte-data
     // First, so that somebody releases the font if there isn't enough memory for it.
-    add-finalizer this:: this.finalize_
-    proxy_ = font-get-nonbuiltin_ resource-freeing-module_ array
+    proxy_ = create-with-finalizer_ this (:: this.finalize_):
+      font-get-nonbuiltin_ resource-freeing-module_ array
 
   /**
   The bounding box of the given string $str in this font.

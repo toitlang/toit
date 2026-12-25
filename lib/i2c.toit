@@ -131,19 +131,19 @@ class Target:
 
     // First, so that somebody closes the target if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: close
-    resource_ = i2c-target-create_
-        target-resource-group_
-        sda
-        scl
-        address-bit-size
-        address
-        send-buffer-size
-        receive-buffer-size
-        pull-up
-        false
-        broadcast
-        response
+    resource_ = create-with-finalizer_ this (:: close):
+      i2c-target-create_
+          target-resource-group_
+          sda
+          scl
+          address-bit-size
+          address
+          send-buffer-size
+          receive-buffer-size
+          pull-up
+          false
+          broadcast
+          response
     try:
       state_ = ResourceState_ target-resource-group_ resource_
     finally:
@@ -352,19 +352,19 @@ class RegisterTarget:
 
     size = register-count
     // First, so that somebody closes the target if there isn't enough memory for it.
-    add-finalizer this:: close
-    resource_ = i2c-register-target-create_
-        resource-group_
-        sda
-        scl
-        address-bit-size
-        address
-        register-count
-        register-address-byte-size
-        receive-buffer-size
-        pull-up
-        false
-        broadcast
+    resource_ = create-with-finalizer_ this (:: close):
+      i2c-register-target-create_
+          resource-group_
+          sda
+          scl
+          address-bit-size
+          address
+          register-count
+          register-address-byte-size
+          receive-buffer-size
+          pull-up
+          false
+          broadcast
 
   /** Returns the byte stored at $index. */
   operator [] index/int -> int:
@@ -480,8 +480,8 @@ class Bus:
     frequency_ = frequency
     // First, so that somebody closes the bus if there isn't enough memory for the
     // steps after its creation. The 'finally' below often fails then, too.
-    add-finalizer this:: close
-    resource_ = i2c-bus-create_ resource-group_ (gpio.to-pin-num_ sda) (gpio.to-pin-num_ scl) pull-up
+    resource_ = create-with-finalizer_ this (:: close):
+      i2c-bus-create_ resource-group_ (gpio.to-pin-num_ sda) (gpio.to-pin-num_ scl) pull-up
     try:
       state_ = ResourceState_ resource-group_ resource_
     finally:
@@ -664,8 +664,8 @@ class Device implements serial.Device:
       disable-ack-check/bool
       .key_:
     // First, so that somebody closes the device if there isn't enough memory for it.
-    add-finalizer this:: close
-    resource_ = i2c-device-create_ bus_.resource_ address-bit-size address frequency timeout-us disable-ack-check
+    resource_ = create-with-finalizer_ this (:: close):
+      i2c-device-create_ bus_.resource_ address-bit-size address frequency timeout-us disable-ack-check
 
   check-controller-result_ result/int -> none:
     if result == CONTROLLER-RESULT-OK_: return
