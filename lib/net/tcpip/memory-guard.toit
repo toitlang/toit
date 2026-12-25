@@ -16,21 +16,21 @@ Keeps the stack from using the last free memory.
 
 The stack keeps its connections and buffers on the heap of its process. On the
   ESP32 that is the system process, and the device restarts when an allocation
-  there fails. The stack therefore asks before it takes memory that it can do
-  without: it drops packets that a peer sends again or that may be lost, and
-  refuses new connections.
+  there fails. The stack therefore asks before it opens a connection, and
+  collects garbage before the driver runs out of memory for frames.
 
 Without a $probe the memory is unlimited.
 */
 class MemoryGuard:
-  /** Free memory that must remain when the stack keeps data that it could drop. */
-  static OPTIONAL-RESERVE ::= 8 * 1024
-  /** Free memory that must remain when the stack does what an application waits for. */
-  static REQUIRED-RESERVE ::= 4 * 1024
+  /** Free memory that should remain for the driver and for garbage. */
+  static RESERVE ::= 8 * 1024
 
-  static SAMPLE-INTERVAL-US_ ::= 50_000
-  static LOW-SAMPLE-INTERVAL-US_ ::= 5_000
-  static COLLECT-INTERVAL-US_ ::= 250_000
+  // Collecting garbage stops all processes. Other devices can cause it, by
+  // opening connections or by not answering, and must not be able to do that
+  // often.
+  static COLLECT-INTERVAL-US_ ::= 1_000_000
+  // A program gets an error if there isn't enough memory for its connection.
+  static LOCAL-COLLECT-INTERVAL-US_ ::= 250_000
 
   /**
   Returns the free memory in bytes, or 0 if no block is large enough for a frame.
@@ -41,8 +41,6 @@ class MemoryGuard:
 
   static FRAME-SIZE_ ::= 1600
 
-  free_/int := 0
-  sampled-us_/int? := null
   collected-us_/int? := null
 
   /** Measures the memory that this process can still get. */
@@ -55,41 +53,21 @@ class MemoryGuard:
         // The limit already leaves some memory for the others. The reserve of
         // the guard must not count twice.
         remaining := heap-limit_ - statistics[system.STATS-INDEX-RESERVED-MEMORY]
-        free = min free (remaining + OPTIONAL-RESERVE)
+        free = min free (remaining + RESERVE)
       // The driver can't receive anything if there is no block for a frame.
       statistics[system.STATS-INDEX-SYSTEM-LARGEST-FREE] < FRAME-SIZE_ ? 0 : free
 
   /**
-  Whether $size bytes can be taken, so that $reserve bytes remain free.
+  Whether $size bytes are free. If not, collects garbage, but not too often.
 
-  Subtracts the bytes from the estimate if they can. The memory is only
-    measured from time to time.
+  If $local, then a program of this device waits for the memory.
+  Calls $release before collecting. It can give up memory that isn't needed
+    urgently.
   */
-  take size/int now-us/int --reserve/int=OPTIONAL-RESERVE -> bool:
-    if not probe: return true
-    if not has_ (size + reserve) now-us: return false
-    free_ -= size
-    return true
-
-  /**
-  Whether $size bytes are free. If not, collects garbage, at most four times per second.
-
-  Calls $release before that. It can give up memory that isn't needed urgently.
-  */
-  has size/int now-us/int [release] -> bool:
-    if not probe or has_ size now-us: return true
-    if collected-us_ and now-us - collected-us_ < COLLECT-INTERVAL-US_: return false
+  has size/int now-us/int --local/bool=false [release] -> bool:
+    if not probe or (probe.call false) >= size: return true
+    interval := local ? LOCAL-COLLECT-INTERVAL-US_ : COLLECT-INTERVAL-US_
+    if collected-us_ and now-us - collected-us_ < interval: return false
     collected-us_ = now-us
     release.call
-    sample_ now-us --collect
-    return free_ >= size
-
-  has_ size/int now-us/int -> bool:
-    age := sampled-us_ ? now-us - sampled-us_ : SAMPLE-INTERVAL-US_
-    if age >= SAMPLE-INTERVAL-US_ or (free_ < size and age >= LOW-SAMPLE-INTERVAL-US_):
-      sample_ now-us --no-collect
-    return free_ >= size
-
-  sample_ now-us/int --collect/bool -> none:
-    free_ = probe.call collect
-    sampled-us_ = now-us
+    return (probe.call true) >= size

@@ -4,7 +4,6 @@
 
 import .deadline-queue show DeadlineEntry DeadlineQueue
 import .effects show Effects
-import .memory-guard show MemoryGuard
 import .packet show PacketView
 import .wire.arp as arp
 import .wire.ethernet as ethernet
@@ -106,13 +105,10 @@ class NeighborCache:
   policy/NeighborPolicy
   hardware-address_/ByteArray
   deadlines_/DeadlineQueue
-  memory_/MemoryGuard
   entries_/Map := {:}
 
-  constructor .policy --hardware-address/ByteArray --deadlines/DeadlineQueue
-      --memory/MemoryGuard=MemoryGuard:
+  constructor .policy --hardware-address/ByteArray --deadlines/DeadlineQueue:
     hardware-address_ = hardware-address
-    memory_ = memory
     deadlines_ = deadlines
 
   size -> int: return entries_.size
@@ -145,12 +141,12 @@ class NeighborCache:
         return SendResult.sent
       if entry.state == NEIGHBOR-FAILED:
         return SendResult.rejected "neighbor-unreachable"
-      return enqueue_ entry frame length token receipt now-us
+      return enqueue_ entry frame length token receipt
     if entries_.size >= policy.max-entries and not evict_ now-us:
       return SendResult.rejected "neighbor-table-full"
     entry = NeighborEntry key next-hop now-us
     entries_[key] = entry
-    result := enqueue_ entry frame length token receipt now-us
+    result := enqueue_ entry frame length token receipt
     send-request_ entry local-address now-us effects
     return result
 
@@ -210,13 +206,9 @@ class NeighborCache:
       drop-pending_ entry "network-down" effects
     entries_ = {:}
 
-  enqueue_ entry/NeighborEntry frame/ByteArray length/int token/int? receipt/FrameReceipt?
-      now-us/int -> SendResult:
-    // The first frame is often the only one, for example a SYN or a DNS request.
-    reserve := entry.pending_.is-empty ? MemoryGuard.REQUIRED-RESERVE : MemoryGuard.OPTIONAL-RESERVE
+  enqueue_ entry/NeighborEntry frame/ByteArray length/int token/int? receipt/FrameReceipt? -> SendResult:
     if entry.pending_.size >= policy.max-pending-frames or
-        entry.pending-bytes_ + length > policy.max-pending-bytes or
-        not memory_.take length now-us --reserve=reserve:
+        entry.pending-bytes_ + length > policy.max-pending-bytes:
       return SendResult.rejected "neighbor-queue-full"
     copy := ByteArray length
     copy.replace 0 frame 0 length

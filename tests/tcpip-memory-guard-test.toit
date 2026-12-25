@@ -21,11 +21,9 @@ main:
   test-idle-connections-reserve-memory
   test-few-connections
   test-release-closed-connections
-  test-drop-data-beyond-the-limit
-  test-drop-out-of-order-data
+  test-tell-peers-of-released-connections
+  test-keep-data-beyond-the-limit
   test-collect-garbage
-  test-udp
-  test-pending-frames
   print "OK"
 
 /** Memory whose free part the test sets. */
@@ -47,45 +45,42 @@ class Memory:
 
 test-guard:
   guard := MemoryGuard
-  expect (guard.take 1_000_000 0)
   expect (guard.has 1_000_000 0: unreachable)
   memory := Memory 12 * KB
   memory.install guard
   now := 1_000_000
-  // The reserve stays free, although the memory is only measured once.
-  4.repeat: expect (guard.take KB now)
-  expect-not (guard.take KB now)
-  expect-equals 1 memory.samples
-  // Measured again if there wasn't enough, but not for every packet.
-  expect-not (guard.take KB (now + 4_000))
-  expect-equals 1 memory.samples
-  expect (guard.take KB (now + 5_000))
-  expect-equals 2 memory.samples
-  // Garbage is only collected from time to time.
-  now += 100_000
+  expect (guard.has 12 * KB now: unreachable)
   memory.garbage = 10 * KB
   released := 0
   expect (guard.has 22 * KB now: released++)
   expect-equals 1 released
   expect-equals 1 memory.collections
-  expect-not (guard.has 40 * KB (now + 200_000): released++)
+  // Others can only cause a collection once per second.
+  expect-not (guard.has 40 * KB (now + 999_999): released++)
   expect-equals 1 memory.collections
-  expect-not (guard.has 40 * KB (now + 250_000): released++)
+  expect-not (guard.has 40 * KB (now + 1_000_000): released++)
   expect-equals 2 memory.collections
   expect-equals 2 released
+  // The programs of this device four times per second.
+  now += 1_000_000
+  expect-not (guard.has 40 * KB (now + 249_999) --local: released++)
+  expect-equals 2 memory.collections
+  memory.garbage = 20 * KB
+  expect (guard.has 40 * KB (now + 250_000) --local: released++)
+  expect-equals 3 memory.collections
 
 /** The limit of the heap counts, even if the system has more memory. */
 test-process-memory:
   guard := MemoryGuard
   guard.use-process-memory
-  expect (guard.take (100 * KB) 0)
+  expect (guard.has (100 * KB) 0: null)
   heap-limit_ = (system.process-stats)[system.STATS-INDEX-RESERVED-MEMORY] + 1000 * KB
   expect (guard.has (500 * KB) 1_000_000: null)
   // The process can use the memory up to the limit. The reserve isn't needed.
-  expect (guard.has (900 * KB + MemoryGuard.OPTIONAL-RESERVE) 2_000_000: null)
-  expect-not (guard.has (1010 * KB + MemoryGuard.OPTIONAL-RESERVE) 3_000_000: null)
+  expect (guard.has (900 * KB + MemoryGuard.RESERVE) 2_000_000: null)
+  expect-not (guard.has (1010 * KB + MemoryGuard.RESERVE) 3_000_000: null)
   heap-limit_ = null
-  expect (guard.has (1010 * KB + MemoryGuard.OPTIONAL-RESERVE) 4_000_000: null)
+  expect (guard.has (1010 * KB + MemoryGuard.RESERVE) 4_000_000: null)
 
 open pair/Pair listener -> List:
   client := pair.a.tcp-connect #[10, 0, 0, 2] PORT pair.now pair.a-effects
@@ -197,45 +192,51 @@ fill-windows pair/Pair count/int -> List:
   connections.do: pair.a.tcp-write it[0] (ByteArray 5840: it & 0xff) pair.now pair.a-effects
   return connections
 
-test-drop-data-beyond-the-limit:
-  pair := Pair
-  memory := Memory 100 * KB
-  connections := fill-windows pair 3
-  client/TcpConnection := connections[0][0]
-  server/TcpConnection := connections[0][1]
-  // The stack gets under pressure while the data is on its way.
-  memory.install pair.b.memory
-  memory.free = 8 * KB
-  pair.b.set-tcp-buffer-limits pair.now pair.b-effects --bytes=1460
-  end := pair.now + 5_000_000
-  while pair.now < end:
-    pair.pump
-    pair.now += 10_000
-    pair.a.handle-timeouts pair.now pair.a-effects
-    pair.b.handle-timeouts pair.now pair.b-effects
-  connections.do: expect it[1].unread-bytes <= 1460
-  expect-equals STATE-ESTABLISHED client.state
-  // Every connection gets all of its data as soon as it reads.
-  connections.do: | both/List |
-    received := 0
-    pair.run --until=::
-      while chunk := pair.b.tcp-read both[1] pair.now pair.b-effects:
-        chunk.do: expect-equals (received++ & 0xff) it
-      received == 5840
-  expect-equals STATE-ESTABLISHED server.state
-
-test-drop-out-of-order-data:
+/** A peer that doesn't get all of the data must notice it. */
+test-tell-peers-of-released-connections:
   pair := Pair
   connections := fill-windows pair 1
-  memory := Memory 8 * KB
-  memory.install pair.b.memory
-  pair.drop-every = 3
+  client/TcpConnection := connections[0][0]
+  server/TcpConnection := connections[0][1]
+  pair.run --until=:: client.flight-bytes_ == 0
+  while pair.b.tcp-read server pair.now pair.b-effects: null
+  pair.pump
+  pair.a.tcp-write client #[1, 2, 3] pair.now pair.a-effects
+  pair.a.tcp-close client pair.now pair.a-effects
+  while not client.is-closed-and-stuck_:
+    // The link loses the data, and the peer has no reason to send anything.
+    pair.a-effects.drain: null
+    pair.now += 100_000
+    pair.a.handle-timeouts pair.now pair.a-effects
+  pair.a-effects.drain: null
+  (Memory 0).install pair.a.memory
+  expect-throw "RESOURCE_EXHAUSTED":
+    pair.a.tcp-connect #[10, 0, 0, 2] PORT pair.now pair.a-effects
+  expect-equals 0 pair.a.tcp-connection-count
+  pair.pump
+  expect-equals STATE-CLOSED server.state
+  expect-equals "reset" server.close-reason
+
+/**
+A peer can have a window that is larger than the current share of the memory.
+
+Its data must arrive even if the memory stays short. Otherwise the connection
+  would never continue.
+*/
+test-keep-data-beyond-the-limit:
+  pair := Pair
+  listener := pair.b.tcp-listen PORT
+  connections := List 16: open pair listener
+  client/TcpConnection := connections[0][0]
+  expect pair.b.tcp-buffer-limit_ < 1460
+  // The peer is a different kind of device. Its buffers don't shrink.
+  client.send-queue_.capacity = 5840
+  (Memory 9 * KB).install pair.b.memory
+  expect-equals 1460 (pair.a.tcp-write client (ByteArray 1460) pair.now pair.a-effects)
   received := 0
   pair.run --until=::
-    expect connections[0][1].out-of-order_.is-empty
-    while chunk := pair.b.tcp-read connections[0][1] pair.now pair.b-effects:
-      chunk.do: expect-equals (received++ & 0xff) it
-    received == 5840
+    while chunk := pair.b.tcp-read connections[0][1] pair.now pair.b-effects: received += chunk.size
+    received == 1460
 
 /** Garbage can keep the driver from receiving the acknowledgments. */
 test-collect-garbage:
@@ -254,40 +255,3 @@ test-collect-garbage:
   pair.now += 5_000_000
   pair.a.handle-timeouts pair.now pair.a-effects
   expect-equals 1 memory.collections
-
-/** One datagram is always kept. */
-test-udp:
-  pair := Pair
-  memory := Memory 8 * KB
-  memory.install pair.b.memory
-  receiver := pair.b.udp-bind 7
-  sender := pair.a.udp-bind 9
-  send := : | data/ByteArray |
-    pair.a.udp-send-to sender #[10, 0, 0, 2] 7 data pair.now pair.a-effects
-    pair.pump
-  send.call #[1]
-  send.call #[2]
-  expect-equals 1 receiver.queued-datagrams
-  expect-equals #[1] (pair.b.udp-receive receiver).data
-  send.call #[3]
-  expect-equals #[3] (pair.b.udp-receive receiver).data
-  // Fragments aren't kept.
-  send.call (ByteArray 4000)
-  expect-equals 0 pair.b.ipv4-reassembly-bytes
-  memory.free = 100 * KB
-  pair.now += 100_000
-  send.call #[4]
-  send.call #[5]
-  expect-equals 2 receiver.queued-datagrams
-  send.call (ByteArray 1400)
-  expect-equals 3 receiver.queued-datagrams
-
-/** Frames that wait for the address of a neighbor. */
-test-pending-frames:
-  pair := Pair
-  memory := Memory 8 * KB
-  memory.install pair.a.memory
-  sender := pair.a.udp-bind 9
-  expect-not (pair.a.udp-send-to sender #[10, 0, 0, 7] 7 #[1] pair.now pair.a-effects).is-rejected
-  expect (pair.a.udp-send-to sender #[10, 0, 0, 7] 7 #[1] pair.now pair.a-effects).is-rejected
-  expect-not (pair.a.udp-send-to sender #[10, 0, 0, 8] 7 #[1] pair.now pair.a-effects).is-rejected

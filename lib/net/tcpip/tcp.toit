@@ -690,6 +690,13 @@ class TcpConnection:
       transmit_ (build-segment_ acceptable-sequence_ wire.FLAG-RST 0 0) now-us
     enter-closed_ reason effects
 
+  /** Drops a connection for which $is-closed-and-stuck_ holds. */
+  give-up_ now-us/int effects/Effects -> none:
+    // Otherwise the peer wouldn't notice that it didn't get all of the data.
+    if send-queue_.size > 0:
+      transmit_ (build-segment_ acceptable-sequence_ wire.FLAG-RST 0 0) now-us
+    enter-closed_ "closed" effects
+
   // --- Timers ----------------------------------------------------------------
 
   handle-timeout now-us/int effects/Effects -> none:
@@ -741,7 +748,7 @@ class TcpConnection:
     all tasks wait for the network, nobody else collects garbage.
   */
   ensure-memory-for-answer_ now-us/int -> none:
-    stack_.memory.has MemoryGuard.OPTIONAL-RESERVE now-us: null
+    stack_.memory.has MemoryGuard.RESERVE now-us: null
 
   handle-retransmit-timeout_ now-us/int effects/Effects -> none:
     if flights_.size == 0: return
@@ -1049,7 +1056,7 @@ class TcpConnection:
       now-us/int effects/Effects -> bool:
     if state != STATE-ESTABLISHED or sequence != receive-next_: return false
     if out-of-order_.size > 0 or peer-fin-sequence_ or (reader-closed_ and size > 0): return false
-    if size > receive-window_ or receive-queue_.size + size > stack_.tcp-buffer-limit_: return false
+    if size > receive-window_: return false
     ack-base := send-una_
     sequence-count := 0
     if acknowledgment != ack-base:
@@ -1161,12 +1168,6 @@ class TcpConnection:
     if offset + count >= window: has-fin = false
     fin-sequence := has-fin ? text-end : null
     in-order := offset == 0
-    // Data within the current limit of the queue can always be kept. A window
-    // that the peer got earlier can be larger. If the memory is short, that data
-    // is treated as if it were lost, and the peer sends it again.
-    if count > 0 and in-order and receive-queue_.size + count > receive-target_ and
-        not stack_.memory.take count now-us:
-      return
     if count > 0:
       bytes-received_ += count
       data-segments-received_++
@@ -1175,7 +1176,7 @@ class TcpConnection:
         receive-queue_.append-segment segment from count
         receive-next_ = serial.add receive-next_ count
         coalesce-out-of-order_
-      else if not store-out-of-order_ sequence segment from count now-us:
+      else if not store-out-of-order_ sequence segment from count:
         request-ack_ now-us --immediate
         return
     if count > 0 and in-order and (not was-readable or effects.notify-read-progress) and not reader-closed_:
@@ -1198,7 +1199,7 @@ class TcpConnection:
     else:
       request-ack_ now-us --immediate
 
-  store-out-of-order_ sequence/int segment/wire.Packet from/int count/int now-us/int -> bool:
+  store-out-of-order_ sequence/int segment/wire.Packet from/int count/int -> bool:
     end := serial.add sequence count
     // Merge overlapping or adjacent ranges into one contiguous chunk.
     merged-start := sequence
@@ -1213,7 +1214,6 @@ class TcpConnection:
         if serial.less range.start merged-start: merged-start = range.start
         if serial.less merged-end range.end: merged-end = range.end
     if kept.size >= MAX-OUT-OF-ORDER-RANGES_: return false
-    if not stack_.memory.take count now-us: return false
     data/ByteArray := ?
     if merged.is-empty:
       data = ByteArray count

@@ -7,7 +7,6 @@ import .checksum show ipv6-checksum
 import .deadline-queue show DeadlineEntry
 import .effects
 import .ipv6-reassembly show Ipv6Reassembler
-import .memory-guard show MemoryGuard
 import .neighbors show FrameReceipt PendingFrame_ SendResult
 import .packet show PacketView
 import .stack show Stack
@@ -251,7 +250,7 @@ class Ipv6Host:
     hops := stack_.ttl
     if destination[0] == 0xff:
       hops = endpoint.multicast-ttl
-      if endpoint.multicast-loopback: stack_.loop-back-multicast_ endpoint destination port data now effects
+      if endpoint.multicast-loopback: stack_.loop-back-multicast_ endpoint destination port data effects
       if hops == 0 or destination[1] & 15 == 1: return SendResult.sent
     if size + 40 > mtu or (owns destination):
       datagram := udp.build source destination endpoint.local-port port (PacketView data)
@@ -265,7 +264,7 @@ class Ipv6Host:
       --hardware/ByteArray?=null --receipt/FrameReceipt?=null --token/int?=null --hops/int=stack_.ttl -> SendResult:
     if owns destination:
       if source != destination: return SendResult.rejected "no-route"
-      if not stack_.can-enqueue-loopback_ (payload.size + 40) now: return SendResult.rejected "loopback-queue-full"
+      if not stack_.can-enqueue-loopback_ (payload.size + 40): return SendResult.rejected "loopback-queue-full"
       stack_.queue-loopback_ (ip.build source destination protocol (PacketView payload) --hop-limit=hops) now
       return SendResult.sent
     buffer := stack_.tx-frame_
@@ -307,9 +306,7 @@ class Ipv6Host:
       hardware = entry.hardware
       if not hardware:
         policy := stack_.neighbor-policy
-        reserve := entry.pending.is-empty ? MemoryGuard.REQUIRED-RESERVE : MemoryGuard.OPTIONAL-RESERVE
-        if entry.pending.size >= policy.max-pending-frames or entry.bytes + length > policy.max-pending-bytes or
-            not stack_.memory.take length now --reserve=reserve:
+        if entry.pending.size >= policy.max-pending-frames or entry.bytes + length > policy.max-pending-bytes:
           return SendResult.rejected "neighbor-queue-full"
         copy := (PacketView frame --to=length).copy
         entry.pending.add (PendingFrame_ copy token receipt)
@@ -381,7 +378,6 @@ class Ipv6Host:
     else if not (owns destination): return stack_.drop_ "ipv6-not-for-us"
     fragmented := packet.identification != null
     if packet.fragmented:
-      if not stack_.memory.take packet.payload.size now: return stack_.drop_ "out-of-memory"
       result := reassembler_.accept packet now
       schedule_
       if result.status == "dropped": return stack_.drop_ result.reason

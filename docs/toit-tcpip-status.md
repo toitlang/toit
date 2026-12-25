@@ -97,8 +97,8 @@ and TCP recovery after an ICMPv6 Packet Too Big message.
 - The core doesn't handle failed allocations. A provider that runs out of
   memory fails like any other process; the system restarts it. Every
   transition is "allocate, then mutate, then emit effects". The core
-  therefore asks a guard (`memory-guard.toit`) before it takes memory that
-  it can do without, see "Many connections" below.
+  therefore asks a guard (`memory-guard.toit`) before it opens another
+  connection, see "Many connections" below.
 - The raw Wi-Fi link lends one receive buffer at a time to the reactor.
   Parsing and checksums read that buffer directly. The reactor releases it
   after each frame, and the stack copies only the bytes it retains. Link
@@ -264,10 +264,14 @@ wait for the peer. The memory below the limit for the heap of the system
 process counts with 8 KiB more, because that limit already leaves memory for
 the driver and the applications.
 
-Data that the stack can do without isn't kept if less than 8 KiB would remain:
-TCP segments out of order or beyond the current share, fragments, looped-back
-packets, and all but the first datagram of a UDP socket and all but the first
-frame for an unresolved neighbor.
+A dropped connection whose data wasn't acknowledged is reset, so that the peer
+notices it. Garbage is also collected before a retransmission if less than
+8 KiB are free: the driver might have had no memory for the answer. Peers can
+cause at most one of these collections per second.
+
+Data of open connections is never dropped because of the memory. The limits of
+the queues bound it. Dropping didn't lower the peak of the memory in QEMU, and
+a connection whose data is always dropped can't continue.
 
 ## VM pool for external buffers (classic ESP32, 2026-12-16)
 
