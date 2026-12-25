@@ -51,6 +51,7 @@ class Node;
   V(While)                      \
   V(For)                        \
   V(TryFinally)                 \
+  V(Defer)                      \
   V(Return)                     \
   V(Unary)                      \
   V(Binary)                     \
@@ -727,6 +728,27 @@ class TryFinally : public Expression {
   Sequence* body_;
   List<Parameter*> handler_parameters_;
   Sequence* handler_;
+};
+
+/// A `defer` statement.
+///
+/// The node only contains the cleanup code. The code that is protected by the
+///   statement consists of the statements that follow it in the same sequence.
+class Defer : public Expression {
+ public:
+  Defer(List<Parameter*> parameters, Sequence* body)
+      : parameters_(parameters)
+      , body_(body) {}
+  IMPLEMENTS(Defer)
+
+  List<Parameter*> parameters() const { return parameters_; }
+  Sequence* body() const { return body_; }
+
+  Source::Range full_range() const override;
+
+ private:
+  List<Parameter*> parameters_;
+  Sequence* body_;
 };
 
 class Return : public Expression {

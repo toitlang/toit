@@ -1,0 +1,18 @@
+tests/defer-identifier-test.toit:14:3: warning: Name 'defer' will be reserved in future releases
+  defer := 1
+  ^~~~~
+tests/defer-identifier-test.toit:23:3: warning: Name 'defer' will be reserved in future releases
+  defer [block]:
+  ^~~~~
+tests/defer-identifier-test.toit:26:1: warning: Name 'defer' will be reserved in future releases
+defer --value [block]:
+^~~~~
+tests/defer-identifier-test.toit:29:1: warning: Name 'defer' will be reserved in future releases
+defer x:
+^~~~~
+tests/defer-identifier-test.toit:54:3: warning: Name 'defer' will be reserved in future releases
+  defer := 3
+  ^~~~~
+tests/defer-identifier-test.toit:15:18: warning: Name 'defer' will be reserved in future releases
+  with-parameter --defer: return defer + 1
+                 ^~~~~~~

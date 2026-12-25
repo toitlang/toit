@@ -91,7 +91,10 @@ class HoverHandler : public LspSelectionHandler {
 
   void expord(ast::Node* node, ResolutionEntry entry, ModuleScope* scope) override;
 
-  void return_label(ast::Node* node, int label_index, const std::vector<std::pair<Symbol, ast::Node*>>& labels) override;
+  void return_label(ast::Node* node,
+                    int label_index,
+                    const std::vector<std::pair<Symbol, ast::Node*>>& labels,
+                    int min_label_index = 0) override;
 
   void toitdoc_ref(ast::Node* node,
                    List<ir::Node*> candidates,

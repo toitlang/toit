@@ -593,7 +593,7 @@ void TypePropagator::unwind(TypeScope* scope,
       finally_scope->set_unwinding(linked->unwinding(target));
       TypeStack* top = finally_scope->top();
       top->pop();  // Pop try-block.
-      top->push_smi(program());  // The result is dropped right away.
+      top->push_smi(program());  // The result isn't used when unwinding.
       finally_scope->own_stacks();
       TypeScope* superfluous =
           worklists[level_linked]->add(finally_bcp, finally_scope, false);
@@ -1655,6 +1655,8 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     stack->push_smi(program);  // Unwind chain next.
     // Try/finally is implemented as:
     //   LINK, LOAD BLOCK, INVOKE BLOCK, POP, UNLINK, <finally code>, UNWIND.
+    // If the value of the try-block is needed (see 'defer'), then there is a
+    // STORE LOCAL before the POP.
     // As such we can never have nested linked code, as the block would be
     // evaluated independently.
     ASSERT(!linked);

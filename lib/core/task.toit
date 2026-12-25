@@ -128,7 +128,7 @@ interface Task:
   /**
   Cancels the task.
 
-  If the task has `finally` clauses, those are executed.
+  If the task has `finally` clauses or `defer` statements, those are executed.
   However, these must not yield, as the task won't run again. Use $critical-do to
   run code that must yield.
   */

@@ -222,7 +222,8 @@ class TypeChecker : public ReturningVisitor<Type> {
   }
 
   Type visit_TryFinally(TryFinally* node) {
-    visit(node->body());
+    // Visit the body of the code directly, as we are interested in its type.
+    auto body_type = visit(node->body()->body());
     for (int i = 0; i < node->handler_parameters().length(); i++) {
       auto parameter = node->handler_parameters()[i];
       if (!parameter->has_explicit_type()) {
@@ -230,6 +231,7 @@ class TypeChecker : public ReturningVisitor<Type> {
       }
     }
     visit(node->handler());
+    if (node->is_defer()) return body_type;
     // TODO(florian): return the type of the body once #83 is fixed.
     // TODO(florian): should be 'null'-type for now.
     return Type::any();
