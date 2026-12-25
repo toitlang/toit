@@ -64,7 +64,7 @@ interrupt service/ProxyService action/Lambda --cancel/bool -> none:
 test-tcp network/net.Client service/ProxyService --cancel/bool:
   with-connection network: | socket/tcp.Socket peer/tcp.Socket |
     peer.out.write "first"
-    interrupt service --cancel=cancel:: socket.read
+    interrupt service --cancel=cancel:: socket.in.read
     peer.out.write "second"
     expect-equals "firstsecond"
         with-timeout --ms=10_000: socket.in.read-string 11
@@ -75,8 +75,8 @@ test-tcp-other-reader network/net.Client service/ProxyService --cancel/bool:
     received := monitor.Latch
     peer.out.write "first"
     interrupt service --cancel=cancel::
-      task:: received.set socket.read
-      socket.read
+      task:: received.set socket.in.read
+      socket.in.read
     expect-equals "first" (with-timeout --ms=10_000: received.get).to-string
 
 test-udp network/net.Client service/ProxyService --cancel/bool:
@@ -105,7 +105,7 @@ test-timeouts network/net.Client:
     with-timeout --ms=20_000:
       while received.size < SIZE:
         catch --unwind=(: it != DEADLINE-EXCEEDED-ERROR):
-          with-timeout --us=(random 2_000): received += socket.read
+          with-timeout --us=(random 2_000): received += socket.in.read
     expect-equals (ByteArray SIZE: it) received
 
 /**
@@ -120,10 +120,10 @@ test-stuck-provider network/net.Client service/ProxyService:
       critical-do --no-respect-deadline:
         sleep --ms=6_000
         is-done.set true
-    expect-throw DEADLINE-EXCEEDED-ERROR: with-timeout --ms=100: socket.read
+    expect-throw DEADLINE-EXCEEDED-ERROR: with-timeout --ms=100: socket.in.read
     service.when-received = null
     peer.out.write "second"
-    expect-not-null (catch: with-timeout --ms=5_000: socket.read)
+    expect-not-null (catch: with-timeout --ms=5_000: socket.in.read)
     with-timeout --ms=10_000: is-done.get
 
 /**
