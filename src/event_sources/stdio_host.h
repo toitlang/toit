@@ -41,6 +41,7 @@ class StdinEventSource : public LazyEventSource, public Thread {
   int size_ = -1;
   int error_ = 0;
   bool stopping_ = false;
+  bool reading_ = false;  // Whether the thread may be blocked in a read.
 };
 
 }  // namespace toit

@@ -37,6 +37,7 @@ StdinEventSource::~StdinEventSource() {
 
 bool StdinEventSource::start() {
   stopping_ = false;
+  reading_ = false;
   size_ = -1;
   error_ = 0;
   return spawn();
@@ -47,8 +48,10 @@ void StdinEventSource::stop() {
     Locker locker(mutex());
     stopping_ = true;
     OS::signal_all(changed_);
+    // Only cancel a blocking read. Canceling the wait for a change ends the
+    // thread while it owns the mutex.
+    if (reading_) cancel();
   }
-  cancel();
   join();
 }
 
@@ -98,6 +101,7 @@ void StdinEventSource::entry() {
 
     int read_count;
     int error = 0;
+    reading_ = true;
     {
       Unlocker unlock(locker);
 #ifdef TOIT_WINDOWS
@@ -134,6 +138,7 @@ void StdinEventSource::entry() {
       }
 #endif
     }
+    reading_ = false;
 
     if (stopping_) return;
     if (read_count < 0) {
