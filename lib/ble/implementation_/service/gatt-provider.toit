@@ -246,7 +246,11 @@ class Session extends rpc.Session:
         error := catch: run_
         if error:
           failure = error.stringify
-          if not peer_.has-value: peer_.set failure --exception
+          if not peer_.has-value:
+            // Whatever failed first, a link that ended during its setup is no
+            // failure of this side. The client may advertise again.
+            if link_ and not link_.connected and not host_.is-closed: failure = (host_.lost_ link_).stringify
+            peer_.set failure --exception
       finally:
         critical-do --no-respect-deadline:
           if advertising-updates_: advertising-updates_.stop

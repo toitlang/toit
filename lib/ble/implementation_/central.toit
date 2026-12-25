@@ -261,6 +261,9 @@ class Central extends Object with LinkSecurity_ LinkControl_ LinkEstablishment_:
   close -> none:
     fail_ "HCI_CLOSED" --propagate-close-error
 
+  /** Whether the owner can't be used anymore, because it was closed or failed. */
+  is-closed -> bool: return error_ != null
+
   disconnect_ link/Link -> none:
     if not link.connected_: return
     error := catch:

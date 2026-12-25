@@ -59,13 +59,24 @@ class Host:
 
   /** Reserves a session before its worker starts. */
   retain -> none:
-    if released or closing_ or error_ or cleanup-error_ or (controller_ and controller_.close-error):
+    if released or closing_ or has-failed_:
       throw "GATT_SERVICE_BUSY"
     idle-generation_++
     if idle-timer_:
       idle-timer_.cancel
       idle-timer_ = null
     references_++
+
+  /**
+  Whether the controller can't be used anymore.
+
+  It also fails without any call, for example with a hardware error or when a
+    command isn't answered.
+  */
+  has-failed_ -> bool:
+    if error_ or cleanup-error_: return true
+    if controller_ and controller_.close-error: return true
+    return host_ != null and host_.is-closed
 
   /**
   Initializes once and serializes session establishment using a scoped block.
@@ -121,8 +132,7 @@ class Host:
     if references_ == 0: throw "GATT_SHARED_HOST_NOT_RETAINED"
     references_--
     if references_ != 0: return
-    if idle-grace_ and idle-grace_.in-us > 0 and host_ and not error_ and not cleanup-error_ and
-        not (controller_ and controller_.close-error):
+    if idle-grace_ and idle-grace_.in-us > 0 and host_ and not has-failed_:
       generation := ++idle-generation_
       idle-timer_ = task --background::
         sleep idle-grace_
@@ -131,6 +141,14 @@ class Host:
           catch: close-now_
       return
     close-now_
+
+  /**
+  Immediately closes an unreferenced host that failed in its idle grace window.
+
+  Otherwise the next session couldn't start until the end of the window.
+  */
+  flush-failed -> none:
+    if not closing_ and has-failed_: flush-idle
 
   /** Immediately closes an unreferenced host waiting in its idle grace window. */
   flush-idle -> none:

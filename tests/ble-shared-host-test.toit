@@ -26,6 +26,8 @@ main:
     factory-close-failure
     automatic-close-failure
     idle-grace-reuse-and-flush
+    failure-before-idle-grace
+    failure-in-idle-grace
 
 automatic-close-failure:
   factory := Factory
@@ -335,3 +337,42 @@ idle-grace-reuse-and-flush:
   finally:
     responder.cancel
     pool.fail
+
+/** Runs $block with a host that keeps its controller for a long time, and one session. */
+with-idle-grace [block]:
+  factory := Factory
+  pool := shared.Host factory --idle-grace=(Duration --m=1)
+  pool.retain
+  responder := task:: fixture.initialize-replies factory.radio
+  try:
+    pool.setup: null
+    block.call factory pool
+  finally:
+    responder.cancel
+    pool.fail
+
+fail-controller factory/Factory -> none:
+  // A hardware error.
+  factory.radio.received.add #[4, 0x10, 1, 0]
+  expect-throw "HCI_HARDWARE_ERROR": factory.host.receive
+
+/** A controller that failed must not wait for the next session. */
+failure-before-idle-grace:
+  with-idle-grace: | factory/Factory pool/shared.Host |
+    fail-controller factory
+    expect-throw "GATT_SERVICE_BUSY": pool.retain
+    pool.release
+    expect pool.released
+
+failure-in-idle-grace:
+  with-idle-grace: | factory/Factory pool/shared.Host |
+    pool.flush-failed
+    pool.release
+    pool.flush-failed
+    expect-not pool.released
+    fail-controller factory
+    expect-throw "GATT_SERVICE_BUSY": pool.retain
+    expect-not pool.released
+    // The provider does this before it uses the host again.
+    pool.flush-failed
+    expect pool.released
