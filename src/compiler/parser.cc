@@ -1006,21 +1006,7 @@ Declaration* Parser::parse_declaration(bool is_abstract, Source::Range abstract_
   }
   auto parameters = return_type_parameters.second;
 
-  // Allow colons to be at the same level as the declaring method.
-  // Something like:
-  //   foo
-  //       param1
-  //       param2
-  //   :
-  //     body
-  if (current_token() == Token::DEDENT) {
-    if (peek_token() == Token::COLON &&
-        indentation_stack_.top_indentation() == current_indentation() &&
-        indentation_stack_.is_outmost(IndentationStack::DECLARATION_SIGNATURE)) {
-      // Consume the detent.
-      consume();
-    }
-  }
+  skip_dedent_before_body_colon(IndentationStack::DECLARATION_SIGNATURE);
   Sequence* body;
   if (current_token() == Token::COLON) {
     consume();
@@ -1255,6 +1241,23 @@ bool Parser::is_at_state() {
       peek_state(n + 1).token == Token::IDENTIFIER;
 }
 
+/// Allows colons to be at the same level as the declaring method or state.
+///
+/// Something like:
+///   foo
+///       param1
+///       param2
+///   :
+///     body
+void Parser::skip_dedent_before_body_colon(IndentationStack::Kind kind) {
+  if (current_token() == Token::DEDENT &&
+      peek_token() == Token::COLON &&
+      indentation_stack_.top_indentation() == current_indentation() &&
+      indentation_stack_.is_outmost(kind)) {
+    consume();
+  }
+}
+
 Class* Parser::parse_state() {
   ASSERT(is_at_state());
   start_multiline_construct(IndentationStack::CLASS);
@@ -1272,6 +1275,7 @@ Class* Parser::parse_state() {
   auto name = parse_identifier();
   bool allow_return_type;
   auto parameters = parse_parameters(allow_return_type = false).second;
+  skip_dedent_before_body_colon(IndentationStack::CLASS);
   int member_indentation = -1;
   if (current_token() == Token::COLON) {
     consume();

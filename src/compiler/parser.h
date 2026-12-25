@@ -547,6 +547,7 @@ class Parser {
   // `become` have a special meaning.
   bool in_statemachine_ = false;
   bool is_at_state();
+  void skip_dedent_before_body_colon(IndentationStack::Kind kind);
   ast::Class* parse_state();
   void parse_members(ListBuilder<ast::Declaration*>* members,
                      ListBuilder<ast::Class*>* states,

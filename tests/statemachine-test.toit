@@ -34,6 +34,7 @@ main:
   test-generic-calls
   test-static
   test-two-machines
+  test-layout
 
 check-log expected/List -> none:
   expect-list-equals expected log
@@ -686,3 +687,28 @@ test-two-machines:
   ping.hit 5
   expect-equals 3 ping.hits
   expect-equals 3 pong.hits
+
+statemachine Layout:
+  sum -> int: return 0
+  start -> none:
+
+  initial state first:
+    start:
+      become second
+          1
+          --y=2
+  state second
+      x/int
+      --y/int
+  :
+    initial state inner
+        --z/int=3
+    :
+      sum: return x + y + z
+
+  state unused: start: become unused
+
+test-layout:
+  machine := Layout
+  machine.start
+  expect-equals 6 machine.sum
