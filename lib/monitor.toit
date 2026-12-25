@@ -131,6 +131,10 @@ monitor Signal:
   waiters_ /int := 0
   current_ /int := 0
   awaited_ /int := 0
+  // Tickets up to this one were raised by a call to $raise without a maximum.
+  raised-all_ /int := 0
+  // The tickets after current_ whose tasks don't wait anymore.
+  abandoned_ /Set? := null
 
   /**
   Waits until the signal has been raised.
@@ -164,18 +168,49 @@ monitor Signal:
   raise --max/int?=null -> none:
     if max:
       if max < 1: throw "INVALID_ARGUMENT"
-      current_ = min awaited_ (current_ + max)
+      raise-max_ max
     else:
       current_ = awaited_
+      raised-all_ = awaited_
+      abandoned_ = null
+
+  raise-max_ max/int -> none:
+    while max > 0 and current_ < awaited_:
+      current_++
+      if abandoned_ and abandoned_.contains current_:
+        abandoned_.remove current_
+      else:
+        max--
+
+  // If a task was canceled or timed out, then $raise must not count it as a
+  // task that was woken up.
+  abandon_ ticket/int -> none:
+    if ticket <= current_:
+      // This task had been chosen by a call to $raise with a maximum. Choose another one.
+      if ticket > raised-all_: raise-max_ 1
+      return
+    if ticket != awaited_:
+      if not abandoned_: abandoned_ = {}
+      abandoned_.add ticket
+      return
+    // Take back the ticket. Also take back abandoned tickets that are now last, so
+    // that their number is limited by the number of waiting tasks.
+    awaited_--
+    while abandoned_ and awaited_ > current_ and abandoned_.contains awaited_:
+      abandoned_.remove awaited_
+      awaited_--
 
   // Helper method for condition waiting.
   wait_ [condition] -> none:
     waiters_++
+    ticket := null
     try:
       while true:
-        awaited := awaited_
-        awaited_ = ++awaited
-        await: current_ >= awaited
+        ticket = awaited_ + 1
+        awaited_ = ticket
+        await: current_ >= ticket
+        // The ticket has been used.
+        ticket = null
         if condition.call: return
     finally:
       if waiters_-- == 1:
@@ -183,7 +218,10 @@ monitor Signal:
         // so it is safe to reset the counters. This helps avoid
         // the ever increasing counter issue that may lead to poor
         // performance in (very) extreme cases.
-        current_ = awaited_ = 0
+        current_ = awaited_ = raised-all_ = 0
+        abandoned_ = null
+      else if ticket:
+        abandon_ ticket
 
 /**
 A synchronization gate.
@@ -342,6 +380,8 @@ monitor Mailbox:
   static STATE-SENT_     / int ::= 1
   static STATE-RECEIVED_ / int ::= 2
   static STATE-REPLIED_  / int ::= 3
+  // The message was received, but its sender doesn't wait for the reply anymore.
+  static STATE-ABANDONED_ / int ::= 4
 
   state_ / int := STATE-READY_
   message_ / any := null
@@ -350,16 +390,21 @@ monitor Mailbox:
   Sends the $message to another task.
 
   This operation blocks until the other task replies.
+
+  If this task is canceled or times out before the message was received, then the
+    message is withdrawn. If it was already received, then the reply is ignored.
+    Other tasks can send their messages once the reply has been given.
   */
   send message/any -> any:
     await: state_ == STATE-READY_
     state_ = STATE-SENT_
     message_ = message
-    await: state_ == STATE-REPLIED_
-    result := message_
-    state_ = STATE-READY_
-    message_ = null
-    return result
+    try:
+      await: state_ == STATE-REPLIED_
+      return message_
+    finally:
+      state_ = state_ == STATE-RECEIVED_ ? STATE-ABANDONED_ : STATE-READY_
+      message_ = null
 
   /**
   Receives a message from another task.
@@ -379,6 +424,9 @@ monitor Mailbox:
   This unblocks the other task, which is waiting in $send.
   */
   reply message/any -> none:
+    if state_ == STATE-ABANDONED_:
+      state_ = STATE-READY_
+      return
     if state_ != STATE-RECEIVED_: throw "No message received"
     state_ = STATE-REPLIED_
     message_ = message
