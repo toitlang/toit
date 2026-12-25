@@ -4,6 +4,7 @@
 
 import io
 import net
+import net.connectivity show ConnectivitySource_ ConnectivityListener_
 import net.udp
 import net.tcp
 import system
@@ -38,6 +39,9 @@ abstract class NetworkServiceClientBase extends ServiceClient implements Network
 
   quarantine name/string -> none:
     invoke_ NetworkService.QUARANTINE-INDEX name
+
+  watch-connectivity_ handle/int token/int? -> none:
+    invoke_ NetworkService.WATCH-CONNECTIVITY-INDEX [handle, token]
 
   udp-open handle/int port/int? -> int:
     return invoke_ NetworkService.UDP-OPEN-INDEX [handle, port]
@@ -346,6 +350,9 @@ abstract class ProxyingNetworkServiceProviderBase extends ServiceProvider implem
       return resolve ((resource client arguments[0]) as ProxyingNetworkResource_) arguments[1]
     if index == NetworkService.QUARANTINE-INDEX:
       return quarantine arguments
+    if index == NetworkService.WATCH-CONNECTIVITY-INDEX:
+      network := (resource client arguments[0]) as ProxyingNetworkResource_
+      return network.watch-connectivity arguments[1]
 
     if index == NetworkService.UDP-OPEN-INDEX:
       network := network-for client arguments[0]
@@ -479,7 +486,9 @@ abstract class ProxyingNetworkServiceProviderBase extends ServiceProvider implem
       // The client may have been closed while the interface was opened. Nobody
       // would release a resource that is registered for it now.
       if (pid --client=client) == null: throw "Network closed"
-      result := [null, proxy-mask | NetworkService.PROXY-QUARANTINE, network.name]
+      mask := proxy-mask | NetworkService.PROXY-QUARANTINE
+      if network is ConnectivitySource_: mask |= NetworkService.PROXY-CONNECTIVITY
+      result := [null, mask, network.name]
       result[0] = (ProxyingNetworkResource_ this client state network).serialize-for-rpc
       return result
     finally: | is-exception _ |
@@ -501,6 +510,7 @@ abstract class ProxyingNetworkServiceProviderBase extends ServiceProvider implem
 
 class ProxyingNetworkResource_ extends NetworkResource:
   network/net.Interface
+  listener_/ConnectivityListener_? := null
 
   constructor provider/ServiceProvider client/int state/NetworkState .network:
     super provider client state --notifiable
@@ -508,6 +518,29 @@ class ProxyingNetworkResource_ extends NetworkResource:
   active-network -> net.Interface:
     if network.is-closed: throw "Network closed"
     return network
+
+  watch-connectivity token/int? -> none:
+    if not active-network is ConnectivitySource_: throw "UNSUPPORTED"
+    stop-watching_
+    if token == null: return
+    listener := ConnectivityListener_:: | snapshot/net.Connectivity |
+      if not is-closed:
+        notify_ [NetworkService.NOTIFY-CONNECTIVITY, token, snapshot.link-up, snapshot.address-bytes_]
+    listener_ = listener
+    try:
+      (network as ConnectivitySource_).add-connectivity-listener_ listener
+    finally: | failed _ |
+      if failed and identical listener listener_: stop-watching_
+
+  stop-watching_ -> none:
+    listener := listener_
+    if not listener: return
+    listener_ = null
+    (network as ConnectivitySource_).remove-connectivity-listener_ listener
+
+  on-closed -> none:
+    stop-watching_
+    super
 
 /**
 Proxies an interface through the network service and keeps it open while a

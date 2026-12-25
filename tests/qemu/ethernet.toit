@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import expect show *
+import monitor
 import net
 import net.ethernet
 import net.udp
@@ -23,6 +24,12 @@ exercise --rounds/List=[0, 1] -> none:
         network := ethernet.open
         try:
           expect-equals #[10, 0, 2, 15] network.address.raw
+          expect network.supports-connectivity-events
+          initial := monitor.Latch
+          network.on-connectivity-changed:: | state/net.Connectivity | initial.set state
+          snapshot/net.Connectivity := initial.get
+          expect snapshot.is-connected
+          expect-equals network.address snapshot.address
           print "ETHERNET-DHCP $round $(network.address)"
           test-tcp network round
           // Both service selectors must share a link. Closing the first
