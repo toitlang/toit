@@ -6,8 +6,8 @@
 Compares the results of the ULP coprocessor with the results of the normal
   virtual machine.
 
-Must be run on an ESP32 with a firmware that supports the ULP. Doesn't need any
-  wiring.
+Must be run on an ESP32, ESP32-S2, ESP32-S3, or ESP32-C6 with a firmware that
+  supports the ULP. Doesn't need any wiring.
 */
 
 import esp32.ulp
@@ -17,26 +17,27 @@ import ...esp32-ulp-test as host
 
 /** Runs the programs on the real coprocessor. */
 class Hardware:
-  image/ulp.Image_
+  target-image/ulp.TargetImage_
   inputs_/Map ::= {:}
   static runs := 0
 
-  constructor .image:
+  constructor image/ulp.Image_:
+    target-image = image.target_ ulp.target_
 
   set-slot index/int value/int -> none: inputs_[index] = value
 
   tick -> none:
     ulp.stop_
-    ulp.load_ image.bytes
-    inputs_.do: | index value | ulp.write_ (10 + index) (value & 0xffff)
+    ulp.load_ target-image.bytes
+    inputs_.do: | index value | ulp.write_ (target-image.slot-offset + index) (value & 0xffff)
     ulp.start_ 500
     runs++
     deadline := Time.monotonic-us + 200_000
     while status == 0:
       if Time.monotonic-us > deadline: throw "TIMEOUT"
 
-  slot index/int -> int: return ulp.from-uint16_ (ulp.read_ (10 + index))
-  status -> int: return ulp.read_ ulp.HEADER-STATUS_
+  slot index/int -> int: return ulp.from-uint16_ (ulp.read_ (target-image.slot-offset + index))
+  status -> int: return ulp.read_ (target-image.header-offset + ulp.HEADER-STATUS_)
 
 main:
   run-test: test

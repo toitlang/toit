@@ -44,6 +44,9 @@ void gpio_pool_put(int num);
 // Whether nobody has reserved the pin.
 bool gpio_pool_is_available(int num);
 
+// Whether the pin is restricted (for example used for flash or PSRAM).
+bool gpio_is_restricted_pin(int num);
+
 // The configuration of a pin that was opened as `gpio.Pin`.
 enum GpioConfigFlag {
   GPIO_CONFIG_INPUT = 1,

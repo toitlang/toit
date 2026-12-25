@@ -3,16 +3,17 @@
 // found in the lib/LICENSE file.
 
 /**
-Support for running code on the ultra-low-power coprocessor (ULP) of the ESP32.
+Support for running code on the ultra-low-power coprocessor (ULP) of ESP32
+  devices.
 
 The ULP continues to run while the main processor is in deep sleep. It can
   count pulses, supervise analog values, or read sensors, and wake the main
   processor only when that is necessary.
 
 # Requirements
-The program only runs on the original ESP32 with a firmware that has the ULP
-  enabled (the `esp32-ulp` variant). On all other devices $spawn throws
-  "ULP_UNSUPPORTED".
+The program runs on ESP32 (ULP-FSM), ESP32-S2 (ULP-RISC-V), ESP32-S3
+  (ULP-RISC-V), and ESP32-C6 (LP-Core) devices with a firmware that has the
+  ULP enabled. On all other devices $spawn throws "ULP_UNSUPPORTED".
 
 # Example
 ```
@@ -21,7 +22,7 @@ import esp32.ulp
 import gpio
 
 PULSES ::= ulp.Shared 0
-PIN ::= gpio.Pin 27 --input --pull-up
+PIN ::= gpio.Pin 2 --input --pull-up
 
 main:
   program := ulp.spawn --period=(Duration --ms=5)::
@@ -40,8 +41,9 @@ main:
   esp32.deep-sleep (Duration --h=1)
 ```
 
-The code of the lambda is compiled for the ULP. The compiler reports an error
-  if it uses features that aren't available there.
+The code of the lambda is compiled for every compatible ULP architecture. The
+  compiler reports an error if it uses features that aren't available there, or
+  if no supported chip supports the used pins and peripherals.
 
 # Lifetime
 The program is independent of the process that started it. It continues to run
@@ -74,8 +76,11 @@ The ULP uses the same $gpio.Pin objects as the main processor. The pin must be
   stored in a global, and all arguments that configure it must be constants.
   Only $gpio.Pin.get and $gpio.Pin.set are supported on the ULP.
 
-Only the pins 0, 2, 4, 12-15, 25-27, and 32-39 can be used. The pins 34-39 can
-  only be used as input, and don't have pull-ups or pull-downs.
+The supported pins depend on the chip:
+- ESP32: pins 0, 2, 4, 12-15, 25-27, and 32-39. Pins 34-39 can only be used as
+  input and don't have pull-ups or pull-downs.
+- ESP32-S2 and ESP32-S3: pins 0-21.
+- ESP32-C6: pins 0-7.
 
 From the call to $spawn until the program is stopped, both processors can use the
   pin at the same time:
@@ -116,7 +121,9 @@ If the same program is already running (typically because the device woke up
 
 Throws "ALREADY_IN_USE" if a different program is running. Use $stop to stop
   that program.
-Throws "ULP_UNSUPPORTED" if the device or the firmware doesn't support the ULP.
+Throws "ULP_UNSUPPORTED" if the device or the firmware doesn't support the ULP
+  or the pins/peripherals used by the program.
+Throws "OUT_OF_BOUNDS" if the compiled program doesn't fit in $available-memory.
 */
 spawn --period/Duration lambda/Lambda -> Program:
   // The compiler replaces all calls to this function.
@@ -173,8 +180,8 @@ Enables the ULP to wake the main processor from deep sleep.
 
 Must be called before every deep sleep.
 
-The esp32 can't use this wakeup source together with the external wakeup source
-  for a single pin (ext0).
+The original ESP32 can't use this wakeup source together with the external
+  wakeup source for a single pin (ext0).
 */
 enable-wakeup -> none:
   enable-wakeup_
@@ -204,10 +211,10 @@ class Program:
   static HAS-OVERFLOW_ ::= 2
   static HAS-THROWN_ ::= 3
 
-  image_/Image_
+  target-image_/TargetImage_
   id_/int
 
-  constructor.private_ .image_ .id_:
+  constructor.private_ .target-image_ .id_:
 
   /**
   Whether the program is still running.
@@ -216,7 +223,8 @@ class Program:
     error.
   */
   is-running -> bool:
-    return program-id_ == id_ and (read_ HEADER-STATUS_) == 0 and is-running_
+    status-word := target-image_.header-offset + HEADER-STATUS_
+    return program-id_ == id_ and (read_ status-word) == 0 and is-running_
 
   /**
   The error that stopped the program.
@@ -225,9 +233,10 @@ class Program:
   */
   error -> string?:
     if program-id_ != id_: return null
-    status := read_ HEADER-STATUS_
+    base := target-image_.header-offset
+    status := read_ (base + HEADER-STATUS_)
     if status <= HAS-ENDED_: return null
-    location := image_.location-for_ (read_ HEADER-ERROR-POSITION_)
+    location := target-image_.location-for_ (read_ (base + HEADER-ERROR-POSITION_))
     message := "UNKNOWN"
     if status == HAS-OVERFLOW_: message = "OVERFLOW"
     else if status == HAS-THROWN_: message = "THROWN"
@@ -258,11 +267,25 @@ class Shared implements Resource_:
 
   value_/int := ?
   slot_/int? := null
+  bound-program-id_/int? := null
 
   /** Constructs a variable that starts with the $initial value. */
   constructor .initial:
     check-int16_ initial
     value_ = initial
+
+  /**
+  Returns the live RTC memory slot if this variable is still bound to the
+    currently loaded ULP program, or null otherwise.
+  */
+  active-slot_ -> int?:
+    slot := slot_
+    if not slot: return null
+    if bound-program-id_ != program-id_:
+      slot_ = null
+      bound-program-id_ = null
+      return null
+    return slot
 
   /**
   The current value.
@@ -272,13 +295,13 @@ class Shared implements Resource_:
     running on the ULP.
   */
   value -> int:
-    slot := slot_
+    slot := active-slot_
     return slot ? (from-uint16_ (read_ slot)) : value_
 
   /** Sets the current value. */
   value= new-value/int -> none:
     check-int16_ new-value
-    slot := slot_
+    slot := active-slot_
     if slot: write_ slot (new-value & 0xffff)
     else: value_ = new-value
 
@@ -290,8 +313,13 @@ class Shared implements Resource_:
 /**
 An analog input that is used by the ULP.
 
-Only the pins 32-39 can be used. While the program is active, the main processor
-  can't use any of these pins as analog input.
+The supported pins depend on the chip:
+- ESP32: pins 32-39.
+- ESP32-S2 and ESP32-S3: pins 1-10.
+- ESP32-C6: not supported on the LP-Core.
+
+While the program is active, the main processor can't use any ADC1 pin as
+  analog input.
 */
 class Adc implements Resource_:
   /** The GPIO number of the pin. */
@@ -304,8 +332,7 @@ class Adc implements Resource_:
   /**
   Measures the voltage.
 
-  Returns the raw result of the converter which is between 0 and 4095. The
-    value isn't calibrated.
+  Returns the raw result of the converter (0 to 4095). The value isn't calibrated.
   This function must only be used in code that runs on the ULP.
   */
   get -> int:
@@ -330,15 +357,19 @@ An I2C bus that is used by the ULP.
 The ULP is the only controller on the bus. The bus is driven by software and has
   a frequency below 100kHz. Clock stretching isn't supported.
 
-The pins 0, 2, 4, 12-15, 25-27, 32, and 33 can be used. The main processor can't
-  use them while the program is active. The bus needs pull-up resistors. The
-  internal pull-ups (enabled with `--pull-up`) are weak and only work for short
-  wires.
+The supported pins depend on the chip:
+- ESP32: pins 0, 2, 4, 12-15, 25-27, 32, and 33.
+- ESP32-S2 and ESP32-S3: pins 0-21.
+- ESP32-C6: pins 0-7.
+
+The main processor can't use them while the program is active. The bus needs
+  pull-up resistors. The internal pull-ups (enabled with `--pull-up`) are weak
+  and only work for short wires.
 
 # Example
 Reads a signed 16-bit big-endian value from register 0 of the device 0x48:
 ```
-BUS ::= ulp.I2c --sda=32 --scl=33
+BUS ::= ulp.I2c --sda=2 --scl=4
 
 read-temperature -> int:
   BUS.start-write 0x48
@@ -452,8 +483,14 @@ class PinResource_ implements Resource_:
         flags & OPEN-DRAIN_ != 0
         true
 
-// The layout of the header. Keep in sync with `src/ulp_esp32.h` and
-// `src/compiler/ulp.cc`.
+// Target IDs. Keep in sync with `src/ulp_esp32.h` and `src/compiler/ulp.cc`.
+TARGET-ESP32_ ::= 0
+TARGET-ESP32S2_ ::= 1
+TARGET-ESP32S3_ ::= 2
+TARGET-ESP32C6_ ::= 3
+
+// Relative header word offsets (added to a target's header-offset).
+// Keep in sync with `src/ulp_esp32.h` and `src/compiler/ulp.cc`.
 HEADER-ID_ ::= 1
 HEADER-STATUS_ ::= 6
 HEADER-ERROR-POSITION_ ::= 7
@@ -469,25 +506,19 @@ check-int16_ value/int -> none:
 from-uint16_ value/int -> int:
   return value >= 0x8000 ? value - 0x1_0000 : value
 
-/**
-A compiled program.
-
-The compiler creates calls to $image_, $add-location_, $add-resource_, $add-pin_,
-  $add-captured-int_, and $add-captured-bool_.
-*/
-class Image_:
+/** A compiled ULP binary for a single chip target. */
+class TargetImage_:
+  target/int
   bytes/ByteArray
-  resources/List ::= []
+  header-offset/int
+  slot-offset/int
   locations_/Map ::= {:}
-  slot-count_/int := 0
 
-  constructor .bytes:
+  constructor .target .bytes .header-offset .slot-offset:
 
-  /** Fills in the next slot and returns its index. */
-  add-slot value/int -> int:
-    index := HEADER-SIZE_ + slot-count_++
-    io.LITTLE-ENDIAN.put-uint32 bytes (index * 4) (value & 0xffff)
-    return index
+  set-slot index/int value/int -> none:
+    word-index := slot-offset + index
+    io.LITTLE-ENDIAN.put-uint32 bytes (word-index * 4) (value & 0xffff)
 
   location-for_ address/int -> string:
     locations_.do: | path/string table/ByteArray |
@@ -496,22 +527,102 @@ class Image_:
           return "$path:$(io.LITTLE-ENDIAN.uint16 table i + 2)"
     return "unknown location"
 
-  compute-id period-us/int -> int:
-    configuration := "$period-us"
+  compute-id period-us/int resources/List -> int:
+    configuration := "$target:$period-us"
     resources.do: | resource/Resource_ | configuration += resource.description_.stringify
     return crc.crc32 (bytes + configuration.to-byte-array)
 
-// If $is-for-device, throws if the program can't run on this device. Otherwise,
-// the program is only used for tests.
-image_ bytes/ByteArray is-for-device/bool -> Image_:
+/**
+A compiled multi-target program bundle.
+
+The compiler creates calls to $image_, $add-target_, $add-location_,
+  $finalize-targets_, $add-resource_, $add-pin_, $add-captured-int_, and
+  $add-captured-bool_.
+*/
+class Image_:
+  is-for-device_/bool
+  device-target_/int?
+  targets_/Map ::= {:}
+  oversized-targets_/Set ::= {}
+  resources/List ::= []
+  slot-count_/int := 0
+
+  constructor .is-for-device_ .device-target_:
+
+  /** Fills in the next slot across all retained targets and returns its index. */
+  add-slot value/int -> int:
+    index := slot-count_++
+    targets_.do --values: | target-image/TargetImage_ |
+      target-image.set-slot index value
+    return index
+
+  has-target_ target/int -> bool:
+    return targets_.contains target
+
+  is-oversized-target_ target/int -> bool:
+    return oversized-targets_.contains target
+
+  target_ target/int -> TargetImage_?:
+    return targets_.get target
+
+  target-bytes_ target/int -> ByteArray?:
+    entry := targets_.get target
+    return entry ? entry.bytes : null
+
+  /** Convenience getter returning the ESP32 image if present, or the first target. */
+  bytes -> ByteArray:
+    entry := targets_.get TARGET-ESP32_
+    if entry: return entry.bytes
+    targets_.do --values: | t/TargetImage_ | return t.bytes
+    throw "ULP_UNSUPPORTED"
+
+  location-for_ address/int --target/int?=null -> string:
+    if target != null:
+      entry := targets_.get target
+      return entry ? (entry.location-for_ address) : "unknown location"
+    if device-target_ != null:
+      entry := targets_.get device-target_
+      return entry ? (entry.location-for_ address) : "unknown location"
+    entry := targets_.get TARGET-ESP32_
+    if entry: return entry.location-for_ address
+    targets_.do --values: | t/TargetImage_ | return t.location-for_ address
+    return "unknown location"
+
+  selected-target_ -> TargetImage_:
+    if device-target_ == null: throw "ULP_UNSUPPORTED"
+    if oversized-targets_.contains device-target_: throw "OUT_OF_BOUNDS"
+    entry := targets_.get device-target_
+    if not entry: throw "ULP_UNSUPPORTED"
+    return entry
+
+// If $is-for-device, throws if the device doesn't support the ULP. Otherwise,
+// the program is only used for tests and retains all compiled targets.
+image_ is-for-device/bool -> Image_:
   if is-for-device:
     if available-memory == 0: throw "ULP_UNSUPPORTED"
-    if bytes.size > available-memory: throw "OUT_OF_BOUNDS"
-  // The literal must not be modified.
-  return Image_ bytes.copy
+    return Image_ true target_
+  return Image_ false null
 
-add-location_ image/Image_ path/string table/ByteArray -> Image_:
-  image.locations_[path] = table
+add-target_ image/Image_ target/int bytes/ByteArray header-offset/int slot-offset/int -> Image_:
+  if image.is-for-device_ and image.device-target_ != target: return image
+  // The literal must not be modified.
+  image.targets_[target] = TargetImage_ target bytes.copy header-offset slot-offset
+  return image
+
+add-oversized-target_ image/Image_ target/int -> Image_:
+  if image.is-for-device_ and image.device-target_ != target: return image
+  image.oversized-targets_.add target
+  return image
+
+add-location_ image/Image_ target/int path/string table/ByteArray -> Image_:
+  entry := image.targets_.get target
+  if entry: entry.locations_[path] = table
+  return image
+
+finalize-targets_ image/Image_ -> Image_:
+  if image.is-for-device_:
+    entry := image.selected-target_
+    if entry.bytes.size > available-memory: throw "OUT_OF_BOUNDS"
   return image
 
 // All shared variables must be added before any captured value.
@@ -545,17 +656,29 @@ spawn-image_ image/Image_ period/Duration -> Program:
   period-us := period.in-us
   if not 1 <= period-us <= Duration.MICROSECONDS-PER-HOUR: throw "OUT_OF_RANGE"
 
-  id := image.compute-id period-us
+  target-image := image.selected-target_
+  id := target-image.compute-id period-us image.resources
   existing := program-id_
   if existing == id:
     attach_
     // The caller sees all changes that have been made so far.
-    write_ HEADER-WAKE-PENDING_ 0
+    write_ (target-image.header-offset + HEADER-WAKE-PENDING_) 0
   else:
-    if existing and is-running_: throw "ALREADY_IN_USE"
+    if existing and is-running_ and (read_ (target-image.header-offset + HEADER-STATUS_)) == 0:
+      throw "ALREADY_IN_USE"
     stop_
-    io.LITTLE-ENDIAN.put-uint32 image.bytes (HEADER-ID_ * 4) id
-    load_ image.bytes
+    id-offset := (target-image.header-offset + HEADER-ID_) * 4
+    io.LITTLE-ENDIAN.put-uint32 target-image.bytes id-offset id
+    load_ target-image.bytes
+    // Apply any pre-spawn `Shared.value=` writes while keeping `initial` in
+    // the CRC32 program ID so deep-sleep attach still matches.
+    shared-slot := target-image.slot-offset
+    image.resources.do: | resource/Resource_ |
+      if resource is Shared:
+        shared := resource as Shared
+        if shared.value_ != shared.initial:
+          write_ shared-slot (shared.value_ & 0xffff)
+        shared-slot++
     is-started := false
     try:
       image.resources.do: | resource/Resource_ | resource.configure_
@@ -564,13 +687,20 @@ spawn-image_ image/Image_ period/Duration -> Program:
     finally:
       if not is-started: stop_
 
-  slot := HEADER-SIZE_
+  slot := target-image.slot-offset
   image.resources.do: | resource/Resource_ |
-    if resource is Shared: (resource as Shared).slot_ = slot++
-  return Program.private_ image id
+    if resource is Shared:
+      shared := resource as Shared
+      shared.slot_ = slot++
+      shared.bound-program-id_ = id
+      shared.value_ = shared.initial
+  return Program.private_ target-image id
 
 memory-size_ -> int:
   #primitive.ulp.memory-size
+
+target_ -> int:
+  #primitive.ulp.target
 
 stop_ -> none:
   #primitive.ulp.stop

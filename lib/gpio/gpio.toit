@@ -54,6 +54,9 @@ Pins 10-11 are not led out to any chip pins.
 Pins 12-13 are JTAG pins, and should not be used if JTAG support is needed.
 Pins 0-6 are ADC pins of channel 1.
 Pins 0-7 are RTC pins and can be used in deep-sleep.
+The RTC pins (0-7) can also be used by programs on the ULP LP-Core coprocessor.
+  The main processor can use the same $Pin at the same time, but with some
+  restrictions. See the `esp32.ulp` library.
 For chip variants without an in-package flash, GPIO14 is not led out to any
   chip pins.
 
@@ -79,6 +82,9 @@ Pins 1-10 are ADC pins of channel 1.
 Pins 11-20 are ADC pins of channel 2. ADC channel 2 has restrictions and
   should be avoided if possible.
 Pins 0-21 are RTC pins and can be used in deep-sleep.
+The RTC pins (0-21) can also be used by programs on the ULP RISC-V coprocessor.
+  The main processor can use the same $Pin at the same time, but with some
+  restrictions. See the `esp32.ulp` library.
 Pin 46 is fixed to pull-down and is input only.
 
 # ESP32S3
@@ -94,6 +100,9 @@ Pins 1-10 are ADC pins of channel 1.
 Pins 11-20 are ADC pins of channel 2. ADC channel 2 has restrictions and
   should be avoided if possible.
 Pins 0-21 are RTC pins and can be used in deep-sleep.
+The RTC pins (0-21) can also be used by programs on the ULP RISC-V coprocessor.
+  The main processor can use the same $Pin at the same time, but with some
+  restrictions. See the `esp32.ulp` library.
 */
 
 /**

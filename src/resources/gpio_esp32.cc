@@ -36,8 +36,7 @@
 #include "../ulp_esp32.h"
 
 #ifdef TOIT_ULP
-#include <driver/rtc_io.h>
-#include <soc/rtc_io_reg.h>
+#include <soc/gpio_reg.h>
 #endif
 
 #include "../event_sources/ev_queue_esp32.h"
@@ -143,6 +142,10 @@ bool gpio_pool_take(int num) {
 bool gpio_pool_is_available(int num) {
   Locker locker(OS::global_mutex());
   return !gpio_pins.is_taken(locker, num);
+}
+
+bool gpio_is_restricted_pin(int num) {
+  return is_restricted_pin(num);
 }
 
 static void reset_pin(int num) {
@@ -341,7 +344,11 @@ bool gpio_share(int num, int flags, int* current_level) {
   auto resource = open_pins[num];
   if (resource == null || resource->has_interrupt_listeners()) return false;
   resource->set_config_flags(flags);
-  uint32 out = num < 32 ? GPIO.out : GPIO.out1.data;
+#ifdef GPIO_OUT1_REG
+  uint32 out = num < 32 ? REG_READ(GPIO_OUT_REG) : REG_READ(GPIO_OUT1_REG);
+#else
+  uint32 out = REG_READ(GPIO_OUT_REG);
+#endif
   *current_level = (out >> (num & 31)) & 1;
   return true;
 }
@@ -355,7 +362,7 @@ void gpio_restore_digital(const Locker& global_locker, int num) {
   }
   gpio_num_t gpio = static_cast<gpio_num_t>(num);
   if ((flags & GPIO_CONFIG_OUTPUT) != 0) {
-    gpio_set_level(gpio, REG_GET_BIT(RTC_GPIO_OUT_REG, 1u << (RTC_GPIO_OUT_DATA_S + rtc_io_number_get(gpio))) != 0);
+    gpio_set_level(gpio, Ulp::get_output_level(num));
   }
   gpio_config_t cfg = make_config(num, flags);
   // This also disconnects the pin from the RTC peripheral.

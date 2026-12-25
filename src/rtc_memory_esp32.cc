@@ -153,6 +153,8 @@ void RtcMemory::set_up() {
       // Time drifted backwards while sleeping, clear RTC.
       if (rtc.system_time_us_before_deep_sleep > OS::get_system_time()) {
         reset_rtc("system time drifted backwards");
+      } else {
+        Ulp::on_boot();
       }
       break;
 

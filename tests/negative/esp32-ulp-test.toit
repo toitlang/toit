@@ -8,10 +8,16 @@ import gpio
 A ::= ulp.Shared 0
 OUTPUT ::= gpio.Pin 4 --output
 INPUT ::= gpio.Pin 4 --input
-BAD-PIN ::= gpio.Pin 5 --input
+BAD-PIN ::= gpio.Pin 99 --input
 BAD-OUTPUT ::= gpio.Pin 34 --output
-BAD-ADC ::= ulp.Adc 4
+BAD-ADC ::= ulp.Adc 25
 BAD-BUS ::= ulp.I2c --sda=34 --scl=33
+ESP32-ONLY-PIN ::= gpio.Pin 27 --input
+RV-ONLY-PIN ::= gpio.Pin 5 --input
+DUP-PIN-1 ::= gpio.Pin 2 --input
+DUP-PIN-2 ::= gpio.Pin 2 --output
+DUP-BUS ::= ulp.I2c --sda=2 --scl=4
+LINUX-PIN ::= gpio.Pin.linux 2 --path="/dev/gpiochip0" --input
 COMPUTED-PIN ::= gpio.Pin (compute) --input
 COMPUTED-PULL ::= gpio.Pin 27 --input --pull-up=(compute == 27)
 BAD-PULL ::= gpio.Pin 36 --input --pull-up
@@ -78,6 +84,10 @@ main:
   ulp.compile_:: A.value = changed
   captured := 0
   ulp.compile_:: captured = 5
+  untyped-capture := :: | x | ulp.compile_:: A.value = x
+  untyped-capture.call 1
+  bad-capture/string := "foo"
+  ulp.compile_:: x := bad-capture
 
   // Calls.
   ulp.compile_:: print "foo"
@@ -114,10 +124,24 @@ main:
   ulp.compile_:: OUTPUT.configure --input
   ulp.compile_:: INPUT.set-pull --up
   ulp.compile_:: INPUT.close
+  ulp.compile_:: A.value = ESP32-ONLY-PIN.get + RV-ONLY-PIN.get
+  ulp.compile_:: DUP-PIN-2.set DUP-PIN-1.get
+  ulp.compile_::
+    A.value = DUP-PIN-1.get
+    DUP-BUS.stop
+  ulp.compile_:: A.value = LINUX-PIN.get
 
   // Too big.
   ulp.compile_::
     50.repeat:
+      A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
+      A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
+      A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
+      A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
+      A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
+      A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
+      A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
+      A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
       A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
       A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)
       A.value = (A.value ^ 1) + (A.value ^ 2) + (A.value ^ 3) + (A.value ^ 4) + (A.value ^ 5)

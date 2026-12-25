@@ -88,6 +88,7 @@ namespace toit {
 
 #define MODULE_ULP(PRIMITIVE)                \
   PRIMITIVE(memory_size, 0)                  \
+  PRIMITIVE(target, 0)                       \
   PRIMITIVE(stop, 0)                         \
   PRIMITIVE(load, 1)                         \
   PRIMITIVE(start, 1)                        \
