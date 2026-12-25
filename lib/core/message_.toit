@@ -237,8 +237,12 @@ monitor MessageProcessor_:
     // the caller). The reply handler drops malformed replies without
     // throwing, so it only fails when this process is out of memory.
     // The same is true for a cancelation. If it was lost, then the resources of the
-    // canceled call would leak.
-    if (type == SYSTEM-RPC-REPLY_ or type == SYSTEM-RPC-CANCEL_)
+    // canceled call would leak. A request handler has tried to reply with an exception
+    // if it runs out of memory. If the request was lost, then the caller would wait
+    // forever.
+    if (type == SYSTEM-RPC-REPLY_
+        or type == SYSTEM-RPC-CANCEL_
+        or type == SYSTEM-RPC-REQUEST_)
         and is-out-of-memory_ exception:
       throw exception
 
