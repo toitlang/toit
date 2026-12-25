@@ -92,7 +92,7 @@ class Port extends Object with io.InMixin implements reader.Reader:
 
   The $tx, $rx, $rts, and $cts are GPIO numbers. The port reserves the pins and
     releases them again when the port is closed. At least one of $tx and $rx
-    must be given.
+    must be given, and they must be different pins.
 
   Passing a $gpio.Pin is deprecated; provide the integer GPIO number instead.
     The $gpio.Pin form will be removed in a future release.
@@ -140,9 +140,8 @@ class Port extends Object with io.InMixin implements reader.Reader:
       parity
       tx-flags
       mode
-    state_ = ResourceState_ resource-group_ uart_
-
-    add-finalizer this:: close
+    state_ = create-state_ resource-group_ uart_
+    add-close-finalizer_
 
   /**
   Constructs a UART port for the console UART.
@@ -173,9 +172,8 @@ class Port extends Object with io.InMixin implements reader.Reader:
     rx-buffer-size := large-buffers ? 4096 : 768
     tx-buffer-size := 1024
     uart_ = uart-create-console_ resource-group_ rx-buffer-size tx-buffer-size
-    state_ = ResourceState_ resource-group_ uart_
-
-    add-finalizer this:: close
+    state_ = create-state_ resource-group_ uart_
+    add-close-finalizer_
 
   /**
   Constructs a UART port using a $device path.
@@ -198,9 +196,27 @@ class Port extends Object with io.InMixin implements reader.Reader:
       --parity/int=PARITY-DISABLED:
     group := resource-group_
     uart_ = uart-create-path_ group device baud-rate data-bits stop-bits.value_ parity
-    state_ = ResourceState_ group uart_
+    state_ = create-state_ group uart_
+    add-close-finalizer_
 
-    add-finalizer this:: close
+  /** Creates the state for the $uart resource. Closes the resource if that fails. */
+  static create-state_ group uart -> ResourceState_:
+    state/ResourceState_? := null
+    try:
+      state = ResourceState_ group uart
+      return state
+    finally:
+      if not state:
+        critical-do --no-respect-deadline: uart-close_ group uart
+
+  /** Adds the finalizer. Closes this port if that fails. */
+  add-close-finalizer_ -> none:
+    added := false
+    try:
+      add-finalizer this:: close
+      added = true
+    finally:
+      if not added: close
 
   out -> UartWriter:
     if not out_: out_ = UartWriter.private_ this
