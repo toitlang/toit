@@ -33,6 +33,7 @@ PRIMITIVE(current_id) {
 }
 
 PRIMITIVE(writer_create) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(int, offset, int, byte_size);
   if (offset < 0 || offset + byte_size > FlashRegistry::allocations_size()) FAIL(OUT_OF_BOUNDS);
 

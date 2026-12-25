@@ -236,19 +236,7 @@ static void* find_free_area(const Locker& locker, uword size) {
   return null;
 }
 
-void* OS::allocate_pages(uword size) {
-  Locker locker(OS::resource_mutex());
-  ASSERT(Utils::is_aligned(size, TOIT_PAGE_SIZE));
-  size >>= TOIT_PAGE_SIZE_LOG2;
-  ASSERT(size <= 64);  // 64 bits per bitmap, since we use uint64.
-  void* result = find_free_area(locker, size);
-  if (result) use_virtual_memory(result, size << TOIT_PAGE_SIZE_LOG2);
-  return result;
-}
-
-void OS::free_pages(void* address, uword size) {
-  Locker locker(OS::resource_mutex());
-  word size_in_pages = size >> TOIT_PAGE_SIZE_LOG2;
+static void mark_area_free(const Locker& locker, void* address, word size_in_pages) {
   uword page_number = Utils::void_sub(address, toit_heap_range) >> TOIT_PAGE_SIZE_LOG2;
   uword index = page_number >> BITS_PER_UINT64_LOG_2;
   ASSERT(size_in_pages <= 64);  // 64 bits per bitmap, since we use uint64.
@@ -263,6 +251,24 @@ void OS::free_pages(void* address, uword size) {
     ASSERT(Utils::popcount(old_bits) - Utils::popcount(new_bits) == size_in_pages);
     toit_heap_bits[index] = new_bits;
   }
+}
+
+void* OS::allocate_pages(uword size) {
+  Locker locker(OS::resource_mutex());
+  ASSERT(Utils::is_aligned(size, TOIT_PAGE_SIZE));
+  size >>= TOIT_PAGE_SIZE_LOG2;
+  ASSERT(size <= 64);  // 64 bits per bitmap, since we use uint64.
+  void* result = find_free_area(locker, size);
+  if (!result) return null;
+  // Fails when the operating system refuses the memory.
+  if (use_virtual_memory(result, size << TOIT_PAGE_SIZE_LOG2)) return result;
+  mark_area_free(locker, result, size);
+  return null;
+}
+
+void OS::free_pages(void* address, uword size) {
+  Locker locker(OS::resource_mutex());
+  mark_area_free(locker, address, size >> TOIT_PAGE_SIZE_LOG2);
   unuse_virtual_memory(address, size);
 }
 

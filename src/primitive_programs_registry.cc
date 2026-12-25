@@ -32,6 +32,7 @@ PRIMITIVE(next_group_id) {
 }
 
 PRIMITIVE(spawn) {
+  process->object_heap()->set_allocation_failure_recoverable();
   ARGS(int, offset, int, group_id, Object, arguments);
 
   const FlashAllocation* allocation = FlashRegistry::allocation(offset);

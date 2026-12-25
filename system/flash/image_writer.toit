@@ -56,7 +56,7 @@ class ContainerImageWriter extends ServiceResource:
       metadata := #[flags, 0, 0, 0, 0]
       LITTLE-ENDIAN.put-uint32 metadata 1 data
       image-writer-commit_ image_ metadata
-      return FlashAllocation reservation_.offset
+      return FlashAllocation.committed reservation_.offset
     finally:
       close
 
