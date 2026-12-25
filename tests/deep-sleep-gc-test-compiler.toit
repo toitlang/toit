@@ -27,7 +27,11 @@ main args:
   tmp-dir := directory.mkdtemp "/tmp/toit-deep-sleep-test-"
   try:
     starts-path := "$tmp-dir/starts"
-    exit-code := pipe.run-program [toit-run, system.program-path, "SLEEP", starts-path]
+    // If the VM frees the program too early, then the next start only crashes
+    // reliably with a snapshot.
+    snapshot := "$tmp-dir/test.snapshot"
+    expect-equals 0 (pipe.run-program [toit-run, "-w", snapshot, system.program-path])
+    exit-code := pipe.run-program [toit-run, snapshot, "SLEEP", starts-path]
     expect-equals 0 exit-code
     expect-equals STARTS (file.read-contents starts-path).size
   finally:
