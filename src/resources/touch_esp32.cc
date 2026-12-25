@@ -269,8 +269,9 @@ PRIMITIVE(init) {
     ESP_ERROR_CHECK(touch_pad_set_fsm_mode(TOUCH_FSM_MODE_TIMER));
 
     touch_is_initialized = true;
-    touch_user_count++;
   }
+  // Every group decrements the count when it is torn down.
+  touch_user_count++;
 
   proxy->set_external_address(touch);
   return proxy;
@@ -293,6 +294,8 @@ PRIMITIVE(use) {
 
   auto resource = _new TouchResource(resource_group, pad);
   if (!resource) FAIL(MALLOC_FAILED);
+  bool successful_return = false;
+  Defer delete_resource { [&] { if (!successful_return) delete resource; } };
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
@@ -317,6 +320,7 @@ PRIMITIVE(use) {
 
   resource_group->register_resource(resource);
   proxy->set_external_address(resource);
+  successful_return = true;
 
   return proxy;
 }
