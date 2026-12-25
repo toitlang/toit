@@ -737,6 +737,9 @@ Object* Scheduler::process_stats(Array* array, int group_id, int process_id, Pro
 
 void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* scheduler_thread) {
   wait_for_any_gc_to_complete(locker, process, Process::RUNNING);
+  // While we waited, another process may have ended the execution. It only
+  // stopped the processes that were running.
+  if (has_exit_reason()) return;
   process->set_scheduler_thread(scheduler_thread);
   process->set_run_timestamp(OS::get_monotonic_time());
 
@@ -976,6 +979,11 @@ void Scheduler::process_ready(Process* process) {
 
 void Scheduler::process_ready(Locker& locker, Process* process) {
   USE(locker);  // We assume we own the mutex here.
+
+  // No process runs anymore. Resources still have events while we delete the
+  // processes, and must not start new threads or leave deleted processes in
+  // the ready queues.
+  if (has_exit_reason()) return;
 
   Process::State state = process->state();
   if (state != Process::IDLE) {
