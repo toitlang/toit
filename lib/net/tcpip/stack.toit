@@ -186,6 +186,7 @@ class Stack:
   set-link-up up/bool now-us/int effects/Effects -> none:
     if up == link-up_: return
     link-up_ = up
+    effects.connectivity-changed_ = true
     if ipv6_: ipv6_.set-link-up up now-us effects
     if not up:
       invalidate-cookies_
