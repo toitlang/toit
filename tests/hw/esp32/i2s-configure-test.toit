@@ -61,7 +61,9 @@ It must be possible to configure the bus once there is enough memory again.
 test-low-memory:
   bus := create-bus --master
   ballast := []
-  while not (catch: ballast.add (ByteArray 1_000)): null
+  // Native memory, as the drivers use it, too. A full Toit heap can still leave enough of it.
+  [1_000, 100].do: | size/int |
+    while not (catch: ballast.add (create-off-heap-byte-array size)): null
   failures := 0
   while true:
     error := catch: bus.configure --sample-rate=16000 --bits-per-sample=16
