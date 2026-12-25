@@ -141,7 +141,7 @@ Object** Interpreter::gc(
     bool is_system = VM::current()->scheduler()->is_boot_process(process_);
     int max_retries = is_system ? MAX_SYSTEM_ALLOCATION_RETRIES : MAX_ALLOCATION_RETRIES;
     // Waiting doesn't help if the process has reached its own limit.
-    if (process_->object_heap()->has_max_heap_size()) max_retries = 0;
+    if (process_->object_heap()->failed_because_of_max_heap_size(malloc_failed)) max_retries = 0;
     if (!is_system) {
       int64 elapsed = OS::get_monotonic_time() - allocation_retry_start_us_;
       if (has_fallback || elapsed > MAX_ALLOCATION_RETRY_US) max_retries = 0;
@@ -155,6 +155,8 @@ Object** Interpreter::gc(
       // Once in a while also collect the garbage of the other processes.
       bool try_hard = allocation_retries_ % 10 == 0;
       VM::current()->scheduler()->gc(process_, malloc_failed, try_hard || force_cross_process);
+      // Only the result of the next attempt counts.
+      process_->object_heap()->set_last_allocation_result(ObjectHeap::ALLOCATION_SUCCESS);
       attempts = 2;  // The caller increments it, and ends up here again.
       return load_stack();
     }
@@ -187,6 +189,10 @@ Object** Interpreter::gc(
   }
   store_stack(sp);
   VM::current()->scheduler()->gc(process_, malloc_failed, attempts > 1 || force_cross_process);
+#ifdef TOIT_ESP32
+  // Only the result of the next attempt counts for the check above.
+  process_->object_heap()->set_last_allocation_result(ObjectHeap::ALLOCATION_SUCCESS);
+#endif
   return load_stack();
 }
 
