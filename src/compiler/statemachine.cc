@@ -23,6 +23,7 @@
 
 #include "map.h"
 #include "monitor.h"
+#include "resolver.h"
 #include "set.h"
 #include "zone.h"
 
@@ -74,13 +75,36 @@ namespace {  // Anonymous.
 
 struct State;
 
+/// The name of a method together with everything that distinguishes overloads.
+std::string signature_of(Symbol name, bool is_setter, List<Parameter*> parameters) {
+  std::string result = name.c_str();
+  if (is_setter) result += "=";
+  int unnamed = 0;
+  int unnamed_blocks = 0;
+  std::vector<std::string> names;
+  for (auto parameter : parameters) {
+    if (parameter->is_named()) {
+      names.push_back(std::string(parameter->is_block() ? " [--" : " --") + parameter->name()->data().c_str());
+    } else if (parameter->is_block()) {
+      unnamed_blocks++;
+    } else {
+      unnamed++;
+    }
+  }
+  std::sort(names.begin(), names.end());
+  result += " " + std::to_string(unnamed) + " " + std::to_string(unnamed_blocks);
+  for (auto& named : names) result += named;
+  return result;
+}
+
 /// The class with the machine's implementations. Can't clash with the name of a state.
 static const char* const INTERNAL_CLASS_NAME = "<default>";
 
-/// A method (or a field, which has a getter) of a state or of the machine.
+/// A method of a state or of the machine. Fields have two members: a getter and a setter.
 struct Member {
   Method* method = null;     // Null for fields and parameters.
-  Declaration* field = null;
+  Field* field = null;
+  bool is_setter = false;
   ast::Node* node = null;    // For error reporting.
   // Where the method is declared. Null for the machine.
   State* owner = null;
@@ -88,6 +112,9 @@ struct Member {
   List<Parameter*> parameters;
   Expression* return_type = null;
   bool is_abstract = false;
+
+  Symbol name() const { return field != null ? field->name()->data() : method->safe_name()->data(); }
+  std::string signature() const { return signature_of(name(), is_setter, parameters); }
 };
 
 struct State {
@@ -133,46 +160,25 @@ bool is_none(Expression* type) {
 }
 
 /// Copies a type, but without the marker for the LSP. Otherwise, there would be
-///   several results.
+///   several results. Errors are only reported for the original.
 Expression* copy_type(Expression* type) {
   if (type == null) return null;
   auto range = type->selection_range();
-  if (type->is_Identifier()) return identifier(type->as_Identifier()->data(), range);
+  if (type->is_Identifier()) {
+    auto result = identifier(type->as_Identifier()->data(), range);
+    result->mark_as_copy();
+    return result;
+  }
   if (type->is_Nullable()) {
     return with_range(zone_new<Nullable>(copy_type(type->as_Nullable()->type())), range);
   }
   if (type->is_Dot()) {
     auto dot = type->as_Dot();
     auto name = identifier(dot->name()->data(), dot->name()->selection_range());
+    name->mark_as_copy();
     return with_range(zone_new<Dot>(copy_type(dot->receiver()), name), range);
   }
   return type;
-}
-
-/// The name of a method together with everything that distinguishes overloads.
-std::string signature_of(Symbol name, bool is_setter, List<Parameter*> parameters) {
-  std::string result = name.c_str();
-  if (is_setter) result += "=";
-  int unnamed = 0;
-  int unnamed_blocks = 0;
-  std::vector<std::string> names;
-  for (auto parameter : parameters) {
-    if (parameter->is_named()) {
-      names.push_back(std::string(parameter->is_block() ? " [--" : " --") + parameter->name()->data().c_str());
-    } else if (parameter->is_block()) {
-      unnamed_blocks++;
-    } else {
-      unnamed++;
-    }
-  }
-  std::sort(names.begin(), names.end());
-  result += " " + std::to_string(unnamed) + " " + std::to_string(unnamed_blocks);
-  for (auto& named : names) result += named;
-  return result;
-}
-
-std::string getter_signature(Symbol name) {
-  return signature_of(name, false, List<Parameter*>());
 }
 
 class Translator {
@@ -202,7 +208,7 @@ class Translator {
   void collect_machine();
   void collect_state(Class* source, State* outer);
   void collect_members(State* state);
-  void collect_field(State* state, Declaration* field, Expression* type);
+  void collect_field(State* state, Field* field);
   void collect_method(State* state, Method* method);
   void check_abstract(State* state);
   void check_entered();
@@ -213,7 +219,7 @@ class Translator {
 
   /// The implementation that the state gets from one of its outer states.
   /// Null, if the machine's default is used.
-  Member* find_outer(State* state, const std::string& signature, bool include_abstract = false);
+  Member* find_outer(State* state, const std::string& signature);
 
   Symbol create_class_name(const char* state) {
     auto name = machine_->name()->data();
@@ -227,7 +233,7 @@ class Translator {
                         List<Parameter*> parameters,
                         List<Expression*> body,
                         StateMachineKind kind);
-  Method* create_forwarder(const std::string& signature, Member* target, Expression* receiver);
+  Method* create_forwarder(Member* target, Expression* receiver);
   Method* create_missing(Member* declaration);
   List<Expression*> forward_to(Expression* receiver,
                                Symbol name,
@@ -244,6 +250,7 @@ class Translator {
 
   void report_error(ast::Node* node, const char* format, ...);
   void report_error_with_note(ast::Node* node, ast::Node* other, const char* note, const char* format, ...);
+  void report_duplicate(State* state, const std::string& signature, Declaration* declaration);
 };
 
 void Translator::report_error(ast::Node* node, const char* format, ...) {
@@ -264,6 +271,12 @@ void Translator::report_error_with_note(ast::Node* node,
   va_end(arguments);
   diagnostics_->report_note(other->selection_range(), "%s", note);
   diagnostics_->end_group();
+}
+
+void Translator::report_duplicate(State* state, const std::string& signature, Declaration* declaration) {
+  auto& other = state->members.at(signature);
+  report_error_with_note(declaration, other.node, "Other declaration",
+                         "The state already has a member '%s'", other.name().c_str());
 }
 
 void Translator::collect_machine() {
@@ -288,6 +301,7 @@ void Translator::collect_machine() {
     }
     Member event;
     event.method = method;
+    event.is_setter = method->is_setter();
     event.node = method;
     event.parameters = method->parameters();
     event.return_type = method->return_type();
@@ -355,6 +369,9 @@ void Translator::collect_members(State* state) {
     if (parameter->is_field_storing()) {
       report_error(parameter, "Parameters of states are fields. The '.' isn't necessary");
     }
+    // The resolver reports duplicated parameters.
+    auto name = parameter->name()->data();
+    if (name.is_valid() && state->members.contains_key(signature_of(name, false, List<Parameter*>()))) continue;
     auto undefined = with_range(zone_new<LiteralUndefined>(), parameter->selection_range());
     auto field = with_range(zone_new<Field>(parameter->name(), parameter->type(), undefined,
                                        false,  // Not static.
@@ -363,7 +380,7 @@ void Translator::collect_members(State* state) {
                                        Source::Range::invalid()),
                             parameter->name()->selection_range());
     field->set_outline_range(parameter->name()->selection_range());
-    collect_field(state, field, parameter->type());
+    collect_field(state, field);
   }
   for (auto member : state->source->members()) {
     if (!member->name_or_dot()->is_Identifier() ||
@@ -385,11 +402,11 @@ void Translator::collect_members(State* state) {
     if (field->initializer() == null || field->initializer()->is_LiteralUndefined()) {
       report_error(field, "Fields of states must have an initial value. Use a parameter instead");
     }
-    collect_field(state, field, field->type());
+    collect_field(state, field);
   }
 }
 
-void Translator::collect_field(State* state, Declaration* field, Expression* type) {
+void Translator::collect_field(State* state, Field* field) {
   auto name = field->name()->data();
   if (!name.is_valid()) return;
   if (is_hook(name)) {
@@ -402,31 +419,55 @@ void Translator::collect_field(State* state, Declaration* field, Expression* typ
                            "'%s' has the same name as a field of the statemachine", name.c_str());
     return;
   }
-  auto signature = getter_signature(name);
-  Member member;
-  member.field = field;
-  member.node = field;
-  member.return_type = type;
-  member.owner = state;
-  for (auto outer = state->outer; outer != null; outer = outer->outer) {
-    auto found = outer->members.find(signature);
-    if (found == outer->members.end()) continue;
-    if (found->second.field != null) {
-      report_error_with_note(field, found->second.node, "Field of the outer state",
-                             "'%s' has the same name as a field of the outer state '%s'",
-                             name.c_str(), outer->name().c_str());
+
+  // As in normal classes, a field implements a getter and a setter.
+  std::vector<Member> accessors;
+  for (bool is_setter : {false, true}) {
+    Member member;
+    member.field = field;
+    member.is_setter = is_setter;
+    member.node = field;
+    member.owner = state;
+    if (is_setter) {
+      auto range = field->selection_range();
+      auto value = with_range(zone_new<Parameter>(identifier(Symbol::synthetic("<value>"), range),
+                                             field->type(),
+                                             static_cast<Expression*>(null),
+                                             false, false, false),
+                              range);
+      member.parameters = ListBuilder<Parameter*>::build(value);
+    } else {
+      member.return_type = field->type();
+    }
+    if (state->members.contains_key(member.signature())) {
+      report_duplicate(state, member.signature(), field);
       return;
     }
-    member.owner = found->second.owner;
-    break;
+    accessors.push_back(member);
   }
-  if (member.owner == state && events_.contains_key(signature)) member.owner = null;
-  if (member.owner == null) {
-    dispatched_events_.insert(signature);
-  } else if (member.owner != state) {
-    dispatched_locals_[member.owner].insert(signature);
+
+  for (auto& member : accessors) {
+    auto signature = member.signature();
+    for (auto outer = state->outer; outer != null; outer = outer->outer) {
+      auto found = outer->members.find(signature);
+      if (found == outer->members.end()) continue;
+      if (found->second.field != null) {
+        report_error_with_note(field, found->second.node, "Field of the outer state",
+                               "'%s' has the same name as a field of the outer state '%s'",
+                               name.c_str(), outer->name().c_str());
+        return;
+      }
+      member.owner = found->second.owner;
+      break;
+    }
+    if (member.owner == state && events_.contains_key(signature)) member.owner = null;
+    if (member.owner == null) {
+      dispatched_events_.insert(signature);
+    } else if (member.owner != state) {
+      dispatched_locals_[member.owner].insert(signature);
+    }
+    state->members[signature] = member;
   }
-  if (!state->members.contains_key(signature)) state->members[signature] = member;
 }
 
 void Translator::collect_method(State* state, Method* method) {
@@ -465,16 +506,11 @@ void Translator::collect_method(State* state, Method* method) {
     return;
   }
 
-  for (auto parameter : method->parameters()) {
-    if (parameter->is_field_storing()) {
-      report_error(parameter, "Field-storing parameters aren't allowed in states");
-    }
-  }
-
   auto method_parameters = method->parameters();
-  for (auto parameter : method_parameters) {
-    // Already reported.
-    if (parameter->is_field_storing()) method_parameters = copy_parameters(method_parameters, true);
+  for (auto parameter : method->parameters()) {
+    if (!parameter->is_field_storing()) continue;
+    report_error(parameter, "Field-storing parameters aren't allowed in states");
+    method_parameters = copy_parameters(method->parameters(), true);
   }
 
   auto signature = signature_of(name, method->is_setter(), method_parameters);
@@ -488,11 +524,7 @@ void Translator::collect_method(State* state, Method* method) {
         declaration = &member;
         return;
       }
-      auto other_name = member.field != null
-          ? member.field->name()->data()
-          : member.method->safe_name()->data();
-      bool other_is_setter = member.method != null && member.method->is_setter();
-      if (other_name == name && other_is_setter == method->is_setter()) same_name = &member;
+      if (member.name() == name && member.is_setter == method->is_setter()) same_name = &member;
     }
   };
   for (auto outer = state->outer; outer != null && declaration == null; outer = outer->outer) {
@@ -514,8 +546,15 @@ void Translator::collect_method(State* state, Method* method) {
     return;
   }
 
+  if (declaration == null && name == Symbols::stringify && method->parameters().is_empty()) {
+    // All objects have this method. Nobody would notice that it's not the one of the machine.
+    report_error(method, "States can only implement 'stringify' if the statemachine declares it");
+    return;
+  }
+
   Member member;
   member.method = method;
+  member.is_setter = method->is_setter();
   member.node = method;
   member.parameters = method_parameters;
   member.return_type = method->return_type();
@@ -547,13 +586,19 @@ void Translator::collect_method(State* state, Method* method) {
         break;
       }
       ASSERT(declared != null);
-      auto type = parameter->type();
-      if (type == null) {
-        type = copy_type(declared->type());
-        // `null` is the marker for a missing argument, and is replaced by the default value.
-        //   After that, the type of the declaration applies.
+      if (declaration->owner != null && declared->default_value() != null) {
+        // Only the methods of the machine are split into a part that computes the default
+        //   values, and a part that calls the implementation of the active state.
+        report_error_with_note(parameter, declared, "Default value",
+                               "Inner states can't override methods with default values. "
+                               "Declare '%s' in the statemachine instead",
+                               name.c_str());
       }
+      auto type = parameter->type();
+      if (type == null) type = copy_type(declared->type());
       auto typed = with_range(zone_new<Parameter>(parameter->name(), type,
+                                             // The machine's method has already replaced
+                                             // missing arguments.
                                              static_cast<Expression*>(null),
                                              parameter->is_named(),
                                              false,  // Not field-storing.
@@ -570,19 +615,16 @@ void Translator::collect_method(State* state, Method* method) {
     dispatched_locals_[member.owner].insert(signature);
   }
   if (state->members.contains_key(signature)) {
-    report_error_with_note(method, state->members.at(signature).node, "Other declaration",
-                           "The state already has a member '%s'", name.c_str());
+    report_duplicate(state, signature, method);
     return;
   }
   state->members[signature] = member;
 }
 
-Member* Translator::find_outer(State* state, const std::string& signature, bool include_abstract) {
+Member* Translator::find_outer(State* state, const std::string& signature) {
   for (auto outer = state->outer; outer != null; outer = outer->outer) {
     auto probe = outer->members.find(signature);
-    if (probe == outer->members.end()) continue;
-    if (probe->second.is_abstract && !include_abstract) return null;
-    return &probe->second;
+    if (probe != outer->members.end()) return &probe->second;
   }
   return null;
 }
@@ -609,7 +651,7 @@ void Translator::check_abstract(State* state) {
   for (auto member : missing) {
     diagnostics_->report_note(member->node->selection_range(),
                               "Missing implementation for '%s'",
-                              member->method->safe_name()->data().c_str());
+                              member->name().c_str());
   }
   diagnostics_->end_group();
 }
@@ -704,13 +746,12 @@ List<Expression*> Translator::forward_to(Expression* receiver,
   return ListBuilder<Expression*>::build(call);
 }
 
-Method* Translator::create_forwarder(const std::string& signature, Member* target, Expression* receiver) {
-  auto name = target->field != null ? target->field->name()->data() : target->method->safe_name()->data();
+Method* Translator::create_forwarder(Member* target, Expression* receiver) {
+  auto name = target->name();
   auto range = target->node->selection_range();
-  bool is_setter = target->method != null && target->method->is_setter();
   auto parameters = copy_parameters(target->parameters, true);
-  return create_method(name, range, copy_type(target->return_type), is_setter, parameters,
-                       forward_to(receiver, name, is_setter, parameters, target->return_type, range),
+  return create_method(name, range, copy_type(target->return_type), target->is_setter, parameters,
+                       forward_to(receiver, name, target->is_setter, parameters, target->return_type, range),
                        StateMachineKind::GENERATED);
 }
 
@@ -718,13 +759,13 @@ Method* Translator::create_forwarder(const std::string& signature, Member* targe
 ///
 /// It can only be called while there is no active inner state.
 Method* Translator::create_missing(Member* declaration) {
-  auto name = declaration->method->safe_name()->data();
+  auto name = declaration->name();
   auto range = declaration->node->selection_range();
   Expression* self = identifier(Symbols::this_, range);
   Expression* call = with_range(zone_new<Dot>(self, identifier(Symbols::no_inner_state__, range)), range);
   if (!is_none(declaration->return_type)) call = with_range(zone_new<Return>(call), range);
   return create_method(name, range, copy_type(declaration->return_type),
-                       declaration->method->is_setter(),
+                       declaration->is_setter,
                        copy_parameters(declaration->parameters),
                        ListBuilder<Expression*>::build(call),
                        StateMachineKind::GENERATED);
@@ -752,21 +793,6 @@ Class* Translator::create_class(Identifier* name,
   return result;
 }
 
-static bool has_return(Method* method) {
-  class ReturnVisitor : public TraversingVisitor {
-   public:
-    void visit_Return(Return* node) { found = true; }
-    void visit_Call(Call* node) {
-      if (node->is_call_primitive()) found = true;
-      TraversingVisitor::visit_Call(node);
-    }
-    bool found = false;
-  };
-  ReturnVisitor visitor;
-  method->accept(&visitor);
-  return visitor.found;
-}
-
 Class* Translator::create_machine() {
   ListBuilder<Declaration*> members;
   bool has_constructor = false;
@@ -783,7 +809,7 @@ Class* Translator::create_machine() {
     auto method = member->as_Method();
     bool is_constructor = method->name_or_dot()->is_Dot() ||
         method->safe_name()->data() == Symbols::constructor;
-    if (is_constructor && !has_return(method) && method->body() != null) {
+    if (is_constructor && !has_explicit_return(method) && method->body() != null) {
       // The machine enters its initial state at the end of the constructor.
       has_constructor = true;
       ListBuilder<Expression*> body;
@@ -980,8 +1006,8 @@ Class* Translator::create_state(State* state) {
   }
   for (auto& signature : state->members.keys()) {
     auto& member = state->members.at(signature);
-    if (member.field == null) continue;
-    auto field = member.field->as_Field();
+    if (member.field == null || member.is_setter) continue;
+    auto field = member.field;
     auto initializer = field->initializer();
     bool is_parameter = false;
     for (auto parameter : source->parameters()) {
@@ -1073,7 +1099,7 @@ Class* Translator::create_state(State* state) {
       missing->set_statemachine_kind(kind);
       members.add(missing);
     } else {
-      add_method(member.method, member.method->safe_name()->data(), member.return_type, member.parameters, kind);
+      add_method(member.method, member.name(), member.return_type, member.parameters, kind);
     }
   }
 
@@ -1081,13 +1107,13 @@ Class* Translator::create_state(State* state) {
   if (state->outer != null) {
     auto add_forwarder = [&](const std::string& signature) {
       if (state->members.contains_key(signature)) return;
-      auto target = find_outer(state, signature, true);
+      auto target = find_outer(state, signature);
       if (target == null) return;  // The machine's default is inherited.
       if (target->is_abstract) {
         // Only possible in states that aren't the innermost one.
         members.add(create_missing(target));
       } else {
-        members.add(create_forwarder(signature, target, identifier(Symbols::parent__, range)));
+        members.add(create_forwarder(target, identifier(Symbols::parent__, range)));
       }
     };
     for (auto& signature : dispatched_events_) add_forwarder(signature);

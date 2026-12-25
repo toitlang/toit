@@ -1,0 +1,100 @@
+tests/negative/statemachine2-test.toit:23:25: error: The initial state 'inner' can't have parameters without default value
+    initial state inner --x:
+                        ^~~
+tests/negative/statemachine2-test.toit:27:25: error: The initial state 'inner' can't have parameters without default value
+    initial state inner --x:
+                        ^~~
+tests/negative/statemachine2-test.toit:34:11: error: Inner states can't override methods with default values. Declare 'foo' in the statemachine instead
+      foo x: return x
+          ^
+tests/negative/statemachine2-test.toit:31:9: note: Default value
+    foo x/int=5 -> int: return x
+        ^
+tests/negative/statemachine2-test.toit:35:13: warning: State 'innermost' is never entered
+      state innermost:
+            ^~~~~~~~~
+tests/negative/statemachine2-test.toit:40:21: error: The initial state 'one' can't have parameters without default value
+  initial state one x:
+                    ^
+tests/negative/statemachine2-test.toit:41:5: error: The state already has a member 'x'
+    x := 1
+    ^
+tests/negative/statemachine2-test.toit:40:21: note: Other declaration
+  initial state one x:
+                    ^
+tests/negative/statemachine2-test.toit:43:5: error: The state already has a member 'y'
+    y := 2
+    ^
+tests/negative/statemachine2-test.toit:42:5: note: Other declaration
+    y := 1
+    ^
+tests/negative/statemachine2-test.toit:45:5: error: The state already has a member 'z'
+    z ::= 3
+    ^
+tests/negative/statemachine2-test.toit:44:5: note: Other declaration
+    z= value: return
+    ^~
+tests/negative/statemachine2-test.toit:47:5: error: The state already has a member 'u'
+    u -> int: return 1
+    ^
+tests/negative/statemachine2-test.toit:46:5: note: Other declaration
+    u := 1
+    ^
+tests/negative/statemachine2-test.toit:78:5: error: States can only implement 'stringify' if the statemachine declares it
+    stringify: return "one"
+    ^~~~~~~~~
+tests/negative/statemachine2-test.toit:54:11: error: Can't call 'name' before the statemachine is in its initial state
+    print name
+          ^~~~
+tests/negative/statemachine2-test.toit:55:5: error: Can't call 'value' before the statemachine is in its initial state
+    value = 1
+    ^~~~~
+tests/negative/statemachine2-test.toit:59:13: error: Can't call 'name' before the statemachine is in its initial state
+    copy := name
+            ^~~~
+tests/negative/statemachine2-test.toit:63:16: error: Can't call 'name' before the statemachine is in its initial state
+      copy2 := name
+               ^~~~
+tests/negative/statemachine2-test.toit:64:16: error: Can't access 'inner-name' before the state is entered
+      copy3 := inner-name
+               ^~~~~~~~~~
+tests/negative/statemachine2-test.toit:65:29: error: Assignment to variable not allowed at this location
+      copy4 := (inner-value = 3)
+                            ^
+tests/negative/statemachine2-test.toit:65:17: error: Can't access 'inner-value' before the state is entered
+      copy4 := (inner-value = 3)
+                ^~~~~~~~~~~
+tests/negative/statemachine2-test.toit:70:16: error: Can't access 'inner-name' before the state is entered
+      copy3 := inner-name
+               ^~~~~~~~~~
+tests/negative/statemachine2-test.toit:81:21: error: Unresolved type: 'Unknown2'
+  foo x/Unknown1 -> Unknown2: return null
+                    ^~~~~~~~
+tests/negative/statemachine2-test.toit:81:9: error: Unresolved type: 'Unknown1'
+  foo x/Unknown1 -> Unknown2: return null
+        ^~~~~~~~
+tests/negative/statemachine2-test.toit:84:11: error: Unresolved type: 'Unknown3'
+    bar y/Unknown3? -> none:
+          ^~~~~~~~
+tests/negative/statemachine2-test.toit:95:29: warning: Unresolved reference 'three'
+  /** Enters $two, but not $three. */
+                            ^~~~~
+tests/negative/statemachine2-test.toit:14:21: error: Type mismatch. Expected 'int'. Got 'string'
+    run: become two "str"
+                    ^~~~~
+tests/negative/statemachine2-test.toit:10:18: error: Type mismatch. Expected 'int'. Got 'string'
+      become two "str"
+                 ^~~~~
+tests/negative/statemachine2-test.toit:11:18: error: Type mismatch: can't assign 'null' to non-nullable 'int'
+      become two null
+                 ^~~~
+tests/negative/statemachine2-test.toit:12:20: error: Type mismatch. Expected 'string'. Got 'int'
+      become three --x=1 --y
+                   ^~
+tests/negative/statemachine2-test.toit:12:26: error: Type mismatch. Expected 'string'. Got 'bool'
+      become three --x=1 --y
+                         ^~
+tests/negative/statemachine2-test.toit:13:24: error: Type mismatch. Expected 'int'. Got 'string'
+    name x: become two "str"
+                       ^~~~~
+Compilation failed

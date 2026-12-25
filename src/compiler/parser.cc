@@ -153,7 +153,8 @@ Unit* Parser::parse_unit(Source* override_source) {
         at_pseudo(Symbols::monitor) ||
         at_pseudo(Symbols::interface_) ||
         at_pseudo(Symbols::mixin) ||
-        // Unlike the other names, `statemachine` can still be used for functions and globals.
+        // Unlike the other names, `statemachine` can still be used for globals, and for
+        // functions, unless they start with an unnamed parameter.
         (at_pseudo(Symbols::statemachine) && peek_token() == Token::IDENTIFIER)) {
       declarations.add(parse_class_interface_monitor_or_mixin(is_abstract, abstract_range));
     } else {
@@ -257,10 +258,13 @@ bool Parser::allowed_to_consume(Token::Kind token) {
     switch (kind) {
       case IndentationStack::IMPORT:
       case IndentationStack::EXPORT:
-      case IndentationStack::CLASS:
       case IndentationStack::PRIMITIVE:
       case IndentationStack::DECLARATION_SIGNATURE:
         UNREACHABLE();
+
+      case IndentationStack::CLASS:
+        // The member is on the same line as its state.
+        return true;
 
       case IndentationStack::IF_BODY:
       case IndentationStack::WHILE_BODY:

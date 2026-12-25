@@ -10,6 +10,8 @@ interface Openable:
   [open-interface, open-def, open-override1, open-override2, open-override3, open-call1, open-call2]
 */
 
+/// Starts in $closed.
+/*             @ closed-doc */
 statemachine Door implements Openable:
 /*
              @ door-def
@@ -40,7 +42,7 @@ statemachine Door implements Openable:
 /*
                 @ closed-def
                 ^
-  [closed-def, closed-use1, closed-use2]
+  [closed-def, closed-use1, closed-use2, closed-doc]
 */
     count := 0
 /*

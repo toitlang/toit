@@ -40,6 +40,9 @@ class ToplevelScope;
 class Module;
 class ModuleScope;
 
+/// Whether the method contains a `return`. Constructors with a `return` are factories.
+bool has_explicit_return(ast::Method* method);
+
 class Resolver {
  public:
   Resolver(Lsp* lsp,

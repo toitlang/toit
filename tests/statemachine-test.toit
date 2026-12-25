@@ -34,6 +34,8 @@ main:
   test-generic-calls
   test-static
   test-two-machines
+  test-fields-as-setters
+  test-same-line
   test-layout
 
 check-log expected/List -> none:
@@ -687,6 +689,57 @@ test-two-machines:
   ping.hit 5
   expect-equals 3 ping.hits
   expect-equals 3 pong.hits
+
+statemachine FieldSetters:
+  level -> int: return 0
+  level= x/int -> none: log.add "default $x"
+  limit -> int: return 0
+  limit= x/int -> none:
+  go -> none:
+
+  initial state none-yet:
+    go: become outer 1
+
+  state outer level/int:
+    limit= x: log.add "limit $x"
+    initial state inner:
+      go: become other
+    state other:
+      limit := 10
+      // The setter of the outer state isn't used.
+      go: limit++
+
+test-fields-as-setters:
+  machine := FieldSetters
+  machine.level = 5
+  expect-equals 0 machine.level
+  machine.go
+  // The field of the state implements the setter of the machine.
+  machine.level = 6
+  expect-equals 6 machine.level
+  machine.level++
+  expect-equals 7 machine.level
+  machine.limit = 3
+  expect-equals 0 machine.limit
+  machine.go
+  machine.limit = 20
+  machine.go
+  expect-equals 21 machine.limit
+  expect-equals 7 machine.level
+  expect-equals ["default 5", "limit 3"] log
+  log = []
+
+statemachine SameLine:
+  values -> List: return []
+  go -> none: become two
+  initial state one: enter: [1, 2].do: log.add it
+  state two: values := [3, 4].map: it + 1
+
+test-same-line:
+  machine := SameLine
+  check-log [1, 2]
+  machine.go
+  expect-equals [4, 5] machine.values
 
 statemachine Layout:
   sum -> int: return 0

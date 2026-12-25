@@ -97,6 +97,12 @@ tests/negative/statemachine-test.toit:84:5: error: The state already has a membe
 tests/negative/statemachine-test.toit:83:5: note: Other declaration
     twice:
     ^~~~~
+tests/negative/statemachine-test.toit:85:5: error: The state already has a member 'x'
+    x := 5
+    ^
+tests/negative/statemachine-test.toit:82:22: note: Other declaration
+  state two [block] .x:
+                     ^
 tests/negative/statemachine-test.toit:87:7: error: 'x' has the same name as a field of the outer state 'two'
       x := 1
       ^

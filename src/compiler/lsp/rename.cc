@@ -1239,8 +1239,9 @@ void find_and_emit_all_references(
     }
   }
 
-  // The name is used to trim the ranges.
-  const char* name = target_name(target);
+  // The text of the references. Unnamed constructors are called with the name of the class.
+  bool is_unnamed_constructor = target->is_Method() && is_unnamed_constructor_or_factory(target->as_Method());
+  const char* name = target_name(is_unnamed_constructor ? target->as_Method()->holder() : target);
 
   // When the target is a field, bridge to the getter and setter FieldStubs
   // for virtual call matching. Field access like `obj.my-field` compiles to

@@ -252,6 +252,8 @@ class MethodResolver : public ast::Visitor {
 
   /// Whether the current code runs as part of an event, and thus owns the machine.
   bool _is_in_event();
+  /// Whether the current code runs while the machine isn't in a state yet.
+  bool _runs_before_initial_state();
   /// The statemachine. Same as [_this_ref], if the method isn't in a state.
   ir::Expression* _machine_ref(Source::Range range);
   /// The active object for the given class of a state. The class must be the one of the

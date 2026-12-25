@@ -420,8 +420,14 @@ class Identifier : public Expression {
 
   Symbol data() const { return data_; }
 
+  /// Whether this is a type that was copied to a different method. Errors must only be
+  /// reported for the original.
+  bool is_copy() const { return is_copy_; }
+  void mark_as_copy() { is_copy_ = true; }
+
  private:
    const Symbol data_;
+   bool is_copy_ = false;
 };
 
 class Nullable : public Expression {
