@@ -33,6 +33,12 @@
 
 #include "gpio_esp32.h"
 
+#include "../ulp_esp32.h"
+
+#ifdef TOIT_ULP
+#include <soc/gpio_reg.h>
+#endif
+
 #include "../event_sources/ev_queue_esp32.h"
 #include "../event_sources/system_esp32.h"
 
@@ -128,10 +134,21 @@ static bool is_restricted_pin(int num) {
 #endif
 
 bool gpio_pool_take(int num) {
-  return gpio_pins.take(num);
+  Locker locker(OS::global_mutex());
+  if (Ulp::has_pin(num)) return false;
+  return gpio_pins.take(locker, num);
 }
 
-void gpio_pool_put(int num) {
+bool gpio_pool_is_available(int num) {
+  Locker locker(OS::global_mutex());
+  return !gpio_pins.is_taken(locker, num);
+}
+
+bool gpio_is_restricted_pin(int num) {
+  return is_restricted_pin(num);
+}
+
+static void reset_pin(int num) {
   // Clear all state associated with the GPIO pin.
   // NOTE: Don't use gpio_reset_pin - it will put on an internal pull-up that's
   // kept during deep sleep.
@@ -144,7 +161,10 @@ void gpio_pool_put(int num) {
   };
   gpio_config(&cfg);
   if (GPIO_IS_VALID_OUTPUT_GPIO(num)) gpio_set_level(static_cast<gpio_num_t>(num), 0);
+}
 
+void gpio_pool_put(int num) {
+  reset_pin(num);
   gpio_pins.put(num);
 }
 
@@ -156,11 +176,19 @@ class GpioResource : public EventQueueResource {
       // GPIO resources share a queue, which is always on the event source, so pass null.
       : EventQueueResource(group, null)
       , pin_(pin)
+      , config_flags_(0)
       , interrupt_listeners_count_(0)
       , last_edge_detection_(-1)
       {}
 
   int pin() const { return pin_; }
+
+  /// A combination of `GpioConfigFlag`s. Is 0 if the pin hasn't been configured yet.
+  int config_flags() const { return config_flags_; }
+  void set_config_flags(int flags) { config_flags_ = flags; }
+  void set_config_flag(GpioConfigFlag flag, bool value) {
+    config_flags_ = value ? (config_flags_ | flag) : (config_flags_ & ~flag);
+  }
 
   bool check_gpio(word pin) override;
 
@@ -178,6 +206,9 @@ class GpioResource : public EventQueueResource {
     return interrupt_listeners_count_ == 0;
   }
 
+  /// Returns whether any interrupt listener is currently active on this pin.
+  bool has_interrupt_listeners() const { return interrupt_listeners_count_ > 0; }
+
   void set_last_edge_detection_timestamp(word timestamp) {
     last_edge_detection_ = timestamp;
   }
@@ -186,12 +217,24 @@ class GpioResource : public EventQueueResource {
 
  private:
   int pin_;
+  int config_flags_;
   // The number of users that have enabled interrupts.
   int interrupt_listeners_count_;
   // The timestamp for which an edge transition was detected.
   // Any user that started listening after this value should ignore the transition.
   word last_edge_detection_;
 };
+
+#ifdef TOIT_ULP
+// All pins that are open as `gpio.Pin`. Protected by the global mutex.
+static GpioResource* open_pins[SOC_GPIO_PIN_COUNT];
+#endif
+
+static void set_open_pin(const Locker& global_locker, int num, GpioResource* resource) {
+#ifdef TOIT_ULP
+  open_pins[num] = resource;
+#endif
+}
 
 class GpioResourceGroup : public ResourceGroup {
  public:
@@ -233,6 +276,15 @@ void GpioResourceGroup::on_unregister_resource(Resource* r) {
     FATAL_IF_NOT_ESP_OK(gpio_isr_handler_remove(gpio_num_t(pin)));
   });
 
+  {
+    Locker locker(OS::global_mutex());
+    set_open_pin(locker, pin, null);
+    if (Ulp::shares_pin(pin)) {
+      // The ULP continues to use the pin, so we must not change its configuration.
+      gpio_pins.put(locker, pin);
+      return;
+    }
+  }
   gpio_pool_put(pin);
 }
 
@@ -266,6 +318,60 @@ bool GpioResource::check_gpio(word pin) {
   return pin == pin_;
 }
 
+static gpio_config_t make_config(int num, int flags) {
+  bool input = (flags & GPIO_CONFIG_INPUT) != 0;
+  bool output = (flags & GPIO_CONFIG_OUTPUT) != 0;
+  bool open_drain = (flags & GPIO_CONFIG_OPEN_DRAIN) != 0;
+
+  gpio_config_t cfg = {};
+  cfg.pin_bit_mask = 1ULL << num;
+  cfg.pull_up_en = static_cast<gpio_pullup_t>((flags & GPIO_CONFIG_PULL_UP) != 0);
+  cfg.pull_down_en = static_cast<gpio_pulldown_t>((flags & GPIO_CONFIG_PULL_DOWN) != 0);
+  cfg.intr_type = input ? GPIO_INTR_ANYEDGE : GPIO_INTR_DISABLE;
+
+  if (input && output && open_drain) cfg.mode = GPIO_MODE_INPUT_OUTPUT_OD;
+  else if (input && output) cfg.mode = GPIO_MODE_INPUT_OUTPUT;
+  else if (input) cfg.mode = GPIO_MODE_INPUT;
+  else if (output && open_drain) cfg.mode = GPIO_MODE_OUTPUT_OD;
+  else if (output) cfg.mode = GPIO_MODE_OUTPUT;
+  else cfg.mode = GPIO_MODE_DISABLE;
+  return cfg;
+}
+
+#ifdef TOIT_ULP
+bool gpio_share(int num, int flags, int* current_level) {
+  Locker locker(OS::global_mutex());
+  auto resource = open_pins[num];
+  if (resource == null || resource->has_interrupt_listeners()) return false;
+  resource->set_config_flags(flags);
+#ifdef GPIO_OUT1_REG
+  uint32 out = num < 32 ? REG_READ(GPIO_OUT_REG) : REG_READ(GPIO_OUT1_REG);
+#else
+  uint32 out = REG_READ(GPIO_OUT_REG);
+#endif
+  *current_level = (out >> (num & 31)) & 1;
+  return true;
+}
+
+void gpio_restore_digital(const Locker& global_locker, int num) {
+  auto resource = open_pins[num];
+  int flags = resource == null ? 0 : resource->config_flags();
+  if (flags == 0) {
+    reset_pin(num);
+    return;
+  }
+  gpio_num_t gpio = static_cast<gpio_num_t>(num);
+  if ((flags & GPIO_CONFIG_OUTPUT) != 0) {
+    gpio_set_level(gpio, Ulp::get_output_level(num));
+  }
+  gpio_config_t cfg = make_config(num, flags);
+  // This also disconnects the pin from the RTC peripheral.
+  FATAL_IF_NOT_ESP_OK(gpio_config(&cfg));
+  // The driver enables the interrupt of input pins.
+  FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
+}
+#endif  // TOIT_ULP
+
 MODULE_IMPLEMENTATION(gpio, MODULE_GPIO)
 
 PRIMITIVE(init) {
@@ -289,12 +395,21 @@ PRIMITIVE(use) {
     FAIL(PERMISSION_DENIED);
   }
 
-  if (!gpio_pool_take(num)) FAIL(ALREADY_IN_USE);
+  {
+    Locker locker(OS::global_mutex());
+    // The pins of an I2C bus or an ADC of the ULP can't be shared.
+    if (Ulp::has_pin(num) && !Ulp::shares_pin(num)) FAIL(ALREADY_IN_USE);
+    if (!gpio_pins.take(locker, num)) FAIL(ALREADY_IN_USE);
+  }
 
   GpioResource* resource = _new GpioResource(resource_group, num);
   if (!resource) {
     gpio_pins.put(num);
     FAIL(MALLOC_FAILED);
+  }
+  {
+    Locker locker(OS::global_mutex());
+    set_open_pin(locker, num, resource);
   }
   resource_group->register_resource(resource);
 
@@ -317,13 +432,26 @@ PRIMITIVE(config) {
   int num = resource->pin();
   if (value < -1 || value > 1) FAIL(INVALID_ARGUMENT);
 
-  gpio_config_t cfg = {
-    .pin_bit_mask = 1ULL << num,
-    .mode = GPIO_MODE_OUTPUT_OD,
-    .pull_up_en = static_cast<gpio_pullup_t>(pull_up),
-    .pull_down_en = static_cast<gpio_pulldown_t>(pull_down),
-    .intr_type = GPIO_INTR_DISABLE,
-  };
+  int flags = 0;
+  if (input) flags |= GPIO_CONFIG_INPUT;
+  if (output) flags |= GPIO_CONFIG_OUTPUT;
+  if (pull_up) flags |= GPIO_CONFIG_PULL_UP;
+  if (pull_down) flags |= GPIO_CONFIG_PULL_DOWN;
+  if (open_drain) flags |= GPIO_CONFIG_OPEN_DRAIN;
+
+  {
+    Locker locker(OS::global_mutex());
+    if (Ulp::shares_pin(num)) {
+      // The pin was opened while it is used by the ULP. Typically, the device
+      // woke up from deep sleep. The pin keeps its level.
+      // Once the pin has been configured it can't be changed anymore.
+      if (resource->config_flags() != 0 || !Ulp::has_config(num, flags)) FAIL(ALREADY_IN_USE);
+      resource->set_config_flags(flags);
+      return process->null_object();
+    }
+  }
+
+  gpio_config_t cfg = make_config(num, flags);
 
   if (output) {
     // Set the value before switching the mode.
@@ -339,19 +467,9 @@ PRIMITIVE(config) {
     }
   }
 
-  if (input) {
-    cfg.intr_type = GPIO_INTR_ANYEDGE;
-  }
-
-  if (input && output && open_drain) cfg.mode = GPIO_MODE_INPUT_OUTPUT_OD;
-  else if (input && output) cfg.mode = GPIO_MODE_INPUT_OUTPUT;
-  else if (input) cfg.mode = GPIO_MODE_INPUT;
-  else if (output && open_drain) cfg.mode = GPIO_MODE_OUTPUT_OD;
-  else if (output) cfg.mode = GPIO_MODE_OUTPUT;
-  else cfg.mode = GPIO_MODE_DISABLE;
-
   esp_err_t err = gpio_config(&cfg);
   if (err != ESP_OK) return Primitive::os_error(err, process);
+  resource->set_config_flags(flags);
 
   if (input) {
     // The gpio driver enables interrupts automatically for input pins. Since this is handled more fine-grained
@@ -369,6 +487,8 @@ PRIMITIVE(config_interrupt) {
   esp_err_t err = ESP_OK;
   gpio_num_t num = static_cast<gpio_num_t>(resource->pin());
   if (enable) {
+    // Pins that are connected to the RTC peripheral don't trigger interrupts.
+    if (Ulp::shares_pin(num)) FAIL(ALREADY_IN_USE);
     if (resource->increment_interrupt_listeners_count()) {
       SystemEventSource::instance()->run([&]() -> void {
         err = gpio_intr_enable(num);
@@ -391,6 +511,8 @@ PRIMITIVE(config_interrupt) {
 PRIMITIVE(set_open_drain) {
   ARGS(GpioResource, resource, bool, enable);
   int num = resource->pin();
+  if (Ulp::shares_pin(num)) FAIL(ALREADY_IN_USE);
+  resource->set_config_flag(GPIO_CONFIG_OPEN_DRAIN, enable);
 
   // Change the open-drain bit.
   // Directly writes to the memory-mapped register.
@@ -406,6 +528,7 @@ PRIMITIVE(set_pull) {
   ARGS(GpioResource, resource, int, direction);
   int num = resource->pin();
   if (direction < -1 || direction > 1) FAIL(INVALID_ARGUMENT);
+  if (Ulp::shares_pin(num)) FAIL(ALREADY_IN_USE);
 
   gpio_pull_mode_t mode;
   if (direction == 0) {
@@ -417,6 +540,8 @@ PRIMITIVE(set_pull) {
   }
   esp_err_t err = gpio_set_pull_mode(static_cast<gpio_num_t>(num), mode);
   if (err != ESP_OK) return Primitive::os_error(err, process);
+  resource->set_config_flag(GPIO_CONFIG_PULL_UP, direction > 0);
+  resource->set_config_flag(GPIO_CONFIG_PULL_DOWN, direction < 0);
 
   return process->null_object();
 }
@@ -429,6 +554,7 @@ PRIMITIVE(last_edge_trigger_timestamp) {
 PRIMITIVE(get) {
   ARGS(GpioResource, resource);
   int num = resource->pin();
+  if (Ulp::shares_pin(num)) return Smi::from(Ulp::get_level(num));
 
   return Smi::from(gpio_get_level((gpio_num_t)num));
 }
@@ -437,6 +563,10 @@ PRIMITIVE(set) {
   ARGS(GpioResource, resource, int, value);
   int num = resource->pin();
   if (value != 0 && value != 1) FAIL(INVALID_ARGUMENT);
+  if (Ulp::shares_pin(num)) {
+    Ulp::set_level(num, value);
+    return process->null_object();
+  }
 
   esp_err_t err = gpio_set_level((gpio_num_t)num, value);
   if (err != ESP_OK) return Primitive::os_error(err, process);

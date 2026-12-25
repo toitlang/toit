@@ -64,6 +64,7 @@
 #include "tree.h"
 #include "tree_roots.h"
 #include "type_check.h"
+#include "ulp.h"
 #include "util.h"
 
 #include "../objects_inline.h"
@@ -2517,6 +2518,11 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
   post_type_check();
   check_definite_assignments_returns(ir_program, diagnostics());
 
+  // The code for the ULP can only be compiled if the program is correct.
+  if (!diagnostics()->encountered_error()) {
+    compile_ulp(ir_program, source_manager(), diagnostics());
+  }
+
   bool encountered_error = diagnostics()->encountered_error();
   if (configuration_.werror && diagnostics()->encountered_warning()) {
     encountered_error = true;
@@ -2581,6 +2587,7 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
     // types is based on the same IR nodes, so we need the optimizations
     // to behave the same way for the output to be correct.
     check_types_and_deprecations(ir_program, quiet);
+    compile_ulp(ir_program, source_manager(), diagnostics());
     ASSERT(!diagnostics()->encountered_error());
     TypeDatabase* types = TypeDatabase::compute(program, &method_selector_offsets);
     source_mapper = &optimized_source_mapper;

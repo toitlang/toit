@@ -1,0 +1,3 @@
+tests/zlib-chunks-test.toit:132:41: warning: Deprecated 'Coder_.write'. Use out.try-write or out.write instead
+  expect-throw "READER_CLOSED": encoder.write "foo"
+                                        ^~~~~
