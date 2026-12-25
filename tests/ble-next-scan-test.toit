@@ -35,7 +35,8 @@ main:
         critical-do --no-respect-deadline: ended.set true
     adapter := ble.Adapter
     try:
-      report := adapter.find --service=(ble.BleUuid "fff0")
+      // A program may search for minutes; the first match ends the scan.
+      report := adapter.find --service=(ble.BleUuid "fff0") --duration=(Duration --m=5)
       address := ble.Address #[1, 2, 3, 4, 5, 6] --type=ble.Address.RANDOM
       expect-equals address report.peer
       expect-equals address report.address
