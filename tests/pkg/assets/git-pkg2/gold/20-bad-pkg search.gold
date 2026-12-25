@@ -22,4 +22,7 @@ foo:
 ==================
 Aborted
 [pkg, install, --prefix=pre3, foo]
-Error: Multiple packages found for 'foo'
+Error: Multiple packages found for 'foo':
+  localhost:<[*PORT*]>/pkg/foo
+  localhost:<[*PORT*]>/pkg/foo-different-url
+Use the URL to select one of them.
