@@ -16,6 +16,15 @@
 file(GLOB SINGLE_TESTS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} "*-test.toit")
 file(GLOB MULTI_TESTS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} "*-board1.toit")
 
+# The tests for the ULP need a different firmware, and are only run for the
+# 'esp32-ulp' variant.
+set(ULP_SINGLE_TESTS ${SINGLE_TESTS})
+set(ULP_MULTI_TESTS ${MULTI_TESTS})
+list(FILTER ULP_SINGLE_TESTS INCLUDE REGEX "^ulp-")
+list(FILTER ULP_MULTI_TESTS INCLUDE REGEX "^ulp-")
+list(FILTER SINGLE_TESTS EXCLUDE REGEX "^ulp-")
+list(FILTER MULTI_TESTS EXCLUDE REGEX "^ulp-")
+
 set(TESTER ${CMAKE_CURRENT_SOURCE_DIR}/../esp-tester/tester.toit)
 
 add_custom_target(
@@ -46,15 +55,49 @@ add_custom_target(
   USES_TERMINAL
 )
 
+# The 'esp32-ulp' variant uses the same boards as the 'esp32' variant, but
+# flashes a different firmware. It must thus not run together with the other
+# ESP32 tests, and isn't part of the 'hw' configuration.
+add_custom_target(
+  check_esp32_ulp
+  COMMAND ${CMAKE_CTEST_COMMAND} -j2 -T test -C esp32-ulp --output-on-failure
+  VERBATIM
+  USES_TERMINAL
+)
+
 include(fail.cmake OPTIONAL)
 
 set(VARIANTS
   esp32
   esp32s3
+  esp32-ulp
   )
 
+# Sets the variables that depend on the variant:
+# - 'chip': the chip of the boards. Also used for the resource lock.
+# - 'CHIP': the prefix of the environment variables for the boards.
+# - 'ENVELOPE': the environment variable for the envelope.
+# - 'configurations': the CTest configurations that run the tests.
+# - 'single_tests' and 'multi_tests': the tests.
+macro(configure_variant esp_variant)
+  if ("${esp_variant}" STREQUAL "esp32-ulp")
+    set(chip esp32)
+    set(configurations esp32-ulp)
+    set(single_tests ${ULP_SINGLE_TESTS})
+    set(multi_tests ${ULP_MULTI_TESTS})
+  else()
+    set(chip ${esp_variant})
+    set(configurations ${esp_variant} hw)
+    set(single_tests ${SINGLE_TESTS})
+    set(multi_tests ${MULTI_TESTS})
+  endif()
+  string(TOUPPER ${chip} CHIP)
+  string(TOUPPER ${esp_variant}_ENVELOPE ENVELOPE)
+  string(REPLACE "-" "_" ENVELOPE ${ENVELOPE})
+endmacro()
+
 foreach(esp_variant ${VARIANTS})
-  string(TOUPPER ${esp_variant} ESP_VARIANT)
+  configure_variant(${esp_variant})
 
   set(preflight_name "rig-preflight-${esp_variant}")
   add_test(
@@ -62,16 +105,16 @@ foreach(esp_variant ${VARIANTS})
     COMMAND "${TOIT_EXE_HW}" "${TESTER}"
         --toit-exe "${TOIT_EXE_HW}"
         preflight
-        --chip "${esp_variant}"
-        --port-board1 "$ENV{${ESP_VARIANT}_BOARD1_PORT}"
-        --port-board2 "$ENV{${ESP_VARIANT}_BOARD2_PORT}"
+        --chip "${chip}"
+        --port-board1 "$ENV{${CHIP}_BOARD1_PORT}"
+        --port-board2 "$ENV{${CHIP}_BOARD2_PORT}"
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    CONFIGURATIONS ${esp_variant} hw
+    CONFIGURATIONS ${configurations}
     )
   set_tests_properties(${preflight_name} PROPERTIES
       TIMEOUT 10
       FIXTURES_SETUP "rig-preflight-${esp_variant}"
-      RESOURCE_LOCK ${esp_variant})
+      RESOURCE_LOCK ${chip})
 
   # The control channel rides on the serial connection: all boards on the
   # rig are connected through USB-UART bridges, so the console UART works
@@ -81,7 +124,7 @@ foreach(esp_variant ${VARIANTS})
   set(control_flag "--control" "serial")
   foreach(board board1 board2)
     string(TOUPPER ${board} BOARD)
-    set(port "$ENV{${ESP_VARIANT}_${BOARD}_PORT}")
+    set(port "$ENV{${CHIP}_${BOARD}_PORT}")
     set(test_name "setup-${board}-${esp_variant}")
     add_test(
       NAME ${test_name}
@@ -89,14 +132,14 @@ foreach(esp_variant ${VARIANTS})
           --verbose
           --toit-exe "${TOIT_EXE_HW}"
           --port "${port}"
-          --envelope "$ENV{${ESP_VARIANT}_ENVELOPE}"
+          --envelope "$ENV{${ENVELOPE}}"
           ${control_flag}
           # Typically the SSID and password are the same for all variants, but
           # this makes it more consistent.
-          --wifi-ssid "$ENV{${ESP_VARIANT}_WIFI_SSID}"
-          --wifi-password "$ENV{${ESP_VARIANT}_WIFI_PASSWORD}"
+          --wifi-ssid "$ENV{${CHIP}_WIFI_SSID}"
+          --wifi-password "$ENV{${CHIP}_WIFI_PASSWORD}"
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-      CONFIGURATIONS ${esp_variant} hw
+      CONFIGURATIONS ${configurations}
       )
 
     # Flashing the ~1MB firmware envelope over serial is slow, and `ctest -j2`
@@ -162,7 +205,7 @@ function(parse_wireless_from_file file_path result_var)
 endfunction()
 
 foreach(esp_variant ${VARIANTS})
-  string(TOUPPER ${esp_variant} ESP_VARIANT)
+  configure_variant(${esp_variant})
 
   # The control channel rides on the serial connection: all boards on the
   # rig are connected through USB-UART bridges, so the console UART works
@@ -170,7 +213,7 @@ foreach(esp_variant ${VARIANTS})
   # isn't reachable for input (e.g. native USB-Serial-JTAG); this must
   # match 'use-serial-control' in mini-jag.toit.
   set(control_flag "--control" "serial")
-  foreach(file ${SINGLE_TESTS})
+  foreach(file ${single_tests})
     set(flaky FALSE)
     set(toit_file ${CMAKE_CURRENT_SOURCE_DIR}/${file})
     parse_args_from_file(${toit_file} args)
@@ -211,10 +254,10 @@ foreach(esp_variant ${VARIANTS})
             --arg "${arg}"
             --verbose
             --toit-exe "${TOIT_EXE_HW}"
-            --port-board1 "$ENV{${ESP_VARIANT}_BOARD1_PORT}"
-            --port-board2 "$ENV{${ESP_VARIANT}_BOARD2_PORT}"
+            --port-board1 "$ENV{${CHIP}_BOARD1_PORT}"
+            --port-board2 "$ENV{${CHIP}_BOARD2_PORT}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        CONFIGURATIONS ${esp_variant} hw
+        CONFIGURATIONS ${configurations}
         )
 
       set (timeout 120)
@@ -226,9 +269,9 @@ foreach(esp_variant ${VARIANTS})
       set_tests_properties(${test_name} PROPERTIES TIMEOUT ${timeout})
       set_tests_properties(${test_name} PROPERTIES FIXTURES_REQUIRED "setup-boards-${esp_variant}")
       if (wireless)
-        set_tests_properties("${test_name}" PROPERTIES RESOURCE_LOCK "${esp_variant};${wireless}")
+        set_tests_properties("${test_name}" PROPERTIES RESOURCE_LOCK "${chip};${wireless}")
       else()
-        set_tests_properties("${test_name}" PROPERTIES RESOURCE_LOCK ${esp_variant})
+        set_tests_properties("${test_name}" PROPERTIES RESOURCE_LOCK ${chip})
       endif()
 
       if (${failing})
@@ -237,7 +280,7 @@ foreach(esp_variant ${VARIANTS})
     endforeach()
   endforeach()
 
-  foreach(file ${MULTI_TESTS})
+  foreach(file ${multi_tests})
     set(flaky FALSE)
     set(toit_file ${CMAKE_CURRENT_SOURCE_DIR}/${file})
     parse_args_from_file(${toit_file} args)
@@ -279,10 +322,10 @@ foreach(esp_variant ${VARIANTS})
             --verbose
             --arg "${arg}"
             --toit-exe "${TOIT_EXE_HW}"
-            --port-board1 "$ENV{${ESP_VARIANT}_BOARD1_PORT}"
-            --port-board2 "$ENV{${ESP_VARIANT}_BOARD2_PORT}"
+            --port-board1 "$ENV{${CHIP}_BOARD1_PORT}"
+            --port-board2 "$ENV{${CHIP}_BOARD2_PORT}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        CONFIGURATIONS ${esp_variant} hw
+        CONFIGURATIONS ${configurations}
         )
 
       set (timeout 120)
@@ -294,9 +337,9 @@ foreach(esp_variant ${VARIANTS})
       set_tests_properties("${test_name}" PROPERTIES TIMEOUT ${timeout})
       set_tests_properties("${test_name}" PROPERTIES FIXTURES_REQUIRED "setup-boards-${esp_variant}")
       if (wireless)
-        set_tests_properties("${test_name}" PROPERTIES RESOURCE_LOCK "${esp_variant};${wireless}")
+        set_tests_properties("${test_name}" PROPERTIES RESOURCE_LOCK "${chip};${wireless}")
       else()
-        set_tests_properties("${test_name}" PROPERTIES RESOURCE_LOCK ${esp_variant})
+        set_tests_properties("${test_name}" PROPERTIES RESOURCE_LOCK ${chip})
       endif()
 
       if (${failing})
