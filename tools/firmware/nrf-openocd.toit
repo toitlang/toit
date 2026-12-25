@@ -103,19 +103,15 @@ class OpenOcd:
       if process.exit-code != 0: throw "OpenOCD failed; see $log-path"
 
   with-debugger log-path/string --variables/List=[] [block]:
-    reserved := (net.open).tcp-listen 0
-    port := reserved.local-address.port
-    reserved.close
-    command := arguments_ (variables + ["set TOIT_TCL_PORT $port"])
+    // Let OpenOCD choose the port. A port that was free when this program chose it
+    // could be in use by the time OpenOCD has started.
+    command := arguments_ (variables + ["set TOIT_TCL_PORT 0"])
     return with-process_ command log-path: |process/pipe.Process|
       debug/TclDebugger? := null
       try:
         failure := catch:
           with-timeout --ms=10_000:
-            ready := "Listening on port $port for tcl connections"
-            while not (file.read-contents log-path).to-string.contains ready:
-              sleep --ms=50
-            debug = TclDebugger.connect port
+            debug = TclDebugger.connect (wait-for-tcl-port_ process log-path)
         if failure: throw "OpenOCD Tcl connection failed; see $log-path ($failure)"
         return block.call debug
       finally:
@@ -123,6 +119,22 @@ class OpenOcd:
           critical-do --no-respect-deadline:
             catch: debug.shutdown
             catch: debug.close
+
+  /** Waits until OpenOCD has written the port of its Tcl server to the log. */
+  static wait-for-tcl-port_ process/pipe.Process log-path/string -> int:
+    prefix := "Listening on port "
+    suffix := " for tcl connections"
+    while true:
+      log := (file.read-contents log-path).to-string-non-throwing
+      end := log.index-of suffix
+      if end >= 0:
+        start := log.index-of --last prefix 0 end
+        return int.parse log[start + prefix.size..end]
+      stopped := not catch: with-timeout --ms=10: process.wait
+      if stopped: throw "OpenOCD stopped with exit code $process.exit-code"
+      // Also stops the loop when the deadline of the caller has expired. The
+      // 'catch' above ignores that exception.
+      sleep --ms=50
 
   with-process_ command/List log-path/string [block]:
     log := file.Stream.for-write log-path
