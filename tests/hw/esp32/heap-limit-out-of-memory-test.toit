@@ -50,7 +50,9 @@ test-short-shortage --limit/int:
     blocks := List 300
     count := 0
     while has-page: blocks[count++] = ByteArray.external 1 * KB
-    sleep --ms=100
+    // Doesn't sleep, as that could need a larger stack, and there is no memory for it.
+    end := Time.monotonic-us + 100_000
+    while Time.monotonic-us < end: null
     blocks = []
     system.process-stats --gc stats_
   while has-page: sleep --ms=1
