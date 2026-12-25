@@ -248,8 +248,28 @@ toit_err_t toit_msg_request_fail(toit_msg_request_handle_t handle, const char* e
 /**
  * @brief Perform a garbage collection on all Toit processes.
  *
+ * This function, the allocation wrappers below, and `toit_msg_notify`,
+ * `toit_msg_request_reply`, and `toit_msg_request_fail` require a running Toit
+ * VM and may be called from any thread, including threads (tasks) that the
+ * Toit VM did not create, such as an external service's own task.
+ *
+ * When called from a thread that is not a Toit scheduler thread, `toit_gc()`
+ * hands the collection off to a scheduler thread using a bounded wait, so it
+ * does not run the collector on the calling thread's stack. The hand-off is
+ * best-effort: if it times out (for example, if a scheduler thread is
+ * synchronously waiting on the calling thread), the VM is shutting down, or
+ * under extreme out-of-memory conditions the timed-wait resources for the
+ * hand-off cannot be allocated, it returns without running the collection. The
+ * same holds for the allocation wrappers when the allocation fails, and for
+ * `toit_msg_notify`, `toit_msg_request_reply`, and `toit_msg_request_fail`
+ * when they run out of memory.
+ *
+ * On Zephyr, Toit stores its `Thread*` in `k_thread_custom_data`, so foreign
+ * Zephyr threads calling the Toit C API or mbedTLS must not store other
+ * pointers in `k_thread_custom_data`.
+ *
  * @return toit_err_t
- *     - TOIT_OK: The garbage collection was run successfully.
+ *     - TOIT_OK: The garbage collection was run (or attempted on a best-effort basis).
  */
 toit_err_t toit_gc();
 
