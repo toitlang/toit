@@ -35,6 +35,8 @@ main:
     test-await-condition-changes-state
     test-starvation
     test-become-loses
+    test-event-of-run-loses
+    test-await-with-this
 
 /** Waits for the $condition. The tests must not depend on the precision of the timers. */
 wait-until [condition]:
@@ -248,7 +250,7 @@ test-cleanup-calls-machine:
     sleep --ms=1
     machine.helper 10
   machine.close
-  check-log [1, 2, "ALREADY_CHANGING_STATE", "STATE_CHANGED", "leave"]
+  check-log [1, 2, "STATE_CHANGED", "STATE_CHANGED", "leave"]
   expect-equals 12 other.get
 
 statemachine CleanupWaits:
@@ -575,3 +577,62 @@ test-become-loses:
   expect-equals 1 log.size
   expect (log[0] == "STATE_CHANGED" or log[0] == CANCELED-ERROR)
   log = []
+
+statemachine EventLoses:
+  is-critical/bool
+  is-calling := false
+  constructor --.is-critical:
+
+  finish -> none:
+  stop -> none:
+  is-stopped -> bool: return false
+
+  initial state working:
+    finish:
+      log.add "finish"
+      become finished
+    stop:
+      wait-until: is-calling
+      become stopped
+    run:
+      yield
+      is-calling = true
+      // Has to wait for `stop`, which is faster.
+      if is-critical:
+        critical-do: finish
+      else:
+        finish
+      log.add "not reached"
+
+  state finished:
+  state stopped:
+    is-stopped: return true
+
+test-event-of-run-loses:
+  machine := EventLoses --is-critical=false
+  machine.stop
+  expect machine.is-stopped
+  // The task was canceled while it was waiting.
+  check-log []
+
+  machine = EventLoses --is-critical
+  machine.stop
+  expect machine.is-stopped
+  check-log ["finish"]
+
+statemachine AwaitWithThis:
+  request -> none:
+  go -> none:
+  is-ready -> bool: return true
+  initial state waiting:
+    is-ready: return false
+    request: this.await: is-ready
+    go: become ready
+  state ready:
+
+test-await-with-this:
+  machine := AwaitWithThis
+  waiting := in-task:: machine.request
+  yield
+  machine.go
+  expect-equals "STATE_CHANGED" waiting.get

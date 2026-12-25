@@ -94,6 +94,9 @@ class __StateMachine__:
         if deadline and Time.monotonic-us >= deadline: throw DEADLINE-EXCEEDED-ERROR
         if timer: timer.arm deadline
         __waiting-tasks_.wait_ self
+      // If the machine is lent to this task, then its state is being left, and the event
+      //   comes too late.
+      if __is-lent-to_ self and is-non-critical and self.is-canceled_: throw CANCELED-ERROR
       __owner_ = self
     finally:
       if timer: self.release-timer_ timer
@@ -213,6 +216,9 @@ class __StateMachine__:
     change := __change_
     if not change:
       __change_ = __StateChange__ next
+    else if __is-lent-to_ Task_.current:
+      // The code of `run` called a method, but another event was faster.
+      throw "STATE_CHANGED"
     else if change.next_:
       throw "ALREADY_CHANGING_STATE"
     else:
