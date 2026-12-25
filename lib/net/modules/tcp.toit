@@ -159,13 +159,18 @@ class TcpSocket extends TcpSocket_ with io.CloseableInMixin io.CloseableOutMixin
   connect hostname port [failure]:
     address := dns-lookup hostname --network=network_
     open_ (tcp-connect_ tcp-resource-group_ address.raw port window-size_)
-    error := catch:
-      ensure-state_ TOIT-TCP-WRITE_ --error-bits=(TOIT-TCP-ERROR_ | TOIT-TCP-CLOSE_) --failure=failure
-    if error:
-      // LwIP uses the same error code, ERR_CON, for connection refused and
-      // connection closed.
-      if error == "Connection closed": throw "Connection refused"
-      throw error
+    try:
+      error := catch:
+        ensure-state_ TOIT-TCP-WRITE_ --error-bits=(TOIT-TCP-ERROR_ | TOIT-TCP-CLOSE_) --failure=failure
+      if error:
+        // LwIP uses the same error code, ERR_CON, for connection refused and
+        // connection closed.
+        if error == "Connection closed": throw "Connection refused"
+        throw error
+    finally: | is-exception _ |
+      // The caller can't close the socket after a timeout or a cancelation. The
+      // finalizer would keep one of the few connections until the next GC.
+      if is-exception: close
 
   /** Deprecated. Use $(in).read. */
   read -> ByteArray?:
