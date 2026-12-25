@@ -32,6 +32,8 @@ class DhcpClientPolicy:
   probe-wait-us/int
   /** Restart delay after a DECLINE. */
   decline-delay-us/int
+  /** Restart delay after a server has refused the address that it had offered. */
+  nak-delay-us/int
   /** Minimum interval between renewal retransmissions. */
   minimum-renewal-retry-us/int
 
@@ -40,9 +42,10 @@ class DhcpClientPolicy:
       --.maximum-retry-us=64_000_000
       --.probe-wait-us=500_000
       --.decline-delay-us=10_000_000
+      --.nak-delay-us=2_000_000
       --.minimum-renewal-retry-us=60_000_000:
     if initial-retry-us < 100_000 or maximum-retry-us < initial-retry-us or
-        probe-wait-us < 0 or decline-delay-us < 0 or minimum-renewal-retry-us < 1_000_000:
+        probe-wait-us < 0 or decline-delay-us < 0 or nak-delay-us < 0 or minimum-renewal-retry-us < 1_000_000:
       throw "INVALID_ARGUMENT"
 
 /** The lease currently held or being acquired. */
@@ -172,8 +175,15 @@ class DhcpClient:
       arm-retransmit_ now-us
     else if state == DHCP-REQUESTING or state == DHCP-RENEWING or state == DHCP-REBINDING:
       if type == wire.MESSAGE-NAK:
-        unbind_ now-us effects --reason="dhcp-nak"
-        discover_ now-us effects
+        if state != DHCP-REQUESTING:
+          unbind_ now-us effects --reason="dhcp-nak"
+          discover_ now-us effects
+          return
+        // The server refused the address it had just offered. It might do so each time,
+        // so don't repeat this as fast as the network allows.
+        offer_ = null
+        state = DHCP-INIT
+        stack_.deadlines_.arm deadline (now-us + policy.nak-delay-us) DEADLINE-RESTART_
         return
       if type != wire.MESSAGE-ACK: return
       lease := lease-from_ message now-us
@@ -290,7 +300,6 @@ class DhcpClient:
     if not valid-unicast-ipv4-address server: return null
     lease-seconds := message.option-uint32 wire.OPTION-LEASE-TIME
     if not lease-seconds or lease-seconds == 0: return null
-    if lease-seconds > 0x7fff_ffff / 1_000_000: lease-seconds = 0x7fff_ffff / 1_000_000
     mask := message.option-address wire.OPTION-SUBNET-MASK
     prefix := mask ? (prefix-length-of_ mask) : (classful-prefix_ address)
     if not prefix: return null
@@ -300,12 +309,17 @@ class DhcpClient:
     lease-us := lease-seconds * 1_000_000
     renewal := message.option-uint32 wire.OPTION-RENEWAL-TIME
     rebinding := message.option-uint32 wire.OPTION-REBINDING-TIME
-    renewal-us := renewal ? renewal * 1_000_000 : lease-us / 2
-    rebinding-us := rebinding ? rebinding * 1_000_000 : lease-us * 7 / 8
     // Clamp degenerate timers instead of rejecting the lease.
+    // A timer of 0 would renew again as soon as the server has answered.
+    renewal-us := renewal and renewal > 0 ? renewal * 1_000_000 : lease-us / 2
+    rebinding-us := rebinding and rebinding > 0 ? rebinding * 1_000_000 : lease-us * 7 / 8
     if rebinding-us >= lease-us: rebinding-us = lease-us * 7 / 8
     if renewal-us >= rebinding-us: renewal-us = rebinding-us / 2
-    candidate := Ipv4Configuration address prefix
+    // The constructor rejects the network and broadcast addresses of the prefix.
+    // Such an answer must not take down the reactor.
+    candidate/Ipv4Configuration? := null
+    catch: candidate = Ipv4Configuration address prefix
+    if not candidate: return null
     if routers:
       routers.do: | router/ByteArray |
         if gateways.size < MAX-GATEWAYS and candidate.is-on-link-unicast router: gateways.add router
@@ -313,9 +327,7 @@ class DhcpClient:
     if dns:
       dns.do: | server/ByteArray |
         if dns-servers.size < MAX-DNS-SERVERS and valid-unicast-ipv4-address server: dns-servers.add server
-    // The configuration constructor validates address/prefix combinations.
-    catch: return DhcpLease address prefix gateways dns-servers server lease-us renewal-us rebinding-us now-us
-    return null
+    return DhcpLease address prefix gateways dns-servers server lease-us renewal-us rebinding-us now-us
 
   static prefix-length-of_ mask/ByteArray -> int?:
     if mask.size != 4: return null
