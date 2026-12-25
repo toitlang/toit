@@ -30,6 +30,11 @@ class Thread {
 
   static Thread* current();
 
+  // Like `current`, but returns null on an OS thread that has no Thread: a
+  // thread the VM did not create (for example a task of an external C
+  // component) that no one attached a Thread to.
+  static Thread* current_or_null();
+
   // Ensure a SystemThread has been assigned to the running thread.
   // This will guarantee Thread::current() will return non-null
   // and proper mutex checks with take place.
@@ -49,12 +54,16 @@ class Thread {
  private:
   void _boot();
 
+  // Sets (or, with null, clears) the Thread of the running OS thread.
+  static void set_current(Thread* thread);
+
   const char* name_;
   void* handle_;
   Locker* locker_;
 
   friend void* thread_start(void*);
   friend class Locker;
+  friend class ExternalThreadScope;
 };
 
 class SystemThread : public Thread {
@@ -63,6 +72,33 @@ class SystemThread : public Thread {
 
  protected:
   void entry() {}
+};
+
+// Lets an OS thread that the VM did not create (a task of an external C
+// component calling the C API in include/toit/toit.h) take the VM's locks
+// for the extent of a block, by giving it a SystemThread on its stack if it
+// has no Thread. Does nothing on a thread that has one. Allocates nothing,
+// so it works when memory is short, and leaves nothing behind when the
+// thread exits.
+class ExternalThreadScope {
+ public:
+  ExternalThreadScope() : attached_(Thread::current_or_null() == null) {
+    if (attached_) Thread::set_current(&thread_);
+  }
+
+  ~ExternalThreadScope() {
+    if (attached_) {
+      ASSERT(thread_.locker_ == null);
+      Thread::set_current(null);
+    }
+  }
+
+  ExternalThreadScope(const ExternalThreadScope&) = delete;
+  ExternalThreadScope& operator=(const ExternalThreadScope&) = delete;
+
+ private:
+  SystemThread thread_;
+  const bool attached_;
 };
 
 class AlignedMemoryBase {
@@ -170,6 +206,14 @@ class OS {
   // an early timeout and wait again.
   static bool wait_us(ConditionVariable* condition_variable, int64 us);
   static const int64 MAX_WAIT_US = 365LL * 24 * 60 * 60 * 1000000;  // A year.
+  // Allocates what a timed wait (`wait_us`) on the running thread needs, on
+  // platforms that allocate it per thread on first use. Returns false if the
+  // memory is not available (a timed wait would then fail fatally).
+#ifdef TOIT_ESP32
+  static bool prepare_timed_wait();
+#else
+  static bool prepare_timed_wait() { return true; }
+#endif
   static void signal(ConditionVariable* condition_variable);
   static void signal_all(ConditionVariable* condition_variable);
   static void dispose(ConditionVariable* condition_variable);

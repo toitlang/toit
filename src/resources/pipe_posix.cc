@@ -86,6 +86,23 @@ static int pipe2_portable(int fds[2], int fd_flags) {
 }
 #endif
 
+class FdCopy;
+typedef LinkedList<FdCopy> FdCopyList;
+
+// A copy of a file descriptor that this program was started with.
+class FdCopy : public FdCopyList::Element {
+ public:
+  FdCopy(int copy, int original) : copy_(copy), original_(original) {}
+
+  int copy() const { return copy_; }
+  void set_copy(int copy) { copy_ = copy; }
+  int original() const { return original_; }
+
+ private:
+  int copy_;
+  int original_;
+};
+
 class PipeResourceGroup : public ResourceGroup {
  public:
   TAG(PipeResourceGroup);
@@ -122,6 +139,61 @@ class PipeResourceGroup : public ResourceGroup {
     return state;
   }
 
+  // Creates a resource for a file descriptor that this program was started with.
+  //
+  // Such a descriptor can be used by more than one Toit process, but a
+  // descriptor can only be registered once with epoll/kqueue, and it is closed
+  // when its resource is unregistered. Each resource thus uses its own copy.
+  IntResource* register_copy(int fd) {
+    FdCopy* entry = _new FdCopy(-1, fd);
+    if (!entry) {
+      errno = ENOMEM;
+      return null;
+    }
+    int copy = -1;
+    int dup_errno = 0;
+    { Locker locker(OS::global_mutex());
+      // Stay clear of the numbers that have a meaning for this program.
+      // Hold the global mutex across dup + prepend so close_original() cannot
+      // close `fd` in between.
+      copy = fcntl(fd, F_DUPFD_CLOEXEC, 5);
+      if (copy == -1) {
+        dup_errno = errno;
+      } else {
+        entry->set_copy(copy);
+        copies_.prepend(entry);
+      }
+    }
+    if (copy == -1) {
+      delete entry;
+      errno = dup_errno;
+      return null;
+    }
+    IntResource* resource = register_id(copy);
+    if (resource) return resource;
+    forget_copy(copy);
+    close(copy);
+    errno = ENOMEM;
+    return null;
+  }
+
+  // Closes the descriptor that the resource is a copy of, unless another Toit
+  // process still uses it.
+  void close_original(IntResource* resource) {
+    Locker locker(OS::global_mutex());
+    int original = forget_copy_locked(locker, resource->id());
+    if (original != -1) close(original);
+  }
+
+  // If the process ends without closing the pipe, then the original descriptor
+  // stays open, so that other processes can still use it.
+  void tear_down() override {
+    for (auto it : resources()) {
+      forget_copy(static_cast<IntResource*>(it)->id());
+    }
+    ResourceGroup::tear_down();
+  }
+
   bool is_control_fd(int fd) {
 #ifdef TOIT_BSD
     return false;
@@ -134,7 +206,31 @@ class PipeResourceGroup : public ResourceGroup {
   }
 
  private:
+  // Must be called before the resource is unregistered, as the number of the
+  // copy can be reused afterwards.
+  // Returns the original descriptor if this was the last copy, or -1.
+  static int forget_copy(int copy) {
+    Locker locker(OS::global_mutex());
+    return forget_copy_locked(locker, copy);
+  }
+
+  static int forget_copy_locked(const Locker& locker, int copy) {
+    USE(locker);
+    FdCopy* entry = copies_.remove_where([&](FdCopy* it) { return it->copy() == copy; });
+    if (!entry) return -1;
+    int original = entry->original();
+    delete entry;
+    for (auto it : copies_) {
+      if (it->original() == original) return -1;
+    }
+    return original;
+  }
+
+  // The copies of all processes. Protected by the global mutex.
+  static FdCopyList copies_;
 };
+
+FdCopyList PipeResourceGroup::copies_;
 
 MODULE_IMPLEMENTATION(pipe, MODULE_PIPE)
 
@@ -157,6 +253,7 @@ PRIMITIVE(init) {
 PRIMITIVE(close) {
   ARGS(IntResource, fd_resource, PipeResourceGroup, resource_group);
 
+  resource_group->close_original(fd_resource);
   resource_group->unregister_resource(fd_resource);
 
   fd_resource_proxy->clear_external_address();
@@ -215,8 +312,8 @@ PRIMITIVE(fd_to_pipe) {
     return Primitive::os_error(errno, process);
   }
 
-  IntResource* resource = resource_group->register_id(fd);
-  if (!resource) FAIL(MALLOC_FAILED);
+  IntResource* resource = resource_group->register_copy(fd);
+  if (!resource) return Primitive::os_error(errno, process);
   resource_proxy->set_external_address(resource);
 
   return resource_proxy;

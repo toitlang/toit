@@ -80,29 +80,22 @@ class TcpSocketResource : public TcpSocketBaseResource {
  public:
   TAG(TcpSocketResource);
   TcpSocketResource(TcpResourceGroup* resource_group, SOCKET socket,
-                    HANDLE read_event, HANDLE auxiliary_event)
+                    HANDLE read_event, HANDLE auxiliary_event, bool is_connecting)
       : TcpSocketBaseResource(resource_group, socket)
       , auxiliary_event_(auxiliary_event) {
     read_buffer_.buf = read_data_;
     read_buffer_.len = READ_BUFFER_SIZE;
     read_overlapped_.set_event(read_event);
-    if (!issue_read_request()) {
-      int error_code = WSAGetLastError();
-      if (error_code == WSAECONNRESET) {
-        set_state(TCP_CLOSE);
-      } else {
-        set_error_code(WSAGetLastError());
-        set_state(TCP_ERROR);
-      }
-    } else {
-      set_state(TCP_WRITE);
-    }
+    // A socket that is still connecting gets its state in on_event.
+    if (!is_connecting) set_state(start_reading());
   }
 
   DWORD read_count() const { return read_count_; }
   char* read_buffer() const { return read_buffer_.buf; }
   bool ready_for_read() const { return read_ready_; }
   bool closed() const { return closed_; }
+  DWORD read_error() const { return read_error_; }
+  void set_read_error(DWORD error) { read_error_ = error; }
 
   std::vector<HANDLE> events() override {
     return std::vector<HANDLE>({
@@ -121,6 +114,16 @@ class TcpSocketResource : public TcpSocketBaseResource {
         set_error_code(WSAGetLastError());
         return state | TCP_ERROR;
       }
+      if (network_events.lNetworkEvents & FD_CONNECT) {
+        if (network_events.iErrorCode[FD_CONNECT_BIT] == 0) {
+          // WSARecv fails on sockets that aren't connected yet, so this is the
+          // first time we can ask for data.
+          state |= start_reading();
+        } else {
+          set_error_code(network_events.iErrorCode[FD_CONNECT_BIT]);
+          return state | TCP_ERROR;
+        }
+      }
       if (network_events.lNetworkEvents & FD_WRITE) {
         if (network_events.iErrorCode[FD_WRITE_BIT] == 0) {
           state |= TCP_WRITE;
@@ -133,9 +136,10 @@ class TcpSocketResource : public TcpSocketBaseResource {
         if (network_events.iErrorCode[FD_CLOSE_BIT] == 0) {
           state |= TCP_READ;
         } else {
+          // The connection was reset or aborted. That's not the end of the
+          // stream: the peer may not have sent everything.
           set_error_code(network_events.iErrorCode[FD_CLOSE_BIT]);
-          closed_ = true;
-          state |= TCP_CLOSE | TCP_READ;
+          state |= TCP_ERROR;
         }
       }
     } else if (event == INVALID_HANDLE_VALUE) {
@@ -168,7 +172,7 @@ class TcpSocketResource : public TcpSocketBaseResource {
   bool receive_read_response() {
     DWORD flags;
     bool overlapped_result = WSAGetOverlappedResult(socket(), read_overlapped_.get(), &read_count_, false, &flags);
-    if (read_count_ == 0) closed_ = true;
+    if (overlapped_result && read_count_ == 0) closed_ = true;
     return overlapped_result;
   }
 
@@ -183,11 +187,20 @@ class TcpSocketResource : public TcpSocketBaseResource {
   }
 
  private:
+  // Issues the first read request of a connected socket. Returns the state bits
+  // for the result.
+  uint32_t start_reading() {
+    if (issue_read_request()) return TCP_WRITE;
+    set_error_code(WSAGetLastError());
+    return TCP_ERROR;
+  }
+
   WSABUF read_buffer_{};
   char read_data_[READ_BUFFER_SIZE]{};
   WindowsOverlapped read_overlapped_;
   DWORD read_count_ = 0;
   bool read_ready_ = false;
+  DWORD read_error_ = ERROR_SUCCESS;
 
   HANDLE auxiliary_event_;
   bool closed_ = false;
@@ -235,6 +248,7 @@ PRIMITIVE(init) {
   return proxy;
 }
 
+// Also makes the socket nonblocking.
 static Object* create_events(Process* process, SOCKET socket, WSAEVENT& read_event,
                              WSAEVENT& auxiliary_event) {
   auxiliary_event = WSACreateEvent();
@@ -242,7 +256,7 @@ static Object* create_events(Process* process, SOCKET socket, WSAEVENT& read_eve
     WINDOWS_ERROR;
   }
 
-  if (WSAEventSelect(socket, auxiliary_event, FD_WRITE | FD_CLOSE) == SOCKET_ERROR) {
+  if (WSAEventSelect(socket, auxiliary_event, FD_CONNECT | FD_WRITE | FD_CLOSE) == SOCKET_ERROR) {
     close_handle_keep_errno(auxiliary_event);
     WINDOWS_ERROR;
   }
@@ -272,13 +286,6 @@ PRIMITIVE(connect) {
     WINDOWS_ERROR;
   }
 
-  ToitSocketAddress socket_address(address.address(), address.length(), port);
-  int result = connect(socket, socket_address.as_socket_address(), socket_address.size());
-  if (result == SOCKET_ERROR && WSAGetLastError() != WSAEINPROGRESS) {
-    close_keep_errno(socket);
-    WINDOWS_ERROR;
-  }
-
   WSAEVENT read_event, auxiliary_event;
   auto error = create_events(process, socket, read_event, auxiliary_event);
 
@@ -287,7 +294,19 @@ PRIMITIVE(connect) {
     return error;
   }
 
-  auto tcp_resource = _new TcpSocketResource(resource_group, socket, read_event, auxiliary_event);
+  // The socket is nonblocking. A blocking connect would stop the whole VM until
+  // an unreachable host has timed out. The FD_CONNECT event has the result, even
+  // if the connection is established immediately.
+  ToitSocketAddress socket_address(address.address(), address.length(), port);
+  int result = connect(socket, socket_address.as_socket_address(), socket_address.size());
+  if (result == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK) {
+    close_keep_errno(socket);
+    close_handle_keep_errno(read_event);
+    close_handle_keep_errno(auxiliary_event);
+    WINDOWS_ERROR;
+  }
+
+  auto tcp_resource = _new TcpSocketResource(resource_group, socket, read_event, auxiliary_event, true);
   if (!tcp_resource) {
     close_keep_errno(socket);
     close_handle_keep_errno(read_event);
@@ -322,7 +341,7 @@ PRIMITIVE(accept) {
     return error;
   }
 
-  auto tcp_resource = _new TcpSocketResource(resource_group, socket, read_event, auxiliary_event);
+  auto tcp_resource = _new TcpSocketResource(resource_group, socket, read_event, auxiliary_event, false);
 
   if (!tcp_resource) {
     close_keep_errno(socket);
@@ -411,6 +430,8 @@ PRIMITIVE(read)  {
 
   if (tcp_resource->closed()) return process->null_object();
 
+  if (tcp_resource->read_error() != ERROR_SUCCESS) return windows_error(process, tcp_resource->read_error());
+
   if (!tcp_resource->ready_for_read()) return Smi::from(-1);
 
   if (!tcp_resource->receive_read_response()) WINDOWS_ERROR;
@@ -423,7 +444,8 @@ PRIMITIVE(read)  {
 
   memcpy(ByteArray::Bytes(array).address(), tcp_resource->read_buffer(), tcp_resource->read_count());
 
-  if (!tcp_resource->issue_read_request()) WINDOWS_ERROR;
+  // The data we already have is valid. The next read reports the error.
+  if (!tcp_resource->issue_read_request()) tcp_resource->set_read_error(WSAGetLastError());
 
   return array;
 }
@@ -479,7 +501,7 @@ PRIMITIVE(get_option) {
       int size = sizeof(value);
       if (getsockopt(socket, IPPROTO_TCP, TCP_NODELAY,
                      reinterpret_cast<char*>(&value), &size) == SOCKET_ERROR) {
-        return Primitive::os_error(errno, process);
+        WINDOWS_ERROR;
       }
       return BOOL(value != 0);
     }

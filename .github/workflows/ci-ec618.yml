@@ -15,6 +15,10 @@
 
 name: CI EC618
 
+concurrency:
+  group: ci-ec618-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 on:
   pull_request:
     paths:
@@ -40,10 +44,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-15-intel
-          - windows-latest
+        # Skip scarce macos-15-intel runners on pull requests; run macOS on
+        # master/branch pushes and workflow_dispatch instead.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
 
     runs-on: ${{ matrix.os }}
 
