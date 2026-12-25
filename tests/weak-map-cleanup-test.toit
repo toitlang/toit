@@ -1,0 +1,100 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by a Zero-Clause BSD license that can
+// be found in the tests/LICENSE file.
+
+import expect show *
+import system show process-stats
+import system.api.trace show TraceService
+import system.services show ServiceHandler ServiceProvider
+
+class TraceCounter extends ServiceProvider
+    implements TraceService ServiceHandler:
+  count := 0
+
+  constructor:
+    super "system/trace/test" --major=1 --minor=2
+    provides TraceService.SELECTOR --handler=this
+
+  handle index/int arguments/any --gid/int --client/int -> any:
+    if index == TraceService.HANDLE-TRACE-INDEX: return handle-trace arguments
+    unreachable
+
+  handle-trace message/ByteArray -> ByteArray?:
+    count++
+    return message
+
+main:
+  test-emptied
+  test-new-keys
+  test-iteration
+
+collect-garbage -> none:
+  process-stats --gc
+
+wait-for-cleanup -> none:
+  // The cleanup runs in the finalization task.
+  10.repeat: yield
+  sleep --ms=1
+
+/**
+Tests that the cleanup doesn't throw when the map was emptied between the garbage
+  collection and the cleanup.
+*/
+test-emptied:
+  traces := TraceCounter
+  traces.install
+  [4, 100].do: | size/int |
+    weak := Map.weak
+    size.repeat: weak[it] = "value $it"
+    collect-garbage
+    weak.clear
+    wait-for-cleanup
+    expect weak.is-empty
+
+    size.repeat: weak[it] = "value $it"
+    collect-garbage
+    size.repeat: weak.remove it
+    wait-for-cleanup
+    expect weak.is-empty
+
+    // The map still works.
+    weak["key"] = traces
+    expect-identical traces weak["key"]
+  traces.uninstall
+  expect-equals 0 traces.count
+
+/**
+Tests that a weak map whose keys are only used once doesn't grow.
+*/
+test-new-keys:
+  // Without and with entries that stay alive.
+  [0, 10].do: | alive/int |
+    weak := Map.weak
+    keep-alive := List alive: "alive $it"
+    alive.repeat: weak[-it - 1] = keep-alive[it]
+    20.repeat: | round/int |
+      100.repeat: weak[round * 100 + it] = "value $it"
+      collect-garbage
+      wait-for-cleanup
+      expect-equals alive weak.size
+      alive.repeat: expect-equals keep-alive[it] weak[-it - 1]
+    // Two positions for each entry.
+    expect (not weak.backing_ or weak.backing_.size <= 1000)
+
+/**
+Tests that the cleanup doesn't disturb the iteration of another task.
+*/
+test-iteration:
+  weak := Map.weak
+  keep-alive := List 100: "value $it"
+  // Only every tenth value stays alive.
+  100.repeat: weak[it] = it % 10 == 0 ? keep-alive[it] : "$it"
+  collect-garbage
+  seen := []
+  weak.do: | key value |
+    if value:
+      expect-identical keep-alive[key] value
+      seen.add key
+    wait-for-cleanup
+  expect-equals (List 10: it * 10) seen
+  expect-equals 10 weak.size

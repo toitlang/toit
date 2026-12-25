@@ -2462,6 +2462,11 @@ abstract class HashedInsertionOrderedCollection_:
       // No deleted entries.
       rebuild_ old-size step --minimum=(index-size * 2) --rebuild-backing=false --from-backing=false
       return
+    deleted := backing_.size / step - size_
+    if deleted > size_ + 4:
+      // The cleanup of a weak map leaves the deleted positions in the backing.
+      shrink-if-needed_ deleted step
+      return
     // Deleted entries take up slots in the index.  Rebuilding it from the
     // backing frees them.  Keep the size if the remaining entries leave a
     // third of the index free, so that the next rebuild is far away.
@@ -2912,8 +2917,9 @@ class Map extends HashedInsertionOrderedCollection_:
   constructor.weak:
     super
     add-gc-processing_ this::
+      // The map might have been emptied since the garbage collection.
       backing := backing_
-      length := backing.size
+      length := backing ? backing.size : 0
       for position := 0; position < length; position += 2:
         key := backing[position]
         value := backing[position + 1]
@@ -2921,6 +2927,9 @@ class Map extends HashedInsertionOrderedCollection_:
         backing[position] = SMALL-TOMBSTONE_
         backing[position + 1] = SMALL-TOMBSTONE_
         size_--
+      // Don't squeeze out the deleted positions here: another task might be
+      // iterating over the map.  $grow-index_ does it when a key is added.
+      if size_ == 0 and length != 0: became-empty_
 
   /**
   Constructs a Map with a given $size.
