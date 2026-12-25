@@ -23,6 +23,7 @@
 #ifdef TOIT_ESP32
 
 #include "rtc_memory_esp32.h"
+#include "ulp_esp32.h"
 #include "esp_attr.h"
 #include "esp_system.h"
 
@@ -91,6 +92,7 @@ static bool is_rtc_valid() {
 
 static void reset_rtc(const char* reason) {
   ets_printf("[toit] DEBUG: clearing RTC memory: %s\n", reason);
+  toit::Ulp::on_rtc_reset();
   // Clear the RTC .bss segment.
   memset(&_rtc_bss_start, 0, (&_rtc_bss_end - &_rtc_bss_start) * sizeof(_rtc_bss_start));
   // Our RTC state is kept in the noinit segment, which means that it isn't
@@ -151,6 +153,8 @@ void RtcMemory::set_up() {
       // Time drifted backwards while sleeping, clear RTC.
       if (rtc.system_time_us_before_deep_sleep > OS::get_system_time()) {
         reset_rtc("system time drifted backwards");
+      } else {
+        Ulp::on_boot();
       }
       break;
 

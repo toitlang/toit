@@ -29,8 +29,7 @@ static Object* custom_error(Process* process, const char* txt) {
   return Primitive::mark_as_error(error);
 }
 
-Object* windows_error(Process* process, DWORD error_number) {
-  DWORD err = GetLastError();
+Object* windows_error(Process* process, DWORD err) {
   if (err == ERROR_FILE_NOT_FOUND ||
       err == ERROR_PATH_NOT_FOUND ||
       err == ERROR_INVALID_NAME ||
@@ -70,13 +69,13 @@ Object* windows_error(Process* process, DWORD error_number) {
   if (err == ERROR_NO_DATA) {
     return custom_error(process, "Broken pipe");
   }
-  LPVOID lpMsgBuf;
+  LPVOID lpMsgBuf = NULL;
   FormatMessage(
       FORMAT_MESSAGE_ALLOCATE_BUFFER |
       FORMAT_MESSAGE_FROM_SYSTEM |
       FORMAT_MESSAGE_IGNORE_INSERTS,
       NULL,
-      error_number,
+      err,
       MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
       reinterpret_cast<LPTSTR>(&lpMsgBuf),
       0, NULL );
@@ -87,7 +86,7 @@ Object* windows_error(Process* process, DWORD error_number) {
     return Primitive::mark_as_error(error);
   } else {
     char buf[80];
-    snprintf(buf, 80, "Low-level win32 error: %lu", error_number);
+    snprintf(buf, 80, "Low-level win32 error: %lu", err);
     return custom_error(process, buf);
   }
 }
