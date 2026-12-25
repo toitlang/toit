@@ -268,17 +268,12 @@ void propagate_constants(Program* program) {
   UnorderedMap<Global*, Set<Global*>> all_dependencies;
 
   for (auto global : program->globals()) {
-    if (mutated_globals.contains(global)) {
-      // We won't inline the value of this global. Just search for other mutations.
-      MutationVisitor visitor;
-      visitor.visit(global);
-      mutated_globals.insert_all(visitor.mutated_globals());
-    } else {
-      DependencyVisitor visitor;
-      visitor.visit(global);
-      mutated_globals.insert_all(visitor.mutated_globals());
-      all_dependencies[global] = visitor.global_dependencies();
-    }
+    // Mutated globals aren't inlined, but the constants in their initializers
+    // are, so we need their dependencies, too.
+    DependencyVisitor visitor;
+    visitor.visit(global);
+    mutated_globals.insert_all(visitor.mutated_globals());
+    all_dependencies[global] = visitor.global_dependencies();
   }
 
   // Propagate globals first.
@@ -305,15 +300,11 @@ void propagate_constants(Program* program) {
     }
   }
 
-  // Remove all globals that were inlineable.
-  ListBuilder<Global*> remaining_globals;
-  for (auto global : sorted) {
-    if (mutated_globals.contains(global) ||
-        !is_inlineable(global->body())) {
-      remaining_globals.add(global);
-    }
-  }
-  program->replace_globals(remaining_globals.build());
+  // The tree-shaker removes the globals that aren't used anymore. We can't remove
+  // the inlineable ones here, as there can still be references to them: if the
+  // dependencies are cyclic, then a global can be visited before the value of
+  // one of its dependencies is known.
+  program->replace_globals(sorted);
 }
 
 } // namespace toit::compiler
