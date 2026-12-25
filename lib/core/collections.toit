@@ -2595,8 +2595,8 @@ The == operator should be compatible with the hash-code method so
   However, objects that test unequal are not required to have
   different hash codes: Hash code clashes are allowed, but should
   be rare to maintain good performance.
-Strings, byte arrays, and numbers fulfill these requirements and can be used as
-  keys in sets.
+Strings, byte arrays, numbers, and booleans fulfill these requirements and can
+  be used as keys in sets.
 See also https://docs.toit.io/language/listsetmap.
 */
 class Set extends HashedInsertionOrderedCollection_ implements Collection:
@@ -2889,8 +2889,8 @@ The == operator should be compatible with the hash-code method so
   However, objects that test unequal are not required to have
   different hash codes: Hash code clashes are allowed, but should
   be rare to maintain good performance.
-Strings, byte arrays, and numbers fulfill these requirements and can be used as
-  keys in maps.
+Strings, byte arrays, numbers, and booleans fulfill these requirements and can
+  be used as keys in maps.
 See also https://docs.toit.io/language/listsetmap.
 */
 class Map extends HashedInsertionOrderedCollection_:

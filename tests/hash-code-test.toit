@@ -5,11 +5,53 @@
 import expect show *
 
 main:
+  test-booleans
   test-floats
   test-mixed-numbers
   test-durations
   test-times
   test-distribution
+
+test-booleans:
+  set := {true, false, true}
+  expect-equals 2 set.size
+  expect (set.contains true)
+  set.remove true
+  expect-not (set.contains true)
+  expect (set.contains false)
+
+  map := {true: "yes", false: "no"}
+  expect-equals "yes" map[true]
+  expect-equals "no" map[false]
+  map[1 < 2] = "still yes"
+  expect-equals 2 map.size
+  expect-equals "still yes" map[true]
+  expect-equals [true, false] map.keys
+
+  // Booleans are different from the numbers that share their hash code.
+  mixed := {0: "zero", 1: "one"}
+  expect-not (mixed.contains true)
+  expect-not (mixed.contains false)
+  mixed[false] = "false"
+  mixed[true] = "true"
+  expect-equals 4 mixed.size
+  expect-equals "one" mixed[1]
+  expect-equals "false" mixed[false]
+
+  // A collection that is big enough to rebuild its index.
+  100.repeat: mixed[it] = it
+  expect-equals 102 mixed.size
+  expect-equals "true" mixed[true]
+  expect-equals 1 mixed[1]
+
+  // The static type 'bool' has the method, too.
+  typed/bool := map.is-empty
+  expect-equals false.hash-code typed.hash-code
+  expect-not-equals true.hash-code typed.hash-code
+
+  identities := IdentitySet
+  identities.add-all [true, false, true]
+  expect-equals 2 identities.size
 
 FLOATS ::= [
   0.5, -0.5, 1.5, 0.1, 1e-300, 1e300, -1e300, 1e19, -1e19, 5e-324,

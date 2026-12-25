@@ -68,6 +68,9 @@ A Boolean value.
 See also https://docs.toit.io/language/booleans.
 */
 class bool:
+  /** The hash code of this boolean. */
+  hash-code -> int:
+    return this ? 1 : 0
 
 /**
 The class of `false`.
