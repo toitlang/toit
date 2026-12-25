@@ -2992,13 +2992,26 @@ PRIMITIVE(firmware_map) {
 PRIMITIVE(firmware_unmap) {
 #ifdef TOIT_ESP32
   ARGS(ByteArray, proxy);
-  if (!firmware_is_mapped) process->null_object();
-  spi_flash_munmap(firmware_mmap_handle);
-  firmware_is_mapped = false;
-  proxy->clear_external_address();
+  // firmware_map returns its argument if that isn't null: such an array is no
+  // mapping, and has no external address to clear if it is internal.
+  if (!proxy->has_external_address() || proxy->external_tag() != RawByteTag ||
+      proxy->has_active_finalizer()) {
+    return process->null_object();
+  }
+  if (firmware_is_mapped) {
+    spi_flash_munmap(firmware_mmap_handle);
+    firmware_is_mapped = false;
+  }
+  // Also when another firmware_map has ended the mapping: the memory is gone.
+  proxy->clear_unowned_external_memory();
 #elif defined(TOIT_EC618)
   ARGS(ByteArray, proxy);
-  proxy->clear_external_address();
+  // As above: only the array of a mapping.
+  if (!proxy->has_external_address() || proxy->external_tag() != RawByteTag ||
+      proxy->has_active_finalizer()) {
+    return process->null_object();
+  }
+  proxy->clear_unowned_external_memory();
 #endif
   return process->null_object();
 }
