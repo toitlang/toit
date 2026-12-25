@@ -950,7 +950,14 @@ class Field : public Node {
 class FieldStub : public MethodInstance {
  public:
   FieldStub(Field* field, Class* holder, bool is_getter, Source::Range range, Source::Range outline_range)
-      : MethodInstance(field->name(),
+      : FieldStub(field->name(), field, holder, is_getter, range, outline_range) {}
+  FieldStub(Symbol name,
+            Field* field,
+            Class* holder,
+            bool is_getter,
+            Source::Range range,
+            Source::Range outline_range)
+      : MethodInstance(name,
                        holder,
                        ResolutionShape::for_instance_field_accessor(is_getter),
                        false,

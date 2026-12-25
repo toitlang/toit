@@ -90,6 +90,104 @@ class SuperCallVisitor : protected ir::ReplacingVisitor {
   bool has_seen_super_ = false;
 };
 
+static List<ir::Parameter*> duplicate_parameters(List<ir::Parameter*> parameters) {
+  auto result = ListBuilder<ir::Parameter*>::allocate(parameters.length());
+  for (int i = 0; i < parameters.length(); i++) {
+    auto parameter = parameters[i];
+    result[i] = zone_new<ir::Parameter>(parameter->name(),
+                                   parameter->type(),
+                                   parameter->is_block(),
+                                   parameter->index(),
+                                   parameter->has_default_value(),
+                                   parameter->default_value_range(),
+                                   parameter->range());
+  }
+  return result;
+}
+
+/// Additional accessors for fields of mixins.
+///
+/// The fields of a mixin are copied into every class that applies it, and have
+/// a different index in each of them. The code of the mixin can thus only access
+/// them with virtual calls. The normal accessors can be overridden, which is
+/// wrong for super calls, and for accesses in constructors.
+///
+/// The additional accessors have unique names. They are copied into the classes
+/// like the normal ones.
+class UniqueAccessors {
+ public:
+  /// Returns a call to the unique version of the given accessor.
+  ir::Expression* call(ir::FieldStub* field_stub,
+                       ir::Expression* receiver,
+                       List<ir::Expression*> arguments,
+                       Source::Range range) {
+    auto dot = zone_new<ir::Dot>(receiver, accessor_for(field_stub)->name());
+    auto shape = field_stub->is_getter()
+        ? CallShape::for_instance_getter()
+        : CallShape::for_instance_setter();
+    return zone_new<ir::CallVirtual>(dot, shape, arguments, range);
+  }
+
+  /// Adds the accessors to their mixins, so that they are copied into the classes.
+  void add_to_mixins() {
+    accessors_.for_each([&](ir::FieldStub* field_stub, ir::FieldStub* accessor) {
+      auto mixin = field_stub->holder();
+      ListBuilder<ir::MethodInstance*> methods;
+      methods.add(mixin->methods());
+      methods.add(accessor);
+      mixin->replace_methods(methods.build());
+    });
+  }
+
+ private:
+  Map<ir::FieldStub*, ir::FieldStub*> accessors_;
+
+  ir::FieldStub* accessor_for(ir::FieldStub* field_stub) {
+    auto probe = accessors_.find(field_stub);
+    if (probe != accessors_.end()) return probe->second;
+    auto range = field_stub->range();
+    auto accessor = zone_new<ir::FieldStub>(Symbol::fresh(field_stub->name()),
+                                       field_stub->field(),
+                                       field_stub->holder(),
+                                       field_stub->is_getter(),
+                                       range,
+                                       field_stub->outline_range());
+    accessor->set_plain_shape(field_stub->plain_shape());
+    accessor->set_parameters(duplicate_parameters(field_stub->parameters()));
+    accessor->set_return_type(field_stub->return_type());
+    // The accessor of the mixin itself is never called.
+    accessor->set_body(zone_new<ir::Return>(zone_new<ir::LiteralNull>(range), false, range));
+    accessors_[field_stub] = accessor;
+    return accessor;
+  }
+};
+
+/// Replaces super calls that access a field of a mixin.
+///
+/// They are static calls to the accessor of the mixin, which would use the field
+/// of the mixin itself. That one isn't in the object.
+class SuperFieldVisitor : public ir::ReplacingVisitor {
+ public:
+  explicit SuperFieldVisitor(UniqueAccessors* accessors) : accessors_(accessors) {}
+
+  ir::Node* visit_CallStatic(ir::CallStatic* node) override {
+    ir::ReplacingVisitor::visit_CallStatic(node);
+    auto method = node->target()->target();
+    if (!method->is_FieldStub() || !method->holder()->is_mixin()) return node;
+    auto field_stub = method->as_FieldStub();
+    // Setters of final fields just throw.
+    if (field_stub->is_throwing()) return node;
+    auto arguments = node->arguments();
+    return accessors_->call(field_stub,
+                            arguments[0],
+                            arguments.sublist(1, arguments.length()),
+                            node->range());
+  }
+
+ private:
+  UniqueAccessors* const accessors_;
+};
+
 /// Changes mixin constructors so they take a block and then call the
 /// block instead of calling their super.
 /// During the construction all field accesses are replaced with
@@ -116,9 +214,11 @@ class SuperCallVisitor : protected ir::ReplacingVisitor {
 ///            print 2
 class MixinConstructorVisitor : protected SuperCallVisitor {
  public:
-  MixinConstructorVisitor(ir::Class* holder, List<ir::Field*> fields)
+  MixinConstructorVisitor(ir::Class* holder, List<ir::Field*> fields, UniqueAccessors* accessors)
       : SuperCallVisitor(holder)
-      , fields_(fields) {}
+      , mixin_(holder)
+      , fields_(fields)
+      , accessors_(accessors) {}
 
   bool has_seen_static_super() const { return has_seen_static_super_; }
 
@@ -204,17 +304,25 @@ class MixinConstructorVisitor : protected SuperCallVisitor {
     return SuperCallVisitor::visit(block_call);
   }
 
-  /// Field accesses are replaced with local variable accesses.
+  /// Before the super call, field accesses are replaced with local variable accesses.
   ir::Node* visit_FieldLoad(ir::FieldLoad* node) override {
     ASSERT(field_to_local_.contains_key(node->field()));
-    ASSERT(!has_seen_static_super_);
+    if (has_seen_static_super_) {
+      return call_accessor(node->field(), true, List<ir::Expression*>(), node->range());
+    }
     return zone_new<ir::ReferenceLocal>(field_to_local_.at(node->field()), block_depth_, node->range());
   }
 
-  /// Field accesses are replaced with local variable accesses.
+  /// Before the super call, field accesses are replaced with local variable accesses.
   ir::Node* visit_FieldStore(ir::FieldStore* node) override {
     ASSERT(field_to_local_.contains_key(node->field()));
-    ASSERT(!has_seen_static_super_);
+    if (has_seen_static_super_) {
+      auto value = SuperCallVisitor::visit(node->value())->as_Expression();
+      return call_accessor(node->field(),
+                           false,
+                           ListBuilder<ir::Expression*>::build(value),
+                           node->range());
+    }
     auto result = zone_new<ir::AssignmentLocal>(field_to_local_.at(node->field()),
                                            block_depth_,
                                            node->value(),
@@ -223,40 +331,46 @@ class MixinConstructorVisitor : protected SuperCallVisitor {
   }
 
  private:
+  ir::Class* const mixin_;
   int block_depth_ = 0;
   ir::Parameter* this_ = null;
   ir::Parameter* next_super_ = null;
   List<ir::Field*> fields_;
   Map<ir::Field*, ir::Local*> field_to_local_;
   bool has_seen_static_super_ = false;
+  UniqueAccessors* const accessors_;
+
+  /// Accesses the field in the object.
+  ///
+  /// Without an explicit super call, it is inserted before the first expression that
+  /// needs 'this'. That expression can still contain direct accesses to fields:
+  /// for example, in `field = method`.
+  ir::Expression* call_accessor(ir::Field* field,
+                                bool is_getter,
+                                List<ir::Expression*> arguments,
+                                Source::Range range) {
+    for (auto method : mixin_->methods()) {
+      if (!method->is_FieldStub()) continue;
+      auto field_stub = method->as_FieldStub();
+      if (field_stub->field() != field || field_stub->is_getter() != is_getter) continue;
+      auto this_ref = zone_new<ir::ReferenceLocal>(this_, block_depth_, range);
+      return accessors_->call(field_stub, this_ref, arguments, range);
+    }
+    UNREACHABLE();
+  }
 };
 
 /// Changes the mixin constructor so it takes a block as argument.
 /// The block takes as many arguments as the mixin has fields.
 /// Instead of doing a super call, it calls the block with the values for
 /// the fields.
-static void modify_mixin_constructor(ir::Class* mixin) {
+static void modify_mixin_constructor(ir::Class* mixin, UniqueAccessors* accessors) {
   ASSERT(mixin->unnamed_constructors().length() == 1);  // A single default constructor.
   ASSERT(mixin->unnamed_constructors()[0]->parameters().length() == 1);  // The object but no other parameter.
   auto constructor = mixin->unnamed_constructors()[0];
-  MixinConstructorVisitor visitor(mixin, mixin->fields());
+  MixinConstructorVisitor visitor(mixin, mixin->fields(), accessors);
   visitor.insert_mixin_block_calls(constructor);
   ASSERT(visitor.has_seen_static_super());
-}
-
-static List<ir::Parameter*> duplicate_parameters(List<ir::Parameter*> parameters) {
-  auto result = ListBuilder<ir::Parameter*>::allocate(parameters.length());
-  for (int i = 0; i < parameters.length(); i++) {
-    auto parameter = parameters[i];
-    result[i] = zone_new<ir::Parameter>(parameter->name(),
-                                   parameter->type(),
-                                   parameter->is_block(),
-                                   parameter->index(),
-                                   parameter->has_default_value(),
-                                   parameter->default_value_range(),
-                                   parameter->range());
-  }
-  return result;
 }
 
 // Applies the mixins by adding stub methods.
@@ -323,7 +437,8 @@ static Map<ir::Field*, ir::Field*> apply_mixins(ir::Class* klass) {
         auto probe = field_map.find(field_stub->field());
         ASSERT(probe != field_map.end());
         auto new_field = probe->second;
-        ir::FieldStub* new_field_stub = zone_new<ir::FieldStub>(new_field,
+        ir::FieldStub* new_field_stub = zone_new<ir::FieldStub>(method_name,
+                                                           new_field,
                                                            klass,
                                                            field_stub->is_getter(),
                                                            range,
@@ -629,10 +744,13 @@ void adjust_super_calls(ir::Class* klass, const Map<ir::Field*, ir::Field*>& fie
 }
 
 void apply_mixins(ir::Program* program) {
+  UniqueAccessors accessors;
+  SuperFieldVisitor super_field_visitor(&accessors);
   for (auto klass : program->classes()) {
-    if (!klass->is_mixin()) continue;
-    modify_mixin_constructor(klass);
+    super_field_visitor.visit(klass);
+    if (klass->is_mixin()) modify_mixin_constructor(klass, &accessors);
   }
+  accessors.add_to_mixins();
   for (auto klass : program->classes()) {
     if (klass->is_mixin() || klass->mixins().is_empty()) continue;
     auto field_map = apply_mixins(klass);
