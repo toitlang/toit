@@ -54,6 +54,9 @@ in-task code/Lambda -> monitor.Latch:
   return result
 
 statemachine Run:
+  pause-ms/int
+  constructor --.pause-ms=1:
+
   stop -> none:
   is-done -> bool: return false
   wait-done -> none: await: is-done
@@ -63,7 +66,7 @@ statemachine Run:
       try:
         2.repeat:
           log.add it
-          sleep --ms=1
+          sleep --ms=pause-ms
         become done "result"
       finally:
         log.add "cleanup"
@@ -89,7 +92,7 @@ test-run:
   yield
   check-log []
 
-  machine = Run
+  machine = Run --pause-ms=15_000
   yield
   machine.stop
   // `leave` waits for the cleanup of `run`.
@@ -98,10 +101,12 @@ test-run:
 statemachine OuterRun:
   next -> none:
   tick -> none: throw "NOT_ALLOWED"
+  has-ticked -> bool: return false
   finish -> none: become finished
   initial state outer:
     ticks := 0
     tick: ticks++
+    has-ticked: return ticks > 0
     run:
       while true:
         sleep --ms=1
@@ -109,7 +114,7 @@ statemachine OuterRun:
     leave: log.add ticks > 0
     initial state one:
       run:
-        try: sleep --ms=1000
+        try: sleep --ms=15_000
         finally: log.add "one"
       next: become two
     state two:
@@ -118,12 +123,12 @@ statemachine OuterRun:
 
 test-run-of-outer-state:
   machine := OuterRun
-  sleep --ms=3
+  wait-until: machine.has-ticked
   machine.next
   sleep --ms=3
   machine.next
   check-log ["one"]
-  sleep --ms=3
+  yield  // Starts the `run` of the inner state.
   machine.finish
   check-log ["one", true]
   sleep --ms=3
@@ -142,7 +147,7 @@ statemachine Chain:
 
 test-run-starts-after-chain:
   Chain
-  sleep --ms=2
+  wait-until: log.size == 2
   // The state 'one' was only passed through.
   check-log ["run outer", "run two"]
 
@@ -322,9 +327,11 @@ test-initial-failure:
   check-log ["leave"]
 
 statemachine Slow:
+  gate/monitor.Latch
+  constructor .gate:
   slow -> int:
     log.add "slow"
-    sleep --ms=50
+    gate.get
     log.add "done"
     return 1
   // Private methods are events, too.
@@ -335,25 +342,33 @@ statemachine Slow:
   initial state only:
 
 test-events-wait:
-  machine := Slow
+  gate := monitor.Latch
+  machine := Slow gate
   first := in-task:: machine.private_
   yield
+  task::
+    // Gives the other task the time to call the machine.
+    3.repeat: yield
+    gate.set true
   expect-equals 2 machine.fast
   check-log ["slow", "done", "fast"]
   expect-equals 1 first.get
 
 test-event-timeout:
-  machine := Slow
+  gate := monitor.Latch
+  machine := Slow gate
   first := in-task:: machine.slow
   yield
   expect-throw DEADLINE-EXCEEDED-ERROR: with-timeout --ms=2: machine.fast
   check-log ["slow"]
+  gate.set true
   expect-equals 1 first.get
   expect-equals 2 machine.fast
   log = []
 
 test-event-cancel:
-  machine := Slow
+  gate := monitor.Latch
+  machine := Slow gate
   first := in-task:: machine.slow
   yield
   waiting := task::
@@ -363,6 +378,7 @@ test-event-cancel:
   waiting.cancel
   yield
   check-log ["slow", "canceled"]
+  gate.set true
   expect-equals 1 first.get
   expect-equals 2 machine.fast
   log = []
@@ -472,11 +488,11 @@ test-await-in-run:
   machine := AwaitInRun
   yield
   machine.put 1
-  sleep --ms=1
+  wait-until: log.size == 1
   machine.put 2
-  sleep --ms=1
+  wait-until: log.size == 2
   machine.put -1
-  sleep --ms=1
+  wait-until: log.size == 4
   check-log [1, 2, "stopped", "failed"]
   machine = AwaitInRun
   yield

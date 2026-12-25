@@ -16,14 +16,15 @@ class Modem:
   static open := 0
   static link/Link? := null
   fails/int := ?
+  connect-ms/int
   // If given, then the modem only connects when the gate is open.
   gate/monitor.Latch?
   started/monitor.Latch ::= monitor.Latch
-  constructor --.fails=0 --.gate=null:
+  constructor --.fails=0 --.connect-ms=1 --.gate=null:
   connect -> Link:
     if not started.has-value: started.set true
     if gate: gate.get
-    else: sleep --ms=1
+    else: sleep --ms=connect-ms
     if fails > 0:
       fails--
       throw "NO_CARRIER"
@@ -175,10 +176,10 @@ test-retry:
   check []
 
 test-close-while-connecting:
-  modem := Modem
+  // Takes so long that it can't be connected when the test closes it.
+  modem := Modem --connect-ms=15_000
   c := Connection modem
   c.open
-  // Doesn't wait for the timer, so the modem can't be connected yet.
   modem.started.get
   c.close
   expect-equals "closed" c.name
