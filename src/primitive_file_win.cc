@@ -30,6 +30,7 @@
 
 #include <dirent.h>
 #include <cerrno>
+#include <io.h>
 #include <rpc.h>     // For rpcdce.h.
 #include <rpcdce.h>  // For UuidCreate.
 #include <sys/stat.h>
@@ -48,6 +49,23 @@
 namespace toit {
 
 MODULE_IMPLEMENTATION(file, MODULE_FILE)
+
+// File descriptors are handles on Windows, except for the ones of the standard
+// streams. These values are never valid handles.
+static bool is_standard_fd(int fd) {
+  return 0 <= fd && fd <= 2;
+}
+
+static DWORD standard_handle_id(int fd) {
+  ASSERT(is_standard_fd(fd));
+  if (fd == 0) return STD_INPUT_HANDLE;
+  return fd == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE;
+}
+
+static HANDLE handle_from_fd(int fd) {
+  if (is_standard_fd(fd)) return GetStdHandle(standard_handle_id(fd));
+  return reinterpret_cast<HANDLE>(fd);
+}
 
 class AutoCloser {
  public:
@@ -280,7 +298,7 @@ PRIMITIVE(closedir) {
 
 PRIMITIVE(read) {
   ARGS(int, fd);
-  auto handle = reinterpret_cast<HANDLE>(fd);
+  auto handle = handle_from_fd(fd);
   const int SIZE = 64 * KB;
 
   AllocationManager allocation(process);
@@ -313,7 +331,7 @@ PRIMITIVE(read) {
 
 PRIMITIVE(write) {
   ARGS(int, fd, Blob, bytes, int, from, int, to);
-  auto handle = reinterpret_cast<HANDLE>(fd);
+  auto handle = handle_from_fd(fd);
   if (from > to || from < 0 || to > bytes.length()) FAIL(OUT_OF_BOUNDS);
   ssize_t current_offset = from;
   while (current_offset < to) {
@@ -327,7 +345,13 @@ PRIMITIVE(write) {
 
 PRIMITIVE(close) {
   ARGS(int, fd);
-  HANDLE handle = reinterpret_cast<HANDLE>(fd);
+  if (is_standard_fd(fd)) {
+    // The C library also keeps track of these handles, and closes them itself.
+    SetStdHandle(standard_handle_id(fd), INVALID_HANDLE_VALUE);
+    if (_close(fd) != 0) FAIL(ALREADY_CLOSED);
+    return process->null_object();
+  }
+  HANDLE handle = handle_from_fd(fd);
   while (true) {
     int result = CloseHandle(handle);
     if (result == 0) {
