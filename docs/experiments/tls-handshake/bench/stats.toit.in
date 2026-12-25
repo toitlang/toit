@@ -1,0 +1,6 @@
+// Copyright (C) 2026 Toit contributors.
+import system
+mark phase/string --reset/bool=false:
+  sleep --ms=60
+  data := system.process-stats --gc (List (reset ? 13 : 12))
+  print "MEM $phase $data[7] $data[8] $data[11] $data[2]"
