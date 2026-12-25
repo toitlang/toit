@@ -18,6 +18,7 @@ main:
   test-region-flash-open
   test-region-flash-double-open
   test-region-flash-erase
+  test-region-erase-large
   test-region-flash-is-erased
   test-region-flash-write-all
   test-region-flash-write-io-data
@@ -202,6 +203,28 @@ test-region-flash-erase:
   expect-throw "OUT_OF_BOUNDS": region.erase --from=4096 --to=0x7fff_f000
   expect-throw "OUT_OF_BOUNDS": region.erase --from=4096 --to=0
   region.close
+
+test-region-erase-large:
+  // Large regions are erased in several steps. Only the given range must change.
+  size := 5 * 64 * 1024 + 4096
+  [
+    storage.Region.open --flash "region-large" --capacity=size,
+    storage.Region.open --partition "region-large" --capacity=size,
+  ].do: | region/storage.Region |
+    region.erase
+    expect region.is-erased
+    page := ByteArray 4096: 0
+    pages := region.size / page.size
+    pages.repeat: region.write --at=(it * page.size) page
+    from := 3
+    to := pages - 2
+    region.erase --from=(from * page.size) --to=(to * page.size)
+    pages.repeat: | index/int |
+      expected := from <= index < to
+      start := index * page.size
+      expect-equals expected (region.is-erased --from=start --to=(start + page.size))
+    region.close
+  storage.Region.delete --flash "region-large"
 
 test-region-flash-is-erased:
   region := storage.Region.open --flash "region-1" --capacity=1000
