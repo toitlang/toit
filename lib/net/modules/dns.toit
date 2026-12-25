@@ -344,12 +344,27 @@ abstract class DnsClientBase_ implements DnsClient:
   static is-letter_ c/int -> bool:
     return 'a' <= c <= 'z' or 'A' <= c <= 'Z'
 
+  static is-expected-id_ query/DnsQuery_ response/ByteArray -> bool:
+    if response.size < 2: return false
+    id := io.BIG-ENDIAN.uint16 response 0
+    return (id - query.base-id) & 0xffff < query.query-packets.size
+
   /**
   This is just for regular DNS A and AAAA responses, it doesn't decode queries
     and the more funky record types needed for mDNS.
   */
   decode-and-cache-response_ query/DnsQuery_ response/ByteArray --mdns/bool=false -> List?:
-    decoded := decode-packet response --error-name=query.name --mdns=mdns
+    if not mdns and not is-expected-id_ query response:
+      // An unrelated packet. It must not have any effect, even if it is invalid
+      // or reports an error.
+      return null
+
+    decoded/DecodedPacket? := null
+    // Anyone on the local network can send mDNS packets. Ignore invalid ones and
+    // wait for a better answer.
+    exception := catch --unwind=(: not mdns):
+      decoded = decode-packet response --error-name=query.name --mdns=mdns
+    if exception: return null
 
     // Check for expected response, but mask out the authoritative bit
     // and the recursion available bit, which we do not care about.
@@ -851,11 +866,21 @@ decode-name reader/io.Reader packet/ByteArray -> string:
   parts_ reader packet parts
   return parts.join "."
 
+MAX-NAME-SIZE_ ::= 255
+
 parts_ reader/io.Reader packet/ByteArray parts/List -> none:
+  // Compression pointers refer to earlier occurrences of a name, so their
+  // targets must decrease. Without this check a packet could contain a loop.
+  max-pointer := packet.size
+  // The size of the uncompressed name, including the terminating 0 byte.
+  name-size := 1
+  followed-pointer := false
   while true:
     size := reader.peek-byte
     if size == 0: break
     if size <= 63:
+      name-size += size + 1
+      if name-size > MAX-NAME-SIZE_: protocol-error_
       reader.read-byte
       part := reader.read-string size
       if part == "\0": throw (DnsException "Strange Samsung phone query detected")
@@ -863,9 +888,12 @@ parts_ reader/io.Reader packet/ByteArray parts/List -> none:
     else:
       if size < 192: protocol-error_
       pointer := reader.big-endian.read-uint16 & 0x3fff
-      parts_ (io.Reader packet[pointer..]) packet parts
-      return
-  reader.read-byte
+      if pointer >= max-pointer: protocol-error_
+      max-pointer = pointer
+      // The caller's reader stays just after the first pointer.
+      reader = io.Reader packet[pointer..]
+      followed-pointer = true
+  if not followed-pointer: reader.read-byte
 
 /**
 Create a DNS packet for lookups or reponses.
