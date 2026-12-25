@@ -136,8 +136,8 @@ class Scheduler {
   // hard), but on a scheduler thread: the caller posts a request, wakes or
   // preempts the scheduler threads, and waits until a scheduler thread has
   // run a collection that started after the request (or, if a collection
-  // of every process is under way when it asks, until that one finished:
-  // gc() does nothing then). So the collection needs a scheduler thread's
+  // of every process is under way when it asks, until that one finished).
+  // So the collection needs a scheduler thread's
   // stack, not the caller's. The wait is bounded: if no scheduler thread
   // takes the request within GC_HAND_OFF_TAKE_US (all of them busy in
   // primitives, for example one waiting for a lock that the caller holds),
@@ -214,6 +214,11 @@ class Scheduler {
   // waiting transition to the new state.
   void wait_for_any_gc_to_complete(Locker& locker, Process* process, Process::State new_state);
 
+  // Waits for the cross-process GC of another thread. Unlike in
+  // [wait_for_any_gc_to_complete], the process of this thread keeps running and
+  // isn't collected by the other thread.
+  void wait_for_other_cross_process_gc(Locker& locker);
+
   // Runs the collection that gc_on_scheduler_thread requested, on the
   // calling scheduler thread (between two processes).
   void serve_gc_request(Locker& locker);
@@ -262,6 +267,9 @@ class Scheduler {
 
   // Are we currently doing a cross-process GC?
   bool gc_cross_processes_;
+
+  // Number of finished cross-process GCs (wrapping counter).
+  uint32 cross_process_gcs_finished_ = 0;
 
   // Number of OS threads that we're waiting for to be preempted for GC.
   int gc_waiting_for_preemption_;
