@@ -60,6 +60,12 @@ static ResourcePool<spi_host_device_t, kInvalidHostDevice> spi_host_devices(
 #endif
 );
 
+// Memory for objects that are used by the interrupt handlers. These may run
+// while the flash is written, and then can't access external memory.
+static void* allocate_isr_memory(size_t size) {
+  return heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
 static uint8_t* allocate_dma_buffer(size_t size, size_t alignment) {
   if (size == 0) return null;
   size_t allocation_size = (size + alignment - 1) & ~(alignment - 1);
@@ -907,7 +913,8 @@ PRIMITIVE(target_create) {
       2, sizeof(word), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (event_queue == null) FAIL(MALLOC_FAILED);
 
-  auto resource = _new SpiTargetResource(
+  void* resource_memory = allocate_isr_memory(sizeof(SpiTargetResource));
+  auto resource = resource_memory == null ? null : new (resource_memory) SpiTargetResource(
       group,
       host_device,
       event_queue,
@@ -1095,7 +1102,8 @@ PRIMITIVE(buffer_target_create) {
   if (event_queue == null) FAIL(MALLOC_FAILED);
   Defer delete_queue { [&] { if (host_owned) vQueueDeleteWithCaps(event_queue); } };
 
-  auto resource = _new SpiBufferTargetResource(
+  void* resource_memory = allocate_isr_memory(sizeof(SpiBufferTargetResource));
+  auto resource = resource_memory == null ? null : new (resource_memory) SpiBufferTargetResource(
       group,
       host_device,
       event_queue,
@@ -1418,11 +1426,12 @@ PRIMITIVE(device) {
     return Primitive::os_error(err, process);
   }
 
-  SpiDevice* spi_device = _new SpiDevice(spi, device, event_queue, dc_num);
-  if (spi_device == null) {
+  void* device_memory = allocate_isr_memory(sizeof(SpiDevice));
+  if (device_memory == null) {
     spi_bus_remove_device(device);
     FAIL(MALLOC_FAILED);
   }
+  SpiDevice* spi_device = new (device_memory) SpiDevice(spi, device, event_queue, dc_num);
   queue_handed_to_resource = true;
 
   // The reservation now belongs to the resource and is released on close.
