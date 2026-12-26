@@ -87,6 +87,7 @@ class RawWifiLink extends ReactorLink:
 
   An empty $ssid with $scan-only starts the radio in station mode without
     associating. An empty $password selects an open network; otherwise WPA2.
+    For a station, a $password with 64 hexadecimal digits is the key itself.
     $frame-capacity bounds each received frame and $receive-queue-size the
     number of frames buffered by the driver.
   */
