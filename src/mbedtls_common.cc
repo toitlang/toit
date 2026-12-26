@@ -17,8 +17,6 @@
 
 #if !defined(TOIT_EMBEDDED) || defined(CONFIG_TOIT_CRYPTO)
 
-#include <atomic>
-
 #include <mbedtls/asn1.h>
 #include <mbedtls/bignum.h>
 #include <mbedtls/cipher.h>
@@ -85,9 +83,6 @@ void mbedtls_error_message(int err, char* buffer, size_t buffer_length) {
   buffer[buffer_length - 1] = '\0';
 }
 
-// The number of allocations of MbedTLS that failed for good.
-static std::atomic<uint32> failed_mbedtls_allocations(0);
-
 void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
   // Sanity check inputs for security.
   if (nelem > 0xffff || size > 0xffff) return null;
@@ -112,7 +107,7 @@ void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
       VM::current()->scheduler()->gc_on_scheduler_thread();
       result = calloc(1, total_size);
     }
-    if (!result) failed_mbedtls_allocations++;
+    if (!result) Thread::current()->count_failed_mbedtls_allocation();
   }
   return result;
 }
@@ -127,11 +122,11 @@ void install_mbedtls_allocator() {
 
 MbedTlsAllocationCheck::MbedTlsAllocationCheck() {
   install_mbedtls_allocator();
-  failures_at_start_ = failed_mbedtls_allocations;
+  failures_at_start_ = Thread::current()->failed_mbedtls_allocations();
 }
 
 bool MbedTlsAllocationCheck::has_failed() const {
-  return failed_mbedtls_allocations != failures_at_start_;
+  return Thread::current()->failed_mbedtls_allocations() != failures_at_start_;
 }
 
 Object* MbedTlsAllocationCheck::error(Process* process, int err) const {

@@ -45,16 +45,15 @@ void* tagging_mbedtls_calloc(size_t nelem, size_t size);
 void tagging_mbedtls_free(void* address);
 void install_mbedtls_allocator();
 
-// Detects that an allocation of MbedTLS failed since this object was created.
+// Detects that an allocation of MbedTLS failed on this thread since this object
+// was created. Failures on other threads don't count, as the errors of this
+// thread have nothing to do with them.
 //
 // The error codes of MbedTLS don't tell reliably. For example, parsing a key
 // tries several formats and reports an invalid key if none of them succeeds,
 // whatever the reason was. A primitive that reports a failed allocation as
 // such is run again after a garbage collection of its own process, which the
 // allocator itself can't do.
-//
-// Allocations of other threads are counted, too. At worst, this delays an
-// error by a garbage collection.
 class MbedTlsAllocationCheck {
  public:
   MbedTlsAllocationCheck();
