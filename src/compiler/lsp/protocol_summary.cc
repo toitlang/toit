@@ -451,6 +451,8 @@ void Writer::print_type(ir::Type type) {
   } else if (type.is_none()) {
     this->printf_external("-2\n");
   } else if (type.is_class()) {
+    // Nullable class types are prefixed with a line that only contains a '?'.
+    if (type.is_nullable()) this->printf_external("?\n");
     print_toplevel_ref(type.klass());
   } else {
     UNREACHABLE();

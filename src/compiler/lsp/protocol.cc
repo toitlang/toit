@@ -188,13 +188,19 @@ void LspHoverProtocol::emit_string(const char* content) {
   }
 }
 
-void LspFindReferencesProtocol::emit(const char* path, int start_line, int start_col, int end_line, int end_col) {
-  this->printf("%s\n%d\n%d\n%d\n%d\n",
+void LspFindReferencesProtocol::emit(const char* path,
+                                     int start_line,
+                                     int start_col,
+                                     int end_line,
+                                     int end_col,
+                                     bool is_declaration) {
+  this->printf("%s\n%d\n%d\n%d\n%d\n%d\n",
                path == null ? "" : path,
                start_line,
                start_col,
                end_line,
-               end_col);
+               end_col,
+               is_declaration ? 1 : 0);
 }
 
 void LspPrepareRenameProtocol::emit(const char* path, int start_line, int start_col,
