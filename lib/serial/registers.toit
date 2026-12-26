@@ -16,11 +16,6 @@ Supports:
 - Little endian and big endian
 */
 abstract class Registers:
-  buffer-1_/ByteArray? := null
-  buffer-2_/ByteArray? := null
-  buffer-3_/ByteArray? := null
-  buffer-4_/ByteArray? := null
-
   /**
   The register size in bytes.
 
@@ -98,6 +93,10 @@ abstract class Registers:
 
   If $byte-size_ is non-zero, then the register is prefixed to the data
     using $byte-order_.
+
+  The $data must not be shared with other calls. The transfer may wait for the
+    bus before it reads the bytes, and another task can write a register in the
+    meantime.
   */
   write-bytes-fill-register_ register/int data/ByteArray -> none:
     register-size := byte-size_
@@ -247,17 +246,17 @@ abstract class Registers:
   */
   write-u8 register/int value/int -> none:
     offset := byte-size_
-    if not buffer-1_: buffer-1_ = ByteArray (1 + offset)
-    buffer-1_[offset] = value
-    write-bytes-fill-register_ register buffer-1_
+    bytes := ByteArray 1 + offset
+    bytes[offset] = value
+    write-bytes-fill-register_ register bytes
 
   /** Writes the $value to the given $register as a signed 8-bit integer. */
   write-i8 register/int value/int -> none:
     if not -128 <= value <= 127: throw "OUT_OF_BOUNDS"
     offset := byte-size_
-    if not buffer-1_: buffer-1_ = ByteArray (1 + offset)
-    buffer-1_[offset] = value
-    write-bytes-fill-register_ register buffer-1_
+    bytes := ByteArray 1 + offset
+    bytes[offset] = value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as an unsigned 16-bit integer.
@@ -266,9 +265,9 @@ abstract class Registers:
   */
   write-u16-le register/int value/int -> none:
     offset := byte-size_
-    if not buffer-2_: buffer-2_ = ByteArray (2 + offset)
-    LITTLE-ENDIAN.put-uint16 buffer-2_ offset value
-    write-bytes-fill-register_ register buffer-2_
+    bytes := ByteArray 2 + offset
+    LITTLE-ENDIAN.put-uint16 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as a signed 16-bit integer.
@@ -277,9 +276,9 @@ abstract class Registers:
   */
   write-i16-le register/int value/int -> none:
     offset := byte-size_
-    if not buffer-2_: buffer-2_ = ByteArray (2 + offset)
-    LITTLE-ENDIAN.put-int16 buffer-2_ offset value
-    write-bytes-fill-register_ register buffer-2_
+    bytes := ByteArray 2 + offset
+    LITTLE-ENDIAN.put-int16 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as an unsigned 16-bit integer.
@@ -288,9 +287,9 @@ abstract class Registers:
   */
   write-u16-be register/int value/int -> none:
     offset := byte-size_
-    if not buffer-2_: buffer-2_ = ByteArray (2 + offset)
-    BIG-ENDIAN.put-uint16 buffer-2_ offset value
-    write-bytes-fill-register_ register buffer-2_
+    bytes := ByteArray 2 + offset
+    BIG-ENDIAN.put-uint16 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as a signed 16-bit integer.
@@ -299,9 +298,9 @@ abstract class Registers:
   */
   write-i16-be register/int value/int -> none:
     offset := byte-size_
-    if not buffer-2_: buffer-2_ = ByteArray (2 + offset)
-    BIG-ENDIAN.put-int16 buffer-2_ offset value
-    write-bytes-fill-register_ register buffer-2_
+    bytes := ByteArray 2 + offset
+    BIG-ENDIAN.put-int16 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as an unsigned 24-bit integer.
@@ -310,9 +309,9 @@ abstract class Registers:
   */
   write-u24-le register/int value/int -> none:
     offset := byte-size_
-    if not buffer-3_: buffer-3_ = ByteArray (3 + offset)
-    LITTLE-ENDIAN.put-uint24 buffer-3_ offset value
-    write-bytes-fill-register_ register buffer-3_
+    bytes := ByteArray 3 + offset
+    LITTLE-ENDIAN.put-uint24 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as a signed 24-bit integer.
@@ -321,9 +320,9 @@ abstract class Registers:
   */
   write-i24-le register/int value/int -> none:
     offset := byte-size_
-    if not buffer-3_: buffer-3_ = ByteArray (3 + offset)
-    LITTLE-ENDIAN.put-int24 buffer-3_ offset value
-    write-bytes-fill-register_ register buffer-3_
+    bytes := ByteArray 3 + offset
+    LITTLE-ENDIAN.put-int24 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as an unsigned 24-bit integer.
@@ -332,9 +331,9 @@ abstract class Registers:
   */
   write-u24-be register/int value/int -> none:
     offset := byte-size_
-    if not buffer-3_: buffer-3_ = ByteArray (3 + offset)
-    BIG-ENDIAN.put-uint24 buffer-3_ offset value
-    write-bytes-fill-register_ register buffer-3_
+    bytes := ByteArray 3 + offset
+    BIG-ENDIAN.put-uint24 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as a signed 24-bit integer.
@@ -343,9 +342,9 @@ abstract class Registers:
   */
   write-i24-be register/int value/int -> none:
     offset := byte-size_
-    if not buffer-3_: buffer-3_ = ByteArray (3 + offset)
-    BIG-ENDIAN.put-int24 buffer-3_ offset value
-    write-bytes-fill-register_ register buffer-3_
+    bytes := ByteArray 3 + offset
+    BIG-ENDIAN.put-int24 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as a signed 32-bit integer.
@@ -354,9 +353,9 @@ abstract class Registers:
   */
   write-32-le register/int value/int -> none:
     offset := byte-size_
-    if not buffer-4_: buffer-4_ = ByteArray (4 + offset)
-    LITTLE-ENDIAN.put-int32 buffer-4_ offset value
-    write-bytes-fill-register_ register buffer-4_
+    bytes := ByteArray 4 + offset
+    LITTLE-ENDIAN.put-int32 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as an unsigned 32-bit integer.
@@ -365,9 +364,9 @@ abstract class Registers:
   */
   write-u32-le register/int value/int -> none:
     offset := byte-size_
-    if not buffer-4_: buffer-4_ = ByteArray (4 + offset)
-    LITTLE-ENDIAN.put-uint32 buffer-4_ offset value
-    write-bytes-fill-register_ register buffer-4_
+    bytes := ByteArray 4 + offset
+    LITTLE-ENDIAN.put-uint32 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Writes the $value to the given $register as an unsigned 32-bit integer.
@@ -376,9 +375,9 @@ abstract class Registers:
   */
   write-i32-be register/int value/int -> none:
     offset := byte-size_
-    if not buffer-4_: buffer-4_ = ByteArray (4 + offset)
-    BIG-ENDIAN.put-int32 buffer-4_ offset value
-    write-bytes-fill-register_ register buffer-4_
+    bytes := ByteArray 4 + offset
+    BIG-ENDIAN.put-int32 bytes offset value
+    write-bytes-fill-register_ register bytes
 
   /**
   Prints register values.

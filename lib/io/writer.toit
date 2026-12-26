@@ -351,7 +351,7 @@ class CloseableOut_ extends CloseableWriter:
 class EndianWriter:
   writer_/Writer
   byte-order_/ByteOrder
-  cached-byte-array_/ByteArray ::= ByteArray 8
+  cached-byte-array_/ByteArray? := null
 
   constructor --writer/Writer --byte-order/ByteOrder:
     writer_ = writer
@@ -359,58 +359,87 @@ class EndianWriter:
 
   /** Writes a singed 8-bit integer. */
   write-int8 value/int -> none:
-    cached-byte-array_[0] = value
-    writer_.write cached-byte-array_ 0 1
+    cache := take-cache_
+    cache[0] = value
+    write-cache_ cache 1
 
   /** Writes an unsigned 8-bit integer. */
   write-uint8 value/int -> none:
-    cached-byte-array_[0] = value
-    writer_.write cached-byte-array_ 0 1
+    cache := take-cache_
+    cache[0] = value
+    write-cache_ cache 1
 
   /** Writes a signed 16-bit integer, using the endiannes of this instance. */
   write-int16 value/int -> none:
-    byte-order_.put-int16 cached-byte-array_ 0 value
-    writer_.write cached-byte-array_ 0 2
+    cache := take-cache_
+    byte-order_.put-int16 cache 0 value
+    write-cache_ cache 2
 
   /** Writes an unsigned 16-bit integer, using the endiannes of this instance. */
   write-uint16 value/int -> none:
-    byte-order_.put-uint16 cached-byte-array_ 0 value
-    writer_.write cached-byte-array_ 0 2
+    cache := take-cache_
+    byte-order_.put-uint16 cache 0 value
+    write-cache_ cache 2
 
   /** Writes a signed 24-bit integer, using the endiannes of this instance. */
   write-int24 value/int -> none:
-    byte-order_.put-int24 cached-byte-array_ 0 value
-    writer_.write cached-byte-array_ 0 3
+    cache := take-cache_
+    byte-order_.put-int24 cache 0 value
+    write-cache_ cache 3
 
   /** Writes an unsigned 24-bit integer, using the endiannes of this instance. */
   write-uint24 value/int -> none:
-    byte-order_.put-uint24 cached-byte-array_ 0 value
-    writer_.write cached-byte-array_ 0 3
+    cache := take-cache_
+    byte-order_.put-uint24 cache 0 value
+    write-cache_ cache 3
 
   /** Writes a signed 32-bit integer, using the endiannes of this instance. */
   write-int32 value/int -> none:
-    byte-order_.put-int32 cached-byte-array_ 0 value
-    writer_.write cached-byte-array_ 0 4
+    cache := take-cache_
+    byte-order_.put-int32 cache 0 value
+    write-cache_ cache 4
 
   /** Writes an unsigned 32-bit integer, using the endiannes of this instance. */
   write-uint32 value/int -> none:
-    byte-order_.put-uint32 cached-byte-array_ 0 value
-    writer_.write cached-byte-array_ 0 4
+    cache := take-cache_
+    byte-order_.put-uint32 cache 0 value
+    write-cache_ cache 4
 
   /** Writes a signed 64-bit integer, using the endiannes of this instance. */
   write-int64 data/int -> none:
-    byte-order_.put-int64 cached-byte-array_ 0 data
-    writer_.write cached-byte-array_ 0 8
+    cache := take-cache_
+    byte-order_.put-int64 cache 0 data
+    write-cache_ cache 8
 
   /** Writes a 32-bit floating-point number, using the endianness of this instance. */
   write-float32 data/float -> none:
-    byte-order_.put-float32 cached-byte-array_ 0 data
-    writer_.write cached-byte-array_ 0 4
+    cache := take-cache_
+    byte-order_.put-float32 cache 0 data
+    write-cache_ cache 4
 
   /** Writes a 64-bit floating-point number, using the endianness of this instance. */
   write-float64 data/float -> none:
-    byte-order_.put-float64 cached-byte-array_ 0 data
-    writer_.write cached-byte-array_ 0 8
+    cache := take-cache_
+    byte-order_.put-float64 cache 0 data
+    write-cache_ cache 8
+
+  /**
+  Takes the cached byte array out of this instance.
+
+  A write can wait until there is room in the underlying writer. If another task
+    uses this instance in the meantime, it must not overwrite the bytes that are
+    still to be written.
+  */
+  take-cache_ -> ByteArray:
+    cache := cached-byte-array_
+    if not cache: return ByteArray 8
+    cached-byte-array_ = null
+    return cache
+
+  /** Writes the first $size bytes of the $cache and makes it available again. */
+  write-cache_ cache/ByteArray size/int -> none:
+    writer_.write cache 0 size
+    cached-byte-array_ = cache
 
 /**
 Adapter to use an old-style writer as $Writer.
