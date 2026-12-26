@@ -959,7 +959,7 @@ static Object* fork_helper(
       bool is_key = (i & 1) == 0;
       if (!is_key && element == process->null_object()) continue;
       if (!element->byte_content(process->program(), &blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE);
-      if (blob.length() == 0) FAIL(INVALID_ARGUMENT);
+      if (is_key && blob.length() == 0) FAIL(INVALID_ARGUMENT);
       const uint8* str = blob.address();
       if (is_key && memchr(str, '=', blob.length()) != null) FAIL(INVALID_ARGUMENT);  // Key can't contain "=".
     }
