@@ -798,7 +798,7 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
         Stack* stack = task->stack();
         if (stack) {
           int bci = stack->absolute_bci_at_preemption(process->program());
-          ASSERT(preemption_method_header_bcp);
+          // The method isn't known for some loops in very long methods.
           if (bci >= 0 && preemption_method_header_bcp) {
             int method = process->program()->absolute_bci_from_bcp(preemption_method_header_bcp);
             profiler->register_method(method);

@@ -206,6 +206,11 @@ void ByteGen::check_method_limits(Source::Range range, const Emitter& emitter) {
            "a variable is too deep in the stack to be accessed");
     failed = true;
   }
+  if (emitter.has_branch_overflow()) {
+    report("Too much code in one method or block: "
+           "a branch is longer than 65535 bytes of bytecode");
+    failed = true;
+  }
   if (failed) {
     // The method can't be encoded. Don't produce a broken program.
     fprintf(stderr, "Compilation failed\n");
