@@ -237,22 +237,24 @@ class Registries:
       { "registry" : registry, "descriptions": registry.list-all-descriptions }
 
   sync --clear-cache/bool:
+    // Don't save the registries. Syncing doesn't change them, and saving could
+    // undo the changes of another process.
     registries.do --values: | registry/Registry | registry.sync --clear-cache=clear-cache
-    save_
     should-sync_ = false
 
   sync --name/string --clear-cache/bool:
     registry/Registry := registries.get name --if-absent=: ui_.abort "Registry $name does not exist"
     registry.sync --clear-cache=clear-cache
-    save_
 
   save_:
     registries-map := {:}
     registries.do: | name registry/Registry |
       registries-map[name] = registry.to-map
 
-    cache-file := cache.get-file-path "registries.yaml" : | store/FileStore | store.save #[]
-    file.write-contents --path=cache-file (yaml.encode registries-map)
+    // Other processes might read the file at the same time. The cache replaces the
+    // file, so that they never see a partially written one.
+    cache.update "registries.yaml": | _ store/FileStore |
+      store.save (yaml.encode registries-map)
 
 
 abstract class Registry:

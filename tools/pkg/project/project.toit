@@ -75,6 +75,15 @@ class Project:
   static CONTENTS-JSON ::= "contents.json"
   static README-MD ::= "README.md"
 
+  /**
+  The time after which the lock of another process is considered stale.
+
+  The process that holds the lock can only refresh it when it yields. Unpacking
+    a big package on a slow machine takes longer than the 1.5 seconds that are
+    the default of the lockfile library.
+  */
+  static FS-LOCK-STALE-DURATION_ ::= Duration --s=5
+
   constructor .config/ProjectConfiguration
       --empty-lock-file/bool=false
       --allow-lock-file-mismatch/bool=false
@@ -118,7 +127,15 @@ class Project:
   with-package-cache-lock_ [block]:
     assert: not owns-fs-lock_
     ensure-packages-cache-dir_
-    fs-lock.with-lock packages-fs-lock-path_ --logger=ui_.logger:
+    // The lock of a process that was killed is never released. Remove it.
+    on-stale := : | path/string |
+      ui_.emit --warning "Removing stale lock '$path'."
+      // Another process might have removed the lock at the same time.
+      catch --unwind=(: it != "FILE_NOT_FOUND"): directory.rmdir path
+    fs-lock.with-lock packages-fs-lock-path_
+        --logger=ui_.logger
+        --stale-duration=FS-LOCK-STALE-DURATION_
+        --on-stale=on-stale:
       owns-fs-lock_ = true
       try:
         token := Object
@@ -439,11 +456,25 @@ class Project:
     contents-path := "$packages-cache-dir/$CONTENTS-JSON"
     if not file.is-file contents-path:
       return {:}
-    return json.decode (file.read-contents contents-path)
+    // The file is only a cache. If it was damaged by a crash, or if another
+    // process is just replacing it, then the packages are looked up again while
+    // holding the lock. This doesn't download them again.
+    catch:
+      contents := json.decode (file.read-contents contents-path)
+      if contents is Map: return contents
+    ui_.emit --verbose "Ignoring invalid '$contents-path'."
+    return {:}
 
   write-cached-repository-contents_ contents/Map --fs-lock-token/Object -> none:
     contents-path := "$packages-cache-dir/$CONTENTS-JSON"
-    file.write-contents (json.encode contents) --path=contents-path
+    // Other processes read the file without taking the lock. Make sure they never
+    // see a partially written file.
+    tmp-path := "$(contents-path).tmp"
+    file.write-contents (json.encode contents) --path=tmp-path
+    if system.platform == system.PLATFORM-WINDOWS and file.is-file contents-path:
+      // On Windows, 'rename' doesn't replace existing files.
+      file.delete contents-path
+    file.rename tmp-path contents-path
 
   is-downloaded url/string version/SemanticVersion --hash/string -> bool:
     // TODO(floitsch): don't read the contents every time.
@@ -500,6 +531,10 @@ class Project:
         if not version-hash:
           throw "Tag v$version not found for package '$url'"
         hash = version-hash
+      // An earlier download might have been interrupted. Its files can be
+      // incomplete, and must not be used.
+      if file.is-directory cached-repository-dir:
+        directory.rmdir --recursive --force cached-repository-dir
       download_ url version
           --destination=cached-repository-dir
           --hash=hash
