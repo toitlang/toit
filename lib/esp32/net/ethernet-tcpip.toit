@@ -47,14 +47,6 @@ class EthernetServiceProvider extends ProxyingNetworkServiceProvider:
         return (socket as TcpSocket_).write-owned data
     return super index arguments --gid=gid --client=client
 
-  connect client/int -> List:
-    connection := super client
-    // Closing a service client while link setup waits can precede registration of its resource.
-    if (pid --client=client) == null:
-      (resource client connection[0]).close
-      throw "Network closed"
-    return connection
-
   open-network -> net.Interface:
     link := RawEthernetLink.openeth
     network/EthernetStackNetwork_? := null

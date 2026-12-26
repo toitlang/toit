@@ -23,6 +23,7 @@
 #include "../resource_pool.h"
 
 #ifdef CONFIG_TOIT_ENABLE_RAW_WIFI
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_random.h>
 #include "freertos/FreeRTOS.h"
@@ -90,6 +91,36 @@ esp_err_t park_ap() {
   return esp_wifi_set_config(WIFI_IF_AP, &config);
 }
 
+// Checks that the driver can be initialized and started without running out of
+// memory. ESP-IDF doesn't recover from that:
+// - An initialization that fails keeps the static receive buffers that it
+//   already has. They stay allocated until the next restart, and every retry
+//   loses more memory.
+// - The first start allocates the PHY calibration data in the Wi-Fi task and
+//   aborts when there is no memory for it.
+// The sizes are estimates.
+bool radio_memory_available(int rx_buffers) {
+  const int kRxBufferSize = 1664;
+  const int kBlockSize = 4096;
+  const int kBlocks = 6;
+  void* allocations[CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM + kBlocks];
+  int count = rx_buffers + kBlocks;
+  ASSERT(count <= static_cast<int>(sizeof(allocations) / sizeof(allocations[0])));
+  bool available = true;
+  int allocated = 0;
+  while (allocated < count) {
+    int size = allocated < rx_buffers ? kRxBufferSize : kBlockSize;
+    void* allocation = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (allocation == null) {
+      available = false;
+      break;
+    }
+    allocations[allocated++] = allocation;
+  }
+  while (allocated > 0) heap_caps_free(allocations[--allocated]);
+  return available;
+}
+
 esp_err_t initialize_radio() {
   driver_id = wifi_espnow_pool.any();
   if (driver_id == kInvalidWifiEspnow) return ESP_ERR_INVALID_STATE;
@@ -102,7 +133,9 @@ esp_err_t initialize_radio() {
     if (init_config.static_rx_buf_num > 6 && init_config.rx_ba_win <= 6) init_config.static_rx_buf_num = 6;
     if (init_config.dynamic_tx_buf_num > 8) init_config.dynamic_tx_buf_num = 8;
   }
-  esp_err_t error = esp_wifi_init(&init_config);
+  esp_err_t error = radio_memory_available(init_config.static_rx_buf_num)
+      ? esp_wifi_init(&init_config)
+      : ESP_ERR_NO_MEM;
   if (error != ESP_OK) {
     wifi_espnow_pool.put(driver_id);
     driver_id = kInvalidWifiEspnow;
