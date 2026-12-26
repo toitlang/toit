@@ -314,9 +314,24 @@ class Project:
             ui_.abort "Expected '$child' to be a directory, but it is a file."
           clean-dir_ child to-keep-entry
       to-delete.do: | name/string |
-        directory.rmdir --recursive --force "$path/$name"
+        delete-entry_ "$path/$name"
     finally:
       stream.close
+
+  /**
+  Deletes the file, directory or symbolic link at the given $path.
+
+  Does not follow symbolic links.
+  */
+  static delete-entry_ path/string -> none:
+    type := (file.stat --no-follow-links path)[file.ST-TYPE]
+    if type == file.DIRECTORY:
+      directory.rmdir --recursive --force path
+    else if type == file.DIRECTORY-SYMBOLIC-LINK:
+      // Windows has special links for directories.
+      directory.rmdir path
+    else:
+      file.delete path
 
   clean -> none:
     with-package-cache-lock_: | fs-lock-token |
