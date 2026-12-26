@@ -779,6 +779,12 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
     while waiter:
       next := waiter.next
       request := waiter.request
+      if request.is-answered:
+        // The command that added the waiter failed after that, and the caller got
+        // an exception.
+        remove-waiter_ waiter
+        waiter = next
+        continue
       result := null
       error := catch: result = transfer_ connection waiter.data stack now effects
       if closed and (error or not result or result == #[]):
