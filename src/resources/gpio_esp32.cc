@@ -310,8 +310,11 @@ void IRAM_ATTR GpioResourceGroup::isr_handler(void* arg) {
     // we need the values to change.
     .timestamp = isr_counter,
   };
-  xQueueSendToBackFromISR(queue, &event, null);
-  return;
+  BaseType_t higher_was_woken = pdFALSE;
+  xQueueSendToBackFromISR(queue, &event, &higher_was_woken);
+  // The ISR service of the ESP-IDF doesn't switch tasks. Without this, the event
+  // thread would only run at the next tick, which is up to 10ms later.
+  if (higher_was_woken == pdTRUE) portYIELD_FROM_ISR();
 }
 
 bool GpioResource::check_gpio(word pin) {
