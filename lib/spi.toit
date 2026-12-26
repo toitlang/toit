@@ -922,6 +922,7 @@ class DevicePath_ extends DeviceBase_:
 
   resource_/ByteArray? := ?
   state_/monitor.ResourceState_
+  transfer-mutex_/monitor.Mutex ::= monitor.Mutex
   // We can't enforce that the bus is reserved, but the `keep-cs-active` is only
   // allowed if the user requested to reserve the bus.
   reserved_/bool := false
@@ -950,22 +951,23 @@ class DevicePath_ extends DeviceBase_:
       --address/int=0
       --keep-cs-active/bool=false:
     if keep-cs-active and not reserved_: throw "INVALID_ARGUMENT"
-    state_.clear-state TRANSFER-DONE_
-    length := to - from
-    delay_us := 0
-    done := spi-linux-transfer-start_ resource_ data from length read delay_us keep-cs-active
-    in/ByteArray? := null
-    // There is no way to interrupt a started spi transfer. We have to wait for it to finish.
-    critical-do --no-respect-deadline:
-      if not done:
-        state_.wait-for-state TRANSFER-DONE_
-        if not resource_:
+    // The device can only do one transfer at a time, and has only one state.
+    transfer-mutex_.do:
+      state_.clear-state TRANSFER-DONE_
+      if not resource_: throw "CLOSED"
+      length := to - from
+      delay_us := 0
+      done := spi-linux-transfer-start_ resource_ data from length read delay_us keep-cs-active
+      in/ByteArray? := null
+      // There is no way to interrupt a started spi transfer. We have to wait for it to finish.
+      critical-do --no-respect-deadline:
+        if not done:
+          state_.wait-for-state TRANSFER-DONE_
           // The device was closed while we were transfering.
-          return
-      // It is critical to call finish to release the buffer and reset the internal error state.
-      in = spi-linux-transfer-finish_ resource_ read
-    if read: data.replace from in
-
+          if not resource_: throw "CLOSED"
+        // It is critical to call finish to release the buffer and reset the internal error state.
+        in = spi-linux-transfer-finish_ resource_ read
+      if read: data.replace from in
 
   with-reserved-bus [block]:
     if reserved_: throw "INVALID_STATE"

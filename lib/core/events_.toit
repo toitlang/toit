@@ -30,6 +30,19 @@ monitor ResourceState_:
   wait-for-state bits:
     return wait-for-state_ bits
 
+  /**
+  Waits until the $condition block returns true. Returns immediately if the
+    resource is closed.
+
+  Calls the $condition block whenever the state might have changed.
+
+  Several tasks can wait at the same time. If they use $clear-state and
+    $wait-for-state for the same bits instead, then one task can clear the
+    state before the others have seen it.
+  */
+  wait-until [condition] -> none:
+    await: not resource_ or condition.call
+
   wait:
     return wait-for-state_ 0x3fff_ffff
 

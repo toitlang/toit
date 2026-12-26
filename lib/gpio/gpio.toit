@@ -557,8 +557,6 @@ abstract class PinBase implements Pin:
 
 
 class Pin_ extends PinBase:
-  static GPIO-STATE-EDGE-TRIGGERED_ ::= 1
-
   static resource-group_ ::= gpio-init_
 
   resource_/ByteArray? := null
@@ -631,36 +629,34 @@ class Pin_ extends PinBase:
   */
   wait-for value -> none:
     if get == value: return
-    state_.clear-state GPIO-STATE-EDGE-TRIGGERED_
+    last-timestamp := gpio-last-edge-trigger-timestamp_ resource_
     config-timestamp := gpio-config-interrupt_ resource_ true value
     try:
-      // Make sure the pin didn't change to the expected value while we
-      // were setting up the interrupt.
-      if get == value: return
-
-      while true:
-        state_.wait-for-state GPIO-STATE-EDGE-TRIGGERED_
-        if not resource_:
-          // The pin was closed while we were waiting.
-          return
+      // Other tasks might wait for the same pin, so nothing here may change the state
+      // that they look at.
+      state_.wait-until:
         event-timestamp := gpio-last-edge-trigger-timestamp_ resource_
         // If there was an edge transition after we configured the interrupt,
         // we are guaranteed that we have seen the value we are waiting for.
         // The pin's value might already be different now, but we know
         // that it was at the correct value at least for a brief period of
         // time when the interrupt triggered.
-        if (event-timestamp - config-timestamp).abs < 0xFF_FFFF:
-          if event-timestamp >= config-timestamp: return
-        else:
-          // Unrealistically far from each other.
-          // Assume an overflow happened (either the event or config timestamp).
-          if event-timestamp < config-timestamp: return
-        state_.clear-state GPIO-STATE-EDGE-TRIGGERED_
-        // The following test shouldn't be necessary, but doesn't hurt either.
-        if get == value: return
+        // The first test makes sure that the pin didn't change to the expected value
+        // while we were setting up the interrupt.
+        get == value
+            or event-timestamp != last-timestamp and (is-after_ event-timestamp config-timestamp)
     finally:
       if resource_:
         gpio-config-interrupt_ resource_ false 0
+
+  /**
+  Whether the edge at the $event timestamp happened after the interrupt was configured at
+    the $config timestamp.
+  */
+  static is-after_ event/int config/int -> bool:
+    // If the timestamps are unrealistically far from each other, assume that one of them
+    // overflowed.
+    return ((event - config).abs < 0xFF_FFFF) == (event >= config)
 
   /**
   See $Pin.set-open-drain.
@@ -856,12 +852,12 @@ class Chip:
       gpio-linux-chip-close_ resource
 
 class PinLinux_ extends PinBase:
-  static GPIO-STATE-EDGE-TRIGGERED_ ::= 1
-
   static resource-group_ ::= gpio-linux-pin-init_
 
   state_/monitor.ResourceState_?
   resource_/ByteArray? := ?
+  // How many tasks need the edge detection.
+  edge-listeners_/int := 0
 
   constructor
       offset/int
@@ -920,38 +916,28 @@ class PinLinux_ extends PinBase:
   */
   wait-for value -> none:
     if get == value: return
-    state_.clear-state GPIO-STATE-EDGE-TRIGGERED_
-    config-timestamp := gpio-linux-pin-last-edge-trigger-timestamp_ resource_
-    gpio-linux-pin-config-edge-detection_ resource_ true
+    if edge-listeners_ == 0: gpio-linux-pin-config-edge-detection_ resource_ true
+    edge-listeners_++
     try:
-      // Make sure the pin didn't change to the expected value while we
-      // were setting up the interrupt.
-      if get == value: return
-
-      while true:
-        state_.wait-for-state GPIO-STATE-EDGE-TRIGGERED_
-        if not resource_:
-          // The pin was closed while we were waiting.
-          return
+      // Drop the edges that another task was waiting for.
+      gpio-linux-pin-consume-edge-events_ resource_
+      last-timestamp := gpio-linux-pin-last-edge-trigger-timestamp_ resource_
+      // Other tasks might wait for the same pin, so nothing here may change the state
+      // that they look at.
+      state_.wait-until:
         // We need to consume the edge events to update the last edge trigger timestamp.
         gpio-linux-pin-consume-edge-events_ resource_
-        event-timestamp := gpio-linux-pin-last-edge-trigger-timestamp_ resource_
-        // If there was an edge transition after we configured the interrupt,
-        // we are guaranteed that we have seen the value we are waiting for.
-        // The pin's value might already be different now, but we know
-        // that it was at the correct value at least for a brief period of
-        // time when the interrupt triggered.
-        if (event-timestamp - config-timestamp).abs < 0xFF_FFFF:
-          if event-timestamp >= config-timestamp: return
-        else:
-          // Unrealistically far from each other.
-          // Assume an overflow happened (either the event or config timestamp).
-          if event-timestamp < config-timestamp: return
-        state_.clear-state GPIO-STATE-EDGE-TRIGGERED_
-        // The following test shouldn't be necessary, but doesn't hurt either.
-        if get == value: return
+        // If there was an edge transition after we started, we are guaranteed that we
+        // have seen the value we are waiting for. The pin's value might already be
+        // different now, but we know that it was at the correct value at least for a
+        // brief period of time.
+        // The first test makes sure that the pin didn't change to the expected value
+        // while we were setting up the edge detection.
+        get == value
+            or (gpio-linux-pin-last-edge-trigger-timestamp_ resource_) != last-timestamp
     finally:
-      if resource_:
+      edge-listeners_--
+      if resource_ and edge-listeners_ == 0:
         gpio-linux-pin-config-edge-detection_ resource_ false
 
   set-open-drain value/bool:

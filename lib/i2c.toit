@@ -171,9 +171,10 @@ class Target:
   /** Waits for and returns the next complete controller write transaction. */
   read -> ByteArray:
     while true:
-      if not resource_: throw "CLOSED"
       state_.clear-state RECEIVE-STATE_ | OVERFLOW-STATE_
-
+      // Check after the call to 'clear-state', since it can yield to a task that
+      // closes the target.
+      if not resource_: throw "CLOSED"
       check-receive-overflow_
       result := i2c-target-receive_ resource_
       if result: return result
@@ -240,8 +241,8 @@ class Target:
           i2c-target-set-handler-mode_ resource_ true
           activated = true
         while true:
-          if not resource_: throw "CLOSED"
           state_.clear-state REQUEST-STATE_
+          if not resource_: throw "CLOSED"
           count := i2c-target-take-request-count_ resource_
           if count == 0:
             state_.wait-for-state REQUEST-STATE_
@@ -271,9 +272,8 @@ class Target:
     try:
       offset := 0
       while offset < bytes.size:
-        if not resource_: throw "CLOSED"
         state_.clear-state REQUEST-STATE_
-
+        if not resource_: throw "CLOSED"
         written := i2c-target-write_ resource_ bytes offset
         offset += written
         if offset == bytes.size: return

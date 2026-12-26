@@ -743,6 +743,8 @@ abstract class Channel_:
     critical-do --no-respect-deadline:
       rmt-disable_ resource_
       rmt-enable_ resource_
+      // There is no event for aborted operations. Wake the tasks that wait for them.
+      state_.clear-state READ-STATE_ | WRITE-STATE_
 
   /**
   Applies a carrier signal to the channel.
@@ -887,14 +889,16 @@ class In extends Channel_:
   wait-for-data -> Signals:
     if not is-reading_: throw "INVALID_STATE"
 
-    while true:
-      state_.clear-state READ-STATE_
-      result := rmt-receive_ resource_
-      if result:
-        is-reading_ = false
-        return Signals.from-bytes result --resolution=resolution
-      // No data yet.
-      state_.wait-for-state READ-STATE_
+    result := null
+    state_.wait-until:
+      if is-reading_:
+        result = rmt-receive_ resource_
+        // Other tasks that wait for the data must see that it is gone.
+        if result: is-reading_ = false
+      result or not is-reading_
+    // Another task might have closed or reset the channel, or received the data.
+    if not result: throw (resource_ ? "INVALID_STATE" : "CLOSED")
+    return Signals.from-bytes result --resolution=resolution
 
   /**
   Receives signals.
@@ -907,7 +911,7 @@ class In extends Channel_:
     try:
       result = wait-for-data
     finally:
-      if not result: reset
+      if not result and resource_: reset
     return result
 
 /**
@@ -1040,19 +1044,15 @@ class Out extends Channel_:
         this.flush
         finished-flushing = true
       finally:
-        if not finished-flushing: reset
+        if not finished-flushing and resource_: reset
 
   /**
   Blocks until a previous $write operation has finished.
   Returns immediately if no $write operation is in process.
   */
   flush -> none:
-    while true:
-      state_.clear-state WRITE-STATE_
-      if rmt-is-transmit-done_ resource_:
-        // The transmission is done.
-        break
-      state_.wait-for-state WRITE-STATE_
+    state_.wait-until: rmt-is-transmit-done_ resource_
+    if not resource_: throw "CLOSED"
 
 /**
 A bidirectional RMT setup that drives a single pin with both an $In and an $Out
