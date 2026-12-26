@@ -1005,7 +1005,7 @@ Planner.make-plan tests/type_propagation/deltablue-test.toit
  52[002] - pop, load local S0
  54[058] - invoke virtual output // [{*}] -> {Null_|Variable}
  58[018] - load local 4
- 59[061] - invoke virtual set mark // [{Null_|Variable}, {LargeInteger_|SmallInteger_}] -> {LargeInteger_|SmallInteger_}
+ 59[061] - invoke virtual set mark= // [{Null_|Variable}, {LargeInteger_|SmallInteger_}] -> {LargeInteger_|SmallInteger_}
  62[002] - pop, load local S7
  64[015] - load local 1
  65[058] - invoke virtual output // [{*}] -> {Null_|Variable}
@@ -1313,7 +1313,7 @@ chain-test tests/type_propagation/deltablue-test.toit
 123[083] - branch if false T209
 126[018] - load local 4
 127[015] - load local 1
-128[061] - invoke virtual set value // [{Null_|Variable}, {LargeInteger_|SmallInteger_}] -> {LargeInteger_|SmallInteger_}
+128[061] - invoke virtual set value= // [{Null_|Variable}, {LargeInteger_|SmallInteger_}] -> {LargeInteger_|SmallInteger_}
 131[002] - pop, load local S1
 133[053] - invoke static Plan.execute tests/type_propagation/deltablue-test.toit // [{Plan}] -> {Null_}
 136[002] - pop, load local S3
