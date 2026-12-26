@@ -17,6 +17,7 @@
 
 #ifdef TOIT_ESP32
 
+#include <atomic>
 #include <driver/gpio.h>
 #include <hal/gpio_hal.h>
 
@@ -248,30 +249,34 @@ QueueHandle_t GpioResourceGroup::queue;
 // might be users now that weren't subscribed when the event actually happened.
 // We pass the counter so that they can determine whether the event is actually
 // relevant to them.
-static word isr_counter = 0;
+// Processes on both cores may increment the counter at the same time. A plain increment
+// could then set it back to an older value.
+static std::atomic<word> isr_counter(0);
 
-// For each pin the counter of the last event that was pushed into the queue.
-// Only used in the interrupt handler.
-static word last_queued_event[SOC_GPIO_PIN_COUNT];
+// Whether somebody started to listen to a pin since its last event was queued.
+// A user of the pin first increments the 'isr_counter' and then sets this flag. The
+// interrupt handler clears the flag before it reads the counter. So, either the event
+// has the new counter, or the flag stays set, and the next edge is queued as well.
+static std::atomic<bool> needs_event[SOC_GPIO_PIN_COUNT];
 
 void IRAM_ATTR GpioResourceGroup::isr_handler(void* arg) {
   word pin = unvoid_cast<word>(arg);
-  word counter = isr_counter;
-  // Every user that starts listening increments the counter. If it is still the same as for
-  // the last event of this pin, then all current users are already informed by that one.
-  // Without this check, a signal that changes fast keeps the event thread so busy that no
-  // other thread can run. The queued value is one higher, as 0 stands for no event.
-  if (last_queued_event[pin] == counter + 1) return;
+  // All current users are already informed by the last event, as they only compare its
+  // timestamp with their own. Without this check, a signal that changes fast keeps the
+  // event thread so busy that no other thread can run.
+  if (!needs_event[pin].load()) return;
+  needs_event[pin].store(false);
   GpioEvent event {
     .pin = pin,
     // Since real timestamps are hard to get inside an interrupt handler, we use
     // the isr_counter instead. It is monotonically increasing and grows exactly when
     // we need the values to change.
-    .timestamp = counter,
+    .timestamp = isr_counter.load(),
   };
   BaseType_t higher_was_woken = pdFALSE;
-  if (xQueueSendToBackFromISR(queue, &event, &higher_was_woken) == pdTRUE) {
-    last_queued_event[pin] = counter + 1;
+  if (xQueueSendToBackFromISR(queue, &event, &higher_was_woken) != pdTRUE) {
+    // The queue is full. Try again with the next edge.
+    needs_event[pin].store(true);
   }
   // The ISR service of the ESP-IDF doesn't switch tasks. Without this, the event
   // thread would only run at the next tick, which is up to 10ms later.
@@ -398,7 +403,9 @@ PRIMITIVE(config_interrupt) {
     }
   }
   if (err != ESP_OK) return Primitive::os_error(err, process);
-  return Smi::from((isr_counter++) & 0x3FFFFFFF);
+  word timestamp = isr_counter.fetch_add(1);
+  if (enable) needs_event[num].store(true);
+  return Smi::from(timestamp & 0x3FFFFFFF);
 }
 
 // A very low-level change of open-drain.
