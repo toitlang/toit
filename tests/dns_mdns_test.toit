@@ -169,7 +169,7 @@ test-default-client:
   dns.default-client = regular
   try:
     local-names := ["toit.local", "toit.LOCAL", "Toit.Local"]
-    regular-names := ["toit.io", "local", "toit.local.example.com"]
+    regular-names := ["toit.io", "local", "xlocal", "aaälocal", "toit.local.example.com"]
     (local-names + regular-names).do: dns.dns-lookup it --network=network
     if mdns.names != local-names: throw "Wrong names for mDNS: $mdns.names"
     if regular.names != regular-names: throw "Wrong names for DNS: $regular.names"
