@@ -3206,9 +3206,19 @@ void MethodResolver::_visit_potential_call(ast::Expression* potential_call,
   // prefixed constructor calls (the IR call range only covers the prefix).
   // Only real Call nodes (not Index/IndexSlice) are mapped, since only
   // user-written named arguments should participate in rename.
+  //
+  // References to static members ('Klass.foo 1 2', 'Klass.CONSTANT',
+  // 'prefix.Klass.foo') are stored as well, even if they have no arguments.
+  // The IR only has the range of the member, but the references to the class
+  // need the range of the class name.
   bool is_prefixed_call = ast_target->is_Dot() && scope_->is_prefixed_identifier(ast_target);
-  if (ir_to_ast_map_ != null && (has_named_arguments || is_prefixed_call) &&
-      !stack_.empty() && potential_call->is_Call()) {
+  bool is_static_reference = ast_target->is_Dot() &&
+      !is_prefixed_call &&
+      (potential_call->is_Call() || potential_call->is_Dot()) &&
+      scope_->is_static_identifier(ast_target);
+  bool needs_mapping = is_static_reference ||
+      ((has_named_arguments || is_prefixed_call) && potential_call->is_Call());
+  if (ir_to_ast_map_ != null && needs_mapping && !stack_.empty()) {
     auto* ir_node = stack_.back();
     // When block or lambda arguments are present, the call builder hoists
     // them into temporaries and wraps the call in an ir::Sequence.  The
