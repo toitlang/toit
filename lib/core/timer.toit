@@ -39,16 +39,23 @@ monitor Sleeper_:
     timer ::= self.acquire-timer_ this
     try:
       is-non-critical ::= self.critical-count_ == 0
+      has-waited := false
       while true:
         // Check for task cancelation and timeout.
         if is-non-critical and self.is-canceled_: throw CANCELED-ERROR
         now := Time.monotonic-us
         if now >= wakeup:
           if deadline and now >= deadline: throw DEADLINE-EXCEEDED-ERROR
-          return
+          if has-waited: return
+          // The time is already over, for example because a periodic task is late.
+          // If that happens every time, the other tasks would never run.
+          has-waited = true
+          yield
+          continue
         // Arm the timer and wait until we're notified. We might be notified
         // too early (spurious wakeup), so we arm the timer on every iteration.
         timer.arm wakeup
+        has-waited = true
         await_ self
     finally:
       self.release-timer_ timer

@@ -13,6 +13,7 @@ main:
   test-wait-alone
   test-wait-with-yielding-task
   test-wait-with-pending-notification
+  test-late-sleep
 
 // Running tasks take turns in the order in which they were started.
 test-round-robin:
@@ -121,5 +122,31 @@ test-wait-with-pending-notification:
       before := turns
       waiter.wait-for-pending-notification
       expect turns > before
+  stop = true
+  yield
+
+// A sleep whose time is already over lets the other tasks run, too. Otherwise a
+// periodic task that is always late keeps them from running.
+test-late-sleep:
+  stop := false
+  turns := 0
+  task::
+    while not stop:
+      turns++
+      yield
+  [0, -5].do: | ms/int |
+    before := turns
+    sleep --ms=ms
+    expect turns > before
+  // The task can be canceled in the meantime.
+  canceled := false
+  sleeper := task::
+    try:
+      sleep --ms=0
+    finally:
+      canceled = Task.current.is-canceled
+  task:: sleeper.cancel
+  3.repeat: yield
+  expect canceled
   stop = true
   yield
