@@ -38,7 +38,14 @@ Instance* ObjectHeap::allocate_instance(Smi* class_id) {
   word size = program()->allocation_instance_size_for(class_id);
   TypeTag class_tag = program()->class_tag_for(class_id);
   word result_word = allocate_new_space(size);
-  if (!result_word) return null;  // Allocation failure.
+  if (!result_word) {
+    // Primitives that are retried after a GC are allowed to allocate in old
+    // space. Otherwise a primitive that allocates more instances than fit into
+    // new space could never succeed.
+    HeapObject* raw = _allocate_raw(size);
+    if (raw == null) return null;  // Allocation failure.
+    result_word = raw->_raw();
+  }
   // Initialize object.
   Object* null_object = program()->null_object();
   for (word i = WORD_SIZE; i < size; i += WORD_SIZE) {
