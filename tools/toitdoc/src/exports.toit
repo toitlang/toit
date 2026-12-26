@@ -31,7 +31,10 @@ fill-transitive-exports exports/Map --uri/string --summaries/Map --shadowed/Set 
   if seen.contains uri: return
   seen.add uri
 
-  module/lsp.Module := summaries[uri]
+  module/lsp.Module? := summaries.get uri
+  // The import of an exported module might not be resolved. For example, if the
+  // packages haven't been installed.
+  if not module: return
 
   // A set of identifiers that shadow any 'export *' from other modules.
   local-shadowed := {}
