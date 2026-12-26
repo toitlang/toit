@@ -405,9 +405,13 @@ class DeadCodeEliminator : public ReturningVisitor<Node*> {
       }
     } else if (node->type().is_any()) {
       ASSERT(!node->is_as_check());
-      Helper helper(this);
-      helper.visit_for_effect(node->expression());
-      return helper.result(zone_new<LiteralBoolean>(true, node->range()));
+      // The check always succeeds, but the expression must still be evaluated.
+      bool terminates;
+      Expression* effect = visit_for_effect(node->expression(), &terminates);
+      if (terminates || is_for_effect()) return tag(effect, terminates);
+      Expression* value = zone_new<LiteralBoolean>(true, node->range());
+      if (!effect) return value;
+      return zone_new<Sequence>(ListBuilder<Expression*>::build(effect, value), node->range());
     }
 
     Helper helper(this);

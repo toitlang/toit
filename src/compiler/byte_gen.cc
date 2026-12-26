@@ -853,9 +853,9 @@ void ByteGen::visit_Typecheck(Typecheck* node) {
     // always throws. Hmm.
     if (node->is_as_check()) {
       visit(node->expression());
-    } else if (is_for_value()) {
+    } else {
       visit_for_effect(node->expression());
-      __ load_true();
+      if (is_for_value()) __ load_true();
     }
     return;
   }
