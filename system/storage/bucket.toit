@@ -21,13 +21,6 @@ import system.services show ServiceResource
 import uuid show *
 
 abstract class BucketResource extends ServiceResource:
-  // We keep a cache of computed ids around. The ids encode
-  // the root name of the bucket, so it is natural to keep
-  // these per bucket. This also simplifies cleaning them
-  // up as the cache simply goes away when the bucket
-  // resource is closed.
-  ids_ ::= {:}
-
   constructor provider/StorageServiceProvider client/int:
     super provider client
 
@@ -39,14 +32,15 @@ abstract class BucketResource extends ServiceResource:
   on-closed -> none:
     // Do nothing.
 
+  // The ids aren't cached: computing one is cheap compared to the RPC, and
+  // a cache would grow with each key that is used while the bucket is open.
   compute-id_ key/string -> string:
-    return ids_.get key --init=:
-      id := Uuid.uuid5 root key
-      encoded := base64.encode id.to-byte-array
-      // Keys used in nvs must be 15 bytes or less, so we
-      // pick the first 12 encoded bytes which correspond
-      // to the first 9 bytes of the 16 uuid bytes.
-      encoded[..12]
+    id := Uuid.uuid5 root key
+    encoded := base64.encode id.to-byte-array
+    // Keys used in nvs must be 15 bytes or less, so we
+    // pick the first 12 encoded bytes which correspond
+    // to the first 9 bytes of the 16 uuid bytes.
+    return encoded[..12]
 
 class RamBucketResource extends BucketResource:
   static memory ::= RtcMemory
