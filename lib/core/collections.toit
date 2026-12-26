@@ -2310,6 +2310,14 @@ abstract class HashedInsertionOrderedCollection_:
     enough := 1 + entries + (entries >> 3)  // entries * 1.125.
     return 1 << (64 - enough.count-leading-zeros)
 
+  /// Collections with at most this many entries (including deleted ones) don't
+  ///   get an index.  It would take a third of the memory of a small collection,
+  ///   and creating it takes longer than comparing a few keys.
+  static MAX-SIZE-WITHOUT-INDEX_ ::= 4
+
+  /// The number of positions in the backing for each entry.
+  abstract step_ -> int
+
   /// We store this much of the hash code in each slot.
   static HASH-MASK_ ::= 0xfff
   static HASH-SHIFT_ ::= 12
@@ -2344,20 +2352,19 @@ abstract class HashedInsertionOrderedCollection_:
           // $became-empty_.
           if backing_ is List_: backing_.truncate_ 0
           else: backing_ = List
-        not-found.call  // May not return.
-        return APPEND_
-      else if size_ != 1:
-        // Map built by deserializer, has no index.
-        rebuild_ size
-      else:
-        k := backing_[0]
-        if k is not Tombstone_:
-          if compare_ key k:
-            return 0
-          append-position = not-found.call
-          rebuild_ 1
-        else:
-          rebuild_ 1
+      step := step_
+      backing-size := backing_.size
+      if backing-size <= MAX-SIZE-WITHOUT-INDEX_ * step:
+        for i := 0; i < backing-size; i += step:
+          k := backing_[i]
+          // Compare the hash codes first. The keys may have different types, and
+          // their equality operators might not expect that.
+          if k is not Tombstone_ and hash == (hash-code_ k) and compare_ key k: return i
+        append-position = not-found.call  // May not return.
+        // The block can change the collection, so look at it again.
+        if not index_ and backing_.size <= MAX-SIZE-WITHOUT-INDEX_ * step: return APPEND_
+      // Too large, or a map that was built by the deserializer, which doesn't have an index.
+      if not index_: rebuild_ size_
 
     return find-body_ key hash append-position not-found
       (: rebuild_ it)
@@ -2478,7 +2485,7 @@ abstract class HashedInsertionOrderedCollection_:
   shrink-if-needed_ deleted/int step/int -> none:
     if size_ == 0:
       became-empty_
-    else if deleted > size_ + 4 or (index-spaces-left_ == 0 and deleted >= size_):
+    else if deleted > size_ + 4 or (index_ and index-spaces-left_ == 0 and deleted >= size_):
       // Squeeze out the deleted positions.  We also do this when the index is
       // full and at least half of the backing is deleted positions, because
       // then the next new key would have to rebuild the index anyway.
@@ -2601,6 +2608,9 @@ See also https://docs.toit.io/language/listsetmap.
 */
 class Set extends HashedInsertionOrderedCollection_ implements Collection:
   static STEP_ ::= 1
+
+  step_ -> int:
+    return STEP_
 
   /**
   Removes the given $key from this instance.
@@ -2895,6 +2905,9 @@ See also https://docs.toit.io/language/listsetmap.
 */
 class Map extends HashedInsertionOrderedCollection_:
   static STEP_ ::= 2
+
+  step_ -> int:
+    return STEP_
 
   /**
   Constructs an empty map.
