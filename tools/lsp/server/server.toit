@@ -427,6 +427,10 @@ class LspServer:
     uri := translator.canonicalize params.text-document.uri
     project-uri := documents_.project-uri-for --uri=uri --recompute
     new-name := params.new-name
+    if not is-valid-identifier new-name:
+      return ResponseError
+          --code=ErrorCodes.invalid-params
+          --message="Not a valid name: '$new-name'"
 
     // Find all compilation entry points that include this file in their
     // import graph. This is necessary for cross-file rename: when the

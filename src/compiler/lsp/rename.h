@@ -112,13 +112,25 @@ class FindReferencesHandler : public LspSelectionHandler {
 
   void definition(ir::Node* ir_node, Source::Range name_range) override;
 
-  ir::Node* target() const { return target_; }
+  ir::Node* target() const;
   /// Returns the source range at the cursor position (the usage site).
   ///
   /// This is the range of the identifier the user clicked on, which may
   /// differ from target_range(target()) when the cursor is on a reference
   /// rather than the definition. Used by prepareRename to return the
   /// correct range to the editor.
+  void virtual_receiver_type(ir::CallVirtual* node, ir::Type type) override {
+    if (type.is_class()) receiver_classes_[node] = type.klass();
+  }
+
+  /// The static classes of the receivers of virtual calls.
+  ///
+  /// Only filled during type checking. Calls on receivers of type `any` aren't
+  /// in the map.
+  const UnorderedMap<ir::CallVirtual*, ir::Class*>& receiver_classes() const {
+    return receiver_classes_;
+  }
+
   Source::Range cursor_range() const { return cursor_range_; }
   SourceManager* source_manager() const { return source_manager_; }
 
@@ -127,8 +139,15 @@ class FindReferencesHandler : public LspSelectionHandler {
 
   SourceManager* source_manager_;
   ir::Node* target_ = null;
+  // The method of a named argument, if the parameters of the method weren't
+  // resolved yet when the argument was encountered.
+  ir::Method* named_argument_method_ = null;
   Source::Range cursor_range_ = Source::Range::invalid();
+  UnorderedMap<ir::CallVirtual*, ir::Class*> receiver_classes_;
 };
+
+// Returns whether the method is an unnamed constructor or factory.
+bool is_unnamed_constructor_or_factory(ir::Method* method);
 
 /// Finds all references to [target] in the program and emits them via
 /// the protocol's find_references channel.
@@ -144,6 +163,7 @@ void find_and_emit_all_references(
     ir::Program* program,
     SourceManager* source_manager,
     UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast,
+    const UnorderedMap<ir::CallVirtual*, ir::Class*>& receiver_classes,
     LspProtocol* protocol,
     ToitdocRegistry* toitdocs,
     const std::vector<Resolver::ShowExportReference>& show_export_references,

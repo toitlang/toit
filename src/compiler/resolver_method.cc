@@ -3095,14 +3095,12 @@ void MethodResolver::_visit_potential_call(ast::Expression* potential_call,
     target_name = ast_target->as_Dot()->name()->data();
   }
   bool has_positional_blocks = false;
-  bool has_named_arguments = false;
   ast::LspSelection* named_lsp_selection = null;
   CallBuilder call_builder(range);
   for (auto argument : ast_arguments) {
     Symbol name = Symbol::invalid();
     ir::Expression* ir_argument = null;
     if (argument->is_NamedArgument()) {
-      has_named_arguments = true;
       auto named = argument->as_NamedArgument();
       if (named->name()->is_LspSelection()) {
         named_lsp_selection = named->name()->as_LspSelection();
@@ -3199,16 +3197,14 @@ void MethodResolver::_visit_potential_call(ast::Expression* potential_call,
     }
   }
 
-  // Store AST call expression for calls with named arguments and for
-  // prefixed calls ('prefix.foo 1 2').
-  // This allows the rename visitor to recover the source ranges of
-  // named-argument tokens (e.g., "--param_name") and of the class name in
-  // prefixed constructor calls (the IR call range only covers the prefix).
-  // Only real Call nodes (not Index/IndexSlice) are mapped, since only
-  // user-written named arguments should participate in rename.
-  bool is_prefixed_call = ast_target->is_Dot() && scope_->is_prefixed_identifier(ast_target);
-  if (ir_to_ast_map_ != null && (has_named_arguments || is_prefixed_call) &&
-      !stack_.empty() && potential_call->is_Call()) {
+  // Store the AST expression of the call.
+  // This allows the rename visitor to recover the source ranges of the name,
+  // the class, named arguments, and of labels in blocks. The range of the IR
+  // node only covers a part of the call.
+  // Index and IndexSlice nodes are not mapped, since only user-written
+  // names should participate in rename.
+  if (lsp_ != null && !stack_.empty() &&
+      (potential_call->is_Call() || potential_call->is_Dot())) {
     auto* ir_node = stack_.back();
     // When block or lambda arguments are present, the call builder hoists
     // them into temporaries and wraps the call in an ir::Sequence.  The
@@ -3612,7 +3608,10 @@ ir::Expression* MethodResolver::_define(ast::Expression* node,
     lsp_->selection_handler()->definition(local, ast_declaration->name()->selection_range());
   }
   scope()->add(name, ResolutionEntry(local));
-  return zone_new<ir::AssignmentDefine>(local, ir_right, ast_declaration->selection_range());
+  auto define = zone_new<ir::AssignmentDefine>(local, ir_right, ast_declaration->selection_range());
+  // The LSP rename visitor looks for labels in the value.
+  if (lsp_ != null) (*ir_to_ast_map_)[define] = ast_declaration;
+  return define;
 }
 
 ir::Expression* MethodResolver::_assign(ast::Binary* node, bool is_postfix) {
@@ -3788,12 +3787,9 @@ ir::Expression* MethodResolver::_potentially_store_field(ast::Node* node,
                                     node->selection_range());
     }
     auto field_store = zone_new<ir::FieldStore>(ir_this, field, ir_value, node->selection_range());
-    if (field->is_final() &&
-       (resolution_mode_ == CONSTRUCTOR_LIMBO_STATIC ||
-        resolution_mode_ == CONSTRUCTOR_LIMBO_INSTANCE)) {
-      // Store the ast-node, since we might need it for error-reporting.
-      (*ir_to_ast_map_)[field_store] = node;
-    }
+    // Store the ast-node. We might need it for error-reporting, and for finding
+    // the name of the field when renaming.
+    (*ir_to_ast_map_)[field_store] = node;
     return field_store;
   }
   return null;
@@ -4198,10 +4194,7 @@ ir::Expression* MethodResolver::_assign_identifier(ast::Binary* node,
   // In constructors we have a direct access to fields.
   // We must be in the static section of the constructor, and not
   // "capture" the field.
-  // We also prefer the "normal" path when doing completion or
-  // goto-definition.
   if (ast_left->is_Identifier() &&
-      !ast_left->is_LspSelection() &&
       current_lambda_ == null &&
       block_has_direct_field_access_) {
     switch (resolution_mode_) {
@@ -4215,6 +4208,13 @@ ir::Expression* MethodResolver::_assign_identifier(ast::Binary* node,
       case CONSTRUCTOR_LIMBO_INSTANCE: {
         // Not prefixed.
         auto name = ast_left->as_Identifier()->data();
+        if (ast_left->is_LspSelection()) {
+          ir::Node* ir_setter_node = null;
+          ir::Node* ir_getter_node = null;
+          int block_depth;
+          _assign_identifier_resolve_left(node, &ir_setter_node, &ir_getter_node, &block_depth);
+          _handle_lsp_call_identifier(ast_left, ir_getter_node, ir_setter_node);
+        }
         auto field_initialization =
             _potentially_store_field(node, name, false, ast_right, store_old);
         if (field_initialization != null) return field_initialization;
@@ -4334,7 +4334,10 @@ ir::Expression* MethodResolver::_assign_identifier(ast::Binary* node,
       CallBuilder builder(range);
       if (is_super) builder.add_argument(_this_ref(range), Symbol::invalid());
       builder.add_argument(value, Symbol::invalid());
-      return builder.call_static(zone_new<ir::ReferenceMethod>(setter_method, range));
+      auto call = builder.call_static(zone_new<ir::ReferenceMethod>(setter_method, range));
+      // Same as for globals and locals above.
+      (*ir_to_ast_map_)[call] = ast_left;
+      return call;
     };
   }
 

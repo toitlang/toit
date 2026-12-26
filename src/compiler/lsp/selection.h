@@ -107,6 +107,11 @@ class LspSelectionHandler {
   virtual void call_virtual(ir::CallVirtual* node,  // With the receiver being an LspSelectionDot.
                             ir::Type type,
                             List<ir::Class*> classes) = 0;
+
+  // Called for every virtual call in the program with the static type of its
+  // receiver.
+  virtual void virtual_receiver_type(ir::CallVirtual* node, ir::Type type) {}
+
   virtual void call_prefixed(ast::Dot* node,
                              ir::Node* resolved1,
                              ir::Node* resolved2,

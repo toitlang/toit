@@ -376,6 +376,9 @@ class TypeChecker : public ReturningVisitor<Type> {
     if (is_lsp_selection) {
       lsp_->selection_handler()->call_virtual(node, receiver_type, classes_);
     }
+    if (lsp_ != null && lsp_->has_selection_handler()) {
+      lsp_->selection_handler()->virtual_receiver_type(node, receiver_type);
+    }
     auto arguments = node->arguments();
 
     if (receiver_type.is_any()) {
