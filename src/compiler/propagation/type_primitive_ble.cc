@@ -81,6 +81,7 @@ TYPE_PRIMITIVE_NULL(clear_error)
 TYPE_PRIMITIVE_ARRAY(get_bonded_peers)
 TYPE_PRIMITIVE_NULL(toit_callback_init)
 TYPE_PRIMITIVE_NULL(toit_callback_deinit)
+TYPE_PRIMITIVE_BOOL(toit_callback_start)
 TYPE_PRIMITIVE_NULL(toit_callback_reply)
 TYPE_PRIMITIVE_NULL(set_gap_device_name)
 
