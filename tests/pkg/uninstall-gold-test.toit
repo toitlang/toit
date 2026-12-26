@@ -2,6 +2,8 @@
 // Use of this source code is governed by a Zero-Clause BSD license that can
 // be found in the tests/LICENSE file.
 
+import host.file
+
 import .gold-tester
 
 main args:
@@ -30,4 +32,13 @@ test tester/GoldTester:
     ["pkg", "uninstall", "foo"],
     ["package.yaml"],
     ["package.lock"],
+  ]
+
+  // A project without lock file, for example because it isn't checked in.
+  tester.run [["pkg", "install", "pkg1"]]
+  file.delete "$tester.working-dir/package.lock"
+  tester.gold "30-no-lock" [
+    ["pkg", "clean"],
+    ["pkg", "uninstall", "pkg1"],
+    ["package.yaml"],
   ]
