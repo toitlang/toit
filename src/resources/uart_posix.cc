@@ -367,25 +367,34 @@ PRIMITIVE(write) {
   if (from < 0 || from > to || to > data.length()) FAIL(OUT_OF_RANGE);
   if (break_length < 0) FAIL(OUT_OF_RANGE);
 
+  int break_ms = 0;
+  if (break_length > 0) {
+    // The break depends on the current baud rate. Look at it before writing
+    // anything, so that the caller can try again after an error.
+    struct termios tty;
+    if (tcgetattr(fd, &tty) != 0) return Primitive::os_error(errno, process);
+    // We assume that the input and output speed are the same and only query the output speed.
+    int baud_rate = baud_rate_to_int(cfgetospeed(&tty));
+    // With a baud rate of 0 (B0: hang up) there is no bit duration.
+    if (baud_rate == 0) FAIL(INVALID_STATE);
+    // Toit (because of ESP32) defines the break-length as equal to the time it takes to write 1 bit.
+    // Linux uses 'ms' instead. We need to get the baud-rate so we can convert from bit-duration to ms.
+    int64 ms = static_cast<int64>(break_length) * 1000 / baud_rate;
+    // The C library may round the duration up. Leave it some room.
+    const int64 MAX_BREAK_MS = INT_MAX / 2;
+    break_ms = static_cast<int>(Utils::max<int64>(1, Utils::min<int64>(ms, MAX_BREAK_MS)));
+  }
+
   ssize_t written = write(fd, data.address() + from, to - from);
   if (written < 0) {
     if (errno != EAGAIN) return Primitive::os_error(errno, process);
     written = 0;
   }
 
-  int baud_rate = 0;
-  if (break_length > 0) {
-    // If we have a break, or need to wait we need the current baud_rate.
-    struct termios tty;
-    if (tcgetattr(fd, &tty) != 0) return Primitive::os_error(errno, process);
-    // We assume that the input and output speed are the same and only query the output speed.
-    speed_t speed = cfgetospeed(&tty);
-    baud_rate = baud_rate_to_int(speed);
-    // Toit (because of ESP32) defines the break-length as equal to the time it takes to write 1 bit.
-    // Linux uses 'ms' instead. We need to get the baud-rate so we can convert from bit-duration to ms.
-    int ms = break_length * 1000 / baud_rate;
-    if (ms == 0) ms = 1;
-    if (tcsendbreak(fd, ms) != 0) return Primitive::os_error(errno, process);
+  // The break comes after the data. If there is data left, then the caller
+  // calls us again with the rest.
+  if (break_length > 0 && written == to - from) {
+    if (tcsendbreak(fd, break_ms) != 0) return Primitive::os_error(errno, process);
   }
 
   return Smi::from(written);
