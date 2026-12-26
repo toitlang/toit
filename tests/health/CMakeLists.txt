@@ -13,7 +13,26 @@
 # The license can be found in the file `LICENSE` in the top level
 # directory of this repository.
 
-file(GLOB_RECURSE HEALTH_SOURCES "${TOIT_SDK_SOURCE_DIR}/*.toit")
+set(HEALTH_SOURCES)
+file(GLOB HEALTH_TOP_ENTRIES RELATIVE "${TOIT_SDK_SOURCE_DIR}" "${TOIT_SDK_SOURCE_DIR}/*")
+foreach(entry ${HEALTH_TOP_ENTRIES})
+  if ("${entry}" MATCHES "^\\." OR "${entry}" STREQUAL "build" OR "${entry}" STREQUAL "external" OR "${entry}" STREQUAL "third_party")
+    continue()
+  endif()
+  if ("${entry}" STREQUAL "verified")
+    foreach(vsub spec/tests core/fuzz core/tests tools)
+      if (IS_DIRECTORY "${TOIT_SDK_SOURCE_DIR}/verified/${vsub}")
+        file(GLOB_RECURSE ENTRY_SOURCES "${TOIT_SDK_SOURCE_DIR}/verified/${vsub}/*.toit")
+        list(APPEND HEALTH_SOURCES ${ENTRY_SOURCES})
+      endif()
+    endforeach()
+  elseif (IS_DIRECTORY "${TOIT_SDK_SOURCE_DIR}/${entry}")
+    file(GLOB_RECURSE ENTRY_SOURCES "${TOIT_SDK_SOURCE_DIR}/${entry}/*.toit")
+    list(APPEND HEALTH_SOURCES ${ENTRY_SOURCES})
+  elseif ("${entry}" MATCHES "\\.toit$")
+    list(APPEND HEALTH_SOURCES "${TOIT_SDK_SOURCE_DIR}/${entry}")
+  endif()
+endforeach()
 
 include("${TOIT_SDK_SOURCE_DIR}/tests/tools/health.cmake")
 

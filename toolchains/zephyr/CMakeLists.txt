@@ -53,9 +53,13 @@ if (TOIT_ZEPHYR_BUILD_VM)
     add_dependencies(${target} zephyr_generated_headers)
     set_property(TARGET ${target} PROPERTY C_STANDARD 11)
   endforeach()
+  set(zephyr_bytecode_args "")
+  if (NOT TOIT_VERIFIED_CORE_ENABLED)
+    set(zephyr_bytecode_args "-Xbytecode_format=1")
+  endif()
   function(toit_compile_image name source assets)
     add_custom_command(OUTPUT "${name}.snapshot"
-      COMMAND "${TOIT_HOST}" compile -s -o "${name}.snapshot"
+      COMMAND "${TOIT_HOST}" compile ${zephyr_bytecode_args} -s -o "${name}.snapshot"
         --dependency-file "${name}.d" --dependency-format ninja "${source}"
       DEPENDS "${TOIT_HOST}" "${source}"
       DEPFILE "${name}.d"

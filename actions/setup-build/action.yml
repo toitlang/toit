@@ -128,6 +128,25 @@ runs:
         ccache --version
         cmake --version
 
+    - name: Set up Rust targets for verified core
+      if: inputs.esp32 == 'false' && inputs.ec618 == 'false'
+      shell: bash
+      run: |
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        if [[ "${{ runner.os }}" == "Linux" ]]; then
+          rustup target add i686-unknown-linux-gnu
+        elif [[ "${{ runner.os }}" == "macOS" ]]; then
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+        elif [[ "${{ runner.os }}" == "Windows" ]]; then
+          rustup target add x86_64-pc-windows-gnu
+        fi
+        rustc --version
+        cargo --version
+
     - name: Set up Python
       uses: actions/setup-python@v7
       with:

@@ -425,7 +425,7 @@ jobs:
         run: |
           make sdk
           build/host/sdk/bin/toit pkg install --project-root=build/partition-size-jaguar
-          build/host/sdk/bin/toit compile -O2 --snapshot \
+          build/host/sdk/bin/toit compile -Xbytecode_format=1 -O2 --snapshot \
             -o build/partition-size-jaguar.snapshot \
             build/partition-size-jaguar/src/jaguar.toit
           build/host/sdk/bin/toit pkg install --project-root=build/partition-size-envelopes/tools
@@ -556,7 +556,7 @@ jobs:
             exit EXIT-CODE-STOP
           ' > hello.toit
 
-          build/host/sdk/bin/toit compile --snapshot -o hello.snapshot hello.toit
+          build/host/sdk/bin/toit compile -Xbytecode_format=1 --snapshot -o hello.snapshot hello.toit
 
       - name: Customize and extract envelopes
         run: |
