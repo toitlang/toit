@@ -42,13 +42,16 @@ test toit-run/string:
         toit-run
         [toit-run, system.program-path, name, toit-run]
     // We don't write to stdin, and only close it at the end.
-    with-timeout --ms=20_000:
-      expect-equals "done" process.stdout.in.read-line
-      if name != "SHARED-WITH-SUBPROCESS":
+    stdin-closed := false
+    try:
+      with-timeout --ms=20_000:
+        expect-equals "done" process.stdout.in.read-line
+        if name == "SHARED-WITH-SUBPROCESS":
+          stdin-closed = true
+          process.stdin.close
         expect-equals 0 (pipe.exit-code process.wait)
-    process.stdin.close
-    if name == "SHARED-WITH-SUBPROCESS":
-      expect-equals 0 (pipe.exit-code process.wait)
+    finally:
+      if not stdin-closed: process.stdin.close
 
 /** Both libraries wait for input when the program ends. */
 child-both --close/bool=false [block]:
@@ -72,4 +75,4 @@ child-shared-with-subprocess toit-run/string:
   sleep --ms=200
   pipe.stdin.close
   pipe.stdout.out.write "done\n"
-  process.wait
+  expect-equals 0 (pipe.exit-code process.wait)

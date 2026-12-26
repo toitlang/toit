@@ -56,7 +56,7 @@ void StandardInputReader::detach(HANDLE event) {
       // The thread then finishes the read whenever that is possible.
       uint32 id = read_id_;
       ULONGLONG deadline = GetTickCount64() + CANCEL_TIMEOUT_MS;
-      while (reading_ && read_id_ == id && GetTickCount64() < deadline) {
+      while (users_.empty() && reading_ && read_id_ == id && GetTickCount64() < deadline) {
         CancelSynchronousIo(thread_);
         SleepConditionVariableCS(&changed_, &cs_, 5);
       }
@@ -67,6 +67,7 @@ void StandardInputReader::detach(HANDLE event) {
 }
 
 int StandardInputReader::prepare_read(int size, DWORD* out_error) {
+  ASSERT(size > 0);
   int result = -1;
   EnterCriticalSection(&cs_);
   if (buffered_length_ > buffered_offset_) {
@@ -96,7 +97,7 @@ int StandardInputReader::prepare_read(int size, DWORD* out_error) {
 int StandardInputReader::consume(uint8* destination, int max_length) {
   EnterCriticalSection(&cs_);
   DWORD count = Utils::min(buffered_length_ - buffered_offset_, static_cast<DWORD>(max_length));
-  memcpy(destination, buffer_ + buffered_offset_, count);
+  if (count > 0) memcpy(destination, buffer_ + buffered_offset_, count);
   buffered_offset_ += count;
   LeaveCriticalSection(&cs_);
   return static_cast<int>(count);
@@ -142,11 +143,13 @@ void StandardInputReader::entry() {
       // disappears while input arrives doesn't make others lose it.
       buffered_offset_ = 0;
       buffered_length_ = count;
-      // The end of a pipe, when all of its writers are closed, is an error on
-      // Windows.
-      eof_ = count == 0 &&
-          (success || error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF);
-      if (count == 0 && !eof_) error_ = error;
+      if (!users_.empty()) {
+        // The end of a pipe, when all of its writers are closed, is an error on
+        // Windows.
+        eof_ = count == 0 &&
+            (success || error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF);
+        if (count == 0 && !eof_) error_ = error;
+      }
     }
     if (users_.empty()) close_handle_locked();
     for (auto event : users_) SetEvent(event);
