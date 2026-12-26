@@ -380,8 +380,8 @@ class Duration implements Comparable:
   d_12s == t_5ns  // => false
   ```
   */
-  operator == other/Duration -> bool:
-    return ns_ == other.ns_
+  operator == other -> bool:
+    return other is Duration and ns_ == other.ns_
 
   /**
   Whether this duration is less than the $other.
@@ -958,8 +958,8 @@ class Time implements Comparable:
     return utc.stringify
 
   /** Whether this time is equal to the $other. */
-  operator == other/Time -> bool:
-    return seconds_ == other.seconds_ and ns_ == other.ns_
+  operator == other -> bool:
+    return other is Time and seconds_ == other.seconds_ and ns_ == other.ns_
 
   /** Whether this time is before the $other. */
   operator < other/Time -> bool: return (compare-to other) < 0

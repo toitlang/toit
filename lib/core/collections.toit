@@ -2720,7 +2720,7 @@ class Set extends HashedInsertionOrderedCollection_ implements Collection:
         i = skip-backwards_ element i -STEP_
 
   /** See $Collection.==. */
-  operator == other/Set -> bool:
+  operator == other -> bool:
     if other is not Set: return false
     // TODO(florian): we want to be more precise and check for exact class-match?
     if other.size != size: return false
