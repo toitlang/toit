@@ -42,6 +42,8 @@
 #include "utils.h"
 #include "vm.h"
 
+#include "third_party/dartino/gc_metadata.h"
+
 #include <soc/soc.h>
 #include <soc/uart_reg.h>
 #include <hal/efuse_hal.h>
@@ -517,6 +519,28 @@ static const uword SYSTEM_HEAP_RESERVE = CONFIG_TOIT_SYSTEM_HEAP_RESERVE;
 static const uword SYSTEM_HEAP_RESERVE = 8 * KB;
 #endif
 
+// Whether the system process could still get a page for its heap.
+static bool has_free_heap_page(int caps) {
+  // The heap can't use the lowest part of the memory. Hold the pages from there, so
+  // that the allocator returns others. They are linked with each other.
+  void* unusable = null;
+  void* page = null;
+  while (true) {
+    page = heap_caps_aligned_alloc(TOIT_PAGE_SIZE, TOIT_PAGE_SIZE, caps);
+    if (page == null || GcMetadata::in_metadata_range(page)) break;
+    *reinterpret_cast<void**>(page) = unusable;
+    unusable = page;
+  }
+  while (unusable != null) {
+    void* next = *reinterpret_cast<void**>(unusable);
+    heap_caps_free(unusable);
+    unusable = next;
+  }
+  if (page == null) return false;
+  heap_caps_free(page);
+  return true;
+}
+
 void* OS::allocate_pages(uword size, bool use_reserve) {
   size = Utils::round_up(size, TOIT_PAGE_SIZE);
   // Native code (WiFi, lwIP, Bluetooth) allocates internal memory on demand
@@ -534,12 +558,11 @@ void* OS::allocate_pages(uword size, bool use_reserve) {
   if (allocation != null && !use_reserve && SYSTEM_HEAP_RESERVE != 0 && !use_spiram_for_heap()) {
     // The heap only grows by whole pages, but the last free bytes are often
     // only fragments. Make sure that there is still a page for the system process.
-    void* page = heap_caps_aligned_alloc(TOIT_PAGE_SIZE, TOIT_PAGE_SIZE, caps);
-    if (page == null) {
+    // If the heap can't use the allocation, then the caller tries again anyway.
+    if (GcMetadata::in_metadata_range(allocation) && !has_free_heap_page(caps)) {
       heap_caps_free(allocation);
       return null;
     }
-    heap_caps_free(page);
   }
   return allocation;
 }
