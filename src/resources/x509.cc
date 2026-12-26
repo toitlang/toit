@@ -68,6 +68,7 @@ Object* X509ResourceGroup::parse(Process* process, const uint8_t* encoded, size_
   X509Certificate* cert = _new X509Certificate(this);
   if (!cert) FAIL(MALLOC_FAILED);
 
+  MbedTlsAllocationCheck allocations;
   int ret;
   if (is_pem_format(encoded, encoded_size)) {
     ret = mbedtls_x509_crt_parse(cert->cert(), encoded, encoded_size);
@@ -78,7 +79,7 @@ Object* X509ResourceGroup::parse(Process* process, const uint8_t* encoded, size_
   }
   if (ret != 0) {
     delete cert;
-    return mbedtls_error(process, ret);
+    return allocations.error(process, ret);
   }
 
   memcpy(cert->checksum(), checksum, Sha::HASH_LENGTH_256);
