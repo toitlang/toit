@@ -346,8 +346,8 @@ class Datagram:
 
 class Service:
   send-mutex_/monitor.Mutex ::= monitor.Mutex
-  resource_ := ?
-  state_ := ?
+  resource_ := null
+  state_ := null
   rate_/int
   channel/int
 
@@ -403,14 +403,27 @@ class Service:
     key-data := key ? key.data : #[]
     if rate and rate < 0: throw "INVALID_ARGUMENT"
     rate_ = rate
+    // First, so that somebody closes the service if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    add-finalizer this:: close
     resource_ = espnow-create_ resource-group_ key-data channel buffer-byte-size queue-size
-    state_ = ResourceState_ resource-group_ resource_
+    try:
+      state_ = ResourceState_ resource-group_ resource_
+    finally:
+      if not state_: close
 
+  /**
+  Closes this service.
+
+  Tasks that are blocked in $receive or $(send data --address) are woken up.
+  */
   close -> none:
     if not resource_: return
     critical-do:
+      if state_: state_.dispose
       espnow-close_ resource_
       resource_ = null
+      remove-finalizer this
 
   /**
   Deprecated. The $wait flag is ignored.
@@ -426,12 +439,18 @@ class Service:
 
   The $data must be at most 250 bytes long.
   Waits for the transmission to complete.
+
+  Throws "CLOSED" if this service is closed.
   */
   send data/io.Data --address/Address -> none:
     send-mutex_.do:
       state_.clear-state SEND-DONE-STATE_
+      // Check after the call to 'clear-state', since it can yield to a task that
+      // closes the service.
+      if not resource_: throw "CLOSED"
       espnow-send_ resource_ address.mac data
       state_.wait-for-state SEND-DONE-STATE_
+      if not resource_: throw "CLOSED"
       succeeded := espnow-send-succeeded_ resource_
       if not succeeded:
         throw "ESP-Now send failed"
@@ -440,12 +459,16 @@ class Service:
   Receives a datagram.
 
   Blocks until a datagram is received.
+  Returns null if this service is closed.
   */
   receive -> Datagram?:
     while true:
       // Always try to read directly. If there is no data available we
       // will wait for the state to change.
       state_.clear-state DATA-AVAILABLE-STATE_
+      // Check after the call to 'clear-state', since it can yield to a task that
+      // closes the service.
+      if not resource_: return null
       result := espnow-receive_ resource_
       if not result:
         state_.wait-for-state DATA-AVAILABLE-STATE_
