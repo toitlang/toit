@@ -49,13 +49,10 @@ monitor FinalizationStack_:
   task_ := null
 
   add lambda/Lambda -> none:
+    // The task first: if there isn't enough memory for it, then the caller keeps the
+    // lambda and adds it again later. It must not be in the list then.
+    ensure-finalization-task_
     lambdas_.add lambda
-    try:
-      ensure-finalization-task_
-    finally: | is-exception _ |
-      // There isn't enough memory for the task. The caller keeps the lambda
-      // and adds it again later.
-      if is-exception: lambdas_.remove-last
 
   wait-for-next -> Lambda?:
     deadline := Time.monotonic-us + IDLE-TIME-MS * 1_000
@@ -64,7 +61,7 @@ monitor FinalizationStack_:
     return lambdas_.is-empty ? null : lambdas_.remove-last
 
   ensure-finalization-task_ -> none:
-    if task_ or lambdas_.is-empty: return
+    if task_: return
     // The task code runs outside the monitor, so the monitor
     // is unlocked when the finalizers are being processed but
     // locked when the finalizers are being added and removed.
@@ -91,4 +88,4 @@ monitor FinalizationStack_:
       finally:
         task_ = null
         // An exception would end the process.
-        while (catch: ensure-finalization-task_): wait-for-memory_
+        while not lambdas_.is-empty and (catch: ensure-finalization-task_): wait-for-memory_
