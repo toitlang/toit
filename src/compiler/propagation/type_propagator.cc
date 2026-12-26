@@ -1976,6 +1976,14 @@ bool BlockTemplate::propagate(TypeScope* scope, std::vector<Worklist*>& worklist
     // we re-analyze the block with the richer types when we get back to
     // the place where we started the analysis. This way, we replace the
     // recursive analysis with a fixed point iteration.
+    //
+    // The method that is being analyzed can also be a different one that shares
+    // this block template, because it was called with other blocks. Then the
+    // place where we started the analysis doesn't see the types of this scope,
+    // so the method must be analyzed again once this block is done.
+    if (scope->method() != analyzing_method_) {
+      scope->method()->propagator()->enqueue(scope->method());
+    }
     return false;
   }
 
@@ -1984,6 +1992,7 @@ bool BlockTemplate::propagate(TypeScope* scope, std::vector<Worklist*>& worklist
   // invoked yet.
   if (!is_invoked_) return false;
   is_analyzing_ = true;
+  analyzing_method_ = scope->method();
 
   // We create a lazy copy of the current scope, so it becomes
   // easy to track if an inner block has modified the scope.
@@ -2009,6 +2018,7 @@ bool BlockTemplate::propagate(TypeScope* scope, std::vector<Worklist*>& worklist
   delete copy;
 
   is_analyzing_ = false;
+  analyzing_method_ = null;
   return result;
 }
 
