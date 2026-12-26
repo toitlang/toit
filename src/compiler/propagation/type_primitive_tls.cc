@@ -59,7 +59,6 @@ TYPE_PRIMITIVE(get_internals) {
   failure.add_string(program);
 }
 
-TYPE_PRIMITIVE_NULL(get_random)
 TYPE_PRIMITIVE_BYTE_ARRAY(token_acquire)
 TYPE_PRIMITIVE_NULL(token_release)
 

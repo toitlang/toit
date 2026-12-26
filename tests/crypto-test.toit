@@ -5,11 +5,14 @@
 import expect show *
 
 import core
+import crypto
 import crypto show *
 import crypto.adler32 show *
 import crypto.aes show *
+import crypto.aes show aead-init_ aead-close_ aead-start-message_ aead-add_ aead-finish_ aead-verify_
 import crypto.blake2 show *
 import crypto.chacha20 show *
+import crypto.ec
 import crypto.sha show *
 import crypto.siphash show *
 import crypto.sha1 show *
@@ -17,7 +20,6 @@ import crypto.crc show *
 import crypto.md5 show *
 import crypto.hamming
 import crypto.hmac show *
-import tls.session show tls-get-random_
 
 import encoding.hex
 import encoding.base64
@@ -55,6 +57,7 @@ main:
   chacha-test
   sip-test
   aead-simple-test
+  aead-security-test
   adler-test
   blake-test
   md5-test
@@ -517,13 +520,11 @@ hmac-test:
       hmac-sha512 --key=key data
 
 random-test:
-  tls-get-random_ #[]
+  expect-equals #[] (crypto.random --size=0)
 
-  eight-a := ByteArray 8
-  eight-b := ByteArray 8
+  eight-a := crypto.random --size=8
+  eight-b := crypto.random --size=8
 
-  tls-get-random_ eight-a
-  tls-get-random_ eight-b
   // Unlikely in the extreme to get the same random 8 bytes twice.
   expect-not-equals eight-a eight-b
   // Unlikely in the extreme to get eight zero bytes.
@@ -532,16 +533,122 @@ random-test:
 
   // Ensure we don't round down the size written - sooner or later we
   // must get a non-zero value there.
-  fifteen := ByteArray 15
+  fifteen := crypto.random --size=15
   while fifteen[14] == 0:
-    tls-get-random_ fifteen
+    fifteen = crypto.random --size=15
 
-  b32 := ByteArray 32
   10.repeat:
-    tls-get-random_ b32
+    b32 := crypto.random --size=32
     zeros := 0
     b32.do: if it == 0: zeros++
     expect-equals true (zeros < 8)
+
+  // Ensure >64 byte entropy requests work across EntropyMixer chunks.
+  b96-a := crypto.random --size=96
+  b96-b := crypto.random --size=96
+  expect-not-equals b96-a b96-b
+  expect-not-equals (ByteArray 32) b96-a[64..96]
+
+aead-security-test:
+  key := ByteArray 16: it
+  iv := ByteArray 12: it + 1
+  plaintext := "0123456789abcdefHELLO".to-byte-array
+  ciphertext := (AesGcm.encryptor key iv).encrypt plaintext
+  payload := ciphertext[..plaintext.size]
+  tag := ciphertext[plaintext.size..]
+
+  // 1. Tag mismatch must not leak unauthenticated trailing plaintext.
+  ctx := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM false
+  try:
+    aead-start-message_ ctx "" iv
+    out := ByteArray 16
+    expect-equals 16 (aead-add_ ctx payload out)
+    rest := ByteArray 5: 0x5a
+    bad-tag := tag.copy
+    bad-tag[0] ^= 0xff
+    expect-not-equals 0 (aead-verify_ ctx bad-tag rest)
+    expect-equals (ByteArray 5: 0x5a) rest
+  finally:
+    aead-close_ ctx
+
+  // 2. Oversized `rest` buffer must not OOB-read stack buffer, and post-verify
+  //    reuse without `start` must fail.
+  ctx2 := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM false
+  try:
+    aead-start-message_ ctx2 "" iv
+    out := ByteArray 16
+    expect-equals 16 (aead-add_ ctx2 payload out)
+    big-rest := ByteArray 32: 0x5a
+    expect-equals 0 (aead-verify_ ctx2 tag big-rest)
+    expect-equals "HELLO".to-byte-array big-rest[..5]
+    expect-equals (ByteArray 27: 0x5a) big-rest[5..]
+    expect-invalid-argument: aead-add_ ctx2 #[1] (ByteArray 16)
+    expect-invalid-argument: aead-finish_ ctx2
+    expect-invalid-argument: aead-verify_ ctx2 tag (ByteArray 5)
+  finally:
+    aead-close_ ctx2
+
+  // 3. Overlapping `in` and `result` in `aead-add_` must be rejected.
+  ctx3 := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM true
+  try:
+    aead-start-message_ ctx3 "" iv
+    shared := ByteArray 32
+    expect-invalid-argument: aead-add_ ctx3 shared shared
+  finally:
+    aead-close_ ctx3
+
+  // 4. Reusing an AEAD context for a second message must reset `length_` and
+  //    `buffered_data_` so trailing plaintext from message 1 never leaks into message 2.
+  iv2 := ByteArray 12: it + 100
+  msg1 := "abcde".to-byte-array  // 5 bytes (< 16-byte block).
+  msg2 := "hello world!".to-byte-array  // 12 bytes (< 16-byte block).
+  expected-ct2 := (AesGcm.encryptor key iv2).encrypt msg2
+  reuse-enc := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM true
+  try:
+    aead-start-message_ reuse-enc "" iv
+    expect-equals 0 (aead-add_ reuse-enc msg1 (ByteArray 16))
+    ct1-tail := aead-finish_ reuse-enc
+    expect-equals (msg1.size + 16) ct1-tail.size
+
+    aead-start-message_ reuse-enc "" iv2
+    expect-equals 0 (aead-add_ reuse-enc msg2 (ByteArray 16))
+    ct2-tail := aead-finish_ reuse-enc
+    expect-equals expected-ct2 ct2-tail
+  finally:
+    aead-close_ reuse-enc
+
+  reuse-dec := aead-init_ core.resource-freeing-module_ key ALGORITHM-AES-GCM false
+  try:
+    aead-start-message_ reuse-dec "" iv
+    expect-equals 16 (aead-add_ reuse-dec payload (ByteArray 16))
+    expect-equals 0 (aead-verify_ reuse-dec tag (ByteArray 5))
+
+    aead-start-message_ reuse-dec "" iv2
+    expect-equals 0 (aead-add_ reuse-dec expected-ct2[..msg2.size] (ByteArray 16))
+    dec2-rest := ByteArray msg2.size
+    expect-equals 0 (aead-verify_ reuse-dec expected-ct2[msg2.size..] dec2-rest)
+    expect-equals msg2 dec2-rest
+  finally:
+    aead-close_ reuse-dec
+
+  // Single-shot `AesGcm.decrypt` must close the instance so a fixed-(key, IV)
+  // decryptor cannot be accidentally reused (even after `INVALID_SIGNATURE`).
+  single-dec := AesGcm.decryptor key iv
+  expect-equals plaintext (single-dec.decrypt ciphertext)
+  expect-throw "ALREADY_CLOSED": single-dec.decrypt ciphertext
+
+  bad-ct := ciphertext.copy
+  bad-ct[bad-ct.size - 1] ^= 0x01
+  bad-dec := AesGcm.decryptor key iv
+  expect-throw "INVALID_SIGNATURE": bad-dec.decrypt bad-ct
+  expect-throw "ALREADY_CLOSED": bad-dec.decrypt ciphertext
+
+  // 5. ECIES encryption must use CSPRNG nonces and round-trip.
+  kp := ec.EcKeyPair.generate
+  ct1 := ec.Ecies.encrypt "secret payload" kp.public-key
+  ct2 := ec.Ecies.encrypt "secret payload" kp.public-key
+  expect-not-equals ct1 ct2
+  expect-equals "secret payload".to-byte-array (kp.decrypt-ecies ct1)
 
 SIP-VECTOR-8 ::= [
     #[0x31, 0x0e, 0x0e, 0xdd, 0x47, 0xdb, 0x6f, 0x72,],

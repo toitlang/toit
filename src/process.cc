@@ -341,33 +341,16 @@ void Process::publish_heap_stats() {
   heap_stats_.full_compacting_gc_count = object_heap_.gc_count(COMPACTING_GC);
 }
 
-#ifdef TOIT_EC618
-extern "C" int32_t rngGenRandom(uint8_t rand[24]);
-#endif
-
 void Process::_ensure_random_seeded() {
   if (random_seeded_) return;
   uint8 seed[16];
-#ifdef TOIT_EC618
-  // On EC618, the EntropyMixer static instance may not be safely initialized
-  // (its constructor needs FreeRTOS which may not be up during static init).
-  // Seed directly from the hardware RNG.
-  uint8_t rand_buf[24];
-  if (rngGenRandom(rand_buf) == 0) {
-    memcpy(seed, rand_buf, sizeof(seed));
-  } else {
-    // Fallback: constant seed. Not ideal but prevents a crash.
-    memset(seed, 0x42, sizeof(seed));
-  }
-#else
-#if defined(TOIT_ZEPHYR)
+#if defined(TOIT_ZEPHYR) || defined(TOIT_EC618)
   // Fail closed when the hardware entropy source is unavailable.
   if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {
     FATAL("hardware entropy source unavailable");
   }
 #else
   EntropyMixer::instance()->get_entropy(seed, sizeof(seed));
-#endif
 #endif
   random_seed(seed, sizeof(seed));
   random_seeded_ = true;
@@ -463,7 +446,7 @@ UnparsedRootCertificate::UnparsedRootCertificate(const uint8* data, size_t lengt
     : data_(data), length_(length), needs_delete_(needs_delete) {}
 
 UnparsedRootCertificate::~UnparsedRootCertificate() {
-  if (needs_delete_) delete(data_);
+  if (needs_delete_) delete[] data_;
   data_ = null;
 }
 

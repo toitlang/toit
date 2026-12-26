@@ -38,6 +38,11 @@ extern "C" int mbedtls_hardware_poll(void* data, unsigned char* output,
 #include "mbedtls/chachapoly.h"
 #include "mbedtls/ecdsa.h"
 #include "mbedtls/ecp.h"
+#include "mbedtls/platform_util.h"
+
+#if defined(TOIT_ESP32)
+#include <soc/soc_caps.h>
+#endif
 #include "mbedtls/pk.h"
 #include "mbedtls/rsa.h"
 
@@ -326,8 +331,19 @@ class AeadContext : public SimpleResource {
   inline mbedtls_cipher_id_t cipher_id() const { return cipher_id_; }
   inline bool is_encrypt() const { return encrypt_; }
   inline bool currently_generating_message() const { return currently_generating_message_; }
-  inline void set_currently_generating_message() { currently_generating_message_ = true; }
+  inline void set_currently_generating_message() {
+    currently_generating_message_ = true;
+    length_ = 0;
+    mbedtls_platform_zeroize(buffered_data_, sizeof(buffered_data_));
+  }
+  inline void finish_message() {
+    currently_generating_message_ = false;
+    length_ = 0;
+    mbedtls_platform_zeroize(buffered_data_, sizeof(buffered_data_));
+  }
   inline void increment_length(word by) { length_ += by; }
+  inline uint64_t length() const { return length_; }
+  inline void set_length(uint64_t length) { length_ = length; }
   inline uint8* buffered_data() { return buffered_data_; }
   inline word number_of_buffered_bytes() const { return length_ & (BLOCK_SIZE - 1); }
   word update(word size, const uint8* input_data, uint8* output_data, uword* output_length = null);
@@ -408,6 +424,53 @@ AeadContext::~AeadContext(){
       UNREACHABLE();
   }
 }
+
+// Whether AES operations of MbedTLS allocate memory.
+//
+// The DMA implementation of ESP-IDF allocates descriptors for each operation.
+// If that fails it returns -1, like for all its other errors.
+#if defined(TOIT_ESP32) && SOC_AES_SUPPORT_DMA
+static const bool AES_ALLOCATES = true;
+#else
+static const bool AES_ALLOCATES = false;
+#endif
+
+static bool is_aes_malloc_failure(int err) {
+  return AES_ALLOCATES && err == -1;
+}
+
+// Remembers the state of an $AeadContext, so that a primitive that ran out of
+// memory can be repeated by the VM after a garbage collection.
+//
+// A failed operation can already have changed the state. When decrypting, the
+// authentication includes the ciphertext at that point.
+class AeadCheckpoint {
+ public:
+  explicit AeadCheckpoint(AeadContext* context) : context_(context), length_(context->length()) {
+    // The context has no pointers to state that changes, so it can be copied.
+    if (is_needed()) memcpy(&gcm_context_, context->gcm_context(), sizeof(gcm_context_));
+  }
+
+  ~AeadCheckpoint() {
+    // The context contains the key.
+    if (is_needed()) mbedtls_platform_zeroize(&gcm_context_, sizeof(gcm_context_));
+  }
+
+  // Returns whether the operation can be repeated.
+  bool restore_if_malloc_failure(int err) {
+    if (!is_needed() || !is_aes_malloc_failure(err)) return false;
+    memcpy(context_->gcm_context(), &gcm_context_, sizeof(gcm_context_));
+    context_->set_length(length_);
+    return true;
+  }
+
+ private:
+  bool is_needed() const { return AES_ALLOCATES && context_->cipher_id() == MBEDTLS_CIPHER_ID_AES; }
+
+  AeadContext* context_;
+  uint64_t length_;
+  mbedtls_gcm_context gcm_context_;
+};
 
 PRIMITIVE(aead_init) {
   ARGS(SimpleResourceGroup, group, Blob, key, int, algorithm, bool, encrypt);
@@ -541,7 +604,13 @@ PRIMITIVE(aead_start_message) {
       UNREACHABLE();
   }
 
-  if (result != 0) return mbedtls_error(process, result);
+  if (result != 0) {
+    context->finish_message();
+    // The first message of a context encrypts a block to get the key for the
+    // authentication. The message starts from scratch, so it can be repeated.
+    if (context->cipher_id() == MBEDTLS_CIPHER_ID_AES && is_aes_malloc_failure(result)) FAIL(MALLOC_FAILED);
+    return mbedtls_error(process, result);
+  }
 
   return process->null_object();
 }
@@ -569,6 +638,13 @@ PRIMITIVE(aead_add) {
     // Output byte array not big enough.
     return process->null_object();
   }
+  if (in_length > 0 && output_length > 0 &&
+      in_address < out_address + output_length &&
+      out_address < in_address + in_length) {
+    FAIL(INVALID_ARGUMENT);
+  }
+
+  AeadCheckpoint checkpoint(context);
 
   word buffered = context->number_of_buffered_bytes();
   // We cache buffered above because the next line changes the result of
@@ -585,7 +661,13 @@ PRIMITIVE(aead_add) {
     in_length -= to_copy;
     if (buffered + to_copy == BLOCK_SIZE) {
       // We filled the temporary buffer.
-      context->update(BLOCK_SIZE, context->buffered_data(), out_address);
+      word err = context->update(BLOCK_SIZE, context->buffered_data(), out_address);
+      if (err != 0) {
+        // The buffered bytes are still there, and the output is written again.
+        if (checkpoint.restore_if_malloc_failure(err)) FAIL(MALLOC_FAILED);
+        context->finish_message();
+        return mbedtls_error(process, err);
+      }
       out_address += BLOCK_SIZE;
     }
   }
@@ -593,13 +675,22 @@ PRIMITIVE(aead_add) {
   word to_process = Utils::round_down(in_length, BLOCK_SIZE);
   ASSERT(out_address + to_process <= out.address() + out.length());
 
-  context->update(to_process, in_address, out_address);
+  if (to_process > 0) {
+    word err = context->update(to_process, in_address, out_address);
+    if (err != 0) {
+      if (checkpoint.restore_if_malloc_failure(err)) FAIL(MALLOC_FAILED);
+      context->finish_message();
+      return mbedtls_error(process, err);
+    }
+  }
 
   in_address  += to_process;
   in_length   -= to_process;
   out_address += to_process;
 
-  memcpy(context->buffered_data(), in_address, in_length);
+  if (in_length > 0) {
+    memcpy(context->buffered_data(), in_address, in_length);
+  }
 
   // Return the amount of data output.
   return Smi::from(out_address - out.address());
@@ -623,13 +714,20 @@ PRIMITIVE(aead_finish) {
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes result_bytes(result);
 
+  AeadCheckpoint checkpoint(context);
   uword rest_output = 0;
   int ok = context->update(rest, context->buffered_data(), result_bytes.address(), &rest_output);
-  if (ok != 0) return mbedtls_error(process, ok);
+  if (ok != 0) {
+    if (checkpoint.restore_if_malloc_failure(ok)) FAIL(MALLOC_FAILED);
+    context->finish_message();
+    return mbedtls_error(process, ok);
+  }
 
   ok = context->finish(
       result_bytes.address() + rest_output,
       result_bytes.length() - rest_output);
+  if (checkpoint.restore_if_malloc_failure(ok)) FAIL(MALLOC_FAILED);
+  context->finish_message();
   if (ok != 0) return mbedtls_error(process, ok);
 
   return result;
@@ -643,29 +741,47 @@ Returns non-zero if the tag does not match.
 PRIMITIVE(aead_verify) {
   ARGS(AeadContext, context, Blob, verification_tag, MutableBlob, rest);
   if (context->is_encrypt()) FAIL(INVALID_ARGUMENT);
+  if (!context->currently_generating_message()) FAIL(INVALID_ARGUMENT);
   if (verification_tag.length() != AeadContext::TAG_SIZE) FAIL(INVALID_ARGUMENT);
-  if (rest.length() < context->number_of_buffered_bytes()) FAIL(INVALID_ARGUMENT);
+  word buffered = context->number_of_buffered_bytes();
+  if (rest.length() < buffered) FAIL(INVALID_ARGUMENT);
 
+  AeadCheckpoint checkpoint(context);
+  uint8 final_block[AeadContext::BLOCK_SIZE];
   uword rest_output = 0;
-  int ok = context->update(context->number_of_buffered_bytes(), context->buffered_data(), rest.address(), &rest_output);
-  if (ok != 0) return mbedtls_error(process, ok);
-
-  ASSERT(rest_output < AeadContext::BLOCK_SIZE);
-  ASSERT(rest_output <= static_cast<uword>(rest.length()));
-  uint8 plaintext_and_tag[AeadContext::BLOCK_SIZE + AeadContext::TAG_SIZE];
-  word plaintext_from_finish = rest.length() - rest_output;
-  ok = context->finish(plaintext_and_tag, AeadContext::TAG_SIZE + plaintext_from_finish);
+  int ok = context->update(buffered, context->buffered_data(), final_block, &rest_output);
   if (ok != 0) {
+    // On failure, the output is already cleared.
+    if (checkpoint.restore_if_malloc_failure(ok)) FAIL(MALLOC_FAILED);
+    context->finish_message();
+    mbedtls_platform_zeroize(final_block, sizeof(final_block));
+    return mbedtls_error(process, ok);
+  }
+
+  ASSERT(rest_output <= sizeof(final_block));
+  ASSERT(rest_output <= static_cast<uword>(rest.length()));
+  uint8 computed_tag[AeadContext::TAG_SIZE];
+  ok = context->finish(computed_tag, AeadContext::TAG_SIZE);
+  if (checkpoint.restore_if_malloc_failure(ok)) {
+    mbedtls_platform_zeroize(final_block, sizeof(final_block));
+    FAIL(MALLOC_FAILED);
+  }
+  context->finish_message();
+  if (ok != 0) {
+    mbedtls_platform_zeroize(final_block, sizeof(final_block));
+    mbedtls_platform_zeroize(computed_tag, sizeof(computed_tag));
     return mbedtls_error(process, ok);
   }
   uint8 zero = 0;
   // Constant time calculation.
   for (word i = 0; i < AeadContext::TAG_SIZE; i++) {
-    zero |= plaintext_and_tag[plaintext_from_finish + i] ^ verification_tag.address()[i];
+    zero |= computed_tag[i] ^ verification_tag.address()[i];
   }
-  if (zero == 0) {
-    memcpy(rest.address() + rest_output, plaintext_and_tag, plaintext_from_finish);
+  if (zero == 0 && rest_output > 0) {
+    memcpy(rest.address(), final_block, rest_output);
   }
+  mbedtls_platform_zeroize(final_block, sizeof(final_block));
+  mbedtls_platform_zeroize(computed_tag, sizeof(computed_tag));
   return Smi::from(zero);
 }
 
@@ -732,13 +848,17 @@ PRIMITIVE(aes_cbc_crypt) {
 
   ByteArray::Bytes output_bytes(result);
 
-  mbedtls_aes_crypt_cbc(
+  if (input.length() == 0) return result;  // Rejected by the ESP-IDF implementation.
+  // The IV only changes if the operation succeeds, so it can be repeated.
+  int err = mbedtls_aes_crypt_cbc(
       &context->context_,
       encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,
       input.length(),
       static_cast<AesCbcContext*>(context)->iv_,
       input.address(),
       output_bytes.address());
+  if (is_aes_malloc_failure(err)) FAIL(MALLOC_FAILED);
+  if (err != 0) return mbedtls_error(process, err);
 
   return result;
 }
@@ -753,11 +873,13 @@ PRIMITIVE(aes_ecb_crypt) {
   ByteArray::Bytes output_bytes(result);
 
   for (word offset = 0; offset < input.length(); offset += AesContext::AES_BLOCK_SIZE) {
-    mbedtls_aes_crypt_ecb(
+    int err = mbedtls_aes_crypt_ecb(
         &context->context_,
         encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,
         input.address() + offset,
         output_bytes.address() + offset);
+    if (is_aes_malloc_failure(err)) FAIL(MALLOC_FAILED);
+    if (err != 0) return mbedtls_error(process, err);
   }
 
   return result;
@@ -918,7 +1040,10 @@ class RsaGenerationEventSource : public AsyncEventSource {
   AsyncEventThread* thread() {
     if (thread_ == null) {
       thread_ = _new AsyncEventThread("RSA Gen", this);
-      if (thread_) thread_->start();
+      if (thread_ && !thread_->start()) {
+        delete thread_;
+        thread_ = null;
+      }
     }
     return thread_;
   }

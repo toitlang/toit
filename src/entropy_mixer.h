@@ -33,7 +33,8 @@ class EntropyMixer {
  public:
   EntropyMixer()
 #if !defined(TOIT_EC618) && !defined(TOIT_ZEPHYR)
-    : mutex_(OS::allocate_mutex(4, "Entropy mutex")) {
+    // Level 1 (do not nest with OS::tls_mutex()): OOM inside Mbed TLS calls Scheduler::gc (level 2).
+    : mutex_(OS::allocate_mutex(1, "Entropy mutex")) {
     mbedtls_entropy_init(&context_);
 #else
     // On these embedded ports, static constructors run before the runtime is ready,
@@ -53,7 +54,8 @@ class EntropyMixer {
 #if defined(TOIT_EC618) || defined(TOIT_ZEPHYR)
   void set_up() {
     ASSERT(mutex_ == null);
-    mutex_ = OS::allocate_mutex(4, "Entropy mutex");
+    // Level 1 (do not nest with OS::tls_mutex()): OOM inside Mbed TLS calls Scheduler::gc (level 2).
+    mutex_ = OS::allocate_mutex(1, "Entropy mutex");
     mbedtls_entropy_init(&context_);
   }
 #endif
@@ -72,8 +74,14 @@ class EntropyMixer {
   bool get_entropy(uint8* data, size_t size) {
     ASSERT(mutex_ != null);
     Locker locker(mutex_);
-    int result = mbedtls_entropy_func(&context_, data, size);
-    return result == 0;
+    while (size > 0) {
+      size_t chunk = Utils::min(size, static_cast<size_t>(MBEDTLS_ENTROPY_BLOCK_SIZE));
+      int result = mbedtls_entropy_func(&context_, data, chunk);
+      if (result != 0) return false;
+      data += chunk;
+      size -= chunk;
+    }
+    return true;
   }
 
   static EntropyMixer* instance() { return &instance_; }
