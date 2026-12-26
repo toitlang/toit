@@ -88,6 +88,14 @@ KQueueEventSource::KQueueEventSource()
     FATAL("failed allocating pipe file descriptors: %d", errno)
   }
 
+  // If a subprocess inherited the write end, then closing it here wouldn't stop
+  // the event thread.
+  for (int fd : fds) {
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) == -1) {
+      FATAL("failed configuring pipe file descriptors: %d", errno)
+    }
+  }
+
   control_read_ = fds[0];
   control_write_ = fds[1];
 
