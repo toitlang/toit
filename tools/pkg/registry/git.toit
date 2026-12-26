@@ -172,14 +172,16 @@ class GitRegistry extends Registry:
   load_ --sync/bool=false --clear-cache/bool=false -> FileSystemView:
     key := cache-key_
 
-    ar-contents/ByteArray := ?
-    if sync or clear-cache:
-      ar-contents = cache.update key: | old-path/string store/FileStore |
-        update-cache_ --clear-cache=clear-cache --sync=sync old-path store
-    else:
-      // By just doing a 'get' we avoid taking a file lock on the cache.
-      ar-contents = cache.get key: | store/FileStore |
-        update-cache_ --clear-cache=clear-cache --sync=sync null store
+    ar-contents/ByteArray? := null
+    e := catch:
+      if sync or clear-cache:
+        ar-contents = cache.update key: | old-path/string store/FileStore |
+          update-cache_ --clear-cache=clear-cache --sync=sync old-path store
+      else:
+        // By just doing a 'get' we avoid taking a file lock on the cache.
+        ar-contents = cache.get key: | store/FileStore |
+          update-cache_ --clear-cache=clear-cache --sync=sync null store
+    if e: ui_.abort "Failed to download registry '$name' from '$url': $e"
 
     ar-reader := ArReader (io.Reader ar-contents)
     has-checked-version := false
