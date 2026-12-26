@@ -210,6 +210,11 @@ class Scheduler {
   void gc_suspend_process(Locker& locker, Process* process);
   void gc_resume_process(Locker& locker, Process* process);
 
+  // Returns whether the calling thread may collect the target as part of its GC.
+  // Suspends the target, unless it already waits for the calling thread's
+  // cross-process GC.
+  bool claim_gc_target(Locker& locker, Process* target, bool doing_cross_process_gc);
+
   // Check if a cross-process GC is in process and wait for it to complete if so. After
   // waiting transition to the new state.
   void wait_for_any_gc_to_complete(Locker& locker, Process* process, Process::State new_state);
