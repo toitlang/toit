@@ -25,7 +25,9 @@
 #include "rtc_memory_esp32.h"
 #include "ulp_esp32.h"
 #include "esp_attr.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
+#include "soc/reset_reasons.h"
 
 #ifdef CONFIG_IDF_TARGET_ESP32
   #include <esp32/rom/ets_sys.h>
@@ -119,8 +121,11 @@ static void reset_rtc(const char* reason) {
 // Patch the primordial entrypoint of the image (before launching FreeRTOS).
 extern "C" void IRAM_ATTR start_cpu0() {
   if (is_rtc_valid()) {
-    uint64 elapsed = esp_rtc_get_time_us() - rtc.rtc_time_us_before_deep_sleep;
-    rtc.rtc_time_us_accumulated_deep_sleep += elapsed;
+    // The RTC memory also survives other resets, like the one after a crash.
+    if (esp_rom_get_reset_reason(0) == RESET_REASON_CORE_DEEP_SLEEP) {
+      uint64 elapsed = esp_rtc_get_time_us() - rtc.rtc_time_us_before_deep_sleep;
+      rtc.rtc_time_us_accumulated_deep_sleep += elapsed;
+    }
     rtc.boot_count++;
     update_rtc_checksum();
   } else {

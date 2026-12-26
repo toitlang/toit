@@ -76,24 +76,25 @@ void AsyncEventThread::entry() {
 bool AsyncEventThread::run(Resource* resource, const std::function<word (Resource*)>& func) {
   Locker locker(mutex_);
   if (state_ != IDLE || !queue_.is_empty()) return false;
-  enqueue(locker, resource, func);
+  if (!enqueue(locker, resource, func)) FATAL("Failed to allocate memory for queue element");
   return true;
 }
 
-void AsyncEventThread::enqueue(Resource* resource, const std::function<word (Resource*)>& func) {
+bool AsyncEventThread::enqueue(Resource* resource, const std::function<word (Resource*)>& func) {
   Locker locker(mutex_);
-  enqueue(locker, resource, func);
+  return enqueue(locker, resource, func);
 }
 
-void AsyncEventThread::enqueue(const Locker& locker, Resource* resource, const std::function<word (Resource*)>& func) {
+bool AsyncEventThread::enqueue(const Locker& locker, Resource* resource, const std::function<word (Resource*)>& func) {
   auto element = _new QueueElement();
-  if (element == null) FATAL("Failed to allocate memory for queue element");
+  if (element == null) return false;
 
   element->func = func;
   element->resource = resource;
 
   queue_.append(element);
   OS::signal(queue_cond_);
+  return true;
 }
 
 AsyncEventSource::AsyncEventSource(const char* name)

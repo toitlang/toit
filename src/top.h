@@ -276,14 +276,14 @@ void fail(const char* file, int line, const char* format, ...) __attribute__ ((_
 #define ASSERT(cond) if (!(cond)) { toit::fail(__FILE__, __LINE__, "assertion failure, %s.", #cond); }
 #define FATAL(message, ...) toit::fail(__FILE__, __LINE__, message, ##__VA_ARGS__);
 #ifdef TOIT_ESP32
-#define FATAL_IF_NOT_ESP_OK(cond) do { if ((cond) != ESP_OK) toit::fail(__FILE__, __LINE__, "%s", #cond); } while (0)
+#define FATAL_IF_NOT_ESP_OK(cond) do { int err__ = (cond); if (err__ != 0) toit::fail(__FILE__, __LINE__, "%s: 0x%x", #cond, err__); } while (0)
 #endif
 #else  // TOIT_DEPLOY
 void fail(const char* format, ...) __attribute__ ((__noreturn__));
 #define ASSERT(cond) while (false && (cond)) {}
 #define FATAL(message, ...) toit::fail(message, ##__VA_ARGS__);
 #ifdef TOIT_ESP32
-#define FATAL_IF_NOT_ESP_OK(cond) do { if ((cond) != ESP_OK) toit::fail("%s", #cond); } while (0)
+#define FATAL_IF_NOT_ESP_OK(cond) do { int err__ = (cond); if (err__ != 0) toit::fail("%s: 0x%x", #cond, err__); } while (0)
 #endif
 #endif  // TOIT_DEPLOY
 
