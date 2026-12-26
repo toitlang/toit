@@ -733,7 +733,7 @@ jobs:
 
             echo "Downloading esptool for $os ($ESPTOOL_ARCH)..."
             echo https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH$ARCH_EXTENSION
-            curl -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH$ARCH_EXTENSION
+            curl --fail --retry 3 -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH$ARCH_EXTENSION
             if [[ "$ARCH_EXTENSION" == ".zip" ]]; then
               unzip esptool-$ESPTOOL_ARCH$ARCH_EXTENSION
             else
@@ -856,24 +856,32 @@ jobs:
         shell: bash
         run: |
           echo 'main: print "hello world"' > hello.toit
-          for out_os in linux darwin windows; do
-            for out_arch in amd64 aarch64 arm arm64 riscv64; do
-              # The windows build of the compiler needs .exe
-              COMPILER="toit/bin/toit"
-              if [[ "$RUNNER_OS" == "Windows" ]]; then COMPILER="toit/bin/toit.exe"; fi
 
-              VESSEL_ARCH=$out_arch
-              if [[ "$out_os" == "darwin" && "$out_arch" == "amd64" ]]; then
-                # The compiler automatically uses the fat binary in aarch64 for amd64 darwin.
-                VESSEL_ARCH="aarch64"
-              fi
+          # The windows build of the compiler needs .exe
+          COMPILER="toit/bin/toit"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then COMPILER="toit/bin/toit.exe"; fi
 
-              if [ -d "toit/lib/toit/vessels/$out_os/$VESSEL_ARCH" ]; then
-                echo "Cross-compiling for $out_os/$out_arch"
-                ./$COMPILER compile --os=$out_os --arch=$out_arch -o hello_out hello.toit
-              fi
-            done
+          # The SDK has no cross-compilation vessels for its own platform.
+          case "$RUNNER_OS" in
+            Linux)   OWN_TARGETS="linux/amd64" ;;
+            macOS)   OWN_TARGETS="darwin/aarch64 darwin/amd64" ;;
+            Windows) OWN_TARGETS="windows/amd64" ;;
+          esac
+
+          # Keep in sync with the vessels that the 'combine' job copies.
+          # The compiler automatically uses the fat binary in aarch64 for amd64 darwin.
+          for target in \
+              windows/amd64 \
+              darwin/aarch64 darwin/amd64 \
+              linux/amd64 linux/arm linux/arm64 linux/riscv64; do
+            if [[ " $OWN_TARGETS " == *" $target "* ]]; then continue; fi
+            echo "Cross-compiling for $target"
+            ./$COMPILER compile --os=${target%/*} --arch=${target#*/} -o hello_out hello.toit
           done
+
+          echo "Compiling for the own platform"
+          ./$COMPILER compile -o hello.exe hello.toit
+          ./hello.exe | grep "hello world"
 
   sign_windows:
     runs-on: windows-latest
@@ -943,7 +951,7 @@ jobs:
         with:
           name: Windows-build-signed
           path: |
-            toit-windows-x64.tar.gz
+            toit-windows.tar.gz
             toit-windows-x64-installer.exe
 
       - name: Prepare upload
@@ -1249,7 +1257,7 @@ jobs:
         # The Toit SDK we got is not yet combined and thus missing the esptool.
         run: |
           export ESPTOOL_ARCH=linux-armv7
-          curl -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH.tar.gz
+          curl --fail --retry 3 -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH.tar.gz
           tar x -zvf esptool-$ESPTOOL_ARCH.tar.gz
           cp esptool-$ESPTOOL_ARCH/esptool$EXTENSION rpi/toit/lib/toit/bin/esptool$EXTENSION
           chmod +x rpi/toit/lib/toit/bin/esptool$EXTENSION
