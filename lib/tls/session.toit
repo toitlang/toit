@@ -135,6 +135,9 @@ class Session:
   bytes-before-next-record-header_ := 0
   outgoing-partial-header_ := #[]
   closed-for-write_ := false
+  // Several tasks may write at the same time, but the parts of a record must
+  // reach the transport together and in order.
+  write-mutex_/monitor.Mutex ::= monitor.Mutex
   outgoing-sequence-numbers-used_ := 0
   incoming-sequence-numbers-used_ := 0
 
@@ -402,8 +405,21 @@ class Session:
 
   write data/io.Data from/int=0 to/int=data.byte-size:
     ensure-handshaken_
+    return write-mutex_.do: write-locked_ data from to
+
+  write-locked_ data/io.Data from/int to/int -> int:
+    // Another task might have closed the session in the meantime.
     if symmetric-session_: return symmetric-session_.write data from to
     if not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
+    try:
+      return write-mbedtls_ data from to
+    finally: | is-exception _ |
+      // A part of a record might be lost. Everything that is sent after it would
+      // be garbage for the peer, so another write must not succeed.
+      // The error of the write is more important than one of the close.
+      if is-exception: critical-do: catch: close
+
+  write-mbedtls_ data/io.Data from/int to/int -> int:
     sent := 0
     while true:
       if from == to:
@@ -471,7 +487,8 @@ class Session:
     // is set while we're doing the handshaking. Because of that
     // we have to check that $handshake-in-progress_ is null
     // before we can conclude that we're already handshaken.
-    if symmetric-session_ or (tls_ and not handshake-in-progress_): return
+    // The same is true for $symmetric-session_ when a session is resumed.
+    if not handshake-in-progress_ and (symmetric-session_ or tls_): return
     handshake
 
   // This takes any data that the MbedTLS callback has deposited in the
