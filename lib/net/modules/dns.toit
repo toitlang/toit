@@ -311,7 +311,8 @@ abstract class DnsClientBase_ implements DnsClient:
         if address.is-ipv6 == (record-type == RECORD-AAAA): return [address]
 
       result := find-in-cache cache_ name record-type
-      if result: return result
+      // The caller owns the result and is allowed to modify it.
+      if result: return result.copy
 
     query := DnsQuery_ name --record-types=record-types
 
