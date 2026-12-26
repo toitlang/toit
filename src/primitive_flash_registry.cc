@@ -401,6 +401,31 @@ PRIMITIVE(region_read) {
   return process->null_object();
 }
 
+#ifdef TOIT_ESP32
+// Writes to a partition that isn't necessarily erased.
+//
+// The flash can only clear bits, so a write combines the old and the new data.
+// The flash driver verifies that the flash contains the bytes it was
+// asked to write, so it must be given the combined ones.
+static esp_err_t write_combined(uword destination, const uint8* source, uword size) {
+  static const uword BUFFER_SIZE = 256;
+  uint8 buffer[BUFFER_SIZE];
+  while (size > 0) {
+    // Stay within the pages of the flash chip, which are programmed at once.
+    uword n = Utils::min(size, BUFFER_SIZE - destination % BUFFER_SIZE);
+    esp_err_t err = esp_flash_read(NULL, buffer, destination, n);
+    if (err != ESP_OK) return err;
+    for (uword i = 0; i < n; i++) buffer[i] &= source[i];
+    err = esp_flash_write(NULL, buffer, destination, n);
+    if (err != ESP_OK) return err;
+    destination += n;
+    source += n;
+    size -= n;
+  }
+  return ESP_OK;
+}
+#endif
+
 PRIMITIVE(region_write) {
   ARGS(FlashRegion, resource, word, from, Blob, bytes);
   if (!resource->writable()) FAIL(PERMISSION_DENIED);
@@ -408,6 +433,15 @@ PRIMITIVE(region_write) {
   if (!is_within_bounds(resource, from, size)) FAIL(OUT_OF_BOUNDS);
   uword offset = resource->offset();
   if ((offset & 1) == 0) {
+#ifdef TOIT_ESP32
+    if (!FlashRegistry::is_erased(from + offset, size)) {
+      uword destination = FlashRegistry::flash_address(from + offset);
+      if (write_combined(destination, bytes.address(), size) != ESP_OK) {
+        FAIL(HARDWARE_ERROR);
+      }
+      return process->null_object();
+    }
+#endif
     if (!FlashRegistry::write_chunk(bytes.address(), from + offset, size)) {
       FAIL(HARDWARE_ERROR);
     }
@@ -416,7 +450,7 @@ PRIMITIVE(region_write) {
     uword region = offset - 1;
     uword destination = region + from;
     const uint8* source = bytes.address();
-    if (esp_flash_write(NULL, source, destination, size) != ESP_OK) {
+    if (write_combined(destination, source, size) != ESP_OK) {
       FAIL(HARDWARE_ERROR);
     }
 #else
