@@ -244,6 +244,26 @@ monitor NetworkState:
   down -> none:
     usage_--
     if usage_ > 0 or not module_: return
+    disconnect-module_
+
+  /**
+  Disconnects the $module, because its connection was lost.
+
+  Others that want to bring the network up wait until the module has released
+    everything. The users of the module might not know yet that it is gone. They still
+    count until they call $down.
+
+  Calls the $if-current block before disconnecting. The module is disconnected even if
+    the block throws. Does nothing if the module was already disconnected.
+  */
+  close-module module/NetworkModule [--if-current] -> none:
+    if not identical module module_: return
+    try:
+      if-current.call
+    finally:
+      disconnect-module_
+
+  disconnect-module_ -> none:
     try:
       module_.disconnect
     finally:
@@ -295,7 +315,7 @@ The $ProxyingNetworkServiceProvider makes it easy to proxy a network
   network drivers separate from the rest of the system.
 */
 abstract class ProxyingNetworkServiceProvider extends ServiceProvider
-    implements NetworkModule ServiceHandler:
+    implements ServiceHandler:
   state_/NetworkState ::= NetworkState
   network_/net.Interface? := null
 
@@ -364,11 +384,12 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     if index == NetworkService.UDP-OPEN-INDEX:
       return udp-open client arguments[1]
     if index == NetworkService.UDP-OPEN-MULTICAST-INDEX:
-      if not network_ is udp.MulticastInterface: throw "UNSUPPORTED"
+      network ::= open-network_
+      if network is not udp.MulticastInterface: throw "UNSUPPORTED"
       // arguments = [handle, address, port, if-addr, reuse-address, reuse-port, loopback, ttl]
       // arguments[0] is the network handle (not needed here).
       address := arguments[1]
-      socket ::= (network_ as udp.MulticastInterface).udp-open-multicast
+      socket ::= (network as udp.MulticastInterface).udp-open-multicast
           --port=arguments[2]
           --if-addr=(arguments[3] ? net.IpAddress arguments[3] : null)
           --reuse-address=arguments[4]
@@ -452,51 +473,101 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
     return resource.socket
 
   connect client/int -> List:
-    // We use 'this' service definition as the network module, so we get told
-    // when the module disconnects as a result of calling $NetworkState.down.
-    state_.up: this
-    resource := NetworkResource this client state_ --notifiable
-    return [
-      resource.serialize-for-rpc,
-      proxy-mask | NetworkService.PROXY-QUARANTINE,
-      network_.name
-    ]
-
-  connect -> none:
-    network := open-network
-    network.on-closed:: disconnect
-    network_ = network
-
-  disconnect -> none:
-    network := network_
-    if not network: return
-    network_ = null
+    module := (state_.up: ProxiedNetworkModule_ this) as ProxiedNetworkModule_
+    resource/NetworkResource? := null
     try:
-      close-network network
+      // The network can be lost before the resource exists. The client would never
+      // hear about it. Nothing yields between this check and the creation.
+      network := module.network
+      if not network: throw "NETWORK_CLOSED"
+      resource = NetworkResource this client state_ --notifiable
+      return [
+        resource.serialize-for-rpc,
+        proxy-mask | NetworkService.PROXY-QUARANTINE,
+        network.name
+      ]
     finally:
-      critical-do:
-        resources-do: | resource/ServiceResource |
-          if resource is NetworkResource and not resource.is-closed:
+      // If there is a resource, then closing it decrements the usage count.
+      if not resource: critical-do: state_.down
+
+  /**
+  Closes the network, and tells all clients that it is closed.
+
+  The next client that connects opens the network again.
+  */
+  disconnect -> none:
+    // Subclasses can call this while the network is being opened or closed, also in the
+    // task that does it, or in one that this task waits for. Asking the $state_ for its
+    // module would block then.
+    if not network_: return
+    if module := state_.module: close-module_ (module as ProxiedNetworkModule_)
+
+  /** Closes the network of the $module, because it was lost. */
+  close-module_ module/ProxiedNetworkModule_ -> none:
+    // Closing the network calls this method again.
+    if not module.network: return
+    users/List? := null
+    // This can run in a canceled task. If the module isn't disconnected, then all
+    // new clients get the network that doesn't work anymore.
+    critical-do --no-respect-deadline:
+      try:
+        // Closing the network can take a while, for example if a modem must be powered off.
+        // New clients wait until that is done, and get a new network. So only the current
+        // clients must be told.
+        state_.close-module module --if-current=:
+          users = []
+          resources-do: | resource/ServiceResource |
+            if resource is NetworkResource: users.add resource
+      finally:
+        if users: users.do: | resource/NetworkResource |
+          if not resource.is-closed:
             resource.notify_ NetworkService.NOTIFY-CLOSED --close
 
+  // The network, or an exception if it was closed while the client used it.
+  open-network_ -> net.Interface:
+    network := network_
+    if not network: throw "NETWORK_CLOSED"
+    return network
+
   address resource/ServiceResource -> ByteArray:
-    return network_.address.to-byte-array
+    return open-network_.address.to-byte-array
 
   resolve resource/ServiceResource host/string -> List:
-    results ::= network_.resolve host
+    results ::= open-network_.resolve host
     return results.map: it.to-byte-array
 
   udp-open client/int port/int? -> ServiceResource:
-    socket ::= network_.udp-open --port=port
+    socket ::= open-network_.udp-open --port=port
     return ProxyingSocketResource_ this client socket
 
   tcp-connect client/int ip/ByteArray port/int -> ServiceResource:
-    socket ::= network_.tcp-connect (net.IpAddress ip).stringify port
+    socket ::= open-network_.tcp-connect (net.IpAddress ip).stringify port
     return ProxyingSocketResource_ this client socket
 
   tcp-listen client/int port/int -> ServiceResource:
-    socket ::= network_.tcp-listen port
+    socket ::= open-network_.tcp-listen port
     return ProxyingSocketResource_ this client socket
+
+/** One connection of the network of a $ProxyingNetworkServiceProvider. */
+class ProxiedNetworkModule_ implements NetworkModule:
+  provider_/ProxyingNetworkServiceProvider
+  // Null as soon as the network is being closed.
+  network/net.Interface? := null
+
+  constructor .provider_:
+
+  connect -> none:
+    network = provider_.open-network
+    provider_.network_ = network
+    // If this throws, then the $NetworkState disconnects this module.
+    if network.is-closed: throw "NETWORK_CLOSED"
+    network.on-closed:: provider_.close-module_ this
+
+  disconnect -> none:
+    closing := network
+    if not closing: return
+    network = provider_.network_ = null
+    provider_.close-network closing
 
 // ----------------------------------------------------------------------------
 
