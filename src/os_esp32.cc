@@ -21,6 +21,7 @@
 #include <esp_chip_info.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 #include <esp_sleep.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -672,6 +673,26 @@ int OS::read_entire_file(char* name, uint8** buffer) {
   return -1;
 }
 
+// Whether the device can go to deep sleep to start again.
+static bool can_restart_with_deep_sleep() {
+#if CONFIG_IDF_TARGET_ESP32
+  // The ESP-IDF keeps data for the deep sleep in the RTC fast memory, which only
+  // the first core of the ESP32 can access.
+  if (xPortGetCoreID() != 0) return false;
+#endif
+  // After a deep sleep, the bootloader just starts the image that was running. It
+  // neither rolls back an image that hasn't been validated, nor starts an image
+  // that has been installed in the meantime.
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  esp_ota_img_states_t state;
+  // Fails if we are running from the factory partition.
+  esp_err_t err = esp_ota_get_state_partition(running, &state);
+  if (err == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) return false;
+  // The ESP-IDF needs memory to read the OTA data, and might not get any here. In
+  // that case we don't know the state, and must leave the choice to the bootloader.
+  return esp_ota_get_boot_partition() == running;
+}
+
 void OS::out_of_memory(const char* reason) {
   RtcMemory::on_out_of_memory();
 
@@ -686,7 +707,8 @@ void OS::out_of_memory(const char* reason) {
     // might clear the RTC memory.
     esp_sleep_enable_timer_wakeup(100000);  // 100 ms.
     RtcMemory::on_deep_sleep_start();
-    esp_deep_sleep_start();
+    if (can_restart_with_deep_sleep()) esp_deep_sleep_start();
+    esp_restart();
   }
 
 #ifdef TOIT_CMPCTMALLOC
