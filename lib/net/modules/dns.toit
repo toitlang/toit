@@ -354,8 +354,8 @@ abstract class DnsClientBase_ implements DnsClient:
     // Check for expected response, but mask out the authoritative bit
     // and the recursion available bit, which we do not care about.
     // The recursion desired bit seems to vary randomly, so we ignore
-    // that too.
-    if decoded.status-bits & ~0x580 != 0x8000 and not mdns:
+    // that too. If the response is truncated we use the part we got.
+    if decoded.status-bits & ~0x780 != 0x8000 and not mdns:
       protocol-error_  // Unexpected response flags.
 
     id := query.base-id
@@ -377,6 +377,10 @@ abstract class DnsClientBase_ implements DnsClient:
         // Possible DNS poisoning attack.
         if not mdns: throw (DnsException "Response name mismatch")
         return null
+
+    if decoded.is-truncated and not mdns:
+      has-answer := decoded.resources.any: it.type == expected-type
+      if not has-answer: throw (DnsException "Response truncated" --name=query.name)
 
     // Simplified list of answers for the caller.
     answers := []
@@ -628,9 +632,9 @@ decode-packet packet/ByteArray --error-name/string?=null --mdns/bool=false -> De
     detail := ERROR-NAMES.get error --if-absent=: "error code $error"
     throw (DnsException "Server responded: $detail" --name=error-name)
 
-  if mdns:
-    // RFC 6762 requires receivers to ignore these flag bits in mDNS packets.
-    status-bits &= ~0x0070
+  // The "authentic data" and "checking disabled" bits, and a reserved bit. They
+  // must be ignored (RFC 6840 and RFC 6762).
+  status-bits &= ~0x0070
 
   result := DecodedPacket --id=received-id --status-bits=status-bits
 
@@ -666,11 +670,14 @@ decode-resource_ reader/io.Reader response/ByteArray -> Resource?:
   rd-length := reader.big-endian.read-uint16
 
   flush := clas & 0x8000 != 0
-  if clas & 0x7fff != CLASS-INTERNET: protocol-error_  // Unexpected response class.
+  is-internet := clas & 0x7fff == CLASS-INTERNET
 
   read-before-record := reader.processed
   result := null
-  if type == RECORD-A or type == RECORD-AAAA:
+  if not is-internet:
+    // Skip the record. Some types use the class for other purposes. For example,
+    // EDNS (record type OPT) stores the size of the receive buffer in it.
+  else if type == RECORD-A or type == RECORD-AAAA:
     length := type == RECORD-A ? 4 : 16
     if rd-length != length: protocol-error_  // Unexpected IP address length.
     result = AResource r-name type ttl flush
@@ -692,7 +699,8 @@ decode-resource_ reader/io.Reader response/ByteArray -> Resource?:
       // <character-string> is a single length octet followed by that many octets.
       // So if rd-length is 6, we might have length=5, then 5 bytes. 1+5=6.
       if rd-length < length + 1: protocol-error_  // Unexpected TXT length.
-      value = reader.read-string length
+      // The strings can contain arbitrary bytes.
+      value = (reader.read-bytes length).to-string-non-throwing
     result = StringResource r-name type ttl flush value
   else if type == RECORD-SRV:
     priority := reader.big-endian.read-uint16
