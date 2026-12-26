@@ -377,7 +377,12 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
           --ttl=arguments[7]
       if address:
         // Deprecated path: auto-join a group.
-        socket.multicast-add-membership (net.IpAddress address)
+        is-member := false
+        try:
+          socket.multicast-add-membership (net.IpAddress address)
+          is-member = true
+        finally:
+          if not is-member: socket.close
       return ProxyingSocketResource_ this client socket
     if index == NetworkService.UDP-CONNECT-INDEX:
       socket ::= convert-to-socket_ client arguments[0]

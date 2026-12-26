@@ -146,7 +146,12 @@ class Client extends NetworkResourceProxy implements Interface udp.MulticastInte
         --reuse-port=reuse-port
         --loopback=loopback
         --ttl=ttl
-    socket.multicast-add-membership address
+    is-member := false
+    try:
+      socket.multicast-add-membership address
+      is-member = true
+    finally:
+      if not is-member: socket.close
     return socket
 
   tcp-connect host/string port/int -> tcp.Socket:
