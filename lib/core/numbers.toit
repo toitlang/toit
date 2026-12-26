@@ -1607,6 +1607,22 @@ class float extends num:
     #primitive.core.float-mod:
       return other.mod-from-float_ this
 
+  /**
+  The hash code of this number.
+
+  A float that is equal to an integer has the same hash code as the integer.
+  */
+  hash-code -> int:
+    // The range of integers. The upper limit doesn't fit into an integer.
+    if -9223372036854775808.0 <= this < 9223372036854775808.0:
+      integer := to-int
+      if integer == this: return integer
+    // Short fractions only differ in the top bits. Move these down before the
+    // multiplication, which mixes the bits upwards. The result fits in a small
+    // integer on all platforms.
+    raw := bits
+    return ((raw ^ (raw >>> 32)) * 0x1e37_79b9_7f4a_7c15) >>> 34
+
   /** See $super. */
   operator == other -> bool:
     #primitive.core.float-equals:
