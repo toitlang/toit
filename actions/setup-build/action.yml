@@ -117,7 +117,18 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: |
-        brew install ccache
+        # Homebrew has no binary package of ccache for macOS on Intel. It would build
+        # ccache and its dependencies, which takes hours.
+        version=4.14.4
+        archive="$RUNNER_TEMP/ccache.tar.gz"
+        curl --fail --location --retry 3 \
+          --output "$archive" \
+          "https://github.com/ccache/ccache/releases/download/v$version/ccache-$version-darwin.tar.gz"
+        echo "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  $archive" |
+          shasum --algorithm 256 --check
+        tar --extract --file "$archive" --directory "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/ccache-$version-darwin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/ccache-$version-darwin/ccache" --version
         ninja --version
         cmake --version
     - name: Install dependencies - Windows
