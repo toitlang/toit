@@ -101,6 +101,7 @@ int FlashRegistry::allocations_size() {
 int FlashRegistry::erase_chunk(word offset, word size) {
   ASSERT(Utils::is_aligned(offset, FLASH_PAGE_SIZE));
   size = Utils::round_up(size, FLASH_PAGE_SIZE);
+  clear_verified(offset, size);
   if (ensure_erased(offset, size)) {
     return size;
   }
@@ -108,6 +109,7 @@ int FlashRegistry::erase_chunk(word offset, word size) {
 }
 
 bool FlashRegistry::write_chunk(const void* chunk, word offset, word size) {
+  clear_verified(offset, size);
   uint32_t addr = registry_offset + offset;
   // The BSP disables XIP while programming, so even flash-backed input must
   // pass through RAM. Bound the staging space independently of the write:
@@ -127,6 +129,7 @@ bool FlashRegistry::write_chunk(const void* chunk, word offset, word size) {
 }
 
 bool FlashRegistry::erase_flash_registry() {
+  clear_verified(0, registry_size);
   return BSP_QSPI_Erase_Safe(registry_offset, registry_size) == QSPI_OK;
 }
 

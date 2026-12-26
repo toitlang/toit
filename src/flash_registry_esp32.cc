@@ -88,6 +88,7 @@ int FlashRegistry::allocations_size() {
 int FlashRegistry::erase_chunk(word offset, word size) {
   ASSERT(Utils::is_aligned(offset, FLASH_PAGE_SIZE));
   size = Utils::round_up(size, FLASH_PAGE_SIZE);
+  clear_verified(offset, size);
   esp_err_t result = ensure_erased(offset, size);
   if (result == ESP_OK) {
     // Flush to make sure we don't find stale cached information.
@@ -99,12 +100,14 @@ int FlashRegistry::erase_chunk(word offset, word size) {
 }
 
 bool FlashRegistry::write_chunk(const void* chunk, word offset, word size) {
+  clear_verified(offset, size);
   esp_err_t result = esp_partition_write(allocations_partition, offset, chunk, size);
   return result == ESP_OK;
 }
 
 bool FlashRegistry::erase_flash_registry() {
   ASSERT(allocations_partition != null);
+  clear_verified(0, static_cast<word>(allocations_partition->size));
   esp_err_t result = esp_partition_erase_range(allocations_partition, 0, allocations_partition->size);
   return result == ESP_OK;
 }

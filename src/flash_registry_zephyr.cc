@@ -125,6 +125,7 @@ int FlashRegistry::allocations_size() { return registry_size; }
 
 bool FlashRegistry::write_chunk(const void* chunk, word offset, word size) {
   if (!area || !valid_range(offset, size)) return false;
+  clear_verified(offset, size);
   k_mutex_lock(&storage_mutex, K_FOREVER);
   Defer unlock { [&] { k_mutex_unlock(&storage_mutex); } };
   if (!recover_journal(false)) return false;
@@ -156,6 +157,7 @@ int FlashRegistry::erase_chunk(word offset, word size) {
   if (!area || !valid_range(offset, size) || offset % FLASH_PAGE_SIZE != 0) return 0;
   size = Utils::round_up(size, FLASH_PAGE_SIZE);
   if (!valid_range(offset, size)) return 0;
+  clear_verified(offset, size);
   k_mutex_lock(&storage_mutex, K_FOREVER);
   Defer unlock { [&] { k_mutex_unlock(&storage_mutex); } };
   if (!recover_journal(false)) return 0;

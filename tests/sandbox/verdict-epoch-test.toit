@@ -2,27 +2,23 @@
 // Use of this source code is governed by a Zero-Clause BSD license that can
 // be found in the tests/LICENSE file.
 
-// Tests the verification epoch of install-time verdicts
-// (verified/verification-epoch.cmake, src/flash_allocation.h): the verdict
-// of an untrusted image is recorded with the epoch of the VM that verified
-// it, and a VM takes only a verdict of its own epoch.
+// Tests the verification epoch of install-time verdicts and lazy post-OTA
+// container re-verification (verified/verification-epoch.cmake,
+// src/flash_allocation.h, src/primitive_programs_registry.cc):
 //
-// A firmware update that keeps the installed containers (same system uuid,
-// same mapping address) is, on a host, a new VM on the same flash registry
-// file. A VM of the same epoch runs the image on its recorded verdict. The
-// header a firmware with another epoch writes is the same header with that
-// epoch and the checksum over it: the test writes it into the flash file
-// (the checksum is a CRC-32, so the new one follows from the old one and the
-// changed bytes, without knowing the address the checksum also covers).
-// Such an image is listed but refused, as an image without a verdict
-// (VERIFICATION_FAILED, with the reason on stderr), at a start and at boot,
-// where the other boot containers still run; with the original epoch back,
-// it runs again. An edit of the epoch without the checksum makes the
-// allocation invalid: an image cannot give itself another epoch.
-//
-// Runs the installers of install-verdict-test.toit and boot-refused-test.toit
-// in child VMs whose flash registry is a file, without address-space
-// randomization (setarch -R), as those tests do.
+// 1. An untrusted image installed WITH a shipped TCB1 certificate retains its
+//    TCB1 block in flash:
+//    - Same epoch: runs immediately on the recorded verdict (0 re-verifications).
+//    - Different epoch (firmware OTA): lazily re-verifies against its retained
+//      TCB1 certificate on start and at boot (surviving the OTA seamlessly!),
+//      while refusing to start if the retained TCB1 certificate is corrupted.
+// 2. An untrusted image installed WITHOUT a certificate (--no-certificate,
+//    host inference):
+//    - Same epoch: runs on the recorded verdict.
+//    - Different epoch: refused with VERIFICATION_FAILED ("reinstall it") at
+//      both start and boot (where other boot containers still run); runs again
+//      when the original epoch is restored.
+//    - Epoch edited without updating CRC-32 checksum: allocation invalid.
 
 import crypto.crc show Crc
 import expect show *
@@ -40,9 +36,6 @@ main:
 """
 
 PAGE-SIZE ::= 4096
-// The allocation header (src/flash_allocation.h): marker, checksum, id,
-// metadata, type, size in pages, system uuid. The epoch is the last four
-// bytes of the uuid field, which ends the header.
 HEADER-SIZE ::= 48
 CHECKSUM-OFFSET ::= 4
 ID-OFFSET ::= 8
@@ -57,18 +50,86 @@ main args:
   bits := system.BITS-PER-WORD
 
   with-tmp-directory: | dir |
-    image := build-image toit compiler dir bits
-    test-start run dir image
-    test-boot run dir image
+    cert-image := build-image toit compiler dir "with-cert" bits --certificate
+    bare-image := build-image toit compiler dir "bare" bits --no-certificate
+    test-ota-reverify-start run dir cert-image
+    test-ota-reverify-boot run dir cert-image
+    test-bare-start run dir bare-image
+    test-bare-boot run dir bare-image
   print "verdict-epoch-test OK"
 
-test-start run/string dir/string image/string -> none:
+test-ota-reverify-start run/string dir/string image/string -> none:
+  flash := "$dir/ota-start.registry"
+  // Also enable TOIT_REQUIRE_CERTIFICATE=1 on start to prove re-verification
+  // uses the retained TCB1 certificate (as on embedded devices without inference).
+  install-env := {"TOIT_FLASH_REGISTRY_FILE": flash, "TOIT_VERIFY_TIME": "1", "TOIT_REQUIRE_CERTIFICATE": "1"}
+  installer := "tests/sandbox/install-verdict-installer.toit"
+  baseline := baseline-output run installer install-env "$dir/ota-start-baseline.registry"
+
+  result := run-process ["setarch", "-R", run, installer, "install", image] --environment=install-env --timeout-ms=120_000
+  print result.output
+  expect (result.output.contains "verified: 1")
+  expect (result.output.contains "exit: 0")
+  id := (result.output.split "id: ")[1].trim[..36]
+  epoch := read-epoch flash id
+  other := epoch ^ 0x0100_0001
+
+  start := :
+    result = run-process ["setarch", "-R", run, installer, "start", id] --environment=install-env --timeout-ms=60_000
+    print result.output
+    result.output
+
+  // Same epoch: runs on the recorded verdict without re-verifying.
+  output := start.call
+  expect-equals [] (new-verifier-lines output baseline)
+  expect (output.contains TARGET)
+  expect (output.contains "exit: 0")
+
+  // Different epoch (firmware OTA): lazily re-verifies using the retained TCB1
+  // block in flash and succeeds!
+  write-epoch flash id other
+  output = start.call
+  expect ((new-verifier-lines output baseline).any: it.starts-with "verifier: accepted (shipped certificate)")
+  expect (output.contains TARGET)
+  expect (output.contains "exit: 0")
+
+  // Corrupt the retained TCB1 certificate payload in flash (outside the
+  // program checksum, so the allocation stays listed): re-verification rejects!
+  bytes := file.read-contents flash
+  offset := find-header bytes id
+  cert-offset := offset + (LITTLE-ENDIAN.uint16 bytes offset + SIZE-OFFSET) * PAGE-SIZE
+  // Flip magic byte inside the TCRT header (at cert-offset + 8).
+  bytes[cert-offset + 8] ^= 0xff
+  file.write-contents bytes --path=flash
+  output = start.call
+  expect (output.contains "listed: true")
+  expect-not (output.contains TARGET)
+  expect (output.contains "start failed: VERIFICATION_FAILED")
+
+test-ota-reverify-boot run/string dir/string image/string -> none:
+  flash := "$dir/ota-boot.registry"
+  environment := {"TOIT_FLASH_REGISTRY_FILE": flash, "TOIT_REQUIRE_CERTIFICATE": "1"}
+  installer := "tests/sandbox/boot-refused-installer.toit"
+  result := run-process ["setarch", "-R", run, installer, "install", image] --environment=environment --timeout-ms=120_000
+  print result.output
+  expect-equals 0 result.exit-code
+  id := (result.output.split "id: ")[1].trim[..36]
+  epoch := read-epoch flash id
+
+  // Boot after an OTA epoch change: untrusted boot container with retained TCB1
+  // lazily re-verifies and runs alongside the rest of the boot containers!
+  other := epoch ^ 0x8000_0000
+  write-epoch flash id other
+  result = run-process ["setarch", "-R", run, installer, "app"] --environment=environment --timeout-ms=60_000
+  print result.output
+  expect (result.output.contains TARGET)
+  expect (result.output.contains "boot-refused app ran")
+  expect-equals 0 result.exit-code
+
+test-bare-start run/string dir/string image/string -> none:
   flash := "$dir/start.registry"
   environment := {"TOIT_FLASH_REGISTRY_FILE": flash, "TOIT_VERIFY_TIME": "1"}
   installer := "tests/sandbox/install-verdict-installer.toit"
-  // The "verifier:" lines of a run that starts no untrusted program (the
-  // VM's own verifications of its trusted programs in debug builds): the
-  // checks that the image is not verified leave them out.
   baseline := baseline-output run installer environment "$dir/start-baseline.registry"
   result := run-process ["setarch", "-R", run, installer, "install", image] --environment=environment --timeout-ms=120_000
   print result.output
@@ -84,15 +145,13 @@ test-start run/string dir/string image/string -> none:
     expect (result.output.contains "listed: $expected-listed")
     result.output
 
-  // The same epoch (a new VM of the same build): runs on the recorded
-  // verdict, without verifying again.
+  // Same epoch: runs on recorded verdict.
   output := start.call true
   expect-equals [] (new-verifier-lines output baseline)
   expect (output.contains TARGET)
   expect (output.contains "exit: 0")
 
-  // The header of a firmware with another epoch: listed, refused as an
-  // image without a verdict, with the reason.
+  // Different epoch without retained certificate: listed, refused with reason.
   write-epoch flash id other
   output = start.call true
   expect-not (output.contains TARGET)
@@ -100,14 +159,13 @@ test-start run/string dir/string image/string -> none:
   expect (output.contains "verdict of verification epoch $(hex other), not $(hex epoch): reinstall it")
   expect-equals [] (new-verifier-lines output baseline)
 
-  // With this firmware's epoch it is a verdict again: the decision is the
-  // epoch.
+  // Original epoch restored: runs again.
   write-epoch flash id epoch
   output = start.call true
   expect (output.contains TARGET)
   expect (output.contains "exit: 0")
 
-  // The epoch edited without a new checksum: the allocation is invalid.
+  // Epoch edited without updating checksum: allocation is invalid.
   bytes := file.read-contents flash
   offset := find-header bytes id
   bytes[offset + EPOCH-OFFSET] ^= 0x01
@@ -115,7 +173,7 @@ test-start run/string dir/string image/string -> none:
   output = start.call false
   expect-not (output.contains TARGET)
 
-test-boot run/string dir/string image/string -> none:
+test-bare-boot run/string dir/string image/string -> none:
   flash := "$dir/boot.registry"
   environment := {"TOIT_FLASH_REGISTRY_FILE": flash}
   installer := "tests/sandbox/boot-refused-installer.toit"
@@ -125,15 +183,12 @@ test-boot run/string dir/string image/string -> none:
   id := (result.output.split "id: ")[1].trim[..36]
   epoch := read-epoch flash id
 
-  // Boot with the same epoch: the image starts as a boot container.
   result = run-process ["setarch", "-R", run, installer, "app"] --environment=environment --timeout-ms=60_000
   print result.output
   expect (result.output.contains TARGET)
   expect (result.output.contains "boot-refused app ran")
   expect-equals 0 result.exit-code
 
-  // Boot after an update to a firmware with another epoch: the image is
-  // refused, the boot goes on.
   other := epoch ^ 0x8000_0000
   write-epoch flash id other
   result = run-process ["setarch", "-R", run, installer, "app"] --environment=environment --timeout-ms=60_000
@@ -144,19 +199,20 @@ test-boot run/string dir/string image/string -> none:
   expect (result.output.contains "boot-refused app ran")
   expect-equals 0 result.exit-code
 
-build-image toit/string compiler/string dir/string bits/int -> string:
-  write-file "$dir/program.toit" PROGRAM
-  snapshot := "$dir/program.snapshot"
-  compile-snapshot compiler "$dir/program.toit" snapshot --untrusted
-  image := "$dir/program.image"
-  result := run-process [toit, "tool", "snapshot-to-image", "--format=binary", "-m$bits", "-o", image, snapshot]
+build-image toit/string compiler/string dir/string name/string bits/int --certificate/bool=true -> string:
+  write-file "$dir/$(name).toit" PROGRAM
+  snapshot := "$dir/$(name).snapshot"
+  compile-snapshot compiler "$dir/$(name).toit" snapshot --untrusted
+  image := "$dir/$(name).image"
+  command := [toit, "tool", "snapshot-to-image", "--format=binary", "-m$bits", "-o", image, snapshot]
+  if not certificate: command.add "--no-certificate"
+  result := run-process command
   if result.exit-code != 0: throw "snapshot-to-image failed: $result.output"
   return image
 
 hex value/int -> string:
   return "$(%08x value)"
 
-/** The offset of the allocation header of the image $id in $bytes. */
 find-header bytes/ByteArray id/string -> int:
   id-bytes := (uuid.Uuid.parse id).to-byte-array
   for offset := 0; offset + PAGE-SIZE <= bytes.size; offset += PAGE-SIZE:
@@ -169,17 +225,6 @@ read-epoch path/string id/string -> int:
   bytes := file.read-contents path
   return LITTLE-ENDIAN.uint32 bytes (find-header bytes id) + EPOCH-OFFSET
 
-/**
-Writes $epoch into the header of the image $id in the flash file $path, with
-  the checksum a VM of that epoch computes.
-
-The checksum is a chain of CRC-32s (src/utils.cc, standard CRC-32) over the
-  address, the header after the checksum field and, with the verdict bit,
-  the program's bytes after the header. For two messages of the same length
-  the CRC-32s differ by the CRC (no initial value, no final xor) of their
-  xor, so the new checksum is the old one xor the CRC of the changed epoch
-  bytes followed by as many zeros as bytes follow them.
-*/
 write-epoch path/string id/string epoch/int -> none:
   bytes := file.read-contents path
   offset := find-header bytes id

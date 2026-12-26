@@ -99,6 +99,41 @@ PRIMITIVE(spawn) {
     Process::SandboxStart start = Process::sandbox_start_check(program->id(), retrying);
     if (start == Process::SANDBOX_START_SHORT_OF_MEMORY && !retrying) FAIL(CROSS_PROCESS_GC);
     if (start != Process::SANDBOX_START_ALLOWED) FAIL(QUOTA_EXCEEDED);
+
+    // Lazy post-OTA re-verification: if a firmware update changed the
+    // verification epoch, an untrusted allocation with an install-time verdict
+    // bit and a retained TCB1 certificate block in flash is re-verified once
+    // before any launch allocations and cached in FlashRegistry.
+    if (program->is_format2() && allocation->program_untrusted() && !allocation->program_verified()) {
+      if (allocation->program_has_verdict_bit() && allocation->program_has_certificate() &&
+          !FlashRegistry::is_verified(allocation)) {
+        const uint8* cert = null;
+        word cert_len = 0;
+        if (allocation->program_certificate_size(&cert, &cert_len) == 0 || cert == null) {
+          fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: missing certificate, reinstall it\n",
+                  static_cast<unsigned>(allocation->program_verdict_epoch()),
+                  static_cast<unsigned>(FlashAllocation::verification_epoch()));
+          String* error = process->allocate_string("VERIFICATION_FAILED");
+          if (error == null) FAIL(ALLOCATION_FAILED);
+          return Error::from(error);
+        }
+        const char* verify_error = V2Verifier::verify_installed(
+            program, allocation->size_no_assets(), cert, cert_len, process);
+        if (verify_error == V2Verifier::OUT_OF_MEMORY && !retrying) {
+          FAIL(CROSS_PROCESS_GC);
+        }
+        if (verify_error != null) {
+          fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: re-verification failed (%s), reinstall it\n",
+                  static_cast<unsigned>(allocation->program_verdict_epoch()),
+                  static_cast<unsigned>(FlashAllocation::verification_epoch()),
+                  verify_error);
+          String* error = process->allocate_string(verify_error);
+          if (error == null) FAIL(ALLOCATION_FAILED);
+          return Error::from(error);
+        }
+        FlashRegistry::set_verified(allocation);
+      }
+    }
   }
 
   word message_size = 0;
@@ -166,7 +201,11 @@ PRIMITIVE(spawn) {
     // untrusted (the caller's choice) are verified now; the host remembers
     // that verdict until the allocation is written again
     // (FlashRegistry::is_verified).
-    bool recorded = program->is_format2() && allocation->program_verified();
+    bool recorded = program->is_format2() &&
+        (allocation->program_verified() ||
+         (allocation->program_has_verdict_bit() &&
+          allocation->program_has_certificate() &&
+          FlashRegistry::is_verified(allocation)));
     if (!recorded && allocation->program_untrusted() && program->is_format2()) {
       delete v2_methods;
       PrimitivePolicy::release(policy);
@@ -258,15 +297,22 @@ PRIMITIVE(bundled_images) {
 
 PRIMITIVE(assets) {
   Program* program = process->program();
-  word size;
-  uint8* bytes;
-  Object* result = null;
+  word size = 0;
+  uint8* bytes = null;
   if (program->program_assets_size(&bytes, &size) == 0) {
-    result = process->object_heap()->allocate_internal_byte_array(0);
-  } else {
-    result = process->object_heap()->allocate_external_byte_array(size, bytes, false, false);
+    size = 0;
   }
-  if (!result) FAIL(ALLOCATION_FAILED);
+  if (size < 0 || size > Smi::MAX_SMI_VALUE) {
+    FAIL(OUT_OF_BOUNDS);
+  }
+  ByteArray* result = process->allocate_byte_array(size);
+  if (result == null) {
+    FAIL(ALLOCATION_FAILED);
+  }
+  if (size > 0) {
+    ByteArray::Bytes dst(result);
+    memcpy(dst.address(), bytes, size);
+  }
   return result;
 }
 

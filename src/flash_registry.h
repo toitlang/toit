@@ -60,15 +60,22 @@ class FlashRegistry {
   // Get the size of the allocations area in bytes.
   static int allocations_size();
 
-  // Verdict cache for untrusted launches of images without the untrusted
-  // flag (programs_registry spawn with the untrusted policy): whether the
+  // If [pointer] lies inside the flash allocations region, returns the end
+  // address of that region; otherwise returns 0.
+  static uword region_limit(const void* pointer) {
+    if (!is_allocations_set_up()) return 0;
+    uword start = reinterpret_cast<uword>(allocations_memory());
+    uword end = start + static_cast<uword>(allocations_size());
+    uword addr = reinterpret_cast<uword>(pointer);
+    return (addr >= start && addr < end) ? end : 0;
+  }
+
+  // Verdict cache for untrusted launches (images without the untrusted flag
+  // started untrusted, or untrusted images lazily re-verified against their
+  // retained TCB1 certificate after a firmware epoch update): whether the
   // structural verifier accepted the program of [allocation] with the
-  // untrusted rules since its memory was last written or erased. Host only
-  // (the flash is the VM's own memory, written only through write_chunk and
-  // erase_chunk, which clear overlapping entries); always false on devices.
-  // Images flagged untrusted carry their verdict in the allocation instead
-  // (install-time verification, FlashAllocation::program_verified), on
-  // every platform.
+  // untrusted rules since its memory was last written or erased. Active on
+  // all platforms (write_chunk and erase_chunk clear overlapping entries).
   static bool is_verified(const FlashAllocation* allocation);
   static void set_verified(const FlashAllocation* allocation);
 

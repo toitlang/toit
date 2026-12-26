@@ -116,9 +116,9 @@ main args:
     expect (result.output.contains "exit: 0")
     id := (result.output.split "id: ")[1].trim[..36]
 
-    // The certificate block is gone: its pages after the allocation are
-    // erased (a hole) and no block is left anywhere in the flash.
-    check-block-dropped flash id
+    // The certificate block is retained in flash right after the program so
+    // the container can lazily re-verify after a firmware OTA epoch change.
+    check-block-retained flash id
 
     // It still starts from flash in a new VM (the verdict is in flash).
     result = run-process ["setarch", "-R", run, installer, "start", id] --environment=environment --timeout-ms=60_000
@@ -149,11 +149,15 @@ main args:
     // Without a certificate, a host infers one ...
     bare := build-image toit compiler dir "bare" PROGRAM bits --no-certificate
     expect-not (contains (file.read-contents bare) CERTIFICATE-MARKER)
-    result = run-process ["setarch", "-R", run, installer, "install", bare] --environment=environment --timeout-ms=120_000
+    bare-flash := "$dir/bare.registry"
+    bare-env := {"TOIT_FLASH_REGISTRY_FILE": bare-flash, "TOIT_VERIFY_TIME": "1"}
+    result = run-process ["setarch", "-R", run, installer, "install", bare] --environment=bare-env --timeout-ms=120_000
     print result.output
     expect (result.output.contains "verified: 1")
     expect ((new-verifier-lines result.output baseline).any: it.starts-with "verifier: accepted,")
     expect (result.output.contains "exit: 0")
+    bare-id := (result.output.split "id: ")[1].trim[..36]
+    check-no-block-after bare-flash bare-id
 
     // ... a device rejects the image.
     result = run-process ["setarch", "-R", run, installer, "install", bare] --environment=device --timeout-ms=120_000
@@ -161,13 +165,13 @@ main args:
     expect (result.output.contains "verifier: untrusted program rejected: no certificate")
     expect (result.output.contains "commit failed: VERIFICATION_FAILED")
 
-    // With its certificate, the device accepts it and drops the block.
+    // With its certificate, the device accepts it and retains the TCB1 block.
     result = run-process ["setarch", "-R", run, installer, "install", image] --environment=device --timeout-ms=120_000
     print result.output
     expect (result.output.contains "verifier: accepted (shipped certificate)")
     expect (result.output.contains "verified: 1")
     expect (result.output.contains "exit: 0")
-    check-block-dropped "$dir/device.registry" (result.output.split "id: ")[1].trim[..36]
+    check-block-retained "$dir/device.registry" (result.output.split "id: ")[1].trim[..36]
 
     // A certificate of another program: rejected on the host (no fallback to
     // the inference) and on the device.
@@ -220,24 +224,41 @@ check-progress output/string -> none:
   expect methods > 100
 
 /**
-Checks that the allocation of the image $id in the flash registry file $path
-  is not followed by its certificate block: the page after it is erased, and
-  no page of the registry starts with the block's marker.
+Checks that the allocation of the untrusted image $id in the flash registry
+  file $path retains its trailing TCB1 certificate block right after the
+  program pages, with FLAGS_PROGRAM_HAS_CERTIFICATE_MASK (1 << 5) set.
 */
-check-block-dropped path/string id/string -> none:
+check-block-retained path/string id/string -> none:
   bytes := file.read-contents path
   id-bytes := (uuid.Uuid.parse id).to-byte-array
   found := false
   for offset := 0; offset + PAGE-SIZE <= bytes.size; offset += PAGE-SIZE:
-    expect-not (bytes[offset..offset + 4] == CERTIFICATE-MARKER)
-    // The allocation header (src/flash_allocation.h): marker 0xdeadface, the
-    // checksum, the id, the metadata, the type and the size in pages.
     if (LITTLE-ENDIAN.uint32 bytes offset) != 0xdeadface: continue
     if bytes[offset + 8..offset + 24] != id-bytes: continue
     found = true
+    flags := bytes[offset + 24]
+    expect-not-equals 0 (flags & (1 << 5))
     end := offset + (LITTLE-ENDIAN.uint16 bytes offset + 30) * PAGE-SIZE
-    page := bytes[end..end + PAGE-SIZE]
-    expect (page.every: it == 0xff)
+    expect-equals CERTIFICATE-MARKER bytes[end..end + 4]
+  expect found
+
+/**
+Checks that an allocation installed without a certificate ($id in $path) has
+  FLAGS_PROGRAM_HAS_CERTIFICATE_MASK cleared and no TCB1 block right after it.
+*/
+check-no-block-after path/string id/string -> none:
+  bytes := file.read-contents path
+  id-bytes := (uuid.Uuid.parse id).to-byte-array
+  found := false
+  for offset := 0; offset + PAGE-SIZE <= bytes.size; offset += PAGE-SIZE:
+    if (LITTLE-ENDIAN.uint32 bytes offset) != 0xdeadface: continue
+    if bytes[offset + 8..offset + 24] != id-bytes: continue
+    found = true
+    flags := bytes[offset + 24]
+    expect-equals 0 (flags & (1 << 5))
+    end := offset + (LITTLE-ENDIAN.uint16 bytes offset + 30) * PAGE-SIZE
+    if end + 4 <= bytes.size:
+      expect-not (bytes[end..end + 4] == CERTIFICATE-MARKER)
   expect found
 
 contains haystack/ByteArray needle/ByteArray -> bool:

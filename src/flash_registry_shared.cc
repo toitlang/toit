@@ -60,8 +60,6 @@ const FlashAllocation* FlashRegistry::allocation(word offset) {
   return result;
 }
 
-#ifndef TOIT_EMBEDDED
-
 // The verdict cache (FlashRegistry::is_verified): [offset, offset + size)
 // of allocations the verifier accepted. Bounded: when full, the oldest
 // entry is dropped (that program is then verified again on its next start).
@@ -119,15 +117,6 @@ void FlashRegistry::clear_verified(word offset, word size) {
   }
   verified_count = kept;
 }
-
-#else  // TOIT_EMBEDDED
-
-bool FlashRegistry::is_verified(const FlashAllocation* allocation) { return false; }
-void FlashRegistry::set_verified(const FlashAllocation* allocation) {}
-void FlashRegistry::clear_verified(word offset, word size) {}
-bool FlashRegistry::allocation_range(const FlashAllocation* allocation, word* offset, word* size) { return false; }
-
-#endif  // TOIT_EMBEDDED
 
 static bool is_erased_unaligned(const uint8* memory, word from, word to) {
   for (word i = from; i < to; i++) {

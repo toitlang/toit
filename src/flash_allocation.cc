@@ -88,7 +88,10 @@ FlashAllocation::Header::Header(const void* memory,
 
 word FlashAllocation::size() const {
   word size = size_no_assets();
-  if (is_program()) size += program_assets_size(null, null);
+  if (is_program()) {
+    size += program_assets_size(null, null);
+    size += program_certificate_size(null, null);
+  }
   return size;
 }
 
@@ -183,6 +186,35 @@ int FlashAllocation::program_assets_size(uint8** bytes, word* length) const {
   if (bytes) *bytes = reinterpret_cast<uint8*>(assets_address + sizeof(uint32));
   if (length) *length = assets_length;
   return Utils::round_up(assets_length + sizeof(uint32), FLASH_PAGE_SIZE);
+}
+
+int FlashAllocation::program_certificate_size(const uint8** certificate, word* length) const {
+  if (certificate != null) *certificate = null;
+  if (length != null) *length = 0;
+  if (!is_program() || !program_has_certificate()) return 0;
+  uword allocation_address = reinterpret_cast<uword>(this);
+  uword block_address = allocation_address + size_no_assets() + program_assets_size(null, null);
+  uword limit = FlashRegistry::region_limit(this);
+  if (limit != 0 && block_address >= limit) return 0;
+  if (limit == 0) {
+    const uint32* words = reinterpret_cast<const uint32*>(block_address);
+    if (words[0] != CERTIFICATE_BLOCK_MARKER) return 0;
+    uword cert_len = words[1];
+    if (cert_len > static_cast<uword>(0x3fffffff)) return 0;
+    limit = block_address + Utils::round_up(cert_len + 2 * sizeof(uint32), FLASH_PAGE_SIZE);
+  }
+  const uint8* cert = null;
+  word cert_len = 0;
+  if (!find_certificate_block(reinterpret_cast<const void*>(block_address),
+                              reinterpret_cast<const void*>(limit),
+                              &cert, &cert_len)) {
+    return 0;
+  }
+  uword padded = Utils::round_up(static_cast<uword>(cert_len) + 2 * sizeof(uint32), FLASH_PAGE_SIZE);
+  if (limit < block_address || padded > limit - block_address) return 0;
+  if (certificate != null) *certificate = cert;
+  if (length != null) *length = cert_len;
+  return static_cast<int>(padded);
 }
 
 }  // namespace toit

@@ -96,9 +96,13 @@ if (NOT start STREQUAL source_epoch)
   math(EXPR failures "${failures} + 1")
 endif()
 
-# An edit of a C++ input (a comment): the epoch changes.
-file(APPEND "${WORK}/src/verifier_v2.cc" "// An edit.\n")
-gate(check fail "edited src/verifier_v2.cc" MESSAGE "verification epoch changed")
+# Comment-only and whitespace-only edits in a C++ input preserve the epoch;
+# a semantic edit changes it.
+file(APPEND "${WORK}/src/verifier_v2.cc" "// A comment-only edit.\n/* Block comment with // and src/*.rs */\n   \n")
+gate(check pass "comment-only edit in src/verifier_v2.cc preserves epoch")
+
+file(APPEND "${WORK}/src/verifier_v2.cc" "\nint epoch_self_test_symbol = 1;\n")
+gate(check fail "semantic edit in src/verifier_v2.cc" MESSAGE "verification epoch changed")
 gate(update pass "record after the edit")
 gate(check pass "recorded after the edit")
 recorded(after_edit)
@@ -108,7 +112,7 @@ if (after_edit STREQUAL start)
 endif()
 
 # A new file under a glob (a new module of the verifier).
-file(WRITE "${WORK}/verified/vmverify/src/new_check.rs" "// A new check.\n")
+file(WRITE "${WORK}/verified/vmverify/src/new_check.rs" "pub const NEW_CHECK: u32 = 1;\n")
 gate(check fail "new verified/vmverify/src/new_check.rs" MESSAGE "verification epoch changed")
 gate(update pass "record the new file")
 
@@ -116,9 +120,11 @@ gate(update pass "record the new file")
 file(WRITE "${WORK}/verified/spec/src/bin/new_tool.rs" "fn main() {}\n")
 gate(check pass "new file in verified/spec/src/bin (excluded)")
 
-# A Rust spec input edited.
-file(APPEND "${WORK}/verified/spec/src/v2/check.rs" "// An edit.\n")
-gate(check fail "edited verified/spec/src/v2/check.rs" MESSAGE "verification epoch changed")
+# A Rust spec input: comment-only edit preserves epoch, semantic edit changes it.
+file(APPEND "${WORK}/verified/spec/src/v2/check.rs" "// A comment-only spec edit.\n/// Doc comment.\n")
+gate(check pass "comment-only edit in verified/spec/src/v2/check.rs preserves epoch")
+file(APPEND "${WORK}/verified/spec/src/v2/check.rs" "\npub const EPOCH_SELF_TEST_SPEC: u32 = 7;\n")
+gate(check fail "semantic edit in verified/spec/src/v2/check.rs" MESSAGE "verification epoch changed")
 gate(update pass "record the spec edit")
 
 # The manual component bumped.

@@ -1546,6 +1546,29 @@ untrusted installs in format 2 run on the ESP32-C6, the classic ESP32 and
 the ESP32-S3 with firmware built with the verified core
 (docs/format2-migration.md).
 
+## Hardware profile tiers
+
+Real-world deployments should match sandbox density and services to the
+device's RAM budget rather than tuning collector heuristics to squeeze
+TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
+
+- **Tier A — Multi-sandbox + TLS** (ESP32-S3, ESP32-C6, or PSRAM-equipped
+  boards with >= 256 KB free heap): run `Profile.NORMAL` (default
+  128 KB heap quota) with multiple concurrent untrusted containers and
+  trusted capability providers (`services/sandbox_network` with per-gid
+  policies, shared default CA roots, and HTTP/1.1 keep-alive pooling;
+  `services/sandbox_storage` for namespaced quota-bounded KV persistence;
+  `services/sandbox_gpio` and `services/sandbox_i2c` for exclusive pin and
+  bus/address hardware grants).
+- **Tier B — Constrained no-PSRAM** (classic ESP32 without PSRAM, EC618):
+  use `Profile.SMALL` (`heap=24 KB`, 1–2 connections) with a single
+  untrusted worker or non-TLS HTTP/local IPC. Device Kconfig defaults
+  `TOIT_CXX_INTERPRETER=n` whenever `TOIT_VERIFIED_CORE &&
+  TOIT_BYTECODE_FORMAT_2` (saving 14.6–18.3 KB flash and 12.1–16.4 KB
+  IRAM on ESP32 targets), and EC618 enforces a 16 KB free-heap floor,
+  16 KB growth headroom, and 16 KB start check via
+  `xPortGetFreeHeapSize()`.
+
 ## Known gaps
 
 - Format 2 (the default for untrusted containers): the verifier is proven
@@ -1573,11 +1596,12 @@ the ESP32-S3 with firmware built with the verified core
   epoch says which checks ran, not that they are right: a bug in checks
   that did not change survives an update. Untrusted installs run on real
   hardware (see "Format 1 on devices (history)").
-- A sandbox can make the system process print a warning for every
-  unhandled message it sends, and print and trace as fast as the system
-  process writes (rate bounded only by the mailbox quota and the system
-  process' speed). The plan is a general per-client budget for service
-  calls, from which print, trace and log limits follow
+- Untrusted console output (`SandboxPrintServiceProvider.print` and
+  `SYSTEM-TRACE_`) is now rate-limited per container group by
+  `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill, dropped-message
+  summary) and sanitized/prefixed with `[sandbox <gid>] ` when lines start
+  with `[` (`tests/sandbox/console-rate-limit-test.toit`). A general
+  per-client budget for arbitrary service calls remains planned
   (docs/sandbox-service-limits.md).
 - Native allocations made on behalf of a process are bounded but most are
   not charged to its heap (the inventory: docs/sandbox-guarantee.md, 1.2,
@@ -1587,15 +1611,18 @@ the ESP32-S3 with firmware built with the verified core
   before, a program that registered finalizers on objects it dropped held
   one node per call outside the quota, without bound: 300,000 nodes and
   8.8 MB against a 32 KB quota, tests/sandbox/
-  finalizer-node-quota-test.toit). Bounded by a constant (device bytes):
+  finalizer-node-quota-test.toit) and `float_parse`'s transient copy
+  (capped at 4096 bytes for untrusted containers and admitted against the
+  external allocation quota and floor, tests/sandbox/
+  float-parse-limits-test.toit). Bounded by a constant (device bytes):
   timers (64 x 56), resource groups (64 x 32), monitor notifiers with
   their messages (64 x 56): 9 KB, no floor check; the start structures
-  (about 1 KB, the start check); messages (the mailbox quotas and the
-  floor at delivery). Bounded by a fraction of the heap quota M: chunk
-  descriptors (1%), the VM finalizer nodes of external objects (up to 17%,
-  for received blocks just above 128 bytes), `float_parse`'s transient
-  copy (up to M while the primitive runs, no floor check). In all, about
-  16 KB besides a 32 KB quota and 33 KB besides the default 128 KB.
+  (about 1 KB, the start check); messages (sender-attributed outbound
+  mailbox quotas across all receivers and the floor at delivery). Bounded
+  by a fraction of the heap quota M: chunk descriptors (1%) and the VM
+  finalizer nodes of external objects (up to 17%, for received blocks just
+  above 128 bytes). In all, about 16 KB besides a 32 KB quota and 33 KB
+  besides the default 128 KB.
 - A sandbox can get stuck out of memory: its heap at the growth mark and
   a message it can't decode, with nothing that ends it (the run-time limit
   only ends a process that runs). The stall seen on a classic ESP32 with
@@ -1626,33 +1653,19 @@ the ESP32-S3 with firmware built with the verified core
   quota-bounded arguments (docs/sandbox-primitive-audit.md); the Rust ports
   are proven safe, not bounded in time.
 
-## Open questions
+## Resolved design questions (historical)
 
-Questions the owner has looked at and left open on purpose; the tests
-named assert the current behavior and must change with a decision.
+Previously open questions now closed in implementation and regression tests:
 
-- **Mailbox quotas are per receiver** (`mailbox-quota-scope`). The
-  per-sender mailbox quotas are enforced per receiver, on the messages of
-  all sandboxed senders together. So one sandbox can occupy the mailboxes
-  of several receivers at once (the system process and up to 64 granted
-  providers: 65 x 1 MB on hosts, 65 x 32 KB = 2 MB on devices, held while
-  the receivers are slow), and one sandbox that fills a slow receiver's
-  mailbox locks every other sandbox out of it (also the replies of a
-  sandboxed provider to a trusted client, which are then delayed or
-  fail; see "Replies that can't be sent"). Owner's position:
-  per-sender (per-group) accounting across receivers is to be
-  investigated; until then the shared per-receiver bound stays. A
-  per-client budget for service calls doesn't solve it (the messages are
-  queued before a provider sees them; docs/sandbox-service-limits.md).
-- **Discovery's `watch` reveals pid liveness** (`watch-pid-probe`). A
-  sandbox can watch any pid: a missing pid is answered at once with a
-  termination notification, a live one reports its termination later, so
-  the sandbox learns which processes exist and when they die, also for
-  processes it may not talk to. Closing it needs the system process to
-  check the watcher's grants, which needs a new primitive (and changes the
-  verified core's primitive table). Owner's position: accepted for now,
-  on the list. A budget for service calls would bound the rate of such
-  probes, not the leak.
+- **Mailbox quotas are now sender-attributed** (`mailbox-quota-scope`):
+  each untrusted `ProcessGroup` owns a refcounted outbound `MailboxBudget`
+  charged across all receivers and refunded on message removal or receiver
+  teardown, eliminating both 65x cross-receiver amplification and sibling
+  noisy-neighbor lockout.
+- **Discovery's `watch` is now grant-gated** (`watch-pid-probe`):
+  untrusted `watch` calls verify send-grant authorization via a
+  non-mutating grant query before observing target liveness, returning
+  `PERMISSION_DENIED` for ungranted live or missing PIDs alike.
 
 ## Threats tested
 
@@ -1674,8 +1687,8 @@ and must be updated when the gap is closed.
 | Use, close, or close resources of another process' service clients (known client ids, guessed handles) | `SERVICE_CLIENT_NOT_OWNED` | `forge-client-id` | holds | |
 | Malformed `SYSTEM_RPC_REQUEST`, `_CANCEL` or `SYSTEM_TRACE` payload (null, byte array, empty list, non-integer id or name) to the system process or a provider | dropped | `forge-rpc-request-malformed` | fixed: a single message killed the receiver (the system process and with it the VM, exit code 1) | |
 | Flood one mailbox | `QUOTA_EXCEEDED` at the per-sender quota | `flood-system`, `mailbox-flood-provider`, `mailbox-*-flood-self`, `message-too-large` | holds per receiver | |
-| Flood every receiver it may send to | memory bounded per sandbox | `mailbox-quota-scope` | gap: the quota is per receiver, so a sandbox fills the system process and its 64 granted providers: 65 x 1 MB (host) or 65 x 32 KB = 2 MB (device) of malloced buffers held by slow receivers | open: see "Open questions", mailbox quotas per receiver |
-| Lock other sandboxes out of a receiver | each sandbox has its own quota at a receiver | `mailbox-quota-scope` | gap: the quota counts the messages of all sandboxed senders together, so one sandbox that fills a slow receiver's mailbox locks every other sandbox out of it | open: see "Open questions", mailbox quotas per receiver |
+| Flood every receiver it may send to | memory bounded per sandbox | `mailbox-quota-scope` | fixed: sender-attributed refcounted `MailboxBudget` on `ProcessGroup` bounds total outbound bytes and messages across all receivers | |
+| Lock other sandboxes out of a receiver | each sandbox has its own quota at a receiver | `mailbox-quota-scope` | fixed: each sandbox's outbound messages charge only its own `ProcessGroup` budget | |
 | Fill the system process' RPC queue (requests without waiting for replies) | other containers' requests to the system process succeed | `rpc-queue-flood-system` | fixed: about 2% of a trusted client's requests failed with "Cannot enqueue more requests"; the test failed in 1 to 6% of runs on an idle machine: its sandbox processed its mailbox only when a send failed, so when the system process kept up with the flood, more than 1024 replies arrived unprocessed and the VM ended the sandbox (244, as specified; the sandbox now counts its unanswered requests). In one such run the driver's request failed with "Cannot enqueue more requests": the requests of the ended sandbox still in the system process' mailbox were taken without the per-process limit (fixed, see the limits of service providers above) | |
 | Take all processing tasks of a provider with slow requests | other clients are served | `rpc-slow-requests` | fixed: a trusted ping waited 2.5 s | |
 | Register many services, pending discoveries or clients, with large strings | bounded memory in the system process | `discovery-quota` | fixed: the VM grew by 1.5 GB in 6 s | |
@@ -1685,18 +1698,19 @@ and must be updated when the gap is closed.
 | Uncharged native memory: resource groups from `timer.init` in a loop, adding and removing a finalizer in a loop, `remove_finalizer` on an external byte array | charged to the container or bounded | `resource-group-churn`, tests/`finalizer-churn-test`, tests/`remove-finalizer-external-test` | fixed: 64 bytes of VM memory per call; 200 MB per 5M finalizer toggles; the external memory leaked; `get_generic_resource_group` had the same problem and is no longer allowed (`core-get-generic-resource-group`) | |
 | Uncharged finalizer nodes: `add_finalizer` on fresh objects that are dropped, in a loop that never yields (the collected objects' nodes wait for the finalizer task, holding no heap memory) | the nodes charged to the heap quota | `finalizer-node-quota` | fixed (branch proofs/uncharged-memory): 300,000 nodes, 8.8 MB of VM growth against a 32 KB quota (32-bit host, 4 KB pages; 14.3 MB on 64-bit hosts with 64 KB); now 896 nodes, then `MALLOC_FAILED` | |
 | Keep a scheduler thread inside a primitive (a kill only takes effect when it returns): `process_send` of a shared object graph, `bitmap.blit` with zero strides | the primitive stops early | `message-shared-graph`, `blit-unbounded-work` | fixed: days and hours per call; the other C++ primitives of the untrusted set are linear in their quota-bounded arguments (docs/sandbox-primitive-audit.md) | |
-| Read what other processes freed | a new byte array is cleared, or made around a buffer the VM filled; the bytes of a new string are written by the primitive that makes it (by reading, not proved: docs/sandbox-guarantee.md section 3) | tests/`off-heap-byte-array-cleared-test` | fixed: `create_off_heap_byte_array` returned uninitialized malloc memory (99% of the bytes still held freed data); it is no longer allowed for untrusted programs (`core-external-byte-array`), and large `ByteArray`s are cleared (`cli/large-byte-array`) | |
+| Read what other processes freed | a new byte array or string is zeroed before any payload write | tests/`off-heap-byte-array-cleared-test`, tests/ctest/`string-zero-init-test` | fixed: `create_off_heap_byte_array` is disallowed (`core-external-byte-array`), large `ByteArray`s are cleared (`cli/large-byte-array`), and both `ObjectHeap::allocate_internal_string` and `Process::allocate_string(word)` zero `[0..length)` (verified with ESBMC killed mutants) | |
 | Send strings that aren't valid UTF-8 (crafted literals or string slices) to receivers that rely on valid ones; over-read with them | crafted literals rejected at launch; strings from crafted slices refused when sent, conversions stay inside the string | `invalid-utf-8-literal`, `cli/invalid-strings-snapshot` | fixed: delivered to the system process; `string-to-utf-16` read up to 7 bytes past the string. The literals of format-2 programs are now checked at launch (`loaded_ok`); the run-time checks make the strings with cut string slices (they used a format-1 program while untrusted format 1 could be allowed) | |
 | Create processes or groups; write flash | denied | `core-spawn`, `quota-processes`, `system-container-service`, `system-storage-service`, `module-flash-registry` | holds; no other path found | |
 | Starve the scheduler: tight loop, the longest primitives on 16 MB objects (15 ms on the host), recursion, 100 yielding tasks | the sibling and the system process answer within a few ms | `scheduler-starvation` | holds (also with the VM pinned to one core); run-time limit and CPU budget: `quota-run-time`, `quota-cpu-budget` | |
 | Raise the own priority | denied | `core-process-set-priority` | holds; no other path found | |
 | Survive the own kill (services, used clients, queued messages, pending discovery, timers, tasks, finalizers) | all gone; clients of its services fail | `kill-cleanup` | holds | |
 | Read process statistics | denied | `core-process-stats` | holds | |
-| Probe pids and observe process lifetimes through the discovery service's `watch` | no information about processes it may not talk to | `watch-pid-probe` | gap: a watch of a missing pid is answered at once with a termination notification, a watch of a live process reports its termination | accepted for now: see "Open questions", `watch` reveals pid liveness |
+| Probe pids and observe process lifetimes through the discovery service's `watch` | no information about processes it may not talk to | `watch-pid-probe` | fixed: untrusted `watch` checks send-grant authorization and returns `PERMISSION_DENIED` for ungranted live or missing pids alike | |
 | Provide a service a trusted client expects before the trusted provider is up | trusted clients don't use sandbox providers | `provider-denied`, `service-squat`, `provider-grant` | fixed: without a trusted provider a plain selector opened the sandbox's. Registration is now refused unless the launch policy grants it, and granted providers are only discovered by trusted clients that opt in | |
 | Reach a trusted container's service by its uuid | only services meant for sandboxes | `heat-pump` | fixed: providers outside the system process accepted sandboxed clients unless they opted out. Serving sandboxes is now opt-in for every provider, and discovery doesn't return (or grant) providers that don't opt in | |
 | Use a service that accepts sandboxes but isn't on the container's service list: by discovery, by sending to the provider's pid directly, by opening a provider in the system process directly | not discovered; `PERMISSION_DENIED` from the VM (no grant) or from the system process | `service-allow-list`, `net/socket-echo`, `net/http-limits` | holds (new mechanism) | |
 | Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes`, `net/tls-policy` (on a classic ESP32 too) | holds (experimental provider) | |
 | Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
-| Flood the console through traces and prints | bounded output | | gap, not tested (the host's stdout is fast): every valid trace payload (up to the message size cap) is printed base64-encoded, and every unhandled message type prints a warning; on a device with a UART console this keeps the system process busy | a per-client budget for service calls: docs/sandbox-service-limits.md |
+| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and CR/ESC sanitization with `[sandbox <gid>] ` prefixing on leading-`[` lines | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
+| Capability-scoped storage, GPIO, and I2C providers | per-gid isolation, quotas, exclusive pin/address grants, cleanup on exit | `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | holds | |
 | Timing and counting side channels | | | accepted: `Time.monotonic-us` shows the load of the machine; the own pid tells how many processes were created since boot | |

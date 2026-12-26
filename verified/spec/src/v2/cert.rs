@@ -110,26 +110,31 @@ fn x_fnv_word(h: u32, x: u64) -> (r: u32) {
 }
 
 /// The identity of a primitive table (the verifier's `prim_arity`, a
-/// policy's allowed primitives): 32-bit FNV-1a over the number of modules
-/// and, per module, its number of primitives and their arities
-/// (`X_PRIM_DENIED` for a denied one). Recorded in the header of the
-/// certificates made for the table; the checker rejects a certificate
-/// made for another table up front (`HEADER_POLICY`). Not part of the
-/// soundness argument: the table the verdict is computed with is the one
-/// the caller passes.
+/// policy's allowed primitives): 32-bit FNV-1a over `(module, index, arity)`
+/// for every allowed primitive (`arity < X_PRIM_ABSENT`). Denied and absent
+/// entries are omitted so adding or reorganizing privileged/denied VM
+/// primitives never invalidates shipped untrusted certificates. Recorded in
+/// the header of the certificates made for the table; the checker rejects a
+/// certificate made for another policy's allowed set up front
+/// (`HEADER_POLICY`). Not part of the soundness argument: the table the
+/// verdict is computed with is the one the caller passes.
 pub fn policy_id(prim_arity: &[Vec<u8>]) -> (r: u32) {
-    let mut h = x_fnv_word(0x811c_9dc5u32, prim_arity.len() as u64);
+    let mut h = 0x811c_9dc5u32;
     let mut i = 0;
     while i < prim_arity.len()
         decreases prim_arity.len() - i,
     {
         let row = ix_ref(prim_arity, i);
-        h = x_fnv_word(h, row.len() as u64);
         let mut j = 0;
         while j < row.len()
             decreases row.len() - j,
         {
-            h = x_fnv(h, vix(row, j));
+            let arity = vix(row, j);
+            if arity < X_PRIM_ABSENT {
+                h = x_fnv_word(h, i as u64);
+                h = x_fnv_word(h, j as u64);
+                h = x_fnv(h, arity);
+            }
             j += 1;
         }
         i += 1;

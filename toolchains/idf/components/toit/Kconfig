@@ -387,13 +387,16 @@ menu "Toit"
 
     config TOIT_CXX_INTERPRETER
         bool "Link the C++ interpreter for format-1 programs" if TOIT_BYTECODE_FORMAT_2
+        default n if TOIT_VERIFIED_CORE && TOIT_BYTECODE_FORMAT_2
         default y
         help
             The C++ interpreter (src/interpreter_run.cc and its method entry
             table) runs format-1 programs. A firmware whose programs are all
-            format 2 does not need it: deselecting it saves flash and the
-            interpreter's IRAM, and the firmware then refuses format-1
-            programs. Always linked if the firmware's programs are format 1.
+            format 2 does not need it: deselected by default when both
+            TOIT_VERIFIED_CORE and TOIT_BYTECODE_FORMAT_2 are enabled, saving
+            flash and the interpreter's IRAM (the firmware then refuses
+            format-1 programs). Always linked if the firmware's programs are
+            format 1.
 
     config TOIT_SANDBOX
         bool "Sandboxed (untrusted) containers"

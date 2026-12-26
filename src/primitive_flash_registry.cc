@@ -269,7 +269,7 @@ PRIMITIVE(allocate) {
         uword assets_length = *reinterpret_cast<const uint32*>(assets);
         if (assets_length > reservation_end - assets - sizeof(uint32)) FAIL(OUT_OF_BOUNDS);
         allocation_size += Utils::round_up(assets_length + sizeof(uint32), FLASH_PAGE_SIZE);
-        if (static_cast<uword>(allocation_size) > reservation->size()) FAIL(OUT_OF_BOUNDS);
+        if (allocation_size > reservation->size()) FAIL(OUT_OF_BOUNDS);
       }
       const uint8* certificate = null;
       word certificate_length = 0;
@@ -293,10 +293,14 @@ PRIMITIVE(allocate) {
         if (message == null) FAIL(ALLOCATION_FAILED);
         return Error::from(message);
       }
-      // Drop the rest of the reservation; system/flash/registry.toit gives
-      // the pages back as a hole.
-      word tail = reservation->size() - allocation_size;
-      if (tail > 0 && !FlashRegistry::erase_chunk(offset + allocation_size, tail)) FAIL(HARDWARE_ERROR);
+      // Retain the TCB1 certificate block for untrusted programs (for lazy
+      // post-OTA re-verification); drop any remaining pages of the reservation.
+      word kept_size = allocation_size;
+      if ((meta[0] & FlashAllocation::Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK) != 0) {
+        kept_size += Utils::round_up(certificate_length + 2 * static_cast<word>(sizeof(uint32)), FLASH_PAGE_SIZE);
+      }
+      word tail = reservation->size() - kept_size;
+      if (tail > 0 && !FlashRegistry::erase_chunk(offset + kept_size, tail)) FAIL(HARDWARE_ERROR);
     }
     const FlashAllocation::Header header(memory, type, id.address(), size, meta);
     if (!FlashAllocation::commit(memory, size, &header)) FAIL(HARDWARE_ERROR);

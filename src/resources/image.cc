@@ -152,14 +152,17 @@ PRIMITIVE(writer_commit) {
     return Error::from(message);
   }
 
-  // Drop the pages after the allocation (the certificate block): it has
-  // served its purpose, and the pages become a hole once the reservation
-  // is closed (system/flash/image_writer.toit gives them back to the
-  // registry). Erased before the header is written, so a valid allocation
-  // never has a certificate behind it.
-  word tail = image.byte_size() - allocation_size;
+  // Retain the TCB1 certificate block in flash for untrusted programs so they
+  // can lazily re-verify after a firmware OTA epoch change; drop trailing
+  // pages for trusted images and any slack beyond the retained block.
+  word kept_size = allocation_size;
+  if ((metadata[0] & FlashAllocation::Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK) != 0) {
+    kept_size += Utils::round_up(certificate_length + 2 * static_cast<word>(sizeof(uint32)), FLASH_PAGE_SIZE);
+  }
+  word tail = image.byte_size() - kept_size;
   if (tail > 0) {
-    word tail_offset = FlashRegistry::offset(reinterpret_cast<void*>(allocation_end));
+    word tail_offset = FlashRegistry::offset(
+        reinterpret_cast<void*>(reinterpret_cast<uword>(image.begin()) + kept_size));
     if (!FlashRegistry::erase_chunk(tail_offset, tail)) FAIL(HARDWARE_ERROR);
   }
 

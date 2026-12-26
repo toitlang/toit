@@ -264,7 +264,8 @@ const char* V2Verifier::builtin_classes_error(Program* program) {
 const char* V2Verifier::install_verdict(const void* memory, word program_size, uint8* metadata,
                                         const uint8* certificate, word certificate_length,
                                         Process* process) {
-  metadata[0] &= ~FlashAllocation::Header::FLAGS_PROGRAM_VERIFIED_MASK;
+  metadata[0] &= ~(FlashAllocation::Header::FLAGS_PROGRAM_VERIFIED_MASK |
+                   FlashAllocation::Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK);
   if ((metadata[0] & FlashAllocation::Header::FLAGS_PROGRAM_UNTRUSTED_MASK) == 0) return null;
   if (!SANDBOX_SUPPORTED) {
     // A VM without sandboxes (CMake/Kconfig TOIT_SANDBOX) installs no image
@@ -277,6 +278,9 @@ const char* V2Verifier::install_verdict(const void* memory, word program_size, u
   const char* error = verify_installed(program, program_size, certificate, certificate_length, process);
   if (error != null) return error;
   metadata[0] |= FlashAllocation::Header::FLAGS_PROGRAM_VERIFIED_MASK;
+  if (certificate != null) {
+    metadata[0] |= FlashAllocation::Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK;
+  }
   return null;
 }
 
@@ -482,10 +486,20 @@ static bool v2_verify(Program* program, const V2MethodTable* table, bool trusted
 static const word V2_INSTALL_MIN_FREE = 48 * KB;
 static const word V2_INSTALL_MIN_LARGEST = 16 * KB;
 
+#ifdef TOIT_EC618
+extern "C" {
+size_t xPortGetFreeHeapSize(void);
+size_t xPortGetMaximumFreeBlockSize(void);
+}
+#endif
+
 static bool v2_install_memory_low() {
 #ifdef TOIT_ESP32
   return heap_caps_get_free_size(MALLOC_CAP_8BIT) < static_cast<size_t>(V2_INSTALL_MIN_FREE) ||
          heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < static_cast<size_t>(V2_INSTALL_MIN_LARGEST);
+#elif defined(TOIT_EC618)
+  return xPortGetFreeHeapSize() < static_cast<size_t>(V2_INSTALL_MIN_FREE) ||
+         xPortGetMaximumFreeBlockSize() < static_cast<size_t>(V2_INSTALL_MIN_LARGEST);
 #else
   USE(V2_INSTALL_MIN_FREE);
   USE(V2_INSTALL_MIN_LARGEST);

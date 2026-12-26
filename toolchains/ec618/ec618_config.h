@@ -113,4 +113,18 @@
 #define CONFIG_TOIT_EC618_MAX_THREADS 16
 #endif
 
+// Sandbox heap floor, growth headroom, and start margin (KB) matching ESP32
+// Kconfig defaults (docs/sandbox-policy.md, "Quotas").
+#ifndef CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB
+#define CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB 16
+#endif
+
+#ifndef CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB
+#define CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB 16
+#endif
+
+#ifndef CONFIG_TOIT_SANDBOX_START_KB
+#define CONFIG_TOIT_SANDBOX_START_KB 16
+#endif
+
 #endif  // TOIT_EC618_CONFIG_H_

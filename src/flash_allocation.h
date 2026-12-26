@@ -55,6 +55,11 @@ class FlashAllocation {
     // (is_valid). The checksum covers the epoch as every other header byte.
     // A verdict of another epoch is no verdict (program_verified).
     static const int FLAGS_PROGRAM_VERIFIED_MASK = 1 << 6;
+    // Set only by the VM when an untrusted program image is committed with a
+    // trailing TCB1 certificate block retained in flash after the program
+    // (and any assets), enabling lazy post-OTA re-verification when a firmware
+    // update advances verification_epoch().
+    static const int FLAGS_PROGRAM_HAS_CERTIFICATE_MASK = 1 << 5;
     static const unsigned EPOCH_SIZE = 4;
     static const unsigned ID_SIZE = UUID_SIZE;
     static const unsigned METADATA_SIZE = 5;  // Picked for 16 byte alignment.
@@ -142,8 +147,18 @@ class FlashAllocation {
   // time from the sources that define them (verified/verification-epoch.cmake).
   static uint32 verification_epoch();
 
+  // Whether the program has a retained trailing TCB1 certificate block.
+  bool program_has_certificate() const {
+    return (program_flags() & Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK) != 0;
+  }
+
   // Get the total size of the appended program assets if any.
   int program_assets_size(uint8** bytes, word* length) const;
+
+  // Get the total padded size of the retained trailing TCB1 certificate block,
+  // if program_has_certificate() is set and a valid block follows the program
+  // (and any assets). Optionally returns the certificate payload.
+  int program_certificate_size(const uint8** certificate, word* length) const;
 
   // The trailing certificate block of a program image (format 2 note 18,
   // verified/spec/format/18-shipped-certificate.md): right after the

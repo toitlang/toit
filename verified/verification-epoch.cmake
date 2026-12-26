@@ -25,8 +25,10 @@
 #
 # The epoch is computed from the sources, so it cannot be forgotten: it is
 # the first 32 bits of SHA-256 over the manual component below and the
-# SHA-256 of every input file (by path). Any change of an input file, even of
-# a comment, gives a new epoch. The inputs are the sources that define:
+# semantic SHA-256 of every input file (comments and whitespace-only diffs
+# stripped, by path). Any semantic change of an input file gives a new epoch,
+# while comment and formatting edits preserve it. The inputs are the sources
+# that define:
 #   - what the verifier accepts and what acceptance means: the spec crate
 #     (the format-2 opcodes, `accepts`, `loaded_ok`, the certificate format
 #     and its check, the image reader v2/image.rs) and the verifier glue
@@ -70,7 +72,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "e9f9c50075aa3efefd87822ce20ac18375d29db6ab03683ad3fd107d19ccd6f4")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "7655c51e1222fc947ef8024e6e713afe24f75822975e1faf36dad58a042cd424")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.
@@ -263,7 +265,15 @@ function(toit_verification_epoch root out_epoch out_digest out_files)
   list(SORT files)
   set(text "toit verification epoch\nmanual ${TOIT_VERIFICATION_EPOCH_MANUAL}\n")
   foreach(file ${files})
-    file(SHA256 "${root}/${file}" hash)
+    file(READ "${root}/${file}" content)
+    if (file MATCHES "\\.toml$")
+      string(REGEX REPLACE "#[^\r\n]*" " " normalized "${content}")
+    else()
+      string(REGEX REPLACE "(/\\*([^*]|\\*+[^*/])*\\*+/|//[^\r\n]*)" " " normalized "${content}")
+    endif()
+    string(REGEX REPLACE "[ \t\r\n]+" " " normalized "${normalized}")
+    string(STRIP "${normalized}" normalized)
+    string(SHA256 hash "${normalized}")
     string(APPEND text "${hash}  ${file}\n")
   endforeach()
   string(SHA256 digest "${text}")
