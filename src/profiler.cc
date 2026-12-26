@@ -38,8 +38,8 @@ Profiler::Profiler(int task_id) : task_id_(task_id) {
 
 Profiler::~Profiler() {
   ASSERT(!is_active());
-  delete[] offset_table;
-  delete[] counter_table;
+  free(offset_table);
+  free(counter_table);
 }
 
 void Profiler::start() {
