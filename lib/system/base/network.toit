@@ -177,6 +177,13 @@ class NetworkResourceProxy extends ServiceResourceProxy:
     if is-closed: lambda.call
     else: on-closed_ = lambda
 
+  /**
+  The network is gone together with its provider. This is the same as if the provider
+    had closed it.
+  */
+  on-provider-stopped_ -> none:
+    close-handle_
+
   close-handle_ -> int?:
     on-closed := on-closed_
     on-closed_ = null
