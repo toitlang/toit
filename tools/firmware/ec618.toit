@@ -266,11 +266,10 @@ verify-extension-relocation_ ext-a/Extension_
       differences++
       if reported < 40:
         original-word := LITTLE-ENDIAN.uint32 bytes-a offset
-        print "[ext-verify] DIFF ext-off=0x$(%x offset): A=0x$(%x original-word) reloc=0x$(%x relocated-word) B=0x$(%x expected-word) in-pointer-offsets=$(offsets.contains offset)"
+        print-on-stderr_ "[ext-verify] DIFF ext-off=0x$(%x offset): A=0x$(%x original-word) reloc=0x$(%x relocated-word) B=0x$(%x expected-word) in-pointer-offsets=$(offsets.contains offset)"
         reported++
   if differences != 0:
     throw "[ext-verify] extension relocation incomplete: $differences differing words"
-  print "[ext-verify] OK: extension relocates cleanly ($(ext-a.pointer-offsets.size) pointers, $bytes-a.size bytes)"
 
 patch-details_ result/ByteArray
     --extension-xip-addr/int
