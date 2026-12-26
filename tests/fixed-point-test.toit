@@ -185,6 +185,7 @@ main:
 
   test-float-comparison
   test-parse-all-digits
+  test-overflow
 
 test-float-comparison:
   // Multiplying these floats by 10000 or 100 doesn't give an integer.
@@ -212,6 +213,32 @@ test-parse-all-digits:
   expect-equals "3.142" "$(FixedPoint --decimals=3 "3.14159")"
   expect-equals "1500.00" "$(FixedPoint --decimals=2 "1.5e3")"
   expect-throw "FLOAT_PARSING_ERROR": FixedPoint "1.x"
+
+test-overflow:
+  max := "92233720368547758.07"
+  expect-equals max "$(FixedPoint max)"
+  expect-equals "-$max" "$(FixedPoint "-$max")"
+  expect-equals "9.223372036854775807" "$(FixedPoint "9.223372036854775807")"
+  expect-equals "$int.MAX" "$(FixedPoint "$int.MAX")"
+  expect-equals int.MIN (FixedPoint "$int.MIN").value
+  [
+    "92233720368547758.08",
+    "-92233720368547758.09",
+    "92233720368547759.00",
+    "9.223372036854775808",
+    "$(int.MAX).5",
+    "$(int.MIN).5",
+  ].do: | str/string |
+    expect-throw "OUT_OF_RANGE": FixedPoint str
+  expect-throw "OUT_OF_RANGE": FixedPoint --decimals=2 "$int.MAX"
+
+  expect-equals "92233720368547758.00" "$(FixedPoint 92233720368547758)"
+  expect-throw "OUT_OF_RANGE": FixedPoint 92233720368547759
+  expect-throw "OUT_OF_RANGE": FixedPoint int.MIN
+  expect-equals int.MIN (FixedPoint --decimals=0 int.MIN).value
+
+  expect-equals "9.000000000000000000" "$((FixedPoint "9.0").with --decimals=18)"
+  expect-throw "OUT_OF_RANGE": (FixedPoint "10.0").with --decimals=18
 
 check-div-mod value/FixedPoint divisor/int:
   dividend := (value / divisor).to-int
