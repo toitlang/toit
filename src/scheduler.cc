@@ -485,7 +485,7 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
     } else {
       doing_cross_process_gc = true;
       gc_cross_processes_ = true;
-      gc_waiting_for_preemption_ = 0;
+      ASSERT(gc_waiting_for_preemption_ == 0);
 
       for (SchedulerThread* thread : threads_) {
         // The calling thread cannot stop at a preemption point while it
@@ -495,6 +495,7 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
         Process* running_process = thread->interpreter()->process();
         if (running_process != null && running_process != process) {
           running_process->signal(Process::PREEMPT);
+          thread->set_awaited_by_gc(true);
           gc_waiting_for_preemption_++;
         }
       }
@@ -511,7 +512,7 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
               process, is_boot_process ? "*" : " ",
               gc_waiting_for_preemption_);
 #endif
-          gc_waiting_for_preemption_ = 0;
+          for (SchedulerThread* thread : threads_) stop_awaiting_thread(locker, thread);
         }
       }
     }
@@ -768,6 +769,10 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
     }
     preemption_method_header_bcp = interpreter->preemption_method_header_bcp();
     interpreter->deactivate();
+    // The collecting thread can't continue before this thread releases the lock.
+    // At that point the process waits in [wait_for_any_gc_to_complete], or the
+    // system is shutting down.
+    stop_awaiting_thread(locker, scheduler_thread);
 
     if (process->profiler() && process->profiler()->is_active()) {
       notify_profiler(locker, -1);
@@ -947,13 +952,18 @@ void Scheduler::wait_for_any_gc_to_complete(Locker& locker, Process* process, Pr
   ASSERT(process->scheduler_thread() == null);
   if (gc_cross_processes_) {
     process->set_state(Process::SUSPENDED_AWAITING_GC);
-    gc_waiting_for_preemption_--;
-    OS::signal_all(gc_condition_);
     do {
       OS::wait(gc_condition_);
     } while (gc_cross_processes_);
   }
   process->set_state(new_state);
+}
+
+void Scheduler::stop_awaiting_thread(Locker& locker, SchedulerThread* thread) {
+  USE(locker);  // We assume we own the mutex here.
+  if (!thread->is_awaited_by_gc()) return;
+  thread->set_awaited_by_gc(false);
+  if (--gc_waiting_for_preemption_ == 0) OS::signal_all(gc_condition_);
 }
 
 void Scheduler::wait_for_other_cross_process_gc(Locker& locker) {
@@ -963,9 +973,7 @@ void Scheduler::wait_for_other_cross_process_gc(Locker& locker) {
   // thread to go on without it.
   Thread* current = Thread::current();
   for (SchedulerThread* thread : threads_) {
-    if (thread != current || thread->interpreter()->process() == null) continue;
-    gc_waiting_for_preemption_--;
-    OS::signal_all(gc_condition_);
+    if (thread == current) stop_awaiting_thread(locker, thread);
   }
   // Only wait for this GC. If the next one has already started when this thread
   // wakes up, then its thread waits for this one to stop.
