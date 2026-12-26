@@ -91,7 +91,13 @@ test-io-data:
   done.down
   expect-equals expected accumulator.bytes
 
+test-empty:
+  // A stream without data still needs the header of its only block.
+  [true, false].do: | gzip |
+    do-test 10000 0 "" #[8, 29, 3, 0, 0, 0, 0, 1] false --gzip=gzip --split-writes=false
+
 main:
+  test-empty
   test-compress "Hello, World!\n"
     #[0x08, 0x1d, 0x01, 0x0e, 0x00, 0xf1, 0xff, 'H', 'e', 'l', 'l', 'o', ',', ' ', 'W', 'o', 'r', 'l', 'd', '!', '\n', 0x24, 0x12, 0x04, 0x74]
     --uncompressed
