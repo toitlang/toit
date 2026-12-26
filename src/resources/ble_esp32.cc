@@ -17,6 +17,7 @@
 
 #if defined(TOIT_ESP32) && CONFIG_BT_ENABLED && CONFIG_BT_NIMBLE_ENABLED
 
+#include <atomic>
 #include <limits>
 
 #include "../resource.h"
@@ -1225,6 +1226,8 @@ class BleAdapterResource : public BleResource, public Thread {
     ASSERT(central_manager_ == null && peripheral_manager_ == null);
     group()->token_resource_map.compact();
 
+    wait_until_synced();
+
     // The `nimble_port_stop` will potentially post an event on the
     // toit-thread. However, contrary to all other callbacks, it will
     // wait for that callback to finish. This means, that we are not allowed
@@ -1369,6 +1372,12 @@ class BleAdapterResource : public BleResource, public Thread {
   /// to use a static instance_ variable to deliver the event.
   static void on_sync();
 
+  /// Marks the start of the NimBLE host as finished.
+  /// The adapter may be deleted as soon as this function has been called.
+  void set_synced() {
+    synced_ = true;
+  }
+
   static BleAdapterResource* instance() {
     return instance_;
   }
@@ -1398,8 +1407,26 @@ class BleAdapterResource : public BleResource, public Thread {
   int nimble_services_count_ = 0;
   /// Whether the peripheral (GATTS) has been started.
   bool started_ = false;
+  /// Whether the NimBLE host has finished its start.
+  /// Set by the NimBLE thread, and read without a lock.
+  std::atomic<bool> synced_{false};
 
   static BleAdapterResource* instance_;
+
+  /// Waits until the NimBLE host has finished its start.
+  /// The host can't be stopped earlier. Before its thread has handled the start event,
+  /// `nimble_port_stop` fails. While the host still talks to the controller,
+  /// `nimble_port_stop` blocks for so long that the scheduler reports a deadlock: a
+  /// host that is stopping drops the answers of the controller.
+  void wait_until_synced() {
+    const int INTERVAL_MS = 10;
+    // Normally the start takes well below a second. After a timeout (2 seconds) of the
+    // controller the host tries again.
+    const int TIMEOUT_MS = 5000;
+    for (int waited_ms = 0; !synced_ && waited_ms < TIMEOUT_MS; waited_ms += INTERVAL_MS) {
+      vTaskDelay(pdMS_TO_TICKS(INTERVAL_MS));
+    }
+  }
 
   void delete_if_able() {
     if (state_ == CLOSED && central_manager_ == null && peripheral_manager_ == null) {
@@ -1666,12 +1693,21 @@ BleServiceResource::_on_characteristic_discovered(const BleCallbackScope& scope,
       if (has_malloc_error()) {
         clear_pending_characteristics();
         BleEventSource::instance()->on_event(this, kBleMallocFailed);
+      } else if (start_handle() == end_handle()) {
+        // The service is empty. NimBLE refuses to look for descriptors then.
+        set_characteristics_discovered(true);
+        BleEventSource::instance()->on_event(this, kBleCharacteristicsDiscovered);
       } else {
-        ble_gattc_disc_all_dscs(device()->handle(),
-                                start_handle(),
-                                end_handle(),
-                                BleServiceResource::on_descriptor_discovered,
-                                token());
+        int err = ble_gattc_disc_all_dscs(device()->handle(),
+                                          start_handle(),
+                                          end_handle(),
+                                          BleServiceResource::on_descriptor_discovered,
+                                          token());
+        if (err != BLE_ERR_SUCCESS) {
+          // There won't be any callback.
+          set_error(err);
+          BleEventSource::instance()->on_event(this, kBleDiscoverOperationFailed);
+        }
       }
       break;
     default:
@@ -2240,7 +2276,8 @@ BleServiceResource::_on_descriptor_discovered(const BleCallbackScope& scope,
         if (called_from_notify) {
           BleEventSource::instance()->on_event(this, kBleSubscriptionOperationFailed);
         } else {
-          BleEventSource::instance()->on_event(this, kBleDescriptorsDiscovered);
+          // The descriptors are discovered as part of the discovery of the characteristics.
+          BleEventSource::instance()->on_event(this, kBleDiscoverOperationFailed);
         }
         break;
       }
@@ -2388,8 +2425,11 @@ void BleAdapterResource::on_sync() {
     FATAL("error setting address; rc=%d", rc)
   }
   if (instance_) {
-    BleCallbackScope scope;
-    instance_->on_sync(scope);
+    {
+      BleCallbackScope scope;
+      instance_->on_sync(scope);
+    }
+    instance_->set_synced();
   }
 }
 

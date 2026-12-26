@@ -17,14 +17,19 @@ class Central extends Resource_:
 
   constructor .adapter:
     super (ble-create-central-manager_ adapter.resource_)
-    resource-state_.wait-for-state STARTED-EVENT_
+    wait-until-started_
 
   close:
+    if is-closed: return
     remotes := remotes-devices_
     remotes-devices_ = []
-    remotes.do: | remote-device/RemoteDevice | remote-device.close
-    adapter.remove-central_ this
-    close_
+    try:
+      remotes.do: | remote-device/RemoteDevice | remote-device.close
+    finally:
+      // After a timeout or a cancelation, only the first device is closed.
+      remotes.do: | remote-device/RemoteDevice | remote-device.close --force
+      adapter.remove-central_ this
+      close_
 
   /**
   Connects to the remote device with the given $identifier.
@@ -154,7 +159,9 @@ class Central extends Resource_:
         block.call discovery
     finally:
       ble-scan-stop_ resource_
-      resource-state_.wait-for-state COMPLETED-EVENT_
+      // Also after a timeout or a cancelation. Otherwise the event would end the next scan.
+      critical-do --no-respect-deadline:
+        resource-state_.wait-for-state COMPLETED-EVENT_
 
   /**
   Returns a list of device identifiers that have been bonded. The elements
@@ -399,9 +406,10 @@ class RemoteCharacteristic extends RemoteReadWriteElement_ implements Attribute:
     if (properties & (CHARACTERISTIC-PROPERTY-INDICATE
                     | CHARACTERISTIC-PROPERTY-NOTIFY)) == 0:
       throw "Characteristic does not support notification or indication"
-    resource-state_.clear-state  SUBSCRIPTION-OPERATION-FAILED_
+    events := SUBSCRIPTION-OPERATION-SUCCEEDED_ | SUBSCRIPTION-OPERATION-FAILED_
+    prepare-operation_ events
     ble-set-characteristic-notify_ resource_ subscribe
-    state := resource-state_.wait-for-state SUBSCRIPTION-OPERATION-SUCCEEDED_ | SUBSCRIPTION-OPERATION-FAILED_
+    state := wait-for-operation_ events
     if state & SUBSCRIPTION-OPERATION-FAILED_ != 0:
       throw-error_
 
@@ -412,11 +420,10 @@ class RemoteCharacteristic extends RemoteReadWriteElement_ implements Attribute:
     characteristic, regardless of whether a descriptor with the same UUID already exists in the list.
   */
   discover-descriptors -> List:
-    resource-state_.clear-state DESCRIPTORS-DISCOVERED-EVENT_
+    events := DESCRIPTORS-DISCOVERED-EVENT_ | DISCOVERY-OPERATION-FAILED_ | MALLOC-FAILED_
+    prepare-operation_ events
     ble-discover-descriptors_ resource_
-    state := wait-for-state-with-oom_ DESCRIPTORS-DISCOVERED-EVENT_
-                                   | DISCONNECTED-EVENT_
-                                   | DISCOVERY-OPERATION-FAILED_
+    state := wait-for-operation_ events
     if state & DISCONNECTED-EVENT_ != 0:
       throw "BLE disconnected"
     else if state & DISCOVERY-OPERATION-FAILED_ != 0:
@@ -494,12 +501,11 @@ class RemoteService extends Resource_ implements Attribute:
   */
   // TODO(florian): only add the characteristics that are not already in the list.
   discover-characteristics characteristic-uuids/List=[] -> List:
-    resource-state_.clear-state CHARACTERISTIS-DISCOVERED-EVENT_
+    events := CHARACTERISTIS-DISCOVERED-EVENT_ | DISCOVERY-OPERATION-FAILED_ | MALLOC-FAILED_
+    prepare-operation_ events
     raw-characteristics-uuids := characteristic-uuids.map: | uuid/BleUuid | uuid.encode-for-platform_
     ble-discover-characteristics_ resource_ (Array_.ensure raw-characteristics-uuids)
-    state := wait-for-state-with-oom_ CHARACTERISTIS-DISCOVERED-EVENT_
-                                   | DISCONNECTED-EVENT_
-                                   | DISCOVERY-OPERATION-FAILED_
+    state := wait-for-operation_ events
     if state & DISCONNECTED-EVENT_ != 0:
       throw "BLE disconnected"
     else if state & DISCOVERY-OPERATION-FAILED_ != 0:
@@ -580,12 +586,11 @@ class RemoteDevice extends Resource_:
     one element.
   */
   discover-services service-uuids/List=[] -> List:
-    resource-state_.clear-state SERVICES-DISCOVERED-EVENT_
+    events := SERVICES-DISCOVERED-EVENT_ | DISCOVERY-OPERATION-FAILED_ | MALLOC-FAILED_
+    prepare-operation_ events
     raw-service-uuids := service-uuids.map: | uuid/BleUuid | uuid.encode-for-platform_
     ble-discover-services_ resource_ (Array_.ensure raw-service-uuids)
-    state := wait-for-state-with-oom_ SERVICES-DISCOVERED-EVENT_
-                                   | DISCONNECTED-EVENT_
-                                   | DISCOVERY-OPERATION-FAILED_
+    state := wait-for-operation_ events
     if state & DISCONNECTED-EVENT_ != 0:
       throw "BLE disconnected"
     else if state & DISCOVERY-OPERATION-FAILED_ != 0:
@@ -604,14 +609,18 @@ class RemoteDevice extends Resource_:
     method waits until the remote device has acknowledged the disconnection.
   */
   close --force/bool=false -> none:
+    if is-closed: return
     services := discovered-services_
     discovered-services_ = []
     services.do: | service/RemoteService | service.close_
-    ble-disconnect_ resource_
-    if not force:
-      resource-state_.wait-for-state DISCONNECTED-EVENT_
-    manager.remove-device_ this
-    close_
+    try:
+      ble-disconnect_ resource_
+      if not force:
+        resource-state_.wait-for-state DISCONNECTED-EVENT_
+    finally:
+      // Also after a timeout or in a canceled task. Nobody else would release the resource.
+      manager.remove-device_ this
+      close_
 
   mtu -> int:
     return ble-get-att-mtu_ resource_
@@ -631,14 +640,15 @@ class RemoteReadWriteElement_ extends Resource_:
     super resource
 
   write_ value/io.Data --expects-response/bool:
+    events := VALUE-WRITE-FAILED-EVENT_ | VALUE-WRITE-SUCCEEDED-EVENT_
     while true:
+      prepare-operation_ events
       remote-service_.device.resource-state_.clear-state READY-TO-SEND-WITHOUT-RESPONSE-EVENT_
-      resource-state_.clear-state VALUE-WRITE-FAILED-EVENT_ | VALUE-WRITE-SUCCEEDED-EVENT_
       result := ble-write-value_ resource_ value expects-response
       if result == 0:
         return // Write without response success.
       if result == 1: // Write with response.
-        state := resource-state_.wait-for-state VALUE-WRITE-FAILED-EVENT_ | VALUE-WRITE-SUCCEEDED-EVENT_
+        state := wait-for-operation_ events
         if state & VALUE-WRITE-FAILED-EVENT_ != 0: throw-error_
         return
       if result == 2: // Write without response, needs to wait for device ready.
