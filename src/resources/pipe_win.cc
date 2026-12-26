@@ -1047,6 +1047,9 @@ static Object* fork_helper(
   if (GetFileType(startup_info.hStdError) == FILE_TYPE_PIPE && !is_inherited(err_object))
     CloseHandle(startup_info.hStdError);
 
+  // We only need the handle of the process.
+  if (process_information.hThread) CloseHandle(process_information.hThread);
+
   if (!process_information.hProcess) {
     // We are running on Wine, and we have started a Linux executable,
     // which means we can't track when it terminates.  But we already
