@@ -620,6 +620,9 @@ abstract class ServiceResourceProxy:
   Calls to the provider throw in that case, so proxies only need to override this
     method if they tell their users about changes of the remote resource. It is only
     called for proxies of notifiable resources.
+
+  If the provider stopped before the proxy was created, then the constructor of
+    $ServiceResourceProxy calls this method.
   */
   on-provider-stopped_ -> none:
     // Override in subclasses.
@@ -665,7 +668,7 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
     // The provider can stop while the client is still processing the reply with the handle
     // of the resource. In that case nobody would tell the proxy later.
     provider/int? := proxy.client_._pid_
-    if provider and provider >= 0 and (catch: process-get-priority_ provider):
+    if provider and provider >= 0 and (catch: process-get-priority_ provider) == "INVALID_ARGUMENT":
       proxy.on-provider-stopped_
       return
     proxies := proxies_.get client --init=(: Map.weak)
@@ -687,8 +690,13 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
       proxies.do --values: | proxy/ServiceResourceProxy? |
         // The values of weak maps can be null.
         if proxy and proxy.client_._pid_ == pid: affected.add proxy
-    affected.do: | proxy/ServiceResourceProxy |
-      catch --trace: proxy.on-provider-stopped_
+    affected.size.repeat: | index/int |
+      proxy/ServiceResourceProxy := affected[index]
+      tell := ::
+        // The proxies that were told before can have closed this one.
+        catch --trace: if not proxy.is-closed: proxy.on-provider-stopped_
+      // The method can run code of the user that waits, and must not delay the other proxies.
+      if index == affected.size - 1 or (catch: task tell): tell.call
 
   // This method is static to avoid creating an instance of the
   // proxy manager when it isn't needed.
@@ -729,8 +737,9 @@ class TerminationObserver_ implements SystemMessageHandler_:
     assert: type == SYSTEM-RPC-NOTIFY-TERMINATED_
     if pid != SYSTEM-PROCESS-ID_ or message is not int: return
     rpc.Rpc.instance.peer-terminated message
-    ServiceResourceProxyManager_.provider-stopped message
     if manager: manager.on-message type gid pid message
+    // At the end, since the proxies can run code of the user that waits.
+    ServiceResourceProxyManager_.provider-stopped message
 
 class ServiceManager_ implements SystemMessageHandler_:
   static instance := ServiceManager_

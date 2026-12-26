@@ -24,6 +24,7 @@ TAG ::= "provider-stopped-test"
 main:
   test-proxies
   test-network
+  test-waiting-lambdas
 
 class Client extends services.ServiceClient:
   constructor --provider-pid/int: super SELECTOR --provider-pid=provider-pid
@@ -114,6 +115,40 @@ test-network -> none:
   expect called
   network.close
   client.close
+
+// A process that has clients itself. The networks come from one of them.
+class ClosedClientsProvider extends Provider:
+  closed/monitor.Latch ::= monitor.Latch
+  on-closed client/int -> none: closed.set true
+
+/**
+Lambdas that don't return must not keep other networks from being told, and
+  must not stop the cleanup for the process that has stopped.
+*/
+test-waiting-lambdas -> none:
+  provider := ClosedClientsProvider
+  provider.install
+  own-pid := Process.current.id
+  spawn::
+    client := Client --provider-pid=own-pid
+    client.open --timeout=(Duration --s=5)
+    (NetworkProvider).install
+    sleep --ms=500
+    exit 0
+  client := NetworkServiceClient (NetworkService.SELECTOR.restrict.allow --tag=TAG)
+  client.open --timeout=(Duration --s=5)
+  told := monitor.Semaphore
+  finish := monitor.Latch
+  3.repeat:
+    (net.open --service=client).on-closed::
+      told.up
+      finish.get
+  with-timeout --ms=5_000:
+    3.repeat: told.down
+    provider.closed.get
+  finish.set true
+  client.close
+  provider.uninstall
 
 class NetworkProvider extends ProxyingNetworkServiceProvider:
   constructor:
