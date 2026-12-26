@@ -42,14 +42,14 @@ class YamlEncoder extends EncoderBase_:
     writer_.write val
 
   encode-string_ str/string:
-    // To determine if the str needs to be double quoted, we try to parse it, and if it comes back as a string,
+    // To determine if the str needs to be double quoted, we try to parse it, and if it comes back as the same string,
     // then the string can be written in yaml as an unquoted string, i.e "foo" and "bar" does not need to be quoted,
     // but "[a" and "{a" does.
     // Multiline strings will also be quoted even though not strictly necessary in all cases, but will be done
     // for simplicity.
     should-quote := str.contains "\n" or
                     str.contains "\r" or
-                    not (parse --if-error=(: null) str) is string
+                    (parse --if-error=(: null) str) != str
 
     escaped := should-quote ? (escape-string str) : str
 
@@ -61,11 +61,14 @@ class YamlEncoder extends EncoderBase_:
     if should-quote: writer.write-byte '"'
 
   encode-number_ number:
-    // For floating point numbers, the YAML specification has a core tag for float (tag:yaml.org,2002:float)
-    // that specifies this regular expression for floats:
+    // The YAML specification has a core tag for float (tag:yaml.org,2002:float) that specifies this regular
+    // expression for finite floats:
     //   [-+]? ( \. [0-9]+ | [0-9]+ ( \. [0-9]* )? ) ( [eE] [-+]? [0-9]+ )?
-    // TODO(florian): When the core lib's float can produce that output, then change the following statement.
-    str := number is float ? number.stringify 2 : number.stringify
+    // The output of $float.stringify matches it.
+    str/string := ?
+    if number is not float or number.is-finite: str = number.stringify
+    else if number.is-nan: str = ".nan"
+    else: str = number > 0 ? ".inf" : "-.inf"
     put-value_ str
 
   encode-true_:
