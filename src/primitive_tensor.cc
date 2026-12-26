@@ -31,7 +31,12 @@
 
 #if defined(CONFIG_TOIT_TENSOR_ESP_NN) && CONFIG_TOIT_TENSOR_ESP_NN
 #include <esp_nn.h>
+#include <esp_nn_multicore.h>
 #define TOIT_TENSOR_ESP_NN 1
+#endif
+
+#if defined(CONFIG_TOIT_TENSOR_TWO_CORES) && CONFIG_TOIT_TENSOR_TWO_CORES
+#define TOIT_TENSOR_TWO_CORES 1
 #endif
 
 // The firmware is built for size, but these loops are the whole point of this
@@ -241,6 +246,19 @@ static inline uint32 dot_product(const int8* source, const int8* weights, int le
 // ESP-NN has global variables with the address of the scratch memory, so only
 // one process can use it at a time. No other lock is taken while it is held.
 static Mutex* esp_nn_mutex = OS::allocate_mutex(100, "ESP-NN");
+
+#ifdef TOIT_TENSOR_TWO_CORES
+// Starts the worker of ESP-NN. Must be called with the mutex.
+static void start_esp_nn_worker() {
+  static bool is_started = false;
+  if (is_started) return;
+  is_started = true;
+  // If there isn't enough memory, then ESP-NN continues to use one core.
+  esp_nn_dual_core_enable();
+}
+#else
+static void start_esp_nn_worker() {}
+#endif
 #endif
 
 struct Conv2d {
@@ -582,6 +600,7 @@ struct Conv2d {
       int size = esp_nn_get_depthwise_conv_scratch_size(&input_size, &kernel, &output_size, &parameters);
       if (size > scratch_size) return false;
       Locker locker(esp_nn_mutex);
+      start_esp_nn_worker();
       esp_nn_set_depthwise_conv_scratch_buf(scratch);
       esp_nn_depthwise_conv_s8(&input_size, input, &kernel, weights, biases,
                                &output_size, output, &parameters, &quantization);
@@ -597,6 +616,7 @@ struct Conv2d {
       int size = esp_nn_get_conv_scratch_size(&input_size, &kernel, &output_size, &parameters);
       if (size > scratch_size) return false;
       Locker locker(esp_nn_mutex);
+      start_esp_nn_worker();
       esp_nn_set_conv_scratch_buf(scratch);
       esp_nn_conv_s8(&input_size, input, &kernel, weights, biases,
                      &output_size, output, &parameters, &quantization);
@@ -604,6 +624,17 @@ struct Conv2d {
     return true;
   }
 #endif  // TOIT_TENSOR_ESP_NN
+
+  // Whether 'rows' can use a fast version with that much scratch memory.
+  bool is_fast(bool depthwise, int scratch_size) const {
+#ifdef TOIT_TENSOR_MAC16
+    scratch_size -= 3;  // For the alignment.
+    if (depthwise) return has_fast_depthwise() && depthwise_scratch() <= scratch_size;
+    return fast_rows_scratch(1) <= scratch_size;
+#else
+    return false;
+#endif
+  }
 
   // Computes the rows with the fastest version that the scratch memory allows.
   void rows(int from, int to, bool depthwise, uint8* scratch, int scratch_size) const {
@@ -640,6 +671,104 @@ struct Conv2d {
     }
   }
 };
+
+#if defined(TOIT_TENSOR_TWO_CORES) && !defined(TOIT_TENSOR_ESP_NN)
+#define TOIT_TENSOR_HELPER 1
+
+// Rows of a convolution, and the memory for computing them.
+struct Rows {
+  const Conv2d* convolution;
+  int from;
+  int to;
+  bool depthwise;
+  uint8* scratch;
+  int scratch_size;
+
+  void compute() const { convolution->rows(from, to, depthwise, scratch, scratch_size); }
+};
+
+static Mutex* helper_mutex = OS::allocate_mutex(100, "Tensor helper");
+static ConditionVariable* helper_changed = OS::allocate_condition_variable(helper_mutex);
+
+// A thread that computes some of the rows, while the thread of the process
+// computes the others. FreeRTOS runs it on the core that has nothing to do.
+class Helper : public Thread {
+ public:
+  Helper() : Thread("Tensor helper") {}
+
+  // Computes the 'rows' with the help of the other core.
+  //
+  // Returns false, without having done anything, if that isn't possible or
+  // wouldn't be faster. The helper only works for one process at a time.
+  static bool compute(const Rows& rows) {
+    static Helper* helper = null;
+    static bool is_broken = false;
+
+    Rows first = rows;
+    Rows second = rows;
+    first.to = second.from = rows.from + (rows.to - rows.from) / 2;
+    int half = Utils::round_down(rows.scratch_size / 2, 4);
+    first.scratch_size = second.scratch_size = half;
+    second.scratch += half;
+    // One core with a fast version is better than two cores without it.
+    bool is_fast = rows.convolution->is_fast(rows.depthwise, rows.scratch_size);
+    if (is_fast && !rows.convolution->is_fast(rows.depthwise, half)) return false;
+
+    {
+      Locker locker(helper_mutex);
+      if (is_broken || job_ != null) return false;
+      if (helper == null) {
+        helper = _new Helper();
+        if (helper == null || !helper->spawn(STACK_SIZE)) {
+          delete helper;
+          helper = null;
+          is_broken = true;
+          return false;
+        }
+      }
+      job_ = &first;
+      is_done_ = false;
+      OS::signal_all(helper_changed);
+    }
+    second.compute();
+    Locker locker(helper_mutex);
+    while (!is_done_) OS::wait(helper_changed);
+    job_ = null;
+    return true;
+  }
+
+ protected:
+  void entry() override {
+    Locker locker(helper_mutex);
+    while (true) {
+      while (job_ == null || is_done_) OS::wait(helper_changed);
+      const Rows* job = job_;
+      {
+        Unlocker unlocker(locker);
+        job->compute();
+      }
+      is_done_ = true;
+      OS::signal_all(helper_changed);
+    }
+  }
+
+ private:
+  static const int STACK_SIZE = 4 * KB;
+
+  // Both belong to the mutex.
+  static const Rows* job_;
+  static bool is_done_;
+};
+
+const Rows* Helper::job_ = null;
+bool Helper::is_done_ = false;
+
+// Waiting for the helper costs about 0.15 ms. The time of a convolution is
+// about proportional to the number of multiplications, if every output value
+// counts as some more of them. This many of them take at least 0.4 ms.
+static const int OPERATIONS_PER_OUTPUT = 14;
+static const int MIN_OPERATIONS_FOR_HELP = 30000;
+#endif
 
 static bool is_in_range(int value, int min, int max) {
   return min <= value && value <= max;
@@ -788,6 +917,21 @@ PRIMITIVE(conv2d) {
     .min = min,
     .max = max,
   };
+#ifdef TOIT_TENSOR_HELPER
+  int64 operations = static_cast<int64>(weights.length() + OPERATIONS_PER_OUTPUT * out_channels) *
+      out_width * (to - from);
+  if (to - from >= 2 && operations >= MIN_OPERATIONS_FOR_HELP) {
+    Rows rows = {
+      .convolution = &convolution,
+      .from = from,
+      .to = to,
+      .depthwise = depthwise,
+      .scratch = scratch.address(),
+      .scratch_size = scratch.length(),
+    };
+    if (Helper::compute(rows)) return process->null_object();
+  }
+#endif
   convolution.rows(from, to, depthwise, scratch.address(), scratch.length());
   return process->null_object();
 }

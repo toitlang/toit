@@ -59,6 +59,8 @@ class Layout:
 main:
   test-known-values
   test-random
+  test-large
+  test-processes
   test-arguments
 
 random-bytes size/int -> ByteArray: return ByteArray size: random 256
@@ -224,6 +226,54 @@ test-random:
       expect-throw "OUT_OF_BOUNDS": run.call out-ring[out-line * (out-lines - (to - from) + 1)..] ring
       from = to
     expect-bytes-equal expected actual
+
+/**
+Tests convolutions that are large enough for using a second core.
+
+A single row never does that, so computing one row at a time must have the same result.
+*/
+test-large:
+  [false, true].do: | depthwise/bool |
+    [0, 100, 3_000, 8_001].do: | scratch-size/int |
+      layout := Layout
+      layout.depthwise = depthwise
+      layout.kernel-width = layout.kernel-height = 3
+      layout.padding-left = layout.padding-top = 1
+      layout.width = layout.out-width = 20
+      layout.height = layout.out-height = 16
+      layout.input-zero-point = -100
+      channels := 16
+      source := random-bytes layout.width * layout.height * channels
+      weights := random-bytes channels * 9 * (depthwise ? 1 : channels)
+      entries := entry (List channels: 1000 * it) (List channels: 1 << 30) (List channels: -7)
+      line := layout.width * channels
+      run := : | destination/ByteArray from/int to/int |
+        conv2d destination source
+            --scratch=(ByteArray scratch-size)
+            --weights=weights
+            --entries=entries
+            --layout=layout.to-byte-array
+            --from=from
+            --to=to
+      expected := ByteArray source.size
+      layout.height.repeat:
+        run.call expected it (it + 1)
+      [[0, 16], [0, 15], [3, 12]].do: | range/List |
+        from := range[0]
+        to := range[1]
+        actual := ByteArray source.size
+        run.call actual from to
+        expect-bytes-equal expected[from * line..to * line] actual[from * line..to * line]
+        expect (actual[..from * line].every: it == 0)
+        expect (actual[to * line..].every: it == 0)
+
+/**
+Tests that several processes can compute convolutions at the same time.
+
+If one of them fails, then the exit code of the program isn't 0.
+*/
+test-processes:
+  3.repeat: spawn:: 5.repeat: test-large
 
 test-arguments:
   // A source of 3x3 with a kernel of 2x2 has an output of 2x2.
