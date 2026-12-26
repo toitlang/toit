@@ -24,6 +24,9 @@ main:
   test-reserved
   test-indented-block
   test-implicit-key
+  test-colon-in-plain-scalar
+  test-long-collections
+  test-nested-collections
 
 test-stringify:
   expect-equals "testing" (yaml.stringify "testing")
@@ -649,3 +652,57 @@ test-implicit-key:
   expect-structural-equals {
     "foo/{bar}": "the '{' and '}' is valid in an implicit key."
   } result
+
+/// A ':' is part of a plain scalar if it is followed by a non-space character.
+test-colon-in-plain-scalar:
+  expect-structural-equals { "a": "b:c" } (yaml.parse "a: b:c")
+  expect-structural-equals { "a": "b :cd" } (yaml.parse "a: b\n  :cd")
+  expect-structural-equals { "a": "b ::cd" } (yaml.parse "a: b\n  ::cd")
+  expect-structural-equals { "a:": "b" } (yaml.parse "a:: b")
+  expect-structural-equals { "a:": "b" } (yaml.parse "{a:: b}")
+
+/// The stack depth must not depend on the number of entries or lines.
+test-long-collections:
+  size := 2_000
+  list := yaml.parse "[$((List size: "$it").join ", ")]"
+  expect-equals size list.size
+  size.repeat: expect-equals it list[it]
+
+  map := yaml.parse "{$((List size: "k$it: $it").join ", ")}"
+  expect-equals size map.size
+  size.repeat: expect-equals it map["k$it"]
+
+  lines := (List size: "line$it")
+  expected := lines.join " "
+  text := lines.join "\n"
+  expect-equals expected (yaml.parse "\"$text\"")
+  expect-equals expected (yaml.parse "'$text'")
+
+/// The time must not grow exponentially with the nesting depth.
+test-nested-collections:
+  depth := 50
+  nested := yaml.parse "$("[" * depth)$("]" * depth)"
+  (depth - 1).repeat:
+    expect-equals 1 nested.size
+    nested = nested[0]
+  expect-equals [] nested
+
+  // These need more stack for each level.
+  depth = 30
+  nested = yaml.parse "$("[&a !!seq " * depth)$("]" * depth)"
+  (depth - 1).repeat: nested = nested[0]
+  expect-equals [null] nested
+
+  pairs := 15
+  nested = yaml.parse "$("[{a: " * pairs)1$("}]" * pairs)"
+  pairs.repeat: nested = nested[0]["a"]
+  expect-equals 1 nested
+
+  // Unterminated.
+  expect-equals "error" (yaml.parse ("[" * depth) --if-error=: "error")
+
+  // Collections still can't be keys.
+  ["[[a]: b]", "[[a] : b]", "[&x [a]: b]", "[&x [a], *x : b]"].do:
+    expect-equals "LIST_KEYS_UNSUPPORTED" (yaml.parse it --if-error=: it)
+  expect-equals "MAP_KEYS_UNSUPPORTED" (yaml.parse "[{a: b}: c]" --if-error=: it)
+  expect-equals [["a"], "b"] (yaml.parse "[[a]\n, b]")
