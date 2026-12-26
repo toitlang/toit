@@ -29,6 +29,11 @@
 #endif
 #endif
 
+#if defined(CONFIG_TOIT_TENSOR_ESP_NN) && CONFIG_TOIT_TENSOR_ESP_NN
+#include <esp_nn.h>
+#define TOIT_TENSOR_ESP_NN 1
+#endif
+
 // The firmware is built for size, but these loops are the whole point of this
 // file.
 #if defined(__GNUC__) && !defined(__clang__)
@@ -231,6 +236,12 @@ static inline uint32 dot_product(const int8* source, const int8* weights, int le
   for (; i < length; i++) sum += (source[i] - source_zero_point) * weights[i];
   return static_cast<uint32>(sum);
 }
+
+#ifdef TOIT_TENSOR_ESP_NN
+// ESP-NN has global variables with the address of the scratch memory, so only
+// one process can use it at a time. No other lock is taken while it is held.
+static Mutex* esp_nn_mutex = OS::allocate_mutex(100, "ESP-NN");
+#endif
 
 struct Conv2d {
   // The source and the destination are ring buffers of lines: the line y is
@@ -484,9 +495,126 @@ struct Conv2d {
   }
 #endif  // TOIT_TENSOR_MAC16
 
+#ifdef TOIT_TENSOR_ESP_NN
+  // The vector instructions work with 16 bytes.
+  static const int ESP_NN_ALIGNMENT = 16;
+
+  // Computes as many rows as possible with ESP-NN, and returns their number.
+  //
+  // It is 0 if ESP-NN doesn't support the convolution, or needs more memory.
+  int esp_nn_rows(int from, int to, bool depthwise, uint8* scratch, int scratch_size) const {
+    if (dilation_x != 1 || dilation_y != 1) return 0;
+    uint8* aligned = unvoid_cast<uint8*>(Utils::round_up(static_cast<void*>(scratch), ESP_NN_ALIGNMENT));
+    scratch_size -= aligned - scratch;
+
+    const uint8* entries = channel_entries;
+    if ((reinterpret_cast<uword>(entries) & 3) != 0) {
+      int size = Utils::round_up(out_channels * CHANNEL_ENTRY_SIZE, ESP_NN_ALIGNMENT);
+      if (size > scratch_size) return 0;
+      memcpy(aligned, entries, out_channels * CHANNEL_ENTRY_SIZE);
+      entries = aligned;
+      aligned += size;
+      scratch_size -= size;
+    }
+
+    // ESP-NN doesn't know ring buffers. So the lines of the source must be next
+    // to each other, and the ones of the destination too.
+    int rows = Utils::min(to - from, destination_lines - from % destination_lines);
+    int top = from * stride_y - padding_top;
+    int first = Utils::max(0, top);
+    if (first >= height || last_line(top, 1) < first) return 0;  // Only padding.
+    int contiguous = source_lines - first % source_lines;
+    while (rows > 1 && last_line(top, rows) - first >= contiguous) rows--;
+    const int8* input = line(first);
+    int lines = last_line(top, rows) - first + 1;
+    if (lines > contiguous) {
+      // Not even the lines for a single row are next to each other.
+      int line_size = width * channels;
+      int size = Utils::round_up(lines * line_size, ESP_NN_ALIGNMENT);
+      if (size > scratch_size) return 0;
+      memcpy(aligned, input, contiguous * line_size);
+      memcpy(aligned + contiguous * line_size, source, (lines - contiguous) * line_size);
+      input = reinterpret_cast<const int8*>(aligned);
+      aligned += size;
+      scratch_size -= size;
+    }
+
+    // With fewer rows ESP-NN can need less memory.
+    for (; rows > 0; rows >>= 1) {
+      lines = last_line(top, rows) - first + 1;
+      if (run_esp_nn(input, lines, first - top, out_row(from), rows, entries, depthwise, aligned, scratch_size)) {
+        return rows;
+      }
+    }
+    return 0;
+  }
+
+  // The last line of the source that the rows need, if the kernel of the first
+  // one starts at the line 'top'.
+  int last_line(int top, int rows) const {
+    return Utils::min(height - 1, top + (rows - 1) * stride_y + kernel_height - 1);
+  }
+
+  // Returns false, without having done anything, if the scratch memory is too small.
+  bool run_esp_nn(const int8* input, int lines, int padding_top, int8* output, int rows,
+                  const uint8* entries, bool depthwise, uint8* scratch, int scratch_size) const {
+    int32_t* values = reinterpret_cast<int32_t*>(const_cast<uint8*>(entries));
+    const int32_t* biases = values;
+    quant_data_t quantization = { .shift = values + 2 * out_channels, .mult = values + out_channels };
+    data_dims_t input_size = { .width = width, .height = lines, .channels = channels, .extra = 1 };
+    data_dims_t kernel = { .width = kernel_width, .height = kernel_height, .channels = channels, .extra = 1 };
+    data_dims_t output_size = { .width = out_width, .height = rows, .channels = out_channels, .extra = 1 };
+    data_2d_t stride = { .width = stride_x, .height = stride_y };
+    data_2d_t padding = { .width = padding_left, .height = padding_top };
+    data_2d_t dilation = { .width = 1, .height = 1 };
+    act_params_t activation = { .min = min, .max = max };
+
+    if (depthwise) {
+      dw_conv_params_t parameters = {
+        .in_offset = -source_zero_point,
+        .out_offset = zero_point,
+        .ch_mult = 1,
+        .stride = stride,
+        .padding = padding,
+        .dilation = dilation,
+        .activation = activation,
+      };
+      int size = esp_nn_get_depthwise_conv_scratch_size(&input_size, &kernel, &output_size, &parameters);
+      if (size > scratch_size) return false;
+      Locker locker(esp_nn_mutex);
+      esp_nn_set_depthwise_conv_scratch_buf(scratch);
+      esp_nn_depthwise_conv_s8(&input_size, input, &kernel, weights, biases,
+                               &output_size, output, &parameters, &quantization);
+    } else {
+      conv_params_t parameters = {
+        .in_offset = -source_zero_point,
+        .out_offset = zero_point,
+        .stride = stride,
+        .padding = padding,
+        .dilation = dilation,
+        .activation = activation,
+      };
+      int size = esp_nn_get_conv_scratch_size(&input_size, &kernel, &output_size, &parameters);
+      if (size > scratch_size) return false;
+      Locker locker(esp_nn_mutex);
+      esp_nn_set_conv_scratch_buf(scratch);
+      esp_nn_conv_s8(&input_size, input, &kernel, weights, biases,
+                     &output_size, output, &parameters, &quantization);
+    }
+    return true;
+  }
+#endif  // TOIT_TENSOR_ESP_NN
+
   // Computes the rows with the fastest version that the scratch memory allows.
   void rows(int from, int to, bool depthwise, uint8* scratch, int scratch_size) const {
     int y = from;
+#ifdef TOIT_TENSOR_ESP_NN
+    while (y < to) {
+      int done = esp_nn_rows(y, to, depthwise, scratch, scratch_size);
+      if (done == 0) break;
+      y += done;
+    }
+#endif
 #ifdef TOIT_TENSOR_MAC16
     uint8* aligned = unvoid_cast<uint8*>(Utils::round_up(static_cast<void*>(scratch), 4));
     scratch_size -= aligned - scratch;

@@ -146,6 +146,19 @@ menu "Toit"
             Disable this option when the firmware doesn't run neural networks
             to save flash space.
 
+    config TOIT_TENSOR_ESP_NN
+        bool "Use ESP-NN for the tensor primitives"
+        default "n"
+        depends on TOIT_TENSOR
+        help
+            If selected, the convolutions use Espressif's library ESP-NN,
+            which has kernels for the vector instructions of the ESP32-S3 and
+            the ESP32-P4, and for the MAC16 unit of the ESP32. The results are
+            the same, but it needs more flash space, and more working memory
+            from the caller.
+
+            Requires the submodule third_party/esp-nn.
+
     config TOIT_REPORT_UART_DATA_LOSS
         bool "Report when UART data is lost"
         default "y"
