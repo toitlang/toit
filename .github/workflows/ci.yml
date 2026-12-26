@@ -350,6 +350,9 @@ jobs:
       - name: Build ESP32-S3 USB Serial/JTAG console firmware
         run: tests/qemu/build-s3-usb-envelope.sh
 
+      - name: Build ESP32 firmware with support for the ULP
+        run: tests/esp32/build-ulp-envelope.sh
+
       - name: Install bundled esptool
         run: make install-esptool
 
@@ -375,6 +378,7 @@ jobs:
         shell: bash
         run: |
           gzip --to-stdout build/esp32/firmware.envelope > build/firmware-esp32.gz
+          gzip --to-stdout build/esp32-ulp/firmware.envelope > build/firmware-esp32-ulp.gz
           gzip --to-stdout build/esp32c3/firmware.envelope > build/firmware-esp32c3.gz
           gzip --to-stdout build/esp32s2/firmware.envelope > build/firmware-esp32s2.gz
           gzip --to-stdout build/esp32s3/firmware.envelope > build/firmware-esp32s3.gz
@@ -385,6 +389,7 @@ jobs:
           name: firmwares
           path: |
             build/firmware-esp32.gz
+            build/firmware-esp32-ulp.gz
             build/firmware-esp32c3.gz
             build/firmware-esp32s2.gz
             build/firmware-esp32s3.gz
@@ -1257,6 +1262,7 @@ jobs:
       - name: Unpack the ESP32 firmware
         run: |
           gunzip firmware-esp32.gz
+          gunzip firmware-esp32-ulp.gz
           gunzip firmware-esp32s3.gz
 
       - name: Test ESP32 rig
@@ -1269,3 +1275,14 @@ jobs:
           source $HOME/esp32-test.env
 
           make test-hw-esp32
+
+      # Uses the same boards, but flashes a firmware that supports the ULP.
+      - name: Test the ULP of the ESP32
+        if: ${{ !cancelled() }}
+        env:
+          TOIT_EXE_HW: ${{ github.workspace }}/rpi/toit/bin/toit
+          ESP32_ULP_ENVELOPE: ${{ github.workspace }}/firmware-esp32-ulp
+        run: |
+          source $HOME/esp32-test.env
+
+          make test-hw-esp32-ulp

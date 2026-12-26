@@ -313,8 +313,11 @@ void CompletionHandler::expord(ast::Node* node, ResolutionEntry entry, ModuleSco
   terminate();
 }
 
-void CompletionHandler::return_label(ast::Node* node, int label_index, const std::vector<std::pair<Symbol, ast::Node*>>& labels) {
-  for (int i = labels.size() - 1; i >= 0; i--) {
+void CompletionHandler::return_label(ast::Node* node,
+                                     int label_index,
+                                     const std::vector<std::pair<Symbol, ast::Node*>>& labels,
+                                     int min_label_index) {
+  for (int i = labels.size() - 1; i >= min_label_index; i--) {
     auto label = labels[i].first;
     // TODO(florian): check LSP spec in the future to see if a better kind was added.
     if (label.is_valid()) complete(label, CompletionKind::KEYWORD);

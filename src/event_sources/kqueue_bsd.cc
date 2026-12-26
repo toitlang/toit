@@ -64,6 +64,12 @@ bool read_full(int fd, uint8_t* data, word length) {
   return true;
 }
 
+static bool is_writable_fd(int fd) {
+  if (fd <= 0) return false;
+  int flags = fcntl(fd, F_GETFL, 0);
+  return flags == -1 || (flags & O_ACCMODE) != O_RDONLY;
+}
+
 KQueueEventSource* KQueueEventSource::instance_ = null;
 
 KQueueEventSource::KQueueEventSource()
@@ -146,7 +152,7 @@ void KQueueEventSource::entry() {
               int ret = kevent(kqueue_fd_, &event, 1, null, 0, null);
               if (ret != 0) FATAL("failed adding event/read: %d for id %d", ret, id);
 
-              if (id > 0) {
+              if (is_writable_fd(id)) {
                 EV_SET(&event, id, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, null);
                 ret = kevent(kqueue_fd_, &event, 1, null, 0, null);
                 if (ret != 0) FATAL("failed adding event/write: %d for id %d", ret, id);
@@ -160,10 +166,10 @@ void KQueueEventSource::entry() {
               int ret = kevent(kqueue_fd_, &event, 1, null, 0, null);
               if (ret != 0) FATAL("failed removing event/read: %d for id %d", ret, id);
 
-              if (id > 0) {
+              if (is_writable_fd(id)) {
                 EV_SET(&event, id, EVFILT_WRITE, EV_DELETE, 0, 0, null);
                 ret = kevent(kqueue_fd_, &event, 1, null, 0, null);
-                if (ret != 0) FATAL("failed removing event/write: %d for id %d", ret, id);
+                if (ret != 0 && errno != ENOENT) FATAL("failed removing event/write: %d for id %d", ret, id);
               }
               close(id);
             }
