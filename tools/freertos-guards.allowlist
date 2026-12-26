@@ -32,6 +32,7 @@ src/primitive_file_non_win.cc:#ifndef TOIT_FREERTOS
 src/primitive_file_non_win.cc:#ifndef TOIT_FREERTOS
 src/primitive_file_non_win.cc:#ifndef TOIT_FREERTOS
 src/primitive_file_non_win.cc:#ifndef TOIT_FREERTOS
+src/primitive_file_non_win.cc:#ifndef TOIT_FREERTOS
 src/resources/spi_esp32.h:#ifdef TOIT_FREERTOS
 src/resources/tcp_esp32.cc:#endif // defined(TOIT_FREERTOS) && defined(CONFIG_TOIT_ENABLE_IP) || defined(TOIT_USE_LWIP)
 src/resources/tcp_esp32.cc:#if defined(TOIT_FREERTOS) && defined(CONFIG_TOIT_ENABLE_IP) || defined(TOIT_USE_LWIP)
