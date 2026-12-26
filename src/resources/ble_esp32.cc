@@ -2546,7 +2546,12 @@ PRIMITIVE(scan_start) {
 
   if (BleCentralManagerResource::is_scanning()) FAIL(ALREADY_EXISTS);
 
-  int32 duration_ms = duration_us < 0 ? BLE_HS_FOREVER : static_cast<int>(duration_us / 1000);
+  int32 duration_ms = BLE_HS_FOREVER;
+  if (duration_us >= 0) {
+    // NimBLE takes 32 bits, and replaces 0 with a default of 10 seconds.
+    int64 rounded_up_ms = duration_us / 1000 + (duration_us % 1000 == 0 ? 0 : 1);
+    duration_ms = static_cast<int32>(Utils::max<int64>(1, Utils::min<int64>(rounded_up_ms, BLE_HS_FOREVER)));
+  }
 
   uint8_t own_addr_type;
 
@@ -2640,6 +2645,9 @@ PRIMITIVE(connect) {
   ARGS(BleCentralManagerResource, central_manager, Blob, address, bool, secure_connection)
 
   Locker locker(central_manager->group()->mutex());
+
+  // The address consists of the type and 6 bytes.
+  if (address.length() != 7) FAIL(INVALID_ARGUMENT);
 
   if (!central_manager->group()->token_resource_map.reserve_space()) FAIL(ALLOCATION_FAILED);
 
@@ -3527,8 +3535,13 @@ PRIMITIVE(get_bonded_peers) {
   Locker locker(central_manager->group()->mutex());
 
   ble_addr_t bonds[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
-  int num_peers;
-  ble_store_util_bonded_peers(bonds, &num_peers, MYNEWT_VAL(BLE_STORE_MAX_BONDS));
+  int num_peers = 0;
+  int err = ble_store_util_bonded_peers(bonds, &num_peers, MYNEWT_VAL(BLE_STORE_MAX_BONDS));
+  // Without a peripheral that uses bonding or secure connections there is no
+  // store, and thus no bonded peers.
+  if (err != BLE_ERR_SUCCESS && err != BLE_HS_ENOTSUP) {
+    return nimble_stack_error(process, err);
+  }
 
   Array* result = process->object_heap()->allocate_array(num_peers, process->null_object());
   for (int i = 0; i < num_peers; i++) {
