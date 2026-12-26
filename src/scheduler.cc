@@ -455,15 +455,17 @@ bool Scheduler::is_running(const Program* program) {
 
 bool Scheduler::kill(const Program* program) {
   Locker locker(mutex_);
+  bool found = false;
+  // Each container that runs the program has its own group.
   for (ProcessGroup* group : groups_) {
     if (group->program() != program) continue;
     for (Process* p : group->processes_) {
       p->signal(Process::KILL);
       process_ready(locker, p);
     }
-    return true;
+    found = true;
   }
-  return false;
+  return found;
 }
 
 void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {

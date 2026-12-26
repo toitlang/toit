@@ -109,14 +109,18 @@ class Container extends ServiceResourceProxy:
   // {container, latch, task} cluster and the finalizer closes the proxy
   // mid-wait (a spurious CLOSED instead of the exit code).
   static waited-on_/Set ::= {}
+  // How many tasks are waiting. If one of them gives up, the others still need the container.
+  waiters_/int := 0
 
   wait -> int:
     code/int? := null
     waited-on_.add this
+    waiters_++
     try:
       code = result_.get
     finally:
-      waited-on_.remove this
+      waiters_--
+      if waiters_ == 0: waited-on_.remove this
     if not code: throw "CLOSED"
     return code
 
