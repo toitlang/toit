@@ -82,8 +82,12 @@ class RpcBroker implements SystemMessageHandler_:
 
     procedure := procedures_.get name
     if not procedure: send-exception-reply.call "No such procedure registered: $name"
-    request := RpcRequest_ pid gid id arguments procedure
-    if not queue_.add request: send-exception-reply.call "Cannot enqueue more requests"
+    is-enqueued := false
+    exception := catch:
+      is-enqueued = queue_.add (RpcRequest_ pid gid id arguments procedure)
+    // Without a reply the client would wait forever.
+    if exception: send-exception-reply.call exception
+    if not is-enqueued: send-exception-reply.call "Cannot enqueue more requests"
 
 class RpcRequest_:
   next/RpcRequest_? := null
@@ -151,7 +155,16 @@ monitor RpcRequestQueue_:
       first_ = last_ = request
     unprocessed_++
 
-    ensure-processing-task_
+    try:
+      ensure-processing-task_
+    finally: | is-exception _ |
+      if is-exception:
+        // There isn't enough memory for the task that should process the request.
+        // Remove the request again. Don't call anything, as that could fail too.
+        last_ = last
+        if last: last.next = null
+        else: first_ = null
+        unprocessed_--
     return true
 
   remove-first task-index/int -> RpcRequest_?:
@@ -207,7 +220,6 @@ monitor RpcRequestQueue_:
     // we do that now. To avoid spending too much memory on tasks, we prefer
     // to keep some requests unprocessed and enqueued.
     while unprocessed_ > tasks_ and tasks_ < processing-tasks_.size:
-      tasks_++
       task-index := processing-tasks_.index-of null
       processing-tasks_[task-index] = task --name="RPC processing task" --background::
         // The task code runs outside the monitor, so the monitor
@@ -230,3 +242,5 @@ monitor RpcRequestQueue_:
           processing-tasks_[task-index] = null
           tasks_--
           ensure-processing-task_
+      // Creating the task fails if there isn't enough memory. Don't count it then.
+      tasks_++
