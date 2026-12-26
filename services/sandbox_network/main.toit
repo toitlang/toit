@@ -84,10 +84,21 @@ main arguments:
   config := arguments is Map ? arguments : ((asset_ "provider") or {:})
   if config is not Map: config = {:}
   network := config.get "network" --if-absent=: asset_ "network"
+  raw-policies := config.get "policies" --if-absent=: asset_ "policies"
+  policies/Map? := null
+  if raw-policies is Map:
+    policies = {:}
+    (raw-policies as Map).do: | key value |
+      gid := key is int ? key : int.parse "$key"
+      policies[gid] = value
+  raw-roots := config.get "default-roots" --if-absent=: asset_ "default-roots"
+  default-roots/List := raw-roots is List ? (raw-roots as List) : []
   services := config.get "services" --if-absent=: ["socket", "http"]
   settings := {:}
   SETTINGS-KEYS_.do: | key | config.get key --if-present=: settings[key] = it
   run-sandbox-network --network=network
+      --policies=policies
+      --default-roots=default-roots
       --socket=(services.contains "socket")
       --http=(services.contains "http")
       --profile=(config.get "profile")

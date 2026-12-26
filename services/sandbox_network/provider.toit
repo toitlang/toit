@@ -38,7 +38,11 @@ The process must run as a trusted container: it uses the network itself
   (sockets, DNS, TLS). Tests give a fake network ($open-network) and free
   memory ($free-memory).
 */
-run-sandbox-network --network/any --socket/bool=true --http/bool=true
+run-sandbox-network --network/any
+    --policies/Map?=null
+    --policy-lookup/Lambda?=null
+    --default-roots/List=[]
+    --socket/bool=true --http/bool=true
     --profile/any=null
     --settings/Map?=null
     --open-network/Lambda=(:: net.open)
@@ -48,8 +52,16 @@ run-sandbox-network --network/any --socket/bool=true --http/bool=true
   if settings: selected = selected.with-settings settings
   if selected.heap > 0: set-max-heap-size_ selected.heap
   catch: print_ "[sandbox network: profile $selected]"
+  converted-policies/Map? := null
+  if policies:
+    converted-policies = {:}
+    policies.do: | gid p |
+      converted-policies[gid] = p == null ? null : network-policy-list p
   core := SandboxNetworkCore
       --policy=(network == null ? null : network-policy-list network)
+      --policies=converted-policies
+      --policy-lookup=policy-lookup
+      --default-roots=default-roots
       --profile=selected
       --open-network=open-network
       --free-memory=free-memory

@@ -24,31 +24,74 @@ namespace toit {
 
 MODULE_IMPLEMENTATION(math, MODULE_MATH)
 
-#define MATH_1_ARG(op) \
-PRIMITIVE(op) { \
-  ARGS(to_double, x); \
-  return Primitive::allocate_double(op(x), process); \
+PRIMITIVE(sin) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(sin(x), process);
 }
 
-#define MATH_2_ARG(op) \
-PRIMITIVE(op) { \
-  ARGS(to_double, x, to_double, y); \
-  return Primitive::allocate_double(op(x, y), process); \
+PRIMITIVE(cos) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(cos(x), process);
 }
 
-MATH_1_ARG(sin);
-MATH_1_ARG(cos);
-MATH_1_ARG(tan);
-MATH_1_ARG(sinh);
-MATH_1_ARG(cosh);
-MATH_1_ARG(tanh);
-MATH_1_ARG(asin);
-MATH_1_ARG(acos);
-MATH_1_ARG(atan);
-MATH_2_ARG(atan2);
-MATH_1_ARG(sqrt);
-MATH_2_ARG(pow);
-MATH_1_ARG(exp);
-MATH_1_ARG(log);
+PRIMITIVE(tan) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(tan(x), process);
+}
+
+PRIMITIVE(sinh) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(sinh(x), process);
+}
+
+PRIMITIVE(cosh) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(cosh(x), process);
+}
+
+PRIMITIVE(tanh) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(tanh(x), process);
+}
+
+PRIMITIVE(asin) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(asin(x), process);
+}
+
+PRIMITIVE(acos) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(acos(x), process);
+}
+
+PRIMITIVE(atan) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(atan(x), process);
+}
+
+PRIMITIVE(atan2) {
+  ARGS(to_double, x, to_double, y);
+  return Primitive::allocate_double(atan2(x, y), process);
+}
+
+PRIMITIVE(sqrt) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(sqrt(x), process);
+}
+
+PRIMITIVE(pow) {
+  ARGS(to_double, x, to_double, y);
+  return Primitive::allocate_double(pow(x, y), process);
+}
+
+PRIMITIVE(exp) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(exp(x), process);
+}
+
+PRIMITIVE(log) {
+  ARGS(to_double, x);
+  return Primitive::allocate_double(log(x), process);
+}
 
 } // namespace toit

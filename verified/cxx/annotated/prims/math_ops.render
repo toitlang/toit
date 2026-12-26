@@ -1,0 +1,249 @@
+// Copyright (C) 2026 Toit contributors.
+//
+// The transcendental and power primitives of src/primitive_math.cc (MODULE_MATH):
+// sin, cos, tan, sinh, cosh, tanh, asin, acos, atan, atan2, sqrt, pow, exp, log.
+// Each decodes one or two numeric arguments (`to_double`: smi, large integer or
+// double; WRONG_OBJECT_TYPE otherwise), calls the scalar libm function (which
+// reads and writes no VM memory), and boxes the resulting double.
+@include ../model/model.cfg
+@verbatim
+#include <math.h>
+#include "boxed_double.gen.h"
+#include "argument_error.gen.h"
+
+double sin(double x);
+  //@ requires true;
+  //@ ensures true;
+double cos(double x);
+  //@ requires true;
+  //@ ensures true;
+double tan(double x);
+  //@ requires true;
+  //@ ensures true;
+double sinh(double x);
+  //@ requires true;
+  //@ ensures true;
+double cosh(double x);
+  //@ requires true;
+  //@ ensures true;
+double tanh(double x);
+  //@ requires true;
+  //@ ensures true;
+double asin(double x);
+  //@ requires true;
+  //@ ensures true;
+double acos(double x);
+  //@ requires true;
+  //@ ensures true;
+double atan(double x);
+  //@ requires true;
+  //@ ensures true;
+double atan2(double x, double y);
+  //@ requires true;
+  //@ ensures true;
+double sqrt(double x);
+  //@ requires true;
+  //@ ensures true;
+double pow(double x, double y);
+  //@ requires true;
+  //@ ensures true;
+double exp(double x);
+  //@ requires true;
+  //@ ensures true;
+double log(double x);
+  //@ requires true;
+  //@ ensures true;
+
+/*@
+fixpoint bool boxed_double_result(list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs2, fixpoint(void *, oinfo) H2, void *result) {
+  return (uword)result % 4 == 3 ? objs2 == objs && H2 == H :
+    objs2 == cons(result, objs) && !mem(result, objs) && has_tag(H2, result, DOUBLE_TAG);
+}
+@*/
+
+@prototypes
+@render src/primitive_math.cc toit::primitive_sin
+PRIMITIVE(sin)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(sin(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_cos
+PRIMITIVE(cos)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(cos(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_tan
+PRIMITIVE(tan)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(tan(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_sinh
+PRIMITIVE(sinh)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(sinh(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_cosh
+PRIMITIVE(cosh)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(cosh(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_tanh
+PRIMITIVE(tanh)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(tanh(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_asin
+PRIMITIVE(asin)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(asin(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_acos
+PRIMITIVE(acos)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(acos(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_atan
+PRIMITIVE(atan)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(atan(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_atan2
+PRIMITIVE(atan2)
+/*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+             pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
+            boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x, to_double, y);
+  return Primitive::allocate_double(atan2(x, y), process);
+}
+
+@render src/primitive_math.cc toit::primitive_sqrt
+PRIMITIVE(sqrt)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(sqrt(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_pow
+PRIMITIVE(pow)
+/*@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+             pointer(__args, ?x0) &*& pointer(__args - 1, ?x1) &*& good(objs, x0) && good(objs, x1); @*/
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& pointer(__args - 1, x1) &*&
+            boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x, to_double, y);
+  return Primitive::allocate_double(pow(x, y), process);
+}
+
+@render src/primitive_math.cc toit::primitive_exp
+PRIMITIVE(exp)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(exp(x), process);
+}
+
+@render src/primitive_math.cc toit::primitive_log
+PRIMITIVE(log)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H) &*& pointer(__args, ?x0) &*& good(objs, x0) == true;
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*&
+            grows(objs, H, objs2, H2) == true &*&
+            pointer(__args, x0) &*& boxed_double_result(objs, H, objs2, H2, result) == true; @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_WRONG_OBJECT_TYPE_INDEX);
+  ARGS(to_double, x);
+  return Primitive::allocate_double(log(x), process);
+}

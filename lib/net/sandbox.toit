@@ -37,6 +37,7 @@ main:
 import io
 import net
 import net.tcp
+import net.udp
 import tls
 import system.api.sandbox-network show *
 
@@ -54,18 +55,42 @@ open --timeout/Duration=(Duration --ms=100) -> SandboxNetwork:
   return SandboxNetwork.internal_ client --tls=false --roots=null
 
 /**
-A network interface for TCP connections through the sandbox socket
-  service. Without TLS, $tcp-connect opens plain TCP connections; the
-  interface returned by $with-tls opens TLS connections instead.
+A network interface ($net.Interface) for TCP and TLS connections through
+  the sandbox socket service. Without TLS, $tcp-connect opens plain TCP
+  connections; the interface returned by $with-tls opens TLS connections
+  instead. Operations disallowed in sandboxes ($resolve, $udp-open,
+  $tcp-listen) throw UNSUPPORTED.
 */
-class SandboxNetwork implements tcp.Interface:
+class SandboxNetwork implements net.Interface:
   client_/SandboxNetworkClient
   tls_/bool
   roots_/List?
+  closed_/bool := false
+  on-closed_/Lambda? := null
 
   constructor.internal_ .client_ --tls/bool --roots/List?:
     tls_ = tls
     roots_ = roots
+
+  name -> string:
+    return "sandbox"
+
+  address -> net.IpAddress:
+    return ZERO-ADDRESS_
+
+  is-closed -> bool:
+    return closed_
+
+  on-closed lambda/Lambda? -> none:
+    on-closed_ = lambda
+
+  /** Sandboxes resolve destinations inside the provider policy. */
+  resolve host/string -> List:
+    throw "UNSUPPORTED"
+
+  /** Sandboxes can't open UDP sockets. */
+  udp-open --port/int?=null -> udp.Socket:
+    throw "UNSUPPORTED"
 
   /**
   Registers a root certificate for this session's TLS connections and
@@ -87,7 +112,12 @@ class SandboxNetwork implements tcp.Interface:
 
   /** Ends the session: its connections and roots. */
   close -> none:
+    if closed_: return
+    closed_ = true
     client_.close
+    cb := on-closed_
+    on-closed_ = null
+    if cb: cb.call
 
   /**
   Connects to $host (a name or an IPv4 address) at $port.

@@ -4,13 +4,16 @@
 
 import expect show *
 import .sandbox
+import crypto.sha
 import crypto.sha256
 
-// The crypto module is not in the measured allowed set. Through the library,
-// the resource group (core.get-generic-resource-group, denied) fails first.
+// SHA-224/256 and SHA-1 use pure-Toit fallbacks in sandboxes, while unported
+// resource-backed hashes (SHA-512) hit PERMISSION_DENIED and direct C++
+// MODULE_CRYPTO primitives remain absent.
 main args:
   sandbox-test args --error="PRIMITIVE_LOOKUP_FAILED": | arguments/Map |
-    expect-throw "PERMISSION_DENIED": sha256.sha256 "data"
+    expect-equals 32 (sha256.sha256 "data").size
+    expect-throw "PERMISSION_DENIED": sha.sha512 "data"
     sha-start_ null 256
 
 sha-start_ group bits/int:

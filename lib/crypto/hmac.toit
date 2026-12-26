@@ -3,6 +3,7 @@
 // found in the lib/LICENSE file.
 
 import crypto.sha show Sha224 Sha256 Sha384 Sha512
+import crypto.sha1 show Sha1
 import crypto.checksum show Checksum checksum
 
 import ..io as io
@@ -55,6 +56,17 @@ class Hmac extends Checksum:
     return Hmac.private_ final-hasher_.clone hasher_.clone
 
 /**
+HMAC using Sha-1 as the underlying hash.
+*/
+class HmacSha1 extends Hmac:
+  /**
+  Construct an Hmac SHA1 Checksum object.
+  The $key must be a string or byte array.
+  */
+  constructor key:
+    super --block-size=Sha1.BLOCK-SIZE key:: Sha1
+
+/**
 HMAC using Sha-224 as the underlying hash.
 */
 class HmacSha224 extends Hmac:
@@ -97,6 +109,16 @@ class HmacSha512 extends Hmac:
   */
   constructor key:
     super --block-size=Sha512.BLOCK-SIZE key:: Sha512
+
+/**
+Computes the HMAC using Sha-1 of the given $data.
+The $data must be a string or byte array.
+The $key (secret) must be a string or byte array.
+*/
+hmac-sha1 --key data -> ByteArray:
+  hmac := HmacSha1 key
+  hmac.add data
+  return hmac.get
 
 /**
 Computes the HMAC using Sha-224 of the given $data.

@@ -1,0 +1,67 @@
+// Copyright (C) 2026 Toit contributors.
+//
+// Safe copied `programs_registry.assets` (src/primitive_programs_registry.cc):
+// allocates an owned, quota-charged ByteArray outside the program heap and
+// copies the read-only flash/image asset payload into it, preserving V5 (no
+// external RawByteTag byte array aliases read-only flash/image memory).
+@include ../model/model.cfg
+@verbatim
+#include "../model/objects.gen.h"
+#include <string.h>
+//@ #include "../model/arith.gh"
+
+// FlashAllocation::program_assets_size reads the program's appended assets
+// header in flash (validated at install time by image_allocation_size).
+int FlashAllocation_program_assets_size(FlashAllocation *self, uint8 **bytes, word *length);
+//@ requires *bytes |-> _ &*& *length |-> _;
+/*@ ensures *bytes |-> ?b &*& *length |-> ?n &*&
+            (result != 0 && n > 0 ? [1/2]uchars(b, n, ?bs) : true); @*/
+
+@prototypes
+@render src/primitive_programs_registry.cc toit::primitive_assets
+PRIMITIVE(assets)
+//@ requires [?f]process(process, ?prog, ?ids) &*& heap(?objs, ?H);
+/*@ ensures [f]process(process, prog, ids) &*& heap(?objs2, ?H2) &*& ro_kept(process, objs, H, H2) == true &*& refs_kept(objs, H, H2) == true &*& oom_clean(objs, H, objs2, H2, result) == true &*& grows(objs, H, objs2, H2) == true &*&
+            ((uword)result % 4 == 3 ? objs2 == objs && H2 == H :
+              objs2 == cons(result, objs) && !mem(result, objs) &&
+              has_tag(H2, result, BYTE_ARRAY_TAG) && blob_ok(H2, result, STRINGS_OR_BYTE_ARRAYS) &&
+              in_program_heap(process, result) == false); @*/
+{
+  //@ grows_refl(objs, H);
+  //@ error_word(Program_OUT_OF_BOUNDS_INDEX);
+  //@ error_word(Program_ALLOCATION_FAILED_INDEX);
+  Program* program = process->program();
+  word size = 0;
+  uint8* bytes = null;
+  if (program->program_assets_size(&bytes, &size) == 0) {
+    size = 0;
+  }
+  //@ assert *(&bytes) |-> ?b &*& *(&size) |-> ?n;
+  if (size < 0 || size > Smi::MAX_SMI_VALUE) {
+    //@ if (n > 0) leak [1/2]uchars(b, n, _);
+    FAIL(OUT_OF_BOUNDS);
+  }
+  ByteArray* result = process->allocate_byte_array(size);
+  if (result == null) {
+    //@ if (n > 0) leak [1/2]uchars(b, n, _);
+    FAIL(ALLOCATION_FAILED);
+  }
+  //@ assert heap(cons(result, objs), ?H2);
+  //@ grows_alloc(objs, H, result, H2);
+  //@ ro_obj_process(process, result);
+  if (size > 0) {
+    ByteArray::Bytes dst(result);
+    //@ heap_holes_open();
+    //@ blob_take(result);
+    //@ uchars_to_chars(blob_base(H2, result));
+    //@ chars_to_chars_((char *)blob_base(H2, result));
+    //@ uchars_to_chars(b);
+    memcpy(dst.address(), bytes, size);
+    //@ chars_to_uchars(blob_base(H2, result));
+    //@ chars_to_uchars(b);
+    //@ blob_give(result);
+    //@ heap_holes_close();
+    //@ leak [1/2]uchars(b, n, _);
+  }
+  return result;
+}

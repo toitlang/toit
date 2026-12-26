@@ -170,6 +170,12 @@ enum { MODULE_TIMER(TIMER_INDEX) };
 #define EVENTS_INDEX(name, arity) EVENTS_##name,
 enum { MODULE_EVENTS(EVENTS_INDEX) };
 #undef EVENTS_INDEX
+#define MATH_INDEX(name, arity) MATH_##name,
+enum { MODULE_MATH(MATH_INDEX) };
+#undef MATH_INDEX
+#define PROGRAMS_REGISTRY_INDEX(name, arity) PROGRAMS_REGISTRY_##name,
+enum { MODULE_PROGRAMS_REGISTRY(PROGRAMS_REGISTRY_INDEX) };
+#undef PROGRAMS_REGISTRY_INDEX
 
 typedef Object* (*PrimitiveFunction)(Process* process, Object** args);
 
@@ -720,6 +726,22 @@ static std::vector<Case> cases() {
     return { cow(p, 16), smi(1), smi(4), bytes(p, 16), smi(1), smi(4), smi(4), p->null_object(),
              smi(0), smi(0xff), smi(0) };
   });
+  add("math.sin", MODULE_INDEX_math, MATH_sin, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5) }; });
+  add("math.cos", MODULE_INDEX_math, MATH_cos, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5) }; });
+  add("math.tan", MODULE_INDEX_math, MATH_tan, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5) }; });
+  add("math.sinh", MODULE_INDEX_math, MATH_sinh, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5) }; });
+  add("math.cosh", MODULE_INDEX_math, MATH_cosh, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5) }; });
+  add("math.tanh", MODULE_INDEX_math, MATH_tanh, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5) }; });
+  add("math.asin", MODULE_INDEX_math, MATH_asin, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5) }; });
+  add("math.acos", MODULE_INDEX_math, MATH_acos, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5) }; });
+  add("math.atan", MODULE_INDEX_math, MATH_atan, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5) }; });
+  add("math.atan2", MODULE_INDEX_math, MATH_atan2, [](Process* p) -> std::vector<Object*> { return { dbl(p, 0.5), dbl(p, 1.0) }; });
+  add("math.sqrt", MODULE_INDEX_math, MATH_sqrt, [](Process* p) -> std::vector<Object*> { return { dbl(p, 2.0) }; });
+  add("math.pow", MODULE_INDEX_math, MATH_pow, [](Process* p) -> std::vector<Object*> { return { dbl(p, 2.0), dbl(p, 3.0) }; });
+  add("math.exp", MODULE_INDEX_math, MATH_exp, [](Process* p) -> std::vector<Object*> { return { dbl(p, 1.0) }; });
+  add("math.log", MODULE_INDEX_math, MATH_log, [](Process* p) -> std::vector<Object*> { return { dbl(p, 2.0) }; });
+  add("programs_registry.assets", MODULE_INDEX_programs_registry, PROGRAMS_REGISTRY_assets,
+      [](Process* p) -> std::vector<Object*> { return {}; });
 
   // Process state: finalizers, messages, arguments, timers, notifiers.
   add(CORE(add_finalizer), [](Process* p) -> std::vector<Object*> { return { list(p, 1, 2), p->null_object() }; });

@@ -47,11 +47,19 @@ struct BitmapIndex {
   };
 };
 
+struct ProgramsRegistryIndex {
+  enum Enum {
+    MODULE_PROGRAMS_REGISTRY(PRIMITIVE_INDEX)
+    count
+  };
+};
+
 #undef PRIMITIVE_INDEX
 
 #define PRIMITIVE_COUNT(name, arity) + 1
 static const unsigned CORE_COUNT = 0 MODULE_CORE(PRIMITIVE_COUNT);
 static const unsigned BITMAP_COUNT = 0 MODULE_BITMAP(PRIMITIVE_COUNT);
+static const unsigned PROGRAMS_REGISTRY_COUNT = 0 MODULE_PROGRAMS_REGISTRY(PRIMITIVE_COUNT);
 #undef PRIMITIVE_COUNT
 
 #ifndef TOIT_NO_SANDBOX
@@ -225,6 +233,10 @@ static const uint16 UNTRUSTED_BITMAP[] = {
   BitmapIndex::blit,
   BitmapIndex::byte_zap,
 };
+
+static const uint16 UNTRUSTED_PROGRAMS_REGISTRY[] = {
+  ProgramsRegistryIndex::assets,
+};
 #endif  // TOIT_NO_SANDBOX
 
 // The verifier's primitive tables (verifier_arities): every primitive's
@@ -261,7 +273,11 @@ static void build_untrusted_verifier_arities() {
     untrusted_verifier_arities[i] = PrimitivePolicy::VERIFIER_ABSENT;
   }
   // The partly allowed modules: denied unless listed.
-  static const unsigned PARTLY[] = { MODULE_INDEX_core, MODULE_INDEX_bitmap };
+  static const unsigned PARTLY[] = {
+    MODULE_INDEX_core,
+    MODULE_INDEX_bitmap,
+    MODULE_INDEX_programs_registry,
+  };
   for (unsigned i = 0; i < ARRAY_SIZE(PARTLY); i++) {
     unsigned start = verifier_module_start(PARTLY[i]);
     for (unsigned j = 0; j < verifier_module_counts[PARTLY[i]]; j++) {
@@ -278,7 +294,16 @@ static void build_untrusted_verifier_arities() {
     unsigned at = bitmap + UNTRUSTED_BITMAP[i];
     untrusted_verifier_arities[at] = all_verifier_arities[at];
   }
-  static const unsigned WHOLE[] = { MODULE_INDEX_timer, MODULE_INDEX_events };
+  unsigned programs_registry = verifier_module_start(MODULE_INDEX_programs_registry);
+  for (unsigned i = 0; i < ARRAY_SIZE(UNTRUSTED_PROGRAMS_REGISTRY); i++) {
+    unsigned at = programs_registry + UNTRUSTED_PROGRAMS_REGISTRY[i];
+    untrusted_verifier_arities[at] = all_verifier_arities[at];
+  }
+  static const unsigned WHOLE[] = {
+    MODULE_INDEX_timer,
+    MODULE_INDEX_events,
+    MODULE_INDEX_math,
+  };
   for (unsigned i = 0; i < ARRAY_SIZE(WHOLE); i++) {
     unsigned start = verifier_module_start(WHOLE[i]);
     for (unsigned j = 0; j < verifier_module_counts[WHOLE[i]]; j++) {
@@ -292,6 +317,7 @@ static void build_untrusted_verifier_arities() {
 // but point to [primitive_denied].
 static PrimitiveEntry untrusted_core_table[CORE_COUNT];
 static PrimitiveEntry untrusted_bitmap_table[BITMAP_COUNT];
+static PrimitiveEntry untrusted_programs_registry_table[PROGRAMS_REGISTRY_COUNT];
 
 static Object* primitive_denied(Process* process, Object** arguments) {
   FAIL(PERMISSION_DENIED);
@@ -378,9 +404,22 @@ void PrimitivePolicy::initialize_untrusted() {
     lengths_[MODULE_INDEX_bitmap] = BITMAP_COUNT;
   }
 
-  // The timer and events modules are allowed as a whole: sleep, timeouts and
-  // monitors need them. Both only operate on resources the process owns.
-  static const unsigned WHOLE_MODULES[] = { MODULE_INDEX_timer, MODULE_INDEX_events };
+  if (Primitive::at(MODULE_INDEX_programs_registry, 0) != null) {
+    build_partial_table(untrusted_programs_registry_table, MODULE_INDEX_programs_registry,
+                        PROGRAMS_REGISTRY_COUNT, UNTRUSTED_PROGRAMS_REGISTRY,
+                        ARRAY_SIZE(UNTRUSTED_PROGRAMS_REGISTRY));
+    tables_[MODULE_INDEX_programs_registry] = untrusted_programs_registry_table;
+    lengths_[MODULE_INDEX_programs_registry] = PROGRAMS_REGISTRY_COUNT;
+  }
+
+  // The timer, events and math modules are allowed as a whole: sleep,
+  // timeouts and monitors need timer and events (both only operate on
+  // resources the process owns), and math is pure scalar floating-point.
+  static const unsigned WHOLE_MODULES[] = {
+    MODULE_INDEX_timer,
+    MODULE_INDEX_events,
+    MODULE_INDEX_math,
+  };
   for (unsigned i = 0; i < ARRAY_SIZE(WHOLE_MODULES); i++) {
     unsigned module = WHOLE_MODULES[i];
     const PrimitiveEntry* table = Primitive::at(module, 0);

@@ -24,7 +24,8 @@ MODULE_IMPLEMENTATION(encoding, MODULE_ENCODING)
 
 PRIMITIVE(base64_encode)  {
   ARGS(Blob, data, bool, url_mode);
-  int out_len = Base64Encoder::output_size(data.length(), url_mode);
+  if (data.length() < 0 || data.length() > (INT_MAX / 4) * 3 - 2) FAIL(OUT_OF_RANGE);
+  word out_len = Base64Encoder::output_size(data.length(), url_mode);
 
   ByteArray* buffer = process->allocate_byte_array(out_len);
   if (buffer == null) FAIL(ALLOCATION_FAILED);

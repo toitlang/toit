@@ -64,6 +64,7 @@ import rpc.broker
 import system.services show ServiceProvider ServiceHandler ServiceResource
 import system.api.sandbox-network show CHUNK-SIZE STATE-CONNECTING STATE-OPEN
     STATE-INDEX READ-INDEX WRITE-INDEX CLOSE-WRITE-INDEX ADD-ROOT-INDEX STATS-INDEX
+    root-bytes
 
 import .policy
 import .roots
@@ -230,28 +231,73 @@ class SandboxNetworkCore:
   // state of its container, so it stays while the container has
   // connections.
   grants_/Map ::= {:}
+  // Per-container (gid) policy overrides; falls back to the default policy.
+  policy-overrides_/Map ::= {:}
   // Returns the network policy of a group (see `network-policy-list`).
-  policy-lookup_/Lambda
+  policy-lookup_/Lambda := :: null
 
   roots ::= RootStore
   client-roots_/Map ::= {:}  // Map<int, ClientRoots>, by client id.
+  // Shared firmware root certificates (used when a client brings none).
+  default-roots_/List := []
+  // Callbacks returning true when an idle pooled socket was evicted to free
+  // a connection slot or memory.
+  idle-evictors_/List ::= []
 
   /**
-  Creates the core with the network $policy that applies to every client
-    (in the form of `network-policy-list`; null: no network). Throws if the
-    policy is malformed.
+  Creates the core with the default network $policy (in the form of
+    `network-policy-list`; null: no network), optional per-container
+    $policies (map of gid to policy), an optional $policy-lookup lambda
+    (`gid -> policy`), and optional firmware $default-roots (list of
+    $tls.RootCertificate, DER or PEM bytes/strings). Throws if any policy
+    is malformed.
 
   The $open-network lambda opens the network interface (tests give a fake
     one); $free-memory returns the system's free memory.
   */
   constructor --policy/any
+      --policies/Map?=null
+      --policy-lookup/Lambda?=null
+      --default-roots/List=[]
       --.profile/Profile=Profile.NORMAL
       --open-network/Lambda=(:: net.open)
       --free-memory/Lambda=(:: system-free-memory):
-    if policy != null: NetworkGrant policy  // Check it now.
-    policy-lookup_ = :: | gid | policy
     open-network_ = open-network
     free-memory_ = free-memory
+    if policy != null: NetworkGrant policy  // Check it now.
+    if policies:
+      policies.do: | gid p |
+        if gid is not int: throw "INVALID_ARGUMENT"
+        if p != null: NetworkGrant p
+        policy-overrides_[gid] = p
+    if policy-lookup:
+      policy-lookup_ = policy-lookup
+    else:
+      policy-lookup_ = :: | gid |
+        if policy-overrides_.contains gid: policy-overrides_[gid]
+        else: policy
+    default-roots_ = default-roots.map: | r |
+      roots.acquire (ClientRoots.to-der_ (root-bytes r))
+
+  /** Sets or replaces the network policy for container $gid. */
+  set-policy gid/int policy/any -> none:
+    if policy != null: NetworkGrant policy
+    policy-overrides_[gid] = policy
+    grants_.remove gid
+
+  /** Removes any per-container policy override for container $gid. */
+  clear-policy gid/int -> none:
+    policy-overrides_.remove gid
+    grants_.remove gid
+
+  /** Registers a callback (`-> bool`) that evicts one idle pooled socket. */
+  register-idle-evictor evictor/Lambda -> none:
+    idle-evictors_.add evictor
+
+  evict-idle_ -> bool:
+    idle-evictors_.do: | evictor/Lambda |
+      if evictor.call: return true
+    return false
 
   /**
   The network policy, with the limiter state, of the container of $gid;
@@ -355,16 +401,22 @@ class SandboxNetworkCore:
   /**
   Takes a connection from the limits: the $grant's, the profile's total,
     and the device's free memory (for a $tls connection
-    $Profile.tls-min-free). Throws NETWORK_QUOTA_EXCEEDED.
+    $Profile.tls-min-free). Evicts idle pooled sockets before refusing
+    with NETWORK_QUOTA_EXCEEDED.
   */
   open-connection grant/NetworkGrant --tls/bool=false -> none:
-    if connections_ >= profile.max-connections: throw "NETWORK_QUOTA_EXCEEDED"
-    if profile.min-free > 0 and free-memory_.call < profile.min-free:
-      throw "NETWORK_QUOTA_EXCEEDED"
-    if tls: check-tls-memory
-    grant.open-connection
-    connections_++
-    cancel-idle-close_
+    while true:
+      exception := catch:
+        if connections_ >= profile.max-connections: throw "NETWORK_QUOTA_EXCEEDED"
+        if profile.min-free > 0 and free-memory_.call < profile.min-free:
+          throw "NETWORK_QUOTA_EXCEEDED"
+        if tls: check-tls-memory
+        grant.open-connection
+        connections_++
+        cancel-idle-close_
+        return
+      if exception == "NETWORK_QUOTA_EXCEEDED" and evict-idle_: continue
+      throw exception
 
   /**
   Throws NETWORK_QUOTA_EXCEEDED if the device has less free memory than a
@@ -398,17 +450,19 @@ class SandboxNetworkCore:
 
   /**
   The roots a TLS connection of $client may verify with: the client's roots
-    with the given $ids (all if null), restricted to the ones the policy
-    pins for the destination. Throws NETWORK_DENIED if the policy requires a
-    pin and no rule for the destination has one, and TLS_NO_ROOTS if the
-    client brings no root (it registered none, or selected none): the
-    provider has no roots of its own, so the verification couldn't succeed.
-    Nothing is connected in either case.
+    with the given $ids (all if null), falling back to the provider's
+    firmware $default-roots_ when the client registered none and $ids is
+    null, restricted to the ones the policy pins for the destination.
+    Throws NETWORK_DENIED if the policy requires a pin and no rule for the
+    destination has one, and TLS_NO_ROOTS if neither the client nor the
+    provider supplies a root. Nothing is connected in either case.
   */
   tls-roots client/int ids/List? grant/NetworkGrant host/string port/int --path/string? -> List:
     pins := grant.pins-for host port --path=path
     if pins and pins.is-empty: throw "NETWORK_DENIED"
     selected := (roots-of client).select ids
+    if selected.is-empty and ids == null and not default-roots_.is-empty:
+      selected = default-roots_
     if selected.is-empty: throw "TLS_NO_ROOTS"
     if not pins: return selected
     return selected.filter: | entry/RootEntry | pins.contains entry.hash
@@ -452,6 +506,7 @@ class SandboxConnection extends ServiceResource:
   read-buffers_/int
 
   socket_ := null              // A tcp.Socket or tls.Socket.
+  reused-socket_/bool := false
   connected_/bool := false
   error_/string? := null
   closed_/bool := false
@@ -515,11 +570,49 @@ class SandboxConnection extends ServiceResource:
       // socket may not have reached $socket_.
       if (closed_ or released_) and raw: catch: raw.close
 
+  take-pooled-socket_ -> any:
+    return null
+
+  retry-pooled-sync_ -> bool:
+    return false
+
+  can-retry-after-error_ -> bool:
+    return false
+
+  on-socket-retry_ -> none:
+
+  recycle-socket_ -> bool:
+    return false
+
   run-connection_ [connected] -> none:
     exception := catch:
+      pooled := take-pooled-socket_
+      if pooled:
+        socket_ = pooled
+        reused-socket_ = true
+        connected_ = true
+        changed_
+        if closed_ or released_: return
+        if retry-pooled-sync_:
+          retry-err := catch:
+            write-head_
+            reader_
+          if not retry-err:
+            wait-empty-writer_
+            return
+          if not can-retry-after-error_ or closed_ or released_:
+            throw retry-err
+          close-socket_
+          reused-socket_ = false
+          on-socket-retry_
+        else:
+          task --background:: writer_
+          reader_
+          return
       // Without a root the verification can't succeed (the provider has
       // none of its own).
       if use-tls and roots_.is-empty: throw "TLS_FAILED"
+      if use-tls: core.check-tls-memory
       address := core.resolve host port grant
       if closed_ or released_: return
       raw := null
@@ -555,6 +648,14 @@ class SandboxConnection extends ServiceResource:
       task --background:: writer_
       reader_
     if exception: fail_ exception
+
+  // Waits for the client's close-write on a zero-body request whose head
+  // was already written synchronously on a reused keep-alive socket.
+  wait-empty-writer_ -> none:
+    signal_.wait: out-closing_ or closed_ or released_
+    if closed_ or released_: return
+    out-done_ = true
+    release-if-done_
 
   // Writes what the client gives (framed by $write-data_).
   writer_ -> none:
@@ -687,13 +788,18 @@ class SandboxConnection extends ServiceResource:
     if released_ or closed_: return
     released_ = true
     signal_.raise
-    close-socket_
+    recycled := recycle-socket_
+    if recycled:
+      socket_ = null
+    else:
+      close-socket_
     in_ = null
     spare_ = null
     out_ = null
     if deadline-task_ and deadline-task_ != Task.current: deadline-task_.cancel
     deadline-task_ = null
-    core.close-connection grant
+    if not recycled:
+      core.close-connection grant
 
   release-if-done_ -> none:
     if end-delivered_ and out-done_: release_
