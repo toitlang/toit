@@ -716,7 +716,7 @@ namespace toit {
   PRIMITIVE(resample_linear, 8)              \
 
 #define MODULE_TENSOR(PRIMITIVE)             \
-  PRIMITIVE(conv2d, 14)                      \
+  PRIMITIVE(conv2d, 8)                       \
 
 #define MODULE_EVENTS(PRIMITIVE)             \
   PRIMITIVE(read_state, 2)                   \
