@@ -63,3 +63,19 @@ main:
   expect-equals "bird" exception
 
   // TODO(kasper): Find a good way to test stack traces.
+
+  test-custom-equality
+
+/**
+An exception whose operator doesn't work for other types.
+*/
+class CustomException:
+  code/int
+  constructor .code:
+  operator == other/CustomException -> bool:
+    return code == other.code
+
+test-custom-equality:
+  thrown := CustomException 42
+  expect (identical thrown (catch: throw thrown))
+  expect (identical thrown (catch --unwind=(: false): throw thrown))

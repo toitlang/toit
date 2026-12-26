@@ -185,9 +185,10 @@ Whether the $exception is one that is thrown when there isn't enough memory.
 Doesn't allocate.
 */
 is-out-of-memory_ exception/any -> bool:
-  return exception == "OUT_OF_MEMORY"
-      or exception == "ALLOCATION_FAILED"
-      or exception == "MALLOC_FAILED"
+  // Without '==', as the exception can be an object with its own operator.
+  return identical exception "OUT_OF_MEMORY"
+      or identical exception "ALLOCATION_FAILED"
+      or identical exception "MALLOC_FAILED"
 
 // ----------------------------------------------------------------------------
 // ----------------------------------------------------------------------------
