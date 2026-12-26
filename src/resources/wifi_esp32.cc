@@ -140,7 +140,7 @@ class WifiResourceGroup : public ResourceGroup {
 
   esp_err_t establish(WifiEvents* wifi, const char* ssid, const char* password, bool broadcast, int channel);
 
-  esp_err_t init_scan(WifiEvents* wifi);
+  esp_err_t init_scan();
 
   esp_err_t start_scan(bool passive, int channel, uint32_t period_ms);
 
@@ -209,7 +209,7 @@ class WifiResourceGroup : public ResourceGroup {
     RtcMemory::set_wifi_channel(primary_channel);
   }
 
-  static const int DEINIT_ATTEMPTS = 3;
+  static const int DEINIT_ATTEMPTS = 50;
   static const int DEINIT_DELAY_MS = 20;
 };
 
@@ -226,8 +226,11 @@ class WifiEvents : public SystemResource {
   };
 
   TAG(WifiEvents);
-  explicit WifiEvents(WifiResourceGroup* group)
+  // With [only_scan], the resource only signals that a scan is done. It then
+  // never disconnects or stops the WiFi, which another resource may be using.
+  explicit WifiEvents(WifiResourceGroup* group, bool only_scan = false)
       : SystemResource(group, WIFI_EVENT)
+      , only_scan_(only_scan)
       , disconnect_reason_(WIFI_REASON_UNSPECIFIED)
       , state_(STOPPED) {}
 
@@ -238,18 +241,17 @@ class WifiEvents : public SystemResource {
     // For example, if we asked to disconnect or stop, we might not yet have
     // received the success-event.
     State state = this->state();
-    esp_err_t err = ESP_OK;
     if (state >= CONNECTING) {
       for (int i = 0; i < DISCONNECT_ATTEMPTS; i++) {
-        err = esp_wifi_disconnect();
-        if (err == ESP_OK) break;
+        // An error is no reason to give up: stopping the WiFi disconnects too.
+        if (esp_wifi_disconnect() == ESP_OK) break;
         // We couldn't disconnect. Wait a bit and try again.
         // We really don't like doing this, as we are blocking the interpreter, but
         // we are likely in a shutdown, so there isn't much choice.
         vTaskDelay(DISCONNECT_DELAY_MS / portTICK_PERIOD_MS);
       }
     }
-    FATAL_IF_NOT_ESP_OK(err);
+    esp_err_t err = ESP_OK;
     if (state >= STARTING) {
       for (int i = 0; i < STOP_ATTEMPTS; i++) {
         // Similar to the disconnect, we might get an error from the esp-idf
@@ -264,6 +266,8 @@ class WifiEvents : public SystemResource {
     FATAL_IF_NOT_ESP_OK(err);
   }
 
+  bool only_scan() const { return only_scan_; }
+
   uint8 disconnect_reason() const { return disconnect_reason_; }
   void set_disconnect_reason(uint8 reason) { disconnect_reason_ = reason; }
 
@@ -272,13 +276,14 @@ class WifiEvents : public SystemResource {
 
  private:
   friend class WifiResourceGroup;
+  const bool only_scan_;
   uint8 disconnect_reason_;
   State state_;
 
   static const int DISCONNECT_ATTEMPTS = 3;
   static const int DISCONNECT_DELAY_MS = 20;
 
-  static const int STOP_ATTEMPTS = 3;
+  static const int STOP_ATTEMPTS = 50;
   static const int STOP_DELAY_MS = 20;
 };
 
@@ -292,6 +297,11 @@ class WifiIpEvents : public SystemResource {
 uint32 WifiResourceGroup::on_event_wifi(Resource* resource, word data, uint32 state) {
   SystemEvent* system_event = reinterpret_cast<SystemEvent*>(data);
   WifiEvents* events = static_cast<WifiEvents*>(resource);
+
+  if (events->only_scan()) {
+    if (system_event->id == WIFI_EVENT_SCAN_DONE) state |= WIFI_SCAN_DONE;
+    return state;
+  }
 
   switch (system_event->id) {
     case WIFI_EVENT_STA_CONNECTED: {
@@ -541,13 +551,12 @@ esp_err_t WifiResourceGroup::establish(WifiEvents* events,
   return wifi_driver_start();
 }
 
-esp_err_t WifiResourceGroup::init_scan(WifiEvents* events) {
+esp_err_t WifiResourceGroup::init_scan() {
   if (!wifi_driver_start_memory_available()) return ESP_ERR_NO_MEM;
   esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
   if (err != ESP_OK) return err;
 
-  reconnects_remaining_ = 0;
-  events->set_state(WifiEvents::STARTING);
+  // If this starts the driver, then the destructor of the group stops it again.
   return wifi_driver_start();
 }
 
@@ -804,12 +813,12 @@ PRIMITIVE(init_scan) {
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
-  WifiEvents* wifi = _new WifiEvents(group);
+  WifiEvents* wifi = _new WifiEvents(group, true);
   if (wifi == null) FAIL(MALLOC_FAILED);
 
   group->register_resource(wifi);
 
-  esp_err_t ret = group->init_scan(wifi);
+  esp_err_t ret = group->init_scan();
   if (ret != ESP_OK) {
     group->unregister_resource(wifi);
     return Primitive::os_error(ret, process);

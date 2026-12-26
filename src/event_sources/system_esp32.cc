@@ -72,7 +72,13 @@ void SystemEventSource::run(const std::function<void ()>& func) {
 void SystemEventSource::on_register_resource(Locker& locker, Resource* resource) {
   SystemResource* system_resource = static_cast<SystemResource*>(resource);
   esp_event_base_t base = system_resource->event_base();
-  int32_t id = system_resource->event_id();
+  // ESP-IDF keeps only one registration per handler function, base and id, but
+  // several resources can listen to the same events. We thus register the
+  // handler once for each event base, and never unregister it: on_event only
+  // looks at the resources that currently exist.
+  for (int i = 0; i < number_of_registered_bases_; i++) {
+    if (registered_bases_[i] == base) return;
+  }
   { // The call to register the event handler must be done
     // without holding the lock, because registering might
     // be forced to wait until any ongoing event handling
@@ -80,20 +86,15 @@ void SystemEventSource::on_register_resource(Locker& locker, Resource* resource)
     // the mutex in SystemEventSource::on_event, then we
     // would get stuck here if we do not release the lock.
     Unlocker unlock(locker);
-    FATAL_IF_NOT_ESP_OK(esp_event_handler_register(base, id, on_event, this));
+    // If another thread does the same at the same time, then the second
+    // registration just replaces the first one.
+    FATAL_IF_NOT_ESP_OK(esp_event_handler_register(base, ESP_EVENT_ANY_ID, on_event, this));
   }
-}
-
-void SystemEventSource::on_unregister_resource(Locker& locker, Resource* resource) {
-  SystemResource* system_resource = static_cast<SystemResource*>(resource);
-  esp_event_base_t base = system_resource->event_base();
-  int32_t id = system_resource->event_id();
-  { // The call to unregister the event handler must be done
-    // without holding the lock. See comment for the equivalent
-    // situation in SystemEventSource::on_register_resource.
-    Unlocker unlock(locker);
-    FATAL_IF_NOT_ESP_OK(esp_event_handler_unregister(base, id, on_event));
+  for (int i = 0; i < number_of_registered_bases_; i++) {
+    if (registered_bases_[i] == base) return;
   }
+  if (number_of_registered_bases_ == MAX_REGISTERED_BASES) FATAL("too many event bases");
+  registered_bases_[number_of_registered_bases_++] = base;
 }
 
 void SystemEventSource::on_event(esp_event_base_t base, int32_t id, void* event_data) {

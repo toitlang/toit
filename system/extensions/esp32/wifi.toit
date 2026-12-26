@@ -31,7 +31,7 @@ import system.storage
 import system.api.wifi show WifiService
 import system.api.network show NetworkService
 import system.services show ServiceResource
-import system.base.network show NetworkModule NetworkResource NetworkState
+import system.base.network show ClosableNetworkModule NetworkResource NetworkState
 
 import ..shared.network-base
 
@@ -91,6 +91,9 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
 
     module ::= (state_.up: WifiModule.sta this ssid password) as WifiModule
     try:
+      // The connection can be lost before the resource exists. The client would
+      // never hear about it. Nothing yields between this check and the creation.
+      if module.is-closed: throw "NETWORK_CLOSED"
       if module.ap:
         throw "wifi already established in AP mode"
       if module.ssid != ssid or module.password != password:
@@ -126,6 +129,7 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
 
     module ::= (state_.up: WifiModule.ap this ssid password broadcast channel) as WifiModule
     try:
+      if module.is-closed: throw "NETWORK_CLOSED"
       if not module.ap:
         throw "wifi already connected in STA mode"
       if module.ssid != ssid or module.password != password:
@@ -166,12 +170,15 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
       // the state lock, so others can't interfere with us. They
       // will have to wait their turn to bring the network up.
       unconnected := WifiModule.sta this "" ""
-      return unconnected.scan channels passive period --close
+      try:
+        return unconnected.scan channels passive period
+      finally:
+        critical-do: unconnected.disconnect
     try:
       // Scan using the connected network module.
       return (connected as WifiModule).scan channels passive period
     finally:
-      state_.down
+      critical-do: state_.down
 
   configure config/Map? -> none:
     if config:
@@ -190,7 +197,7 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
   udp-open --port/int?=null -> udp.Socket:
     return udp-module.Socket this "0.0.0.0" (port ? port : 0)
 
-class WifiModule implements NetworkModule:
+class WifiModule implements ClosableNetworkModule:
   static WIFI-CONNECTED    ::= 1 << 0
   static WIFI-IP-ASSIGNED  ::= 1 << 1
   static WIFI-IP-LOST      ::= 1 << 2
@@ -201,6 +208,9 @@ class WifiModule implements NetworkModule:
   static WIFI-RETRY-DELAY_     ::= Duration --s=1
   static WIFI-CONNECT-TIMEOUT_ ::= Duration --s=24
   static WIFI-DHCP-TIMEOUT_    ::= Duration --s=16
+  // Added to the requested period of a scan. The driver needs time to switch
+  // channels, and it returns to the channel of the connection in between.
+  static WIFI-SCAN-MARGIN_     ::= Duration --s=5
 
   logger_/log.Logger ::= log.default.with-name "wifi"
   service/WifiServiceProvider
@@ -216,7 +226,11 @@ class WifiModule implements NetworkModule:
   resource-group_ := ?
   wifi-events_/monitor.ResourceState_? := null
   ip-events_/monitor.ResourceState_? := null
+  scan-events_/monitor.ResourceState_? := null
+  // The driver only does one scan at a time.
+  scan-mutex_/monitor.Mutex ::= monitor.Mutex
   address_/net.IpAddress? := null
+  is-closed_/bool := false
 
   constructor.sta .service .ssid .password:
     resource-group_ = wifi-init_ false
@@ -226,7 +240,11 @@ class WifiModule implements NetworkModule:
     resource-group_ = wifi-init_ true
     ap = true
 
+  is-closed -> bool:
+    return is-closed_
+
   address -> net.IpAddress:
+    if not address_: throw "NETWORK_CLOSED"
     return address_
 
   connect -> none:
@@ -249,18 +267,23 @@ class WifiModule implements NetworkModule:
     // to make sure we still clean up. Logging and disposing
     // are (potentially) monitor operations, so we have to be
     // extra careful around those.
-    critical-do:
-      logger_.debug "closing"
-      if wifi-events_:
-        wifi-events_.dispose
-        wifi-events_ = null
-      if ip-events_:
-        ip-events_.dispose
-        ip-events_ = null
-
-    wifi-close_ resource-group
-    address_ = null
-    service.on-module-closed this
+    try:
+      critical-do --respect-deadline=false:
+        if wifi-events_:
+          wifi-events_.dispose
+          wifi-events_ = null
+        if ip-events_:
+          ip-events_.dispose
+          ip-events_ = null
+        // A scan would wait forever: its resource is closed with the group.
+        if scan-events_: scan-events_.dispose
+        logger_.debug "closing"
+    finally:
+      // Without this the WiFi can't be used again until the next restart.
+      wifi-close_ resource-group
+      is-closed_ = true
+      address_ = null
+      service.on-module-closed this
 
   wait-for-connected_:
     try:
@@ -273,8 +296,10 @@ class WifiModule implements NetworkModule:
         state := wifi-events_.wait
         if (state & WIFI-CONNECTED) != 0:
           wifi-events_.clear-state WIFI-CONNECTED
-          logger_.debug "connected"
+          // Install the callback before logging, which may yield. Otherwise
+          // we could miss a disconnect.
           wifi-events_.set-callback:: on-event_ it
+          logger_.debug "connected"
           return
         else if (state & WIFI-RETRY) != 0:
           // We will be creating a new ResourceState object on the next
@@ -300,11 +325,13 @@ class WifiModule implements NetworkModule:
     state := ip-events_.wait
     if (state & WIFI-IP-ASSIGNED) == 0: throw "IP_ASSIGN_FAILED"
     ip-events_.clear-state WIFI-IP-ASSIGNED
+    // Install the callback before anything that may yield. Otherwise we could
+    // miss a lost address.
+    ip-events_.set-callback:: on-event_ it
     ip ::= (wifi-get-ip_ resource-group_ OWN-ADDRESS-INDEX_) or #[0, 0, 0, 0]
     address_ = net.IpAddress ip
     logger_.info "network address dynamically assigned through dhcp" --tags={"ip": address_}
     configure-dns_ --from-dhcp
-    ip-events_.set-callback:: on-event_ it
 
   wait-for-static-ip-address_ -> none:
     ip ::= (wifi-get-ip_ resource-group_ OWN-ADDRESS-INDEX_) or #[0, 0, 0, 0]
@@ -331,27 +358,32 @@ class WifiModule implements NetworkModule:
   ap-info -> List:
     return wifi-get-ap-info_ resource-group_
 
-  scan channels/ByteArray passive/bool period/int --close/bool=false -> List:
+  scan channels/ByteArray passive/bool period/int -> List:
+    return scan-mutex_.do: scan_ channels passive period
+
+  scan_ channels/ByteArray passive/bool period/int -> List:
     if ap or not resource-group_:
       throw "wifi is AP mode or not initialized"
 
     resource := wifi-init-scan_ resource-group_
     scan-events := monitor.ResourceState_ resource-group_ resource
+    scan-events_ = scan-events
     try:
       result := []
       channels.do:
+        if not resource-group_: throw "WIFI_SCAN_ERROR"
         wifi-start-scan_ resource-group_ it passive period
-        state := scan-events.wait
+        state := with-timeout (WIFI-SCAN-MARGIN_ + (Duration --ms=period)): scan-events.wait
         if (state & WIFI-SCAN-DONE) == 0: throw "WIFI_SCAN_ERROR"
         scan-events.clear-state WIFI-SCAN-DONE
         array := wifi-read-scan_ resource-group_
         result.add-all array
       return result
     finally:
-      scan-events.dispose
-      if close:
-        wifi-close_ resource-group_
-        resource-group_ = null
+      critical-do: scan-events.dispose
+      scan-events_ = null
+      // If the network was closed in the meantime, then the resource is gone.
+      if resource-group_: wifi-disconnect_ resource-group_ resource
 
   on-event_ state/int:
     // TODO(kasper): We should be clearing the state in the
