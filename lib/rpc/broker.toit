@@ -22,6 +22,10 @@ class RpcBroker implements SystemMessageHandler_:
   procedures_/Map ::= {:}
   queue_/RpcRequestQueue_ ::= RpcRequestQueue_ MAX-TASKS
 
+  // Called with the process id and the request id when a client cancels a request
+  // that has already been answered. The client didn't take the result.
+  on-late-cancel_/Lambda? := null
+
   install:
     set-system-message-handler_ SYSTEM-RPC-REQUEST_ this
     set-system-message-handler_ SYSTEM-RPC-CANCEL_ this
@@ -50,6 +54,15 @@ class RpcBroker implements SystemMessageHandler_:
     procedures_.remove name
 
   /**
+  The request that the current task is processing.
+  Null if the current task isn't processing a request.
+  */
+  current-request_ -> RpcRequest_?:
+    // Accesses the fields directly, so it doesn't need the lock of the queue.
+    index := queue_.processing-tasks_.index-of Task.current
+    return index < 0 ? null : queue_.processing-requests_[index]
+
+  /**
   Cancels all requests associated with a given process id (pid).
   */
   cancel-requests pid/int -> none:
@@ -68,7 +81,12 @@ class RpcBroker implements SystemMessageHandler_:
     if message is not List or message.size < 1 or message[0] is not int: return
     id/int := message[0]
     if type == SYSTEM-RPC-CANCEL_:
-      queue_.cancel: | request/RpcRequest_ | request.pid == pid and request.id == id
+      found := false
+      queue_.cancel: | request/RpcRequest_ |
+        match := request.pid == pid and request.id == id
+        if match: found = true
+        match
+      if not found and on-late-cancel_: on-late-cancel_.call pid id
       return
 
     assert: type == SYSTEM-RPC-REQUEST_
@@ -94,7 +112,30 @@ class RpcRequest_:
   arguments/any
   procedure/Lambda
 
+  // Whether the client canceled this request, or is gone.
+  is-canceled/bool := false
+  // The resources that were created for the client while processing this request.
+  // They have a 'close' method.
+  resources_/List? := null
+
   constructor .pid .gid .id .arguments .procedure:
+
+  add-resource resource/any -> none:
+    if not resources_: resources_ = []
+    resources_.add resource
+
+  has-resources -> bool:
+    return resources_ != null
+
+  /**
+  Closes the resources that were created by this request.
+  Used when the client never gets to know about them.
+  */
+  close-resources -> none:
+    resources := resources_
+    if not resources: return
+    resources_ = null
+    critical-do: resources.do: | resource | catch --trace: resource.close
 
   process -> none:
     result/any := null
@@ -112,6 +153,8 @@ class RpcRequest_:
       // The caller gets it instead, or no reply if that fails too.
       error := catch: process-send_ pid SYSTEM-RPC-REPLY_ reply
       if error: catch: process-send_ pid SYSTEM-RPC-REPLY_ [ id, true, error.stringify, null ]
+      // The client only knows about the resources if it got the result.
+      if is-canceled or is-exception or error: close-resources
       return  // Stops any unwinding.
 
 monitor RpcRequestQueue_:
@@ -200,6 +243,7 @@ monitor RpcRequestQueue_:
     processing-requests_.size.repeat:
       request/RpcRequest_? := processing-requests_[it]
       if request and predicate.call request:
+        request.is-canceled = true
         processing-tasks_[it].cancel
 
   ensure-processing-task_ -> none:

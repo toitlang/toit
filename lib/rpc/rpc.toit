@@ -73,16 +73,19 @@ monitor RpcSynchronizer_:
     // Replies carry its actual PID, not the alias used to submit the request.
     call := RpcCall_ (pid < 0 ? SYSTEM-PROCESS-ID_ : pid)
     calls := calls_
+    is-sent := false
     try:
       calls[id] = call
       // Lock is kept during the non-blocking send.
-      if send.call id pid:
-        await: not identical EMPTY call.result
-    finally: | is-exception exception |
+      is-sent = send.call id pid
+      if is-sent: await: not identical EMPTY call.result
+    finally: | is-exception _ |
       calls.remove id
-      if is-exception:
-        if exception.value == DEADLINE-EXCEEDED-ERROR or Task.current.is-canceled:
-          process-send_ pid SYSTEM-RPC-CANCEL_ [ id ]
+      // Nobody takes the result anymore. This isn't only the case for timeouts and
+      // cancelations. Waiting can also run out of memory. If the other side doesn't
+      // get to know, then it keeps the resources it created for this call.
+      if is-exception and is-sent:
+        process-send_ pid SYSTEM-RPC-CANCEL_ [ id ]
 
     result := call.result
     if result is not RpcException_:
