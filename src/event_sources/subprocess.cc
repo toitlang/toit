@@ -121,6 +121,7 @@ void SubprocessEventSource::on_register_resource(Locker& locker, Resource* r) {
     // We are calling dispatch from the Toit process thread, which is a little
     // unusual, but should work fine.
     dispatch(locker, r, status_from(already_exited->wstatus()));
+    delete already_exited;
   }
 }
 
@@ -129,6 +130,10 @@ bool SubprocessEventSource::ignore_result(IntResource* resource) {
   Locker locker(mutex());
   OS::signal(subprocess_waits_changed_);
   pid_t pid = resource->id();
+  // Look for the result first, since unregistering the resource consumes it.
+  ProcessWaitResult* already_exited = results_.remove_where([&](ProcessWaitResult* result) {
+    return result->pid() == pid;
+  });
   // We do this twice to be sure that the second time is harmless.  This
   // happens rarely when the primitive is restarted due to allocation failure,
   // and we want to make sure it's not going to cause rare problems.
@@ -136,14 +141,13 @@ bool SubprocessEventSource::ignore_result(IntResource* resource) {
 #ifdef TOIT_DEBUG
   unregister_resource(locker, resource);
 #endif
-  ProcessWaitResult* already_exited = results_.remove_where([&](ProcessWaitResult* result) {
-    return result->pid() == pid;
-  });
-  if (!already_exited) {
+  // If the state is set then the exit was already reported to the resource.
+  if (!already_exited && resource->state() == 0) {
     ProcessWaitResult* waiter = _new ProcessWaitResult(pid, 0);
     if (waiter == null) return false;
     ignores_.prepend(waiter);
   }
+  delete already_exited;
   return true;
 }
 
@@ -160,6 +164,7 @@ void SubprocessEventSource::on_unregister_resource(Locker& locker, Resource* r) 
     // We are calling dispatch from the Toit process thread, which is a little
     // unusual, but should work fine.
     dispatch(locker, r, status_from(already_exited->wstatus()));
+    delete already_exited;
   }
 }
 
@@ -221,6 +226,7 @@ void SubprocessEventSource::entry() {
   #endif
         results_.prepend(_new ProcessWaitResult(pid, wstatus));
       }
+      delete ignore;
     }
   }
 }
