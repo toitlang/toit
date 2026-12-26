@@ -596,7 +596,7 @@ container-list invocation/cli.Invocation -> none:
   entries-json := build-entries-json entries --word-size=envelope.word-size
   output := entries-json["containers"]
 
-  if output-path:
+  if output-path and output-path != "-":
     file.write-contents --path=output-path (json.encode output)
     return
 
@@ -833,7 +833,7 @@ extract invocation/cli.Invocation -> none:
   if partition-table-path or not partitions-args.is-empty:
     if envelope.kind != Envelope.KIND-ESP32:
       ui.abort "The '--partition-table' and '--partition' options can only be used for ESP32 envelopes."
-    if invocation["format"] != "image":
+    if invocation["format"] != "image" and invocation["format"] != "qemu":
       ui.abort "The '--partition-table' and '--partition' options can only be used with the 'image' format."
 
   config-encoded := ByteArray 0
@@ -888,7 +888,9 @@ extract-esp32 -> none
   if format == "elf":
     if not config-encoded.is-empty:
       ui.emit --warning "Config is ignored when extracting elf file."
-    write-file output-path --ui=ui: it.write (envelope.entries.get AR-ENTRY-ESP32-FIRMWARE-ELF)
+    elf := envelope.entries.get AR-ENTRY-ESP32-FIRMWARE-ELF
+    if not elf: ui.abort "The envelope doesn't contain an ELF file."
+    write-file output-path --ui=ui: it.write elf
     return
 
   if format == "qemu" or format == "image":
@@ -1278,6 +1280,31 @@ write-partitions_ output-path/string partitions/Map --flashing/Map --ui/cli.Ui:
     out-image.replace offset content
   write-file output-path --ui=ui: it.write out-image
 
+/**
+Checks the given partition $table.
+
+The checks are the same as in the 'gen_esp32part.py' tool of the ESP-IDF. The
+  bootloader doesn't report these problems: partitions that overlap overwrite each
+  other, and an app at an unaligned offset can't be mapped into memory.
+The $table-offset is the offset of the partition table in the flash.
+*/
+check-partition-table_ table/PartitionTable --table-offset/int --ui/cli.Ui -> none:
+  previous-name := "partition table"
+  previous-end := table-offset + 4096
+  sorted := table.partitions.sort: | a/Partition b/Partition | a.offset.compare-to b.offset
+  sorted.do: | partition/Partition |
+    alignment := partition.type == Partition.TYPE-APP ? 0x10000 : 0x1000
+    if partition.offset % alignment != 0:
+      ui.abort "Invalid partition table: the offset 0x$(%x partition.offset) of '$partition.name' is not a multiple of 0x$(%x alignment)."
+    if partition.offset < previous-end:
+      ui.abort "Invalid partition table: '$partition.name' at 0x$(%x partition.offset) overlaps with '$previous-name', which ends at 0x$(%x previous-end)."
+    previous-name = partition.name
+    previous-end = partition.offset + partition.size
+  if not table.find-app:
+    ui.abort "Invalid partition table: there is no 'app' partition for the firmware."
+  if not table.find-otadata:
+    ui.abort "Invalid partition table: there is no 'data' partition with subtype 'ota'."
+
 build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/ByteArray [--write] -> none:
   cli := invocation.cli
   ui := cli.ui
@@ -1293,7 +1320,10 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
   partition-table-bytes := partition-table-path
       ? read-file partition-table-path --ui=ui
       : envelope.entries.get AR-ENTRY-ESP32-PARTITIONS-BIN
-  partition-table := PartitionTable.decode partition-table-bytes
+  partition-table/PartitionTable? := null
+  exception := catch: partition-table = PartitionTable.decode partition-table-bytes
+  if exception:
+    ui.abort "Invalid partition table '$(partition-table-path or "partitions.bin")' ($exception)."
 
   // Map the file:<name>=<path> and empty:<name>=<size> partitions
   // to entries in the partition table by allocating at the end
@@ -1322,6 +1352,8 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
 
     existing-partition := partition-table.find --name=name
     if existing-partition:
+      if existing-partition == partition-table.find-app:
+        ui.abort "Partition '$name' contains the firmware and can't be replaced."
       if existing-partition.size < partition-content.size:
         ui.abort "Partition '$name' is too big to fit in designated partition ($partition-content.size > $existing-partition.size)."
       partitions[existing-partition.offset] = partition-content
@@ -1336,6 +1368,9 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
           --flags=0
       partitions[offset] = partition-content
       partition-table.add partition
+
+  partitions-offset := int.parse flashing["partition-table"]["offset"][2..] --radix=16
+  check-partition-table_ partition-table --table-offset=partitions-offset --ui=ui
 
   // The bootloader partition is not part of the partition-table.
   bootloader-bin := envelope.entries.get AR-ENTRY-ESP32-BOOTLOADER-BIN
@@ -1363,13 +1398,13 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
 
   // The partition-table partition is not part of the partition-table.
   partitions-bin := partition-table.encode
-  partitions-offset := int.parse flashing["partition-table"]["offset"][2..] --radix=16
   partitions[partitions-offset] = partitions-bin
 
   otadata-partition := partition-table.find-otadata
   otadata-partition-offset := otadata-partition.offset
   otadata-bin := envelope.entries.get AR-ENTRY-ESP32-OTADATA-BIN
-  partitions[otadata-partition-offset] = otadata-bin
+  // The user may have replaced the content with a '--partition' option.
+  partitions.get otadata-partition-offset --init=: otadata-bin
 
   app-partition := partition-table.find-app  // Typically called ota_0.
   app-partition-offset := app-partition.offset
