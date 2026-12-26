@@ -912,6 +912,11 @@ HANDLE handle_from_object(Object* object, DWORD std_handle) {
   if (is_smi(object)) {
     int fd = static_cast<int>(Smi::value(object));
     if (fd == -1) return GetStdHandle(std_handle);
+    // A standard stream of this program that is redirected to a file. All other
+    // file descriptors are handles.
+    if (fd == 0) return GetStdHandle(STD_INPUT_HANDLE);
+    if (fd == 1) return GetStdHandle(STD_OUTPUT_HANDLE);
+    if (fd == 2) return GetStdHandle(STD_ERROR_HANDLE);
     return reinterpret_cast<HANDLE>(fd);
   } else if (is_byte_array(object)) {
     ByteArray* array = ByteArray::cast(object);
