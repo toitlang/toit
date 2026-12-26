@@ -15,6 +15,9 @@
 
 #include "completion.h"
 
+#include <string>
+#include <unordered_map>
+
 #include "../lock.h"
 #include "../resolver_scope.h"
 #include "../resolver_toitdoc.h"
@@ -75,22 +78,46 @@ void CompletionHandler::type(ast::Node* node,
                              ResolutionEntry resolved,
                              bool allow_none) {
   Set<std::string> important_core_types;
+  // The classes the early types resolve to.
+  // The early types are emitted by name, before the scope is visited. Without
+  // their declaration the server couldn't provide their signature and
+  // documentation.
+  std::unordered_map<std::string, ResolutionEntry> early_entries;
+
+  auto complete_early = [&](const std::string& name) {
+    auto probe = early_entries.find(name);
+    if (probe == early_entries.end()) {
+      complete(name, CompletionKind::CLASS);
+    } else {
+      complete_entry(Symbol::synthetic(name), probe->second, CompletionKind::CLASS);
+    }
+  };
 
   if (!scope->is_prefixed_scope()) {
-    complete("any", CompletionKind::KEYWORD);
-    if (allow_none) complete("none", CompletionKind::KEYWORD);
-    complete("bool", CompletionKind::CLASS);
-    complete("int", CompletionKind::CLASS);
-    complete("float", CompletionKind::CLASS);
     // The following are just commonly used and should appear early in the list.
     important_core_types.insert("String");
     important_core_types.insert("Map");
     important_core_types.insert("List");
     important_core_types.insert("Set");
+
+    scope->for_each([&](Symbol name, const ResolutionEntry& entry) {
+      if (!entry.is_class()) return;
+      std::string name_string(name.c_str());
+      bool is_early = name_string == "bool" || name_string == "int" || name_string == "float" ||
+          important_core_types.contains(name_string);
+      // Nested entries are visited first. They shadow the later ones.
+      if (is_early) early_entries.insert({name_string, entry});
+    });
+
+    complete("any", CompletionKind::KEYWORD);
+    if (allow_none) complete("none", CompletionKind::KEYWORD);
+    complete_early("bool");
+    complete_early("int");
+    complete_early("float");
   }
 
   for (const auto& core_type : important_core_types) {
-    complete(core_type, CompletionKind::CLASS);
+    complete_early(core_type);
   }
   scope->for_each([&](Symbol name, const ResolutionEntry& entry) {
     if (entry.is_class()) {
@@ -134,11 +161,29 @@ void CompletionHandler::call_virtual(ir::CallVirtual* node,
     terminate();
   }
 
+  // Members with the same name are only proposed once. A setter is a poor
+  // representative for its name, as it doesn't have a return type and is
+  // rarely documented. Use the declaration of the first member that isn't a
+  // setter instead.
+  std::unordered_map<std::string, Source::Range> non_setter_ranges;
+  walk_class_hierarchy(klass, classes, [&](ir::Class* current) -> bool {
+    for (auto method : current->methods()) {
+      if (method->is_setter() || !method->name().is_valid()) continue;
+      non_setter_ranges.insert({std::string(method->name().c_str()), method->range()});
+    }
+    return false;
+  });
+
   walk_class_hierarchy(klass, classes, [&](ir::Class* current) -> bool {
     auto class_source = source_manager_->source_for_position(current->range().from());
     auto class_package = class_source->package_id();
     for (auto method : current->methods()) {
-      complete_method(method, class_package);
+      auto range = method->range();
+      if (method->is_setter() && method->name().is_valid()) {
+        auto probe = non_setter_ranges.find(std::string(method->name().c_str()));
+        if (probe != non_setter_ranges.end()) range = probe->second;
+      }
+      complete_if_visible(method->name(), CompletionKind::METHOD, class_package, range);
     }
     return false;
   });
@@ -277,7 +322,7 @@ void CompletionHandler::field_storing_parameter(ast::Parameter* node,
     for (auto field : fields) {
       auto name = field->name();
       if (!name.is_valid()) continue;
-      complete(field->name(), CompletionKind::FIELD);
+      complete(field->name().c_str(), CompletionKind::FIELD, field->range());
     }
   }
   terminate();
@@ -390,10 +435,6 @@ bool is_private(Symbol name) {
   return name.c_str()[len - 1] == '_';
 }
 
-void CompletionHandler::complete_method(ir::Method* method, const std::string& package_id) {
-  complete_if_visible(method->name(), CompletionKind::METHOD, package_id);
-}
-
 void CompletionHandler::complete_entry(Symbol name,
                                        const ResolutionEntry& entry,
                                        CompletionKind kind_override) {
@@ -416,10 +457,17 @@ void CompletionHandler::complete_entry(Symbol name,
          entry.kind() == ResolutionEntry::Kind::AMBIGUOUS);
   ASSERT(!entry.is_empty());
 
-  // If there are several entries, we just pick the first one.
+  // If there are several entries, we just pick the first one that isn't a
+  // setter. Setters don't have a return type and are rarely documented, which
+  // makes them a poor choice for the signature and documentation of the name.
   // TODO(florian): we should provide different entries, when there are
   //    different kinds or signatures.
   auto node = entry.nodes()[0];
+  for (auto candidate : entry.nodes()) {
+    if (candidate->is_Method() && candidate->as_Method()->is_setter()) continue;
+    node = candidate;
+    break;
+  }
 
   auto range = Source::Range::invalid();
   auto kind = CompletionKind::NONE;
@@ -466,23 +514,35 @@ void CompletionHandler::complete_entry(Symbol name,
   if (range.is_valid()) {
     package_id = source_manager_->source_for_position(range.from())->package_id();
   }
-  complete_if_visible(name, kind, package_id);
+  // Locals aren't part of the summaries. There is no need to reference them.
+  auto definition_range = node->is_Local() ? Source::Range::invalid() : range;
+  complete_if_visible(name, kind, package_id, definition_range);
 }
 
 void CompletionHandler::complete_if_visible(Symbol name,
                                             CompletionKind kind,
-                                            const std::string& package_id) {
+                                            const std::string& package_id,
+                                            Source::Range definition_range) {
   if (package_id_ == package_id || !is_private(name)) {
-    complete(name, kind);
+    complete(name.c_str(), kind, definition_range);
   }
 }
 
-void CompletionHandler::complete(const std::string& name, CompletionKind kind) {
+void CompletionHandler::complete(const std::string& name,
+                                 CompletionKind kind,
+                                 Source::Range definition_range) {
   if (emitted_.contains(name)) return;
   // Filter out completions that don't match the prefix.
   if (strncmp(name.c_str(), prefix_.c_str(), strlen(prefix_.c_str())) != 0) return;
   emitted_.insert(name);
-  protocol()->completion()->emit(name, kind);
+  if (definition_range.is_valid()) {
+    auto location = source_manager_->compute_location(definition_range.from());
+    int start = location.source->offset_in_source(definition_range.from());
+    int end = location.source->offset_in_source(definition_range.to());
+    protocol()->completion()->emit(name, kind, location.source->absolute_path(), start, end);
+  } else {
+    protocol()->completion()->emit(name, kind, "", -1, -1);
+  }
 }
 
 
