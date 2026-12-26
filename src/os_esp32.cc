@@ -540,13 +540,14 @@ static const uword SYSTEM_HEAP_RESERVE = CONFIG_TOIT_SYSTEM_HEAP_RESERVE;
 static const uword SYSTEM_HEAP_RESERVE = 8 * KB;
 #endif
 
-void* OS::allocate_pages(uword size) {
+void* OS::allocate_pages(uword size, bool use_reserve) {
   size = Utils::round_up(size, TOIT_PAGE_SIZE);
   // Native code (WiFi, lwIP, Bluetooth) allocates internal memory on demand
   // and its allocation failures don't make the Toit heap collect garbage.
   // Refusing the page makes the caller collect garbage and retry, so the
-  // heap does not grow into the memory native code needs.
-  if (SYSTEM_HEAP_RESERVE != 0 && !use_spiram_for_heap()) {
+  // heap does not grow into the memory native code needs. The system process
+  // may use the reserve when the alternative is to restart the device.
+  if (!use_reserve && SYSTEM_HEAP_RESERVE != 0 && !use_spiram_for_heap()) {
     uword free = heap_caps_get_free_size(toit_heap_caps_flags_for_heap());
     if (free < size + SYSTEM_HEAP_RESERVE) return null;
   }

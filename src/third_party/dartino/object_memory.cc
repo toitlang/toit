@@ -231,14 +231,14 @@ void Chunk::find(uword word, const char* name) {
 }
 #endif
 
-Chunk* ObjectMemory::allocate_chunk(Space* owner, uword size) {
+Chunk* ObjectMemory::allocate_chunk(Space* owner, uword size, bool use_reserve) {
 #ifdef TOIT_EMBEDDED
   static const int UNUSABLE_SIZE = 50;
   void* unusable_pages[UNUSABLE_SIZE];
   size = Utils::round_up(size, TOIT_PAGE_SIZE);
   uword lowest = GcMetadata::lowest_old_space_address();
   for (int i = 0; i < UNUSABLE_SIZE; i++) {
-    void* memory = OS::allocate_pages(size);
+    void* memory = OS::allocate_pages(size, use_reserve);
     if (memory == null ||
         (GcMetadata::in_metadata_range(memory) &&
          GcMetadata::in_metadata_range(reinterpret_cast<uword>(memory) + size - 1))) {
@@ -251,7 +251,7 @@ Chunk* ObjectMemory::allocate_chunk(Space* owner, uword size) {
   printf("Metadata range %p-%p\n", reinterpret_cast<void*>(lowest), reinterpret_cast<uint8*>(lowest) + GcMetadata::heap_extent());
   FATAL("Toit heap outside expected range");
 #else
-  void* memory = OS::allocate_pages(Utils::round_up(size, TOIT_PAGE_SIZE));
+  void* memory = OS::allocate_pages(Utils::round_up(size, TOIT_PAGE_SIZE), use_reserve);
   if (!memory) return null;
   return allocate_chunk_helper(owner, size, memory);
 #endif
