@@ -78,6 +78,9 @@ class IntResource : public Resource {
 
   word id() { return id_; }
 
+  // Only for resources that aren't registered yet.
+  void set_id(word id) { id_ = id; }
+
  private:
   word id_;
 };
