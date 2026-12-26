@@ -236,7 +236,7 @@ static void* find_free_area(const Locker& locker, uword size) {
   return null;
 }
 
-void* OS::allocate_pages(uword size) {
+void* OS::allocate_pages(uword size, bool use_reserve) {
   Locker locker(OS::resource_mutex());
   ASSERT(Utils::is_aligned(size, TOIT_PAGE_SIZE));
   size >>= TOIT_PAGE_SIZE_LOG2;

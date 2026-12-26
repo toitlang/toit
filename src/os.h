@@ -247,7 +247,8 @@ class OS {
 
   // Allocate/free some pages of memory.  They will be within the range
   // returned by get_heap_memory_range.
-  static void* allocate_pages(uword size);
+  // If 'use_reserve' is true, also uses memory that is reserved for native code.
+  static void* allocate_pages(uword size, bool use_reserve = false);
   static void free_pages(void* address, uword size);
 
   static Block* allocate_block();
