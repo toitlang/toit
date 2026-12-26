@@ -42,26 +42,31 @@ void GcMetadata::set_up_singleton() {
   uword range_address = reinterpret_cast<uword>(range.address);
   lowest_address_ = Utils::round_down(range_address, TOIT_PAGE_SIZE);
   uword size = Utils::round_up(range.size + range_address - lowest_address_, TOIT_PAGE_SIZE);
+  uword cumulative_mark_bits_shift = CUMULATIVE_MARK_BITS_SHIFT;
 #ifdef TOIT_ESP32
   // Assume that the first 108k of memory can be used for C allocations, so we
   // remove that from the area that needs to be covered by the heap metadata.
-  // This reduces the heap metadata from 24k or 28k to 16k.
   const uword ONLY_FOR_MALLOC = 108 * KB;
-  const uword TWELVE_K_METADATA_LIMIT = 148 * KB;
-  const uword SIXTEEN_K_METADATA_LIMIT = 200 * KB;
+  // The biggest areas that can be covered with 12k and 16k of metadata, when
+  // using 16 bit destinations.
+  const uword TWELVE_K_METADATA_LIMIT = 188 * KB;
+  const uword SIXTEEN_K_METADATA_LIMIT = 248 * KB;
+  bool use_short_destinations = false;
   if (!OS::use_spiram_for_metadata() && !OS::use_spiram_for_heap()) {
     word adjust = ONLY_FOR_MALLOC;
     // Metadata sizes are rounded up to the next 4k boundary, so we might as
     // well increase the covered size to make use of the extra space.
-    if (size - adjust < TWELVE_K_METADATA_LIMIT) {
+    if (size <= ONLY_FOR_MALLOC + TWELVE_K_METADATA_LIMIT) {
       adjust = size - TWELVE_K_METADATA_LIMIT;
-    } else if (size - adjust < SIXTEEN_K_METADATA_LIMIT) {
+    } else if (size <= ONLY_FOR_MALLOC + SIXTEEN_K_METADATA_LIMIT) {
       adjust = size - SIXTEEN_K_METADATA_LIMIT;
     }
     if (adjust > 0) {
       lowest_address_ += adjust;
       size -= adjust;
     }
+    use_short_destinations = size <= MAX_SHORT_DESTINATIONS_EXTENT;
+    if (use_short_destinations) cumulative_mark_bits_shift++;
   }
 #endif
   heap_extent_ = size;
@@ -78,7 +83,7 @@ void GcMetadata::set_up_singleton() {
 
   uword mark_stack_overflow_bits_size = Utils::round_up(size >> CARD_SIZE_IN_BITS_LOG_2, CACHE_LINE);
 
-  uword cumulative_mark_bits_size = Utils::round_up(size >> CUMULATIVE_MARK_BITS_SHIFT, CACHE_LINE);
+  uword cumulative_mark_bits_size = Utils::round_up(size >> cumulative_mark_bits_shift, CACHE_LINE);
 
   uword page_type_size_ = Utils::round_up(size >> TOIT_PAGE_SIZE_LOG2, CACHE_LINE);
 
@@ -89,6 +94,7 @@ void GcMetadata::set_up_singleton() {
           number_of_cards_ +               // One object start offset byte per card.  1/128   1/256    32 bytes
           mark_bits_size +                 // One mark bit per word.                  1/32    1/64     128 bytes
           cumulative_mark_bits_size +      // One uword per 32 mark bits              1/32    1/32     128 bytes
+                                           // (or one uint16 for small heaps)         1/64             64 bytes
           mark_stack_overflow_bits_size +  // One bit per card                        1/1024  1/2048   4 bytes
           page_type_size_,                 // One byte per page                       1/4096  1/32768  1 byte
                                            //            Total:                       7.9%    5.5%
@@ -113,6 +119,12 @@ void GcMetadata::set_up_singleton() {
   mark_bits_ = reinterpret_cast<uint32*>(metadata_);
 
   cumulative_mark_bit_counts_ = reinterpret_cast<uword*>(metadata_ + mark_bits_size);
+
+#ifdef TOIT_ESP32
+  if (use_short_destinations) {
+    short_destinations_ = reinterpret_cast<uint16*>(cumulative_mark_bit_counts_);
+  }
+#endif
 
   remembered_set_ = metadata_ + mark_bits_size + cumulative_mark_bits_size;
 
@@ -177,7 +189,6 @@ GcMetadata::Destination GcMetadata::calculate_object_destinations(
   *starts_for(src) = src;
 restart:
   uint32* mark_bits = mark_bits_for(src);
-  uword* dest_table = cumulative_mark_bits_for(reinterpret_cast<HeapObject*>(src));
   while (true) {
     // The main loop only looks at the metadata, not the objects, for speed.
     ASSERT(dest.address <= dest.limit && src <= src_limit);
@@ -185,11 +196,10 @@ restart:
       if (src == src_limit) {
         return dest;
       }
-      *dest_table = dest.address;
+      set_line_destination(src, dest.address);
       dest.address += Utils::popcount(*mark_bits) << WORD_SHIFT;
       src += LINE_SIZE;
       mark_bits++;
-      dest_table++;
     }
     // We went over the end of the destination chunk.  We have to back-track,
     // and this time we will have to look at the actual objects, which is
@@ -217,10 +227,9 @@ restart:
         dest.address -= bias;
         goto restart;
       }
-      dest_table--;
       mark_bits--;
       src -= LINE_SIZE;
-      dest.address = *dest_table;
+      dest.address = line_destination(src);
       end = end_of_destination_of_last_live_object_starting_before(program, src, src + LINE_SIZE);
     }
 
@@ -237,7 +246,6 @@ restart:
 
     src = end_of_last_src_line_that_fits;
     mark_bits = mark_bits_for(src);
-    dest_table = cumulative_mark_bits_for(src);
 
     ASSERT(dest_end != NO_END_FOUND);
     dest.chunk()->set_compaction_top(dest_end);
