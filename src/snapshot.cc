@@ -275,9 +275,8 @@ class SizedVirtualAllocator {
   }
 
   void allocate_external_uint16s(int count) {
-    // For simplicity use the same space as the 32-bit arrays.
-    int required_int32s = Utils::round_up(count, 2);
-    allocate_external_int32s(required_int32s);
+    // These arrays live in the same space as the 32-bit arrays.
+    allocate_external_int32s(Utils::round_up(count, 2) / 2);
   }
 
   void allocate_external_bytes(int count) {
