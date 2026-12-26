@@ -613,6 +613,17 @@ abstract class ServiceResourceProxy:
   on-notified_ notification/any -> none:
     // Override in subclasses.
 
+  /**
+  The $on-provider-stopped_ method is called asynchronously when the process of
+    the provider has stopped. The remote resource doesn't exist anymore.
+
+  Calls to the provider throw in that case, so proxies only need to override this
+    method if they tell their users about changes of the remote resource. It is only
+    called for proxies of notifiable resources.
+  */
+  on-provider-stopped_ -> none:
+    // Override in subclasses.
+
   close -> none:
     handle/int? := close-handle_
     if handle: catch --trace: client_._close-resource_ handle
@@ -651,6 +662,12 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
     set-system-message-handler_ SYSTEM-RPC-NOTIFY-RESOURCE_ this
 
   register client/int handle/int proxy/ServiceResourceProxy -> none:
+    // The provider can stop while the client is still processing the reply with the handle
+    // of the resource. In that case nobody would tell the proxy later.
+    provider/int? := proxy.client_._pid_
+    if provider and provider >= 0 and (catch: process-get-priority_ provider):
+      proxy.on-provider-stopped_
+      return
     proxies := proxies_.get client --init=(: Map.weak)
     proxies[handle] = proxy
 
@@ -659,6 +676,19 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
     if not proxies: return
     proxies.remove handle
     if proxies.is-empty: proxies_.remove client
+
+  // This method is static to avoid creating an instance of the
+  // proxy manager when it isn't needed.
+  static provider-stopped pid/int -> none:
+    if not proxies_: return
+    // Collect the proxies first, as they may unregister when they are told.
+    affected := []
+    proxies_.do --values: | proxies/Map |
+      proxies.do --values: | proxy/ServiceResourceProxy? |
+        // The values of weak maps can be null.
+        if proxy and proxy.client_._pid_ == pid: affected.add proxy
+    affected.do: | proxy/ServiceResourceProxy |
+      catch --trace: proxy.on-provider-stopped_
 
   // This method is static to avoid creating an instance of the
   // proxy manager when it isn't needed.
@@ -699,6 +729,7 @@ class TerminationObserver_ implements SystemMessageHandler_:
     assert: type == SYSTEM-RPC-NOTIFY-TERMINATED_
     if pid != SYSTEM-PROCESS-ID_ or message is not int: return
     rpc.Rpc.instance.peer-terminated message
+    ServiceResourceProxyManager_.provider-stopped message
     if manager: manager.on-message type gid pid message
 
 class ServiceManager_ implements SystemMessageHandler_:
