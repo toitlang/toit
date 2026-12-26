@@ -42,7 +42,7 @@ TypeScope::TypeScope(MethodTemplate* method)
     TypeSet type = stack->get(i);
     ConcreteType argument_type = method->argument(i);
     if (argument_type.is_block()) {
-      type.set_block(argument_type.block());
+      type.set_block_argument(argument_type.block());
     } else if (argument_type.is_any()) {
       type.add_any(method->propagator()->program());
     } else {
