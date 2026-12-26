@@ -51,8 +51,10 @@ class DynamicRegistrationCapability extends MapWrapper:
 
   /**
   Whether a dynamic registration is supported.
+
+  Clients may omit this property.
   */
-  dynamic-registration -> bool:
+  dynamic-registration -> bool?:
     return lookup_ "dynamicRegistration"
 
 class DidChangeConfigurationCapabilities extends DynamicRegistrationCapability:
@@ -318,6 +320,15 @@ class SignatureInformationCapabilities extends MapWrapper:
   */
   parameter-information -> ParameterInformationCapabilities?:
     return lookup_ "parameterInformation": ParameterInformationCapabilities it
+
+  /**
+  Whether the client supports an `activeParameter` that is `null`, which
+    means that no parameter is active.
+
+  Since LSP 3.18.
+  */
+  no-active-parameter-support -> bool?:
+    return lookup_ "noActiveParameterSupport"
 
 class SignatureHelpCapabilities extends DynamicRegistrationCapability:
   constructor json-map/Map: super json-map

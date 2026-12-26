@@ -45,6 +45,8 @@
 #include "lsp/goto_definition.h"
 #include "lsp/rename.h"
 #include "lsp/selection_range.h"
+#include "lsp/inlay_hints.h"
+#include "lsp/signature_help.h"
 #include "lsp/fs_connection_socket.h"
 #include "lsp/fs_protocol.h"
 #include "lsp/multiplex_stdout.h"
@@ -367,6 +369,8 @@ class LanguageServerPipeline : public Pipeline {
     analyze,
     semantic_tokens,
     selection_range,
+    signature_help,
+    inlay_hints,
     completion,
     goto_definition,
     find_references,
@@ -461,12 +465,14 @@ class FindReferencesPipeline : public LocationLanguageServerPipeline {
   FindReferencesPipeline(const char* find_references_path,
                          int line_number,    // 1-based.
                          int column_number,  // 1-based.
+                         bool only_editable,
                          const PipelineConfiguration& configuration)
       : LocationLanguageServerPipeline(LanguageServerPipeline::Kind::find_references,
                                        find_references_path,
                                        line_number,
                                        column_number,
-                                       configuration) {}
+                                       configuration)
+      , only_editable_(only_editable) {}
 
  protected:
   void setup_lsp_selection_handler() override;
@@ -476,6 +482,10 @@ class FindReferencesPipeline : public LocationLanguageServerPipeline {
   bool is_lsp_selection_identifier() override { return false; }
 
  private:
+  // Whether only references that the user can edit (and thus rename) are
+  // reported.
+  bool only_editable_;
+
   // State saved during post_resolve for deferred use in post_type_check.
   // When the cursor is on a virtual call site, the target is not available
   // until after type checking (when the call_virtual callback fires).
@@ -521,6 +531,10 @@ class PrepareRenamePipeline : public LocationLanguageServerPipeline {
   /// to the "constructor"/"factory" keyword but we want the name part (e.g., "bar").
   void emit_prepare_rename(ir::Node* target,
                            Source::Range range_override = Source::Range::invalid());
+
+  // Saved during post_resolve for the use in post_type_check. A virtual
+  // call only has the range of its name in this map.
+  UnorderedMap<ir::Node*, ast::Node*> ir_to_ast_map_;
 };
 
 class HoverPipeline : public LocationLanguageServerPipeline {
@@ -528,16 +542,18 @@ class HoverPipeline : public LocationLanguageServerPipeline {
   HoverPipeline(const char* hover_path,
                 int line_number,    // 1-based.
                 int column_number,  // 1-based.
+                bool accepts_unresolved_calls,
                 const PipelineConfiguration& configuration)
       : LocationLanguageServerPipeline(LanguageServerPipeline::Kind::hover,
                                        hover_path,
                                        line_number,
                                        column_number,
-                                       configuration) {}
+                                       configuration)
+      , accepts_unresolved_calls_(accepts_unresolved_calls) {}
 
  protected:
   void setup_lsp_selection_handler() override {
-    lsp()->setup_hover_handler(source_manager(), toitdocs());
+    lsp()->setup_hover_handler(source_manager(), toitdocs(), accepts_unresolved_calls_);
   }
 
   void post_resolve(Resolver* resolver, ir::Program* program) override {
@@ -557,6 +573,84 @@ class HoverPipeline : public LocationLanguageServerPipeline {
   }
 
   bool is_lsp_selection_identifier() override { return false; }
+
+ private:
+  bool accepts_unresolved_calls_;
+};
+
+class SignatureHelpPipeline : public LanguageServerPipeline {
+ public:
+  SignatureHelpPipeline(const char* path,
+                        int line_number,    // 1-based.
+                        int column_number,  // 1-based.
+                        const PipelineConfiguration& configuration)
+      : LanguageServerPipeline(LanguageServerPipeline::Kind::signature_help, configuration)
+      , path_(path)
+      , line_number_(line_number)
+      , column_number_(column_number) {}
+
+ protected:
+  void parsed_units(const std::vector<ast::Unit*>& units) override {
+    // The call is found by just looking at the AST. There is no need to
+    // resolve the program.
+    for (auto* unit : units) {
+      if (unit->is_error_unit()) continue;
+      if (strcmp(unit->absolute_path(), path_) == 0) {
+        compiler::emit_enclosing_call(unit,
+                                      line_number_,
+                                      column_number_,
+                                      source_manager(),
+                                      lsp()->protocol());
+        break;
+      }
+    }
+    exit(0);
+  }
+
+ private:
+  const char* path_;
+  int line_number_;
+  int column_number_;
+};
+
+class InlayHintsPipeline : public LanguageServerPipeline {
+ public:
+  InlayHintsPipeline(const char* path, const PipelineConfiguration& configuration)
+      : LanguageServerPipeline(LanguageServerPipeline::Kind::inlay_hints, configuration)
+      , path_(path) {}
+
+ protected:
+  void parsed_units(const std::vector<ast::Unit*>& units) override {
+    for (auto* unit : units) {
+      if (unit->is_error_unit()) continue;
+      if (strcmp(unit->absolute_path(), path_) == 0) {
+        unit_ = unit;
+        break;
+      }
+    }
+  }
+
+  void post_resolve(Resolver* resolver, ir::Program* program) override {
+    program_ = program;
+  }
+
+  void post_type_check() override {
+    // The hints need the inferred types of the locals, and the targets of
+    // the virtual calls. Both are only available after the type check.
+    if (unit_ != null && program_ != null) {
+      compiler::emit_inlay_hints(unit_,
+                                 program_,
+                                 lsp()->virtual_targets(),
+                                 source_manager(),
+                                 lsp()->protocol());
+    }
+    exit(0);
+  }
+
+ private:
+  const char* path_;
+  ast::Unit* unit_ = null;
+  ir::Program* program_ = null;
 };
 
 class SelectionRangePipeline : public LanguageServerPipeline {
@@ -740,6 +834,12 @@ void Compiler::language_server(const Compiler::Configuration& compiler_config) {
     configuration.diagnostics = &diagnostics;
     configuration.is_for_analysis = true;
     lsp_semantic_tokens(path, configuration);
+  } else if (strcmp("INLAY HINTS", mode) == 0) {
+    const char* path = reader.next("path");
+    NullDiagnostics diagnostics(&source_manager);
+    configuration.diagnostics = &diagnostics;
+    configuration.is_for_analysis = true;
+    lsp_inlay_hints(path, configuration);
   } else if (strcmp("SELECTION RANGE", mode) == 0) {
     const char* path = reader.next("path");
     int position_count = reader.next_int("position count");
@@ -767,10 +867,23 @@ void Compiler::language_server(const Compiler::Configuration& compiler_config) {
     } else if (strcmp("GOTO DEFINITION", mode) == 0) {
       lsp_goto_definition(path, line_number, column_number, configuration);
     } else if (strcmp("HOVER", mode) == 0) {
-      lsp_hover(path, line_number, column_number, configuration);
+      lsp_hover(path, line_number, column_number, false, configuration);
+    } else if (strcmp("HOVER CALL TARGET", mode) == 0) {
+      // The hover of a function for which signature help is requested. The
+      // call is typically incomplete.
+      lsp_hover(path, line_number, column_number, true, configuration);
+    } else if (strcmp("SIGNATURE HELP", mode) == 0) {
+      lsp_signature_help(path, line_number, column_number, configuration);
     } else if (strcmp("REFERENCES", mode) == 0) {
+      // Only finds references that can be renamed.
       const char* entry_path = reader.next("entry path");
-      lsp_references(path, entry_path, line_number, column_number, configuration);
+      bool only_editable = true;
+      lsp_references(path, entry_path, line_number, column_number, only_editable, configuration);
+    } else if (strcmp("ALL REFERENCES", mode) == 0) {
+      // Also finds references to and from the SDK and packages.
+      const char* entry_path = reader.next("entry path");
+      bool only_editable = false;
+      lsp_references(path, entry_path, line_number, column_number, only_editable, configuration);
     } else if (strcmp("PREPARE RENAME", mode) == 0) {
       const char* entry_path = reader.next("entry path");
       lsp_prepare_rename(path, entry_path, line_number, column_number, configuration);
@@ -803,11 +916,16 @@ void Compiler::lsp_references(const char* source_path,
                               const char* entry_path,
                               int line_number,
                               int column_number,
+                              bool only_editable,
                               const PipelineConfiguration& configuration) {
   ASSERT(configuration.diagnostics != null);
   // source_path: the file containing the cursor (for LspSelection injection).
   // entry_path: the compilation entry point (may differ for cross-file rename).
-  FindReferencesPipeline pipeline(source_path, line_number, column_number, configuration);
+  // When all references are requested, the type checker records the targets
+  // of virtual calls. Renames must not depend on them: a rename needs to
+  // work on programs that don't type-check yet.
+  configuration.lsp->set_should_collect_virtual_targets(!only_editable);
+  FindReferencesPipeline pipeline(source_path, line_number, column_number, only_editable, configuration);
   pipeline.run(ListBuilder<const char*>::build(entry_path), false);
 }
 
@@ -824,9 +942,10 @@ void Compiler::lsp_prepare_rename(const char* source_path,
 void Compiler::lsp_hover(const char* source_path,
                          int line_number,
                          int column_number,
+                         bool accepts_unresolved_calls,
                          const PipelineConfiguration& configuration) {
   ASSERT(configuration.diagnostics != null);
-  HoverPipeline pipeline(source_path, line_number, column_number, configuration);
+  HoverPipeline pipeline(source_path, line_number, column_number, accepts_unresolved_calls, configuration);
 
   pipeline.run(ListBuilder<const char*>::build(source_path), false);
 }
@@ -855,6 +974,23 @@ void Compiler::lsp_semantic_tokens(const char* source_path,
   configuration.lsp->set_should_emit_semantic_tokens(true);
   ASSERT(configuration.diagnostics != null);
   LanguageServerPipeline pipeline(LanguageServerPipeline::Kind::semantic_tokens, configuration);
+  pipeline.run(ListBuilder<const char*>::build(source_path), false);
+}
+
+void Compiler::lsp_inlay_hints(const char* source_path,
+                               const PipelineConfiguration& configuration) {
+  configuration.lsp->set_should_collect_virtual_targets(true);
+  ASSERT(configuration.diagnostics != null);
+  InlayHintsPipeline pipeline(source_path, configuration);
+  pipeline.run(ListBuilder<const char*>::build(source_path), false);
+}
+
+void Compiler::lsp_signature_help(const char* source_path,
+                                  int line_number,
+                                  int column_number,
+                                  const PipelineConfiguration& configuration) {
+  ASSERT(configuration.diagnostics != null);
+  SignatureHelpPipeline pipeline(source_path, line_number, column_number, configuration);
   pipeline.run(ListBuilder<const char*>::build(source_path), false);
 }
 
@@ -1377,18 +1513,25 @@ void FindReferencesPipeline::post_resolve(Resolver* resolver, ir::Program* progr
   show_export_references_ = resolver->show_export_references();
   class_hierarchy_references_ = resolver->class_hierarchy_references();
 
-  if (target != null) {
+  if (target != null && only_editable_) {
     auto& ir_to_ast = resolver->ir_to_ast_map();
     find_and_emit_all_references(target, program, source_manager(), ir_to_ast,
                                  lsp()->protocol(), toitdocs(),
                                  show_export_references_,
-                                 class_hierarchy_references_);
+                                 class_hierarchy_references_,
+                                 null,
+                                 only_editable_);
     // Not reached — find_and_emit_all_references calls exit(0).
   }
 
-  // Target not found during resolution. The cursor may be on a virtual call
-  // site whose target is only resolved during type checking (call_virtual
-  // callback). Save state and return to let type checking proceed.
+  // Either the target was not found during resolution, or we need the
+  // targets of the virtual calls.
+  // In the first case the cursor may be on a virtual call site whose target
+  // is only resolved during type checking (call_virtual callback).
+  // In the second case, the type checker tells us which methods the
+  // virtual calls of the program resolve to, so that we don't need to guess
+  // whether a call with the same selector refers to the target.
+  // Save state and return to let type checking proceed.
   program_ = program;
   ir_to_ast_map_ = std::move(resolver->ir_to_ast_map());
 }
@@ -1402,7 +1545,9 @@ void FindReferencesPipeline::post_type_check() {
     find_and_emit_all_references(target, program_, source_manager(),
                                  ir_to_ast_map_, lsp()->protocol(),
                                  toitdocs(), show_export_references_,
-                                 class_hierarchy_references_);
+                                 class_hierarchy_references_,
+                                 only_editable_ ? null : &lsp()->virtual_targets(),
+                                 only_editable_);
     // Not reached.
   }
   exit(0);
@@ -1430,6 +1575,7 @@ void PrepareRenamePipeline::post_resolve(Resolver* resolver, ir::Program* progra
   // Virtual calls are resolved during type-checking, so we return here
   // to let the pipeline continue to the type-checker. The post_type_check
   // method handles the result after type-checking.
+  ir_to_ast_map_ = std::move(resolver->ir_to_ast_map());
 }
 
 void PrepareRenamePipeline::post_type_check() {
@@ -1441,7 +1587,17 @@ void PrepareRenamePipeline::post_type_check() {
   auto* target = handler->target();
 
   if (target != null) {
-    emit_prepare_rename(target, handler->cursor_range());
+    auto cursor_range = handler->cursor_range();
+    // The range of a setter call (`object.field = value`) is the one of its
+    // operator. The resolver recorded where the name is.
+    auto* ast_node = handler->cursor_call() == null
+        ? null
+        : ir_to_ast_map_.lookup(handler->cursor_call());
+    if (ast_node != null) {
+      if (ast_node->is_Dot()) ast_node = ast_node->as_Dot()->name();
+      cursor_range = ast_node->selection_range();
+    }
+    emit_prepare_rename(target, cursor_range);
   }
   exit(0);
 }
@@ -1465,19 +1621,32 @@ void PrepareRenamePipeline::emit_prepare_rename(ir::Node* target,
   int start_col = utf16_offset_in_line(from);
   int end_col = utf16_offset_in_line(to);
 
-  // The source range may include prefix syntax that is not part of the
-  // renamable identifier — e.g., "--" for named parameters, "[" for block
-  // parameters, or "." for dot-access.  Adjust the start column so the
-  // emitted range covers exactly the name.
+  // The source range may include syntax that is not part of the renamable
+  // identifier — e.g., "--" for named parameters, "[" for block parameters,
+  // "." for dot-access, or the "=" of a setter declaration. Adjust the
+  // columns so the emitted range covers exactly the name.
+  // Ranges that don't contain the name (like the one of a `super` call) can't
+  // be renamed.
   int name_len = static_cast<int>(strlen(name));
-  if (from.line_number == to.line_number && (end_col - start_col) > name_len) {
-    start_col = end_col - name_len;
+  int start_line = from.line_number - 1;
+  int end_line = to.line_number - 1;
+  switch (find_name_in_range(range, name, source_manager())) {
+    case NamePlacement::NONE:
+      exit(0);
+    case NamePlacement::AT_END:
+      start_line = end_line;
+      start_col = end_col - name_len;
+      break;
+    case NamePlacement::AT_START:
+      end_line = start_line;
+      end_col = start_col + name_len;
+      break;
   }
 
   lsp()->protocol()->prepare_rename()->emit(
       from.source->absolute_path(),
-      from.line_number - 1, start_col,
-      to.line_number - 1, end_col,
+      start_line, start_col,
+      end_line, end_col,
       name);
   exit(0);
 }
