@@ -358,6 +358,9 @@ class ServiceClient:
     with a deadline doesn't want to wait forever, though, so such a call
     gets at least $CLOSE-TIMEOUT_.
 
+  If the provider is busy for longer, then the exception of the timeout is thrown. The
+    provider still handles the request later.
+
   Tries again if the provider refuses the request because it has too many of them.
     Nobody else would do that, and the resource would stay open.
   */
@@ -383,7 +386,7 @@ class ServiceClient:
   static invoke-until-accepted_ pid/int name/int arguments/any -> none:
     while true:
       catch --unwind=(: it != broker.RpcBroker.TOO-MANY-REQUESTS-ERROR):
-        rpc.invoke pid name arguments
+        rpc.invoke-release pid name arguments
         return
       sleep --ms=50
 
