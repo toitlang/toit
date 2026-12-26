@@ -16,6 +16,7 @@ main:
   test-int-parse
   test-duration
   test-uuid
+  test-round-up
 
 test-flat-map:
   // The replacement is longer than the whole string.
@@ -106,3 +107,21 @@ test-duration:
 test-uuid:
   expect-null (Uuid.parse "é1234567-1234-1234-1234-123456789012" --if-error=: null)
   expect-null (Uuid.parse "123é4567-1234-1234-1234-12345678901" --if-error=: null)
+
+test-round-up:
+  expect-equals 20 (round-up 17 10)
+  expect-equals 20 (round-up 20 10)
+  expect-equals 8 (round-up 7 2)
+  expect-equals 0 (round-up 0 7)
+  expect-equals 5 (round-up 5 1)
+  expect-equals int.MAX (round-up int.MAX 1)
+  // The result fits, although adding the divisor doesn't.
+  expect-equals int.MAX (round-up int.MAX 7)
+  expect-equals int.MAX (round-up int.MAX - 3 7)
+  expect-equals int.MAX (round-up int.MAX int.MAX)
+  expect-equals int.MAX (round-up 1 int.MAX)
+  expect-equals (1 << 62) (round-up (1 << 62) (1 << 62))
+  // The result doesn't fit.
+  expect-throw "OUT_OF_RANGE": round-up int.MAX 2
+  expect-throw "OUT_OF_RANGE": round-up int.MAX 10
+  expect-throw "OUT_OF_RANGE": round-up (1 << 62) + 1 (1 << 62)
