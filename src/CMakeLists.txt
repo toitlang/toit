@@ -205,7 +205,16 @@ endif()
 if (NOT ${TOIT_IS_EMBEDDED})
   target_include_directories(toit_core PRIVATE "${TOIT_SDK_SOURCE_DIR}/third_party/dragonbox/include")
 endif()
-target_include_directories(toit_vm PRIVATE "${TOIT_SDK_SOURCE_DIR}/third_party/dragonbox/include")
+target_include_directories(toit_vm PRIVATE
+  "${TOIT_SDK_SOURCE_DIR}/third_party/dragonbox/include"
+  "${IDF_PATH}/components/mbedtls/mbedtls/library"
+  "${IDF_PATH}/components/mbedtls/mbedtls/tf-psa-crypto/core"
+  "${IDF_PATH}/components/mbedtls/mbedtls/tf-psa-crypto/dispatch"
+  "${IDF_PATH}/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src"
+  "${IDF_PATH}/components/mbedtls/mbedtls/tf-psa-crypto/extras"
+  "${IDF_PATH}/components/mbedtls/mbedtls/tf-psa-crypto/platform"
+  "${IDF_PATH}/components/mbedtls/mbedtls/tf-psa-crypto/utilities"
+  )
 
 # On linux, we need to link statically against libgcc as well.
 if ("${CMAKE_SYSTEM_NAME}" MATCHES "Linux")

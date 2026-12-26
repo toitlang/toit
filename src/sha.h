@@ -15,13 +15,7 @@
 
 #pragma once
 
-#define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include <mbedtls/sha256.h>
-#include <mbedtls/sha512.h>
-#if MBEDTLS_VERSION_MAJOR >= 3
-// Bring back the _ret names for sha functions.
-#include <mbedtls/compat-2.x.h>
-#endif
+#include <psa/crypto.h>
 
 #include "top.h"
 #include "resource.h"
@@ -46,24 +40,21 @@ class Sha : public SimpleResource {
 
   int hash_length() const { return bits_ >> 3; }
 
-  // The mbedtls SHA backend can fail. On ESP32 the IDF DMA implementation
-  // reports allocation failure as ESP_FAIL (-1). Once any operation has
-  // failed, the context is unusable and every later call reports the same
-  // error. Callers must check the results.
+  // The PSA SHA backend can fail (for example with PSA_ERROR_INSUFFICIENT_MEMORY
+  // or -1 on embedded DMA allocation failure). Once any operation has failed,
+  // the context is unusable and every later call reports the same error.
+  // Callers must check the results.
   int status() const { return status_; }
   [[nodiscard]] int add(const uint8* contents, intptr_t extra);
   [[nodiscard]] int get(uint8* hash);
-  // Converts a backend error into a primitive error result. -1 (ESP_FAIL)
-  // becomes MALLOC_FAILED so the GC retry path applies.
+  // Converts a backend error into a primitive error result. Allocation failures
+  // become MALLOC_FAILED so the GC retry path applies.
   static Object* error(Process* process, int code);
 
  private:
   int bits_;
   int status_;
-  union {
-    mbedtls_sha256_context context_;
-    mbedtls_sha512_context context_512_;
-  };
+  psa_hash_operation_t operation_;
 };
 
 }

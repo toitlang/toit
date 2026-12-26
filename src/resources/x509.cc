@@ -50,6 +50,11 @@ Object* X509ResourceGroup::parse(Process* process, const uint8_t* encoded, size_
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) {
+    return tls_error(null, process, status);
+  }
+
   uint8 checksum[Sha::HASH_LENGTH_256];
   { Sha sha256(null, 256);
     if (int error = sha256.add(encoded, encoded_size)) return Sha::error(process, error);
@@ -166,7 +171,7 @@ PRIMITIVE(parse) {
   if (result) return result;  // Error.
   bool in_flash = reinterpret_cast<const HeapObject*>(data)->on_program_heap(process);
   result = resource_group->parse(process, data, length, in_flash);
-  if (needs_delete) delete data;
+  if (needs_delete) delete[] data;
   return result;
 }
 
