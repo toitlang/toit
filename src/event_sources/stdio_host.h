@@ -8,6 +8,11 @@
 
 #if !defined(TOIT_EMBEDDED)
 
+#include <atomic>
+#ifdef TOIT_WINDOWS
+#include <windows.h>
+#endif
+
 #include "../os.h"
 #include "../resource.h"
 
@@ -40,7 +45,11 @@ class StdinEventSource : public LazyEventSource, public Thread {
   uint8 buffer_[BUFFER_SIZE];
   int size_ = -1;
   int error_ = 0;
-  bool stopping_ = false;
+  std::atomic<bool> stopping_{false};
+#ifdef TOIT_WINDOWS
+  // Signaled when the StandardInputReader has news, or when stopping.
+  HANDLE input_event_ = NULL;
+#endif
 };
 
 }  // namespace toit
