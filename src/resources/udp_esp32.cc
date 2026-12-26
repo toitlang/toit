@@ -221,6 +221,7 @@ void UdpSocket::on_recv(pbuf* p, const ip_addr_t* addr, u16_t port) {
     // UDP packet.
     pbuf_free(p);
     needs_gc = true;
+    send_state();
     return;
   }
 

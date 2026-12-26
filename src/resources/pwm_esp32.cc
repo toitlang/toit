@@ -96,10 +96,11 @@ class PwmResource : public Resource {
 class PwmResourceGroup : public ResourceGroup {
  public:
   TAG(PwmResourceGroup);
-  PwmResourceGroup(Process* process, ledc_timer_t timer, uint32 max_value)
+  PwmResourceGroup(Process* process, ledc_timer_t timer, uint32 max_value, int max_frequency)
      : ResourceGroup(process)
      , timer_(timer)
-     , max_value_(max_value) {}
+     , max_value_(max_value)
+     , max_frequency_(max_frequency) {}
 
   ~PwmResourceGroup() {
     ledc_timer_rst(SPEED_MODE, timer_);
@@ -107,7 +108,9 @@ class PwmResourceGroup : public ResourceGroup {
   }
 
   ledc_timer_t timer() { return timer_; }
+  // The duty value for a duty factor of 1.
   uint32 max_value() { return max_value_; }
+  int max_frequency() { return max_frequency_; }
 
  protected:
   virtual void on_unregister_resource(Resource* r) {
@@ -132,6 +135,7 @@ class PwmResourceGroup : public ResourceGroup {
  private:
   ledc_timer_t timer_;
   uint32 max_value_;
+  int max_frequency_;
 };
 
 MODULE_IMPLEMENTATION(pwm, MODULE_PWM)
@@ -183,7 +187,11 @@ PRIMITIVE(init) {
     return Primitive::os_error(err, process);
   }
 
-  PwmResourceGroup* gpio = _new PwmResourceGroup(process, timer, (1 << resolution_bits) - 1);
+  // A period has 2^bits steps, and the output is constantly high if all of them
+  // are. With the maximum resolution, that value would overflow the counter.
+  uint32 max_value = 1 << resolution_bits;
+  if (resolution_bits >= SOC_LEDC_TIMER_BIT_WIDTH) max_value--;
+  PwmResourceGroup* gpio = _new PwmResourceGroup(process, timer, max_value, max_frequency);
   if (!gpio) {
     ledc_timer_rst(SPEED_MODE, timer);
     ledc_timers.put(timer);
@@ -303,7 +311,7 @@ PRIMITIVE(frequency) {
 PRIMITIVE(set_frequency) {
   ARGS(PwmResourceGroup, resource_group, int, frequency);
 
-  if (frequency <= 0 || frequency > resource_group->max_value()) FAIL(OUT_OF_BOUNDS);
+  if (frequency <= 0 || frequency > resource_group->max_frequency()) FAIL(OUT_OF_BOUNDS);
 
   esp_err_t err = ledc_set_freq(SPEED_MODE, resource_group->timer(), static_cast<uint32>(frequency));
   if (err != ESP_OK) {
