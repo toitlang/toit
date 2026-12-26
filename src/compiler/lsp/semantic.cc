@@ -22,6 +22,7 @@
 
 #include "../ast.h"
 #include "../ir.h"
+#include "../statemachine.h"
 
 namespace toit {
 namespace compiler {
@@ -153,6 +154,7 @@ void emit_tokens(Module* module, const char* path, SourceManager* manager, LspPr
   }
 
   for (auto cls : module->classes()) {
+    if (is_internal_state_class(cls)) continue;
     visitor.visit_Class(cls);
   }
 

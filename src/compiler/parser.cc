@@ -152,7 +152,10 @@ Unit* Parser::parse_unit(Source* override_source) {
     if (current_token() == Token::CLASS ||
         at_pseudo(Symbols::monitor) ||
         at_pseudo(Symbols::interface_) ||
-        at_pseudo(Symbols::mixin)) {
+        at_pseudo(Symbols::mixin) ||
+        // Unlike the other names, `statemachine` can still be used for globals, and for
+        // functions, unless they start with an unnamed parameter.
+        (at_pseudo(Symbols::statemachine) && peek_token() == Token::IDENTIFIER)) {
       declarations.add(parse_class_interface_monitor_or_mixin(is_abstract, abstract_range));
     } else {
       declarations.add(parse_declaration(is_abstract, abstract_range));
@@ -255,10 +258,13 @@ bool Parser::allowed_to_consume(Token::Kind token) {
     switch (kind) {
       case IndentationStack::IMPORT:
       case IndentationStack::EXPORT:
-      case IndentationStack::CLASS:
       case IndentationStack::PRIMITIVE:
       case IndentationStack::DECLARATION_SIGNATURE:
         UNREACHABLE();
+
+      case IndentationStack::CLASS:
+        // The member is on the same line as its state.
+        return true;
 
       case IndentationStack::IF_BODY:
       case IndentationStack::WHILE_BODY:
@@ -1004,21 +1010,7 @@ Declaration* Parser::parse_declaration(bool is_abstract, Source::Range abstract_
   }
   auto parameters = return_type_parameters.second;
 
-  // Allow colons to be at the same level as the declaring method.
-  // Something like:
-  //   foo
-  //       param1
-  //       param2
-  //   :
-  //     body
-  if (current_token() == Token::DEDENT) {
-    if (peek_token() == Token::COLON &&
-        indentation_stack_.top_indentation() == current_indentation() &&
-        indentation_stack_.is_outmost(IndentationStack::DECLARATION_SIGNATURE)) {
-      // Consume the detent.
-      consume();
-    }
-  }
+  skip_dedent_before_body_colon(IndentationStack::DECLARATION_SIGNATURE);
   Sequence* body;
   if (current_token() == Token::COLON) {
     consume();
@@ -1067,11 +1059,13 @@ Class* Parser::parse_class_interface_monitor_or_mixin(bool is_abstract, Source::
   ASSERT(current_token() == Token::CLASS ||
          at_pseudo(Symbols::interface_) ||
          at_pseudo(Symbols::monitor) ||
+         at_pseudo(Symbols::statemachine) ||
          at_pseudo(Symbols::mixin));
 
   ListBuilder<Expression*> interfaces;
   ListBuilder<Expression*> mixins;
   ListBuilder<Declaration*> members;
+  ListBuilder<Class*> states;
 
   start_multiline_construct(IndentationStack::CLASS);   // Classes/monitors go over multiple lines.
 
@@ -1084,6 +1078,9 @@ Class* Parser::parse_class_interface_monitor_or_mixin(bool is_abstract, Source::
     } else if (at_pseudo(Symbols::monitor)) {
       kind = ast::Class::MONITOR;
       kind_string = "Monitors";
+    } else if (at_pseudo(Symbols::statemachine)) {
+      kind = ast::Class::STATEMACHINE;
+      kind_string = "Statemachines";
     } else {
       ASSERT(at_pseudo(Symbols::mixin));
       kind = ast::Class::MIXIN;
@@ -1123,6 +1120,12 @@ Class* Parser::parse_class_interface_monitor_or_mixin(bool is_abstract, Source::
         break;
       case ast::Class::MIXIN:
         kind_name = "mixin";
+        break;
+      case ast::Class::STATEMACHINE:
+        kind_name = "statemachine";
+        break;
+      case ast::Class::STATE:
+        UNREACHABLE();
     }
     if (is_eol(current_token())) {
       report_error(eol_range(previous_range(), current_range()),
@@ -1191,6 +1194,29 @@ Class* Parser::parse_class_interface_monitor_or_mixin(bool is_abstract, Source::
     }
   }
 
+  in_statemachine_ = kind == ast::Class::STATEMACHINE;
+  parse_members(&members, &states, member_indentation);
+  in_statemachine_ = false;
+  end_multiline_construct(IndentationStack::CLASS, true);
+  auto result = NEW_NODE(zone_new<Class>(name,
+                                    super,
+                                    interfaces.build(),
+                                    mixins.build(),
+                                    members.build(),
+                                    kind,
+                                    is_abstract,
+                                    keywords_range),
+                         name->selection_range());
+  result->set_states(states.build());
+  return result;
+}
+
+/// Parses the members of a class.
+///
+/// In a statemachine there can also be states between the members.
+void Parser::parse_members(ListBuilder<Declaration*>* members,
+                           ListBuilder<Class*>* states,
+                           int member_indentation) {
   while (current_token() != Token::DEDENT) {
     if (member_indentation == -1) {
       if (at_newline()) {
@@ -1199,18 +1225,106 @@ Class* Parser::parse_class_interface_monitor_or_mixin(bool is_abstract, Source::
     } else if (current_indentation() != member_indentation) {
       report_error("Members must have the same indentation");
     }
-    members.add(parse_declaration(false, Source::Range::invalid()));
+    if (in_statemachine_ && is_at_state()) {
+      states->add(parse_state());
+    } else {
+      members->add(parse_declaration(false, Source::Range::invalid()));
+    }
   }
+}
+
+/// Whether the parser is at `state <name>`, optionally with a modifier.
+///
+/// Members can still be called `state` or `initial`.
+bool Parser::is_at_state() {
+  int n = 0;
+  if (at_pseudo(Symbols::initial) || current_token() == Token::ABSTRACT) n = 1;
+  auto keyword = peek_state(n);
+  return keyword.token == Token::IDENTIFIER &&
+      keyword.scanner_state.data == Symbols::state &&
+      peek_state(n + 1).token == Token::IDENTIFIER;
+}
+
+/// Allows colons to be at the same level as the declaring method or state.
+///
+/// Something like:
+///   foo
+///       param1
+///       param2
+///   :
+///     body
+void Parser::skip_dedent_before_body_colon(IndentationStack::Kind kind) {
+  if (current_token() == Token::DEDENT &&
+      peek_token() == Token::COLON &&
+      indentation_stack_.top_indentation() == current_indentation() &&
+      indentation_stack_.is_outmost(kind)) {
+    consume();
+  }
+}
+
+Class* Parser::parse_state() {
+  ASSERT(is_at_state());
+  start_multiline_construct(IndentationStack::CLASS);
+  auto keywords_range = current_range();
+  bool is_initial = false;
+  if (current_token() == Token::ABSTRACT) {
+    report_error("States can't be abstract");
+    consume();
+  } else if (at_pseudo(Symbols::initial)) {
+    is_initial = true;
+    consume();
+  }
+  keywords_range = keywords_range.extend(current_range());
+  consume();  // The `state`.
+  auto name = parse_identifier();
+  bool allow_return_type;
+  auto parameters = parse_parameters(allow_return_type = false).second;
+  skip_dedent_before_body_colon(IndentationStack::CLASS);
+  int member_indentation = -1;
+  if (current_token() == Token::COLON) {
+    consume();
+  } else {
+    report_error("Missing colon to end the declaration of the state");
+    if (!skip_to_body(Token::COLON)) {
+      member_indentation = current_indentation();
+    }
+  }
+  ListBuilder<Declaration*> members;
+  ListBuilder<Class*> states;
+  parse_members(&members, &states, member_indentation);
   end_multiline_construct(IndentationStack::CLASS, true);
-  return NEW_NODE(zone_new<Class>(name,
-                        super,
-                        interfaces.build(),
-                        mixins.build(),
-                        members.build(),
-                        kind,
-                        is_abstract,
-                        keywords_range),
-                  name->selection_range());
+  bool is_abstract;
+  auto result = NEW_NODE(zone_new<Class>(name,
+                                    static_cast<Expression*>(null),
+                                    List<Expression*>(),
+                                    List<Expression*>(),
+                                    members.build(),
+                                    ast::Class::STATE,
+                                    is_abstract = false,
+                                    keywords_range),
+                         name->selection_range());
+  result->set_states(states.build());
+  result->set_parameters(parameters);
+  result->set_is_initial(is_initial);
+  return result;
+}
+
+Expression* Parser::parse_become(bool allow_colon) {
+  ASSERT(at_pseudo(Symbols::become));
+  auto range = current_range();
+  consume();
+  auto call = parse_call(allow_colon);
+  auto target = call;
+  List<Expression*> arguments;
+  if (call->is_Call()) {
+    target = call->as_Call()->target();
+    arguments = call->as_Call()->arguments();
+  }
+  if (!target->is_Identifier()) {
+    diagnostics()->report_error(target->selection_range(), "Expected the name of a state");
+    return NEW_NODE(zone_new<Error>(), range);
+  }
+  return NEW_NODE(zone_new<Become>(target->as_Identifier(), arguments), range);
 }
 
 Expression* Parser::parse_block_or_lambda(int indentation) {
@@ -1366,6 +1480,10 @@ Expression* Parser::parse_expression(bool allow_colon) {
     return parse_break_continue(allow_colon);
   } else if (current_token() == Token::PRIMITIVE) {
     return parse_call(allow_colon);
+  } else if (in_statemachine_ &&
+             at_pseudo(Symbols::become) &&
+             peek_token() == Token::IDENTIFIER) {
+    return parse_become(allow_colon);
   } else {
     return parse_conditional(allow_colon);
   }

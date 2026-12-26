@@ -24,6 +24,7 @@
 #include "../map.h"
 #include "../resolver_scope.h"
 #include "../scanner.h"  // For "is_identifier_start"
+#include "../statemachine.h"
 #include "../sources.h"
 #include "../toitdoc.h"
 #include "../toitdoc_node.h"
@@ -388,6 +389,25 @@ class Writer {
   }
 };
 
+/// Removes what isn't in the source.
+static List<ir::Class*> visible_classes(Module* module) {
+  ListBuilder<ir::Class*> result;
+  for (auto klass : module->classes()) {
+    if (!is_internal_state_class(klass)) result.add(klass);
+  }
+  return result.build();
+}
+
+template<typename T>
+static List<T*> visible_members(ir::Class* klass, List<T*> members) {
+  if (!is_state_class(klass)) return members;
+  ListBuilder<T*> result;
+  for (auto member : members) {
+    if (!is_internal_state_member(klass, member)) result.add(member);
+  }
+  return result.build();
+}
+
 template<typename T>
 void Writer::print_toitdoc(T node) {
   auto toitdoc = toitdocs_.toitdoc_for(node);
@@ -421,6 +441,9 @@ void Writer::safe_print_symbol_external(Symbol symbol) {
 }
 
 void Writer::print_toplevel_ref(ir::Node* toplevel_element) {
+  if (toplevel_element->is_Class() && is_internal_state_class(toplevel_element->as_Class())) {
+    toplevel_element = toplevel_element->as_Class()->super();
+  }
   // Toplevel references are using an ID that is dependent on the current
   // analysis. That is, they are not stable across different runs.
   // As such, we can't just use the `print_external` as we do for other
@@ -470,13 +493,13 @@ void Writer::print_field(ir::Field* field) {
 
 void Writer::print_method(ir::Method* method) {
   if (method->name().is_valid()) {
-    const char* name = method->name().c_str();
+    const char* name = state_method_source_name(method).c_str();
     if (method->is_setter()) {
       this->printf_external("%s=\n", name);
     } else if (is_operator_name(name)) {
       this->printf_external("operator %s\n", name);
     } else {
-      this->printf_external("%s\n", method->name().c_str());
+      this->printf_external("%s\n", name);
     }
   } else {
     ASSERT(!method->is_setter());
@@ -500,7 +523,8 @@ void Writer::print_method(ir::Method* method) {
       }
       break;
     case ir::Method::CONSTRUCTOR:
-      if (method->as_Constructor()->is_synthetic()) {
+      if (method->as_Constructor()->is_synthetic() ||
+          method->statemachine_kind() == StateMachineKind::GENERATED) {
         this->printf_external("default constructor\n");
       } else {
         this->printf_external("constructor\n");
@@ -587,10 +611,10 @@ void Writer::print_class(ir::Class* klass) {
   print_list_external(klass->interfaces(), &Writer::print_toplevel_ref);
   print_list_external(klass->mixins(), &Writer::print_toplevel_ref);
   print_list_external(klass->statics()->nodes(), &Writer::print_method);
-  print_list_external(klass->unnamed_constructors(), &Writer::print_method);
+  print_list_external(visible_members(klass, klass->unnamed_constructors()), &Writer::print_method);
   print_list_external(klass->factories(), &Writer::print_method);
-  print_list_external(klass->fields(), &Writer::print_field);
-  print_list_external(klass->methods(), &Writer::print_method);
+  print_list_external(visible_members(klass, klass->fields()), &Writer::print_field);
+  print_list_external(visible_members(klass, klass->methods()), &Writer::print_method);
   print_toitdoc(klass);
 }
 
@@ -652,9 +676,10 @@ void Writer::print_modules() {
     // Ignore error modules.
     if (module->is_error_module()) continue;
     this->printf("%s\n", module->unit()->absolute_path());
-    int total = module->classes().length() + module->methods().length() + module->globals().length();
+    auto classes = visible_classes(module);
+    int total = classes.length() + module->methods().length() + module->globals().length();
     this->printf("%d\n", total);
-    for (auto klass : module->classes()) {
+    for (auto klass : classes) {
       toplevel_ids[klass] = toplevel_id++;
     }
     for (auto method : module->methods()) {
@@ -714,7 +739,7 @@ void Writer::print_module(Module* module, Module* core_module) {
   exported_identifiers_map.for_each([&](Symbol exported_id, ResolutionEntry entry) {
     print_export(exported_id, entry);
   });
-  print_list_external(module->classes(), &Writer::print_class);
+  print_list_external(visible_classes(module), &Writer::print_class);
   print_list_external(module->methods(), &Writer::print_method);
   print_list_external(module->globals(), &Writer::print_method);
 

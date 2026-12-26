@@ -278,6 +278,13 @@ class MigrationTypeManager : public CommentsManager {
 
 }  // anonymous namespace.
 
+static void attach_to_class(ast::Class* klass, MigrationTypeManager& manager) {
+  for (auto member : klass->members()) {
+    if (member->is_Method()) manager.attach_to(member->as_Method());
+  }
+  for (auto state : klass->states()) attach_to_class(state, manager);
+}
+
 void attach_migration_types(ast::Unit* unit,
                             List<Scanner::Comment> comments,
                             Source* source,
@@ -292,9 +299,7 @@ void attach_migration_types(ast::Unit* unit,
     if (declaration->is_Method()) {
       manager.attach_to(declaration->as_Method());
     } else if (declaration->is_Class()) {
-      for (auto member : declaration->as_Class()->members()) {
-        if (member->is_Method()) manager.attach_to(member->as_Method());
-      }
+      attach_to_class(declaration->as_Class(), manager);
     }
   }
   manager.report_unattached();

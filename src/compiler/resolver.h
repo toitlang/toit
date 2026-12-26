@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <deque>
 #include <vector>
 #include <functional>
 
@@ -31,12 +32,16 @@
 namespace toit {
 namespace compiler {
 
+class ClassScope;
 class Diagnostics;
 class Scope;
 class Lsp;
 class ToplevelScope;
 class Module;
 class ModuleScope;
+
+/// Whether the method contains a `return`. Constructors with a `return` are factories.
+bool has_explicit_return(ast::Method* method);
 
 class Resolver {
  public:
@@ -121,6 +126,8 @@ class Resolver {
   Lsp* lsp_;
   ToitdocRegistry* toitdocs_;
   UnorderedMap<ir::Node*, ast::Node*> ir_to_ast_map_;
+  // The classes that statemachines were translated to.
+  UnorderedMap<ast::Class*, ir::Class*> state_classes_;
   std::vector<ir::AssignmentGlobal*> global_assignments_;
   std::vector<ShowExportReference> show_export_references_;
   std::vector<ClassHierarchyReference> class_hierarchy_references_;
@@ -174,6 +181,9 @@ class Resolver {
   void resolve_fill_classes(Module* module,
                             Module* entry_module,
                             Module* core_module);
+  ClassScope* create_class_scope(ir::Class* klass,
+                                 ModuleScope* module_scope,
+                                 std::deque<ClassScope>* scopes);
   void resolve_fill_class(ir::Class* klass,
                           ModuleScope* module_scope,
                           Module* entry_module,

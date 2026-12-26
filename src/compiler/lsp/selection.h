@@ -59,6 +59,10 @@ const char* target_name(ir::Node* target);
 /// Returns the name range of the given target node.
 Source::Range target_range(ir::Node* target);
 
+/// Returns the field for a named parameter of a state of a statemachine.
+/// Returns null if the method isn't the constructor of a state.
+ir::Field* state_parameter_field(ir::Method* method, Symbol name);
+
 /// Returns whether the given target node is defined in the SDK.
 bool is_sdk_target(ir::Node* target, SourceManager* source_manager);
 

@@ -21,6 +21,7 @@
 #include "token.h"
 #include "sources.h"
 #include "selector.h"
+#include "statemachine_kind.h"
 #include "symbol.h"
 #include "../bytecodes.h"
 
@@ -651,6 +652,9 @@ class Method : public Node {
   bool is_dead() const { return is_dead_; }
   void kill() { is_dead_ = true; }
 
+  StateMachineKind statemachine_kind() const { return statemachine_kind_; }
+  void set_statemachine_kind(StateMachineKind kind) { statemachine_kind_ = kind; }
+
   List<Parameter*> parameters() const { return parameters_; }
   // Use 'set' for the initial setting, and 'replace' for later replacements.
   void set_parameters(List<Parameter*> parameters) {
@@ -662,6 +666,9 @@ class Method : public Node {
     ASSERT(_parameters_have_correct_index(parameters));
     parameters_ = parameters;
   }
+
+  /// Only allowed if all calls are changed, too.
+  void replace_name(Symbol name) { name_ = name; }
 
   /// Returns the syntactic holder of this method.
   /// Static functions that are declared inside a class have a holder.
@@ -675,7 +682,7 @@ class Method : public Node {
   }
 
  private:
-  const Symbol name_;
+  Symbol name_;
   Class* holder_;
 
   Type return_type_;
@@ -704,6 +711,7 @@ class Method : public Node {
   List<Parameter*> parameters_;
   Expression* body_;
   bool is_dead_ = false;
+  StateMachineKind statemachine_kind_ = StateMachineKind::NONE;
 
   static bool _parameters_have_correct_index(List<Parameter*> parameters);
 
@@ -1567,10 +1575,30 @@ class Dot : public Node {
   Symbol selector() const { return selector_; }
 
   void replace_receiver(Expression* new_receiver) { receiver_ = new_receiver; }
+  void replace_selector(Symbol new_selector) { selector_ = new_selector; }
+
+  /// How a method of a statemachine is called.
+  ///
+  /// See `add_statemachine_events`.
+  enum EventMode {
+    PLAIN,         // As any other method.
+    IN_EVENT,      // A method of the machine, by a caller that already owns the machine.
+    NEW_EVENT,     // A method of a state, by a caller that doesn't own the machine.
+    STATE_MEMBER,  // A field, or a method of a state, by a caller that owns the machine.
+  };
+  EventMode event_mode() const { return event_mode_; }
+  void set_event_mode(EventMode mode) { event_mode_ = mode; }
+
+  /// The member that is called, if the resolver knows it.
+  /// Only set inside of statemachines. Overrides must be taken into account.
+  Method* member() const { return member_; }
+  void set_member(Method* member) { member_ = member; }
 
  private:
   Expression* receiver_;
   Symbol selector_;
+  EventMode event_mode_ = PLAIN;
+  Method* member_ = null;
 };
 
 /// The target of an LSP operation, such as completion.

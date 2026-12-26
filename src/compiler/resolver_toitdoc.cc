@@ -218,6 +218,22 @@ static ResolutionEntry lookup_toitdoc(ast::Node* ast_ref,
   return toitdoc_scope->lookup(name).entry;
 }
 
+/// Finds the state with the given name, if the scope is in a statemachine.
+static ResolutionEntry lookup_state(ast::Node* ast_ref,
+                                    Scope* scope,
+                                    const UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast_map) {
+  auto class_scope = scope->enclosing_class_scope();
+  if (class_scope == null || !ast_ref->is_Identifier()) return ResolutionEntry();
+  auto info = ir_to_ast_map.at(class_scope->klass())->as_Class()->state_info();
+  if (info == null) return ResolutionEntry();
+  for (auto state : info->machine->states) {
+    if (state->name == ast_ref->as_Identifier()->data()) {
+      return scope->lookup(state->klass->name()->data()).entry;
+    }
+  }
+  return ResolutionEntry();
+}
+
 static bool is_lsp_selection(ast::Node* node) {
   if (node->is_LspSelection()) return true;
   if (!node->is_Dot()) return false;
@@ -375,6 +391,8 @@ ir::Node* resolve_toitdoc_ref(ast::ToitdocReference* ast_ref,
       ? ast_target->as_Identifier()->data()
       : ast_target->as_Dot()->name()->data();
   auto entry = lookup_toitdoc(ast_target, holder, scope);
+  bool is_unresolved = entry.kind() == ResolutionEntry::NODES && entry.nodes().is_empty();
+  if (is_unresolved) entry = lookup_state(ast_target, scope, ir_to_ast_map);
 
   // TODO(florian): do the same for parameters. (for example, for completion of named arguments).
   bool is_lsp = is_lsp_selection(ast_target);

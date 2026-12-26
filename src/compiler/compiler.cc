@@ -52,6 +52,7 @@
 #include "map.h"
 #include "mixin.h"
 #include "monitor.h"
+#include "statemachine.h"
 #include "optimizations/optimizations.h"
 #include "parser.h"
 #include "propagation/type_database.h"
@@ -2295,6 +2296,7 @@ toit::Program* construct_program(ir::Program* ir_program,
   drop_abstract_methods(ir_program);
   add_lambda_boxes(ir_program);
   add_monitor_locks(ir_program);
+  add_statemachine_events(ir_program);
   add_stub_methods_and_switch_to_plain_shapes(ir_program);
   add_interface_stub_methods(ir_program);
 

@@ -543,6 +543,17 @@ class Parser {
   ast::Expression* parse_type(bool is_type_annotation);
   ast::Class* parse_class_interface_monitor_or_mixin(bool is_abstract, Source::Range abstract_range);
 
+  // Whether the parser is inside of a `statemachine`, where `state`, `initial` and
+  // `become` have a special meaning.
+  bool in_statemachine_ = false;
+  bool is_at_state();
+  void skip_dedent_before_body_colon(IndentationStack::Kind kind);
+  ast::Class* parse_state();
+  void parse_members(ListBuilder<ast::Declaration*>* members,
+                     ListBuilder<ast::Class*>* states,
+                     int member_indentation);
+  ast::Expression* parse_become(bool allow_colon);
+
   ast::Sequence* parse_sequence();
   ast::Expression* parse_block_or_lambda(int indentation);
 

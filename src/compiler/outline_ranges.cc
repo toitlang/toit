@@ -38,19 +38,23 @@ static Source::Range compute_outline_range(ast::Node* node, CommentsManager& man
   return earliest_range.extend(full_range);
 }
 
+static void set_class_outline_ranges(ast::Class* klass, CommentsManager& manager) {
+  klass->set_outline_range(compute_outline_range(klass, manager));
+  for (auto member : klass->members()) {
+    member->set_outline_range(compute_outline_range(member, manager));
+  }
+  for (auto state : klass->states()) set_class_outline_ranges(state, manager);
+}
+
 void set_outline_ranges(ast::Unit* unit, List<Scanner::Comment> comments) {
   CommentsManager manager(comments, unit->source());
 
   for (auto declaration : unit->declarations()) {
-    auto outline_range = compute_outline_range(declaration, manager);
     if (declaration->is_Declaration()) {
+      auto outline_range = compute_outline_range(declaration, manager);
       declaration->as_Declaration()->set_outline_range(outline_range);
     } else if (declaration->is_Class()) {
-      auto klass = declaration->as_Class();
-      klass->set_outline_range(outline_range);
-      for (auto member : klass->members()) {
-        member->set_outline_range(compute_outline_range(member, manager));
-      }
+      set_class_outline_ranges(declaration->as_Class(), manager);
     } else {
       UNREACHABLE();
     }
