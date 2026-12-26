@@ -99,6 +99,28 @@ test-handshake -> none:
   print "$succeeded succeeded, $failed failed"
   expect failed > 10
 
+  // A certificate that must be refused is never accepted, wherever an allocation fails.
+  for-each-allocation:
+    server-done := monitor.Latch
+    task::
+      server-done.set
+          catch:
+            with-timeout --ms=10_000:
+              accepted := server-socket.accept
+              try:
+                (tls.Socket.server accepted --certificate=certificate).handshake
+              finally:
+                accepted.close
+    client-result := catch:
+      with-timeout --ms=10_000:
+        connection := network.tcp-connect "localhost" port
+        try:
+          (tls.Socket.client connection --server-name="example.com").handshake
+        finally:
+          connection.close
+    expect-not-null client-result
+    expect-not-null server-done.get
+
   // Real problems with a certificate are still reported.
   // The process trusts the certificate, but not for this name.
   task::
