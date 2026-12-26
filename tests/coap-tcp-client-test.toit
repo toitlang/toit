@@ -5,8 +5,10 @@
 import coap
 import coap.tcp as coap
 import coap.message as coap
+import coap.option as coap
 import expect show *
 import io
+import monitor
 
 // Inject known token id, as the token is random.
 TOKEN-ID_ ::= ByteArray 4: it + 42
@@ -22,6 +24,10 @@ main:
   test-settings-message
   test-error-result
   test-timeout-while-reading
+  test-payload-read-without-end
+  test-unread-payload
+  test-unread-pending-response
+  test-canceled-observe
 
 test-get:
   socket := TestSocket
@@ -129,6 +135,98 @@ test-timeout-while-reading:
   // The transport should be closed by now.
   e = catch: client.get "/" --token-id=TOKEN-ID_
   expect-equals "TRANSPORT_CLOSED" e
+
+/// The end of the payload isn't requested, but all its bytes are read.
+test-payload-read-without-end:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  2.repeat:
+    socket.instruct
+      #[4, 1, 42, 43, 44, 45]
+      #[0b0110_0100, 69, 42, 43, 44, 45, 255, 72, 101, 108, 108, 111]
+    with-timeout --ms=5_000:
+      msg := client.get "/" --token-id=TOKEN-ID_
+      expect-equals "Hello" (msg.payload.read-string 5)
+
+  client.close
+
+test-unread-payload:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  socket.instruct
+    #[0b0001_0100, 1, 42, 43, 44, 45, 96]
+    #[0b0011_0100, 69, 42, 43, 44, 45, 96, 0xff, 97]
+  expect-exception "CALLBACK_ERROR":
+    client.stream (observe-message client) --token-id=TOKEN-ID_:
+      throw "CALLBACK_ERROR"
+
+  expect-usable client socket
+  client.close
+
+test-unread-pending-response:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  socket.instruct
+    #[0b0001_0100, 1, 42, 43, 44, 45, 96]
+    #[0b0011_0100, 69, 42, 43, 44, 45, 96, 0xff, 97,
+      0b0100_0100, 69, 42, 43, 44, 45, 97, 1, 0xff, 98]
+  expect-exception "CALLBACK_ERROR":
+    client.stream (observe-message client) --token-id=TOKEN-ID_:
+      expect-equals "a" it.read-payload.to-string
+      // Give the client time to receive the second response.
+      sleep --ms=20
+      throw "CALLBACK_ERROR"
+
+  expect-usable client socket
+  client.close
+
+/// Canceling the task ends the session, and doesn't block the client.
+test-canceled-observe:
+  socket := TestSocket
+  client := coap.Client
+    coap.TcpTransport socket --send-csm=false
+
+  // The second response is for the ended session.
+  socket.instruct
+    #[0b0001_0100, 1, 42, 43, 44, 45, 96]
+    #[0b0011_0100, 69, 42, 43, 44, 45, 96, 0xff, 97,
+      0b0100_0100, 69, 42, 43, 44, 45, 97, 1, 0xff, 98]
+  in-callback := monitor.Latch
+  done := monitor.Latch
+  observe-task := task::
+    try:
+      client.stream (observe-message client) --token-id=TOKEN-ID_:
+        in-callback.set true
+        sleep --ms=10_000
+    finally:
+      critical-do: done.set true
+  with-timeout --ms=5_000: in-callback.get
+  observe-task.cancel
+  with-timeout --ms=5_000: done.get
+
+  // Uses the same token.
+  expect-usable client socket
+  client.close
+
+observe-message client/coap.Client -> coap.Message:
+  msg := client.new-message
+  msg.code = coap.CODE-GET
+  msg.options.add (coap.Option.uint coap.OPTION-OBSERVE 0)
+  return msg
+
+expect-usable client/coap.Client socket/TestSocket:
+  socket.instruct
+    #[4, 1, 42, 43, 44, 45]
+    #[0b0010_0100, 69, 42, 43, 44, 45, 255, 72]
+  with-timeout --ms=5_000:
+    msg := client.get "/" --token-id=TOKEN-ID_
+    expect-equals "H" msg.read-payload.to-string
 
 class TestSocket extends Object with io.CloseableInMixin io.CloseableOutMixin:
   coordinator_ := TestSocketCoordinator_
