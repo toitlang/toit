@@ -28,6 +28,8 @@
 #include "../resource.h"
 #include "../vm.h"
 
+#include <esp_timer.h>
+
 #include "gpio_esp32.h"
 
 #include "../event_sources/system_esp32.h"
@@ -145,6 +147,28 @@ class I2sResource: public EventQueueResource {
     portEXIT_CRITICAL(&spinlock_);
   }
 
+  IRAM_ATTR void add_received(int bytes) {
+    int64 now = esp_timer_get_time();
+    portENTER_CRITICAL(&spinlock_);
+    received_bytes_ += bytes;
+    received_us_ = now;
+    portEXIT_CRITICAL(&spinlock_);
+  }
+
+  void clear_received() {
+    portENTER_CRITICAL(&spinlock_);
+    received_bytes_ = 0;
+    received_us_ = 0;
+    portEXIT_CRITICAL(&spinlock_);
+  }
+
+  void received(int64* bytes, int64* us) const {
+    portENTER_CRITICAL(&spinlock_);
+    *bytes = received_bytes_;
+    *us = received_us_;
+    portEXIT_CRITICAL(&spinlock_);
+  }
+
   bool has_reported_underrun() const {
     return error_state_ & TX_UNDERRUN_REPORTED_;
   }
@@ -172,6 +196,8 @@ class I2sResource: public EventQueueResource {
   State state_ = UNITIALIZED;
   int64 errors_underrun_ = 0;
   int64 errors_overrun_ = 0;
+  int64 received_bytes_ = 0;
+  int64 received_us_ = 0;
   int error_state_ = 0;
   GpioPins owned_pins_;
 };
@@ -222,6 +248,7 @@ IRAM_ATTR static bool channel_read_handler(i2s_chan_handle_t handle,
                                  i2s_event_data_t* event,
                                  void* user_ctx) {
   auto resource = reinterpret_cast<I2sResource*>(user_ctx);
+  resource->add_received(event->size);
   resource->adjust_pending_event(kReadState);
   return channel_send(resource);
 }
@@ -504,6 +531,7 @@ PRIMITIVE(start) {
   // We enable the RX first, since that makes testing easier, as we might
   // use the same controller for receiving and sending.
   if (rx_handle != null) {
+    resource->clear_received();
     err = i2s_channel_enable(rx_handle);
     if (err != ESP_OK) return Primitive::os_error(err, process);
   }
@@ -603,6 +631,15 @@ PRIMITIVE(read_to_buffer) {
 PRIMITIVE(errors_underrun) {
   ARGS(I2sResource, resource);
   return Primitive::integer(resource->errors_underrun(), process);
+}
+
+PRIMITIVE(received) {
+  ARGS(I2sResource, resource, MutableBlob, result);
+  if (result.length() != 2 * sizeof(int64)) FAIL(INVALID_ARGUMENT);
+  int64 values[2];
+  resource->received(&values[0], &values[1]);
+  memcpy(result.address(), values, sizeof(values));
+  return process->null_object();
 }
 
 PRIMITIVE(errors_overrun) {
