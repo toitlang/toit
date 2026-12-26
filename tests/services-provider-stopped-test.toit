@@ -139,14 +139,20 @@ test-waiting-lambdas -> none:
   client.open --timeout=(Duration --s=5)
   told := monitor.Semaphore
   finish := monitor.Latch
-  3.repeat:
-    (net.open --service=client).on-closed::
+  // Keeps the networks alive. A garbage collection would close them, and then their
+  // lambdas aren't called.
+  networks := List 3: net.open --service=client
+  networks.do: | network/net.Client |
+    network.on-closed::
       told.up
       finish.get
   with-timeout --ms=5_000:
     3.repeat: told.down
     provider.closed.get
   finish.set true
+  networks.do: | network/net.Client |
+    expect network.is-closed
+    network.close
   client.close
   provider.uninstall
 
