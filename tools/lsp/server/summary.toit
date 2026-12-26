@@ -754,10 +754,12 @@ class ModuleReader extends ReaderBase:
     return Range read-int read-int
 
 class Lines:
+  text_/string
   offsets_ ::= []
   last-hit_ := 0
 
   constructor text/string:
+    text_ = text
     offsets_.add 0
     text.size.repeat:
       c := text.at it --raw
@@ -772,4 +774,10 @@ class Lines:
       return lsp.Position 0 0
 
     last-hit_ = interval-binary-search offsets_ offset --try-first=last-hit_
-    return lsp.Position last-hit_ (offset - offsets_[last-hit_])
+    // The protocol counts UTF-16 code units.
+    character := 0
+    for i := offsets_[last-hit_]; i < offset; i++:
+      byte := text_.at i --raw
+      is-continuation-byte := byte & 0b1100_0000 == 0b1000_0000
+      if not is-continuation-byte: character += byte >= 0b1111_0000 ? 2 : 1
+    return lsp.Position last-hit_ character

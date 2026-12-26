@@ -63,7 +63,7 @@ encode-map_ map:
   return result
 
 class RpcConnection:
-  static CONTENT-TYPE-JSON_   ::= "application/vscode-jsonrpc; charset=utf8"
+  static CONTENT-TYPE-JSON_   ::= "application/vscode-jsonrpc; charset=utf-8"
   static CONTENT-TYPE-UBJSON_ ::= "application/vscode-ubjsonrpc"
 
   // The id counter for request sent from the server to the client.
@@ -103,7 +103,8 @@ class RpcConnection:
       if payload-len == -1: throw "Bad RPC header (no payload size)"
       encoded := reader_.read-bytes payload-len
 
-      if content-type == CONTENT-TYPE-JSON_ or content-type == "":
+      // The specification requires to accept 'utf8' as well.
+      if content-type == "" or (content-type.replace "utf8" "utf-8") == CONTENT-TYPE-JSON_:
         json-count_++
         return (json.Decoder).decode encoded
       if content-type == CONTENT-TYPE-UBJSON_:
