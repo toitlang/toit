@@ -673,9 +673,11 @@ decode-resource_ reader/io.Reader response/ByteArray -> Resource?:
   if type == RECORD-A or type == RECORD-AAAA:
     length := type == RECORD-A ? 4 : 16
     if rd-length != length: protocol-error_  // Unexpected IP address length.
+    // The bytes can be a slice of the packet. The address can stay in the cache for
+    // a day, and must not keep the whole packet alive.
     result = AResource r-name type ttl flush
         net.IpAddress
-            reader.read-bytes length
+            (reader.read-bytes length).copy
   else if type == RECORD-PTR or type == RECORD-CNAME:
     result = StringResource r-name type ttl flush
         decode-name reader response
