@@ -933,7 +933,9 @@ PRIMITIVE(get_internals) {
   memcpy(ByteArray::Bytes(encode_iv).address(), socket->ssl.transform_out->iv_enc, iv_len);
   memcpy(ByteArray::Bytes(decode_iv).address(), socket->ssl.transform_in->iv_dec, iv_len);
   memcpy(ByteArray::Bytes(session_id).address(), socket->ssl.session->id, socket->ssl.session->id_len);
-  memcpy(ByteArray::Bytes(session_ticket).address(), socket->ssl.session->ticket, socket->ssl.session->ticket_len);
+  if (socket->ssl.session->ticket_len != 0) {  // Otherwise the ticket is null.
+    memcpy(ByteArray::Bytes(session_ticket).address(), socket->ssl.session->ticket, socket->ssl.session->ticket_len);
+  }
   memcpy(ByteArray::Bytes(master_secret).address(), socket->ssl.session->master, 48);
   if (out_info->mode == MBEDTLS_MODE_GCM) {
     mbedtls_gcm_context* out_gcm_context = reinterpret_cast<mbedtls_gcm_context*>(out_cipher_ctx->cipher_ctx);

@@ -401,7 +401,7 @@ PRIMITIVE(byte_array_convert_to_string) {
 PRIMITIVE(blob_index_of) {
   ARGS(Blob, bytes, int, byte, word, from, word, to);
   if (!(0 <= from && from <= to && to <= bytes.length())) FAIL(OUT_OF_BOUNDS);
-#if defined(__x86_64__) && !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__) && !defined(TOIT_ASAN)
+#if defined(__x86_64__) && !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__) && !defined(TOIT_ASAN) && !defined(TOIT_TSAN)
   const uint8* address = bytes.address();
   // Algorithm from https://github.com/erikcorry/struhchuh.
   // Search for "*" using only aligned SSE2 128 bit loads. This may load data
@@ -1659,6 +1659,7 @@ PRIMITIVE(blob_equals) {
   if (!receiver->byte_content(process->program(), &receiver_blob, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
   if (!other->byte_content(process->program(), &other_blob, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
   if (receiver_blob.length() != other_blob.length()) return BOOL(false);
+  if (receiver_blob.length() == 0) return BOOL(true);  // The addresses can be null.
   return BOOL(memcmp(receiver_blob.address(), other_blob.address(), receiver_blob.length()) == 0);
 }
 
