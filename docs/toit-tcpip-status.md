@@ -235,12 +235,22 @@ free and a 24 KiB block. Returning to normal requires 68 KiB free and a
 48 KiB block. Two qualifying samples can take the provider directly from
 critical to normal. The GC targets leave the system heap ceiling intact.
 
+Up to three TCP connections of an interface can use the bytes in the table.
+More connections share the memory of three: with ten connections in the
+normal mode, each one has 1752 bytes per direction. The minimum is 536
+bytes. The limits grow again when connections close.
+
 TCP throttles new writes and preserves unacknowledged bytes. It retires
 previously advertised receive space as the application reads, keeping the
 right edge of the receive window valid. The Wi-Fi limit applies to new
 frame admissions. Existing frames drain normally. The driver can drop
 arrivals when the queue is full. Tightening frees spare chunks and requests
 collection. The system heap ceiling and Wi-Fi driver pools stay unchanged.
+
+The ceiling leaves 64 KiB of the memory that is free at boot to the driver
+and the applications, or half of it on small targets. It only has to hold
+live data: the device restarts when the system process needs more. The GC
+target keeps the garbage of the stack small.
 
 In the [pressure benchmark](../examples/tcpip/pressure.md) the station
 held 1 KiB external arrays while uploading to a second ESP32 running the
