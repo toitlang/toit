@@ -1613,15 +1613,17 @@ class float extends num:
   A float that is equal to an integer has the same hash code as the integer.
   */
   hash-code -> int:
-    // The range of integers. The upper limit doesn't fit into an integer.
-    if -9223372036854775808.0 <= this < 9223372036854775808.0:
-      integer := to-int
-      if integer == this: return integer
-    // Short fractions only differ in the top bits. Move these down before the
-    // multiplication, which mixes the bits upwards. The result fits in a small
-    // integer on all platforms.
-    raw := bits
-    return ((raw ^ (raw >>> 32)) * 0x1e37_79b9_7f4a_7c15) >>> 34
+    integer := to-int-or-null_
+    if integer == this: return integer
+    // Short fractions only differ in the top bits, but maps use the lowest ones. The
+    // divisor is a prime that isn't close to a power of two, so all bits matter. The
+    // result fits in a small integer on all platforms.
+    return bits % 1_000_000_007
+
+  /** Variant of $to-int that returns null for numbers that aren't in the range of integers. */
+  to-int-or-null_ -> int?:
+    #primitive.core.number-to-integer:
+      return null
 
   /** See $super. */
   operator == other -> bool:
