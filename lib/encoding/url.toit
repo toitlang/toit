@@ -77,23 +77,50 @@ Decodes the given $data using URL-encoding and returns the result as a byte arra
 The encoded $data may contain characters that are not valid UTF-8.
 */
 decode-binary data/string -> ByteArray:
+  return decode-binary_ data: throw "INVALID_ARGUMENT"
+
+/**
+Variant of $decode that never throws.
+
+Leaves percent signs that aren't followed by two hexadecimal digits unchanged,
+  and replaces invalid UTF-8 with the Unicode replacement character. This is the
+  behavior that https://url.spec.whatwg.org/ requires for parsing.
+*/
+decode-lenient_ data/string -> string:
+  if not data.contains "%": return data
+  return (decode-binary_ data: null).to-string-non-throwing
+
+// Calls $if-malformed for each percent sign that isn't followed by two
+// hexadecimal digits. If the block returns, then the percent sign is copied.
+decode-binary_ data/string [if-malformed] -> ByteArray:
   count := 0
   data.size.repeat: | i/int |
-    if (data.at --raw i) == '%': count++
+    if (data.at --raw i) == '%':
+      if escaped-byte_ data i: count++
+      else: if-malformed.call
 
   if count == 0: return data.to-byte-array
 
-  result := ByteArray (data.size - count * 2)
+  result := ByteArray data.size - 2 * count
 
   j := 0
   for i := 0; i < data.size; i++:
     c := data.at --raw i
     if c == '%':
-      c = (hex-char-to-value (data.at --raw i + 1)) << 4
-      c += hex-char-to-value (data.at --raw i + 2)
-      i += 2
+      escaped := escaped-byte_ data i
+      if escaped:
+        c = escaped
+        i += 2
     result[j++] = c
   return result
+
+// Returns the byte that is encoded by the percent sign at the given $index, or
+// null if the percent sign isn't followed by two hexadecimal digits.
+escaped-byte_ data/string index/int -> int?:
+  if index + 2 >= data.size: return null
+  high := hex-char-to-value (data.at --raw index + 1) --if-error=: return null
+  low := hex-char-to-value (data.at --raw index + 2) --if-error=: return null
+  return (high << 4) | low
 
 /**
 A $QueryString is a part of a uniform resource locator (URL) that assigns
@@ -174,11 +201,10 @@ class QueryString:
           parameters[key] = value
 
     return QueryString.internal_
-        --resource=decode resource
+        --resource=decode-lenient_ resource
         --parameters=parameters
-        --fragment=decode fragment
+        --fragment=decode-lenient_ fragment
 
   /// Decodes the application/x-www-form-urlencoded $component string.
   static decode-form-urlencoded_ component/string -> string:
-    decoded := decode (component.replace --all "+" " ")
-    return decoded.to-string
+    return decode-lenient_ (component.replace --all "+" " ")

@@ -9,6 +9,7 @@ main:
   test-url-encode
   test-url-decode
   test-query-string
+  test-malformed
 
 test-url-encode:
   expect-equals "foo" (url.encode "foo")
@@ -224,3 +225,18 @@ test-query-string:
   expect-equals "http://www.example.com/fish+chips" qs.resource
   expect-structural-equals { "peas": "mushy"} qs.parameters
   expect-equals "" qs.fragment
+
+  // Malformed input doesn't make the parser fail.
+  qs = url.QueryString.parse "/50%?discount=100%&a=%4&b=%zz%41&%=%%20&c=%E2%98%83%FF#%2"
+  expect-equals "/50%" qs.resource
+  expect-structural-equals
+      { "discount": "100%", "a": "%4", "b": "%zzA", "%": "% ", "c": "☃\u{FFFD}" }
+      qs.parameters
+  expect-equals "%2" qs.fragment
+
+test-malformed:
+  ["%", "%4", "a%", "%zz", "%4z", "%z4", "%%41"].do: | str/string |
+    expect-throw "INVALID_ARGUMENT": url.decode str
+    expect-throw "INVALID_ARGUMENT": url.decode-binary str
+  expect-throw "ILLEGAL_UTF_8": url.decode "%FF"
+  expect-equals #[0xff, 'a', 0] (url.decode-binary "%FFa%00")
