@@ -69,6 +69,16 @@ Object* windows_error(Process* process, DWORD err) {
   if (err == ERROR_NO_DATA) {
     return custom_error(process, "Broken pipe");
   }
+  // The texts of the system are in the language of the system. Use the texts of
+  // the other platforms for errors that programs need to recognize.
+  if (err == WSAECONNREFUSED) {
+    return custom_error(process, "Connection refused");
+  }
+  // Windows also reports an aborted connection when the peer has reset it.
+  if (err == WSAECONNRESET ||
+      err == WSAECONNABORTED) {
+    return custom_error(process, "Connection reset by peer");
+  }
   LPVOID lpMsgBuf = NULL;
   FormatMessage(
       FORMAT_MESSAGE_ALLOCATE_BUFFER |
