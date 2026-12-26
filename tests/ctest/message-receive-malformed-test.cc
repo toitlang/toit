@@ -23,6 +23,7 @@
 #include "../../src/flags.h"
 #include "../../src/flash_registry.h"
 #include "../../src/heap.h"
+#include "../../src/messaging.h"
 #include "../../src/objects_inline.h"
 #include "../../src/os.h"
 #include "../../src/primitive.h"
@@ -106,15 +107,21 @@ static size_t mapped_bytes() {
 #endif
 }
 
-// [byte array, array of `length` zeros, byte array]. The byte arrays are
-// out of line. The middle array is malformed if it is longer than an array
-// in a process can be.
-static uint8* message(word length) {
-  Writer writer(64 + 2 * length);
+// [byte array, middle, byte array]. The byte arrays are out of line. The
+// middle is an array of two zeros. In a malformed message, it is nested deeper
+// than the decoder allows.
+static uint8* message(bool malformed) {
+  Writer writer(256);
   writer.byte(TAG_ARRAY);
   writer.cardinal(3);
   writer.external_byte_array(new_block(), BLOCK_SIZE);
-  writer.zeros(length);
+  if (malformed) {
+    for (int i = 0; i < MESSAGING_DECODING_MAX_NESTING; i++) {
+      writer.byte(TAG_ARRAY);
+      writer.cardinal(1);
+    }
+  }
+  writer.zeros(2);
   writer.external_byte_array(new_block(), BLOCK_SIZE);
   return writer.buffer();
 }
@@ -144,14 +151,14 @@ static void delete_process(ProcessGroup* group, Process* process) {
   delete process;
 }
 
-static void test(Program* program, ProcessGroup* group, bool spawn, word length, bool malformed) {
+static void test(Program* program, ProcessGroup* group, bool spawn, bool malformed) {
   const char* name = spawn ? "spawn_arguments" : "main_arguments";
   size_t before = mapped_bytes();
   Process* process = new_process(program, group);
   if (spawn) {
-    process->set_spawn_arguments(message(length));
+    process->set_spawn_arguments(message(malformed));
   } else {
-    process->set_main_arguments(message(length));
+    process->set_main_arguments(message(malformed));
   }
   Object* result = call_primitive(spawn ? CORE_spawn_arguments : CORE_main_arguments, process);
   bool delivered = !Primitive::is_error(result);
@@ -180,8 +187,8 @@ static void run(Program* program) {
 #endif
   ProcessGroup* group = ProcessGroup::create(1, program);
   for (int spawn = 0; spawn < 2; spawn++) {
-    test(program, group, spawn != 0, 2, false);
-    test(program, group, spawn != 0, Array::max_length_in_process() + 1, true);
+    test(program, group, spawn != 0, false);
+    test(program, group, spawn != 0, true);
   }
   delete group;
 }

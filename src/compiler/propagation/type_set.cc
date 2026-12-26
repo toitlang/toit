@@ -121,6 +121,8 @@ void TypeSet::add_decoded(Program* program) {
   add_null(program);
   add_string(program);
   add_array(program);
+  // Arrays with many elements.
+  add_instance(program->large_array_class_id());
   add_byte_array(program);
   add_map(program);
 }
