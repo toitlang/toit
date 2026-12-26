@@ -136,6 +136,9 @@ class Process : public ProcessListFromProcessGroup::Element,
   bool has_messages();
   Message* peek_message();
   void remove_first_message();
+  // Returns the object of the notification with the given index, or null. Skips canceled ones.
+  // Removes the notification from the messages if $remove is true.
+  Object* notification(int index, bool remove);
   int message_count();
 
   // The heap statistics of this process that Scheduler::process_stats

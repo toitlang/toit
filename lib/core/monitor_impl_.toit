@@ -122,6 +122,9 @@ class __Monitor__:
 
   locked_ [block]:
     self := Task_.current
+    // The tasks that wait must be resumed at the end, even if the block runs out of memory.
+    if not self:  // Never true.
+      reserve-stack_ 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
     deadline/int? := null
     timer/Timer_? := null
     if owner_:
@@ -160,19 +163,22 @@ class __Monitor__:
     try:
       result = block.call
     finally:
-      owner_ = null
+      // If waiting for the monitor failed at the end of an 'await', then another
+      // task may own it.
+      if identical self owner_: owner_ = null
       // State may have changed as part of running the locked method.
       resume_ --state-changed
       // To guarantee some level of fairness, we yield to avoid letting
       // the calling task starve the others.
       if is-non-critical:
-        if not identical self self.next-running_:
-          yield-to-next_
-        else if task-has-messages_:
-          yield
+        if not identical self self.next-running_ or task-might-have-messages_:
+          yield-after-method_
     return result
 
   wait_ self:
+    // Before the task is in the list: $suspend_ must be able to resume all tasks.
+    if not self:  // Never true.
+      reserve-stack_ 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
     // Add self to end of waiters list.
     tail := waiters-tail_
     if tail:
@@ -183,6 +189,9 @@ class __Monitor__:
     suspend_ self
 
   await_ self:
+    // Before the task is in the list: $suspend_ must be able to resume all tasks.
+    if not self:  // Never true.
+      reserve-stack_ 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
     // Add self to end of awaiters list.
     tail := await-tail_
     if tail:
@@ -192,26 +201,35 @@ class __Monitor__:
       await-head_ = await-tail_ = self
     suspend_ self
 
+  /**
+  Resumes the tasks that wait for the monitor.
+
+  Doesn't call anything, so that it needs as little stack as possible: it must also work
+    when there is no memory for a larger stack. See $reserve-stack_.
+  */
   resume_ --state-changed/bool:
+    // We cannot just wake the first task that waits to run a locked method, because
+    // others may have a deadline that need to be evaluated.
+    waiter/Task_? := waiters-head_
+    waiters-head_ = waiters-tail_ = null
     // If the state changed, we first resume the tasks waiting to
     // re-evaluate their conditions. These are tasks that have
     // already acquired the lock in the past, so it makes sense to
     // let them run first.
-    waiter := await-head_
-    if state-changed and waiter:
-      resume-waiters_ waiter
+    if state-changed and await-head_:
+      await-tail_.next-blocked_ = waiter
+      waiter = await-head_
       await-head_ = await-tail_ = null
-    // Then resume the tasks waiting to run a locked method. We cannot
-    // just wake the first one up, because others may have a deadline
-    // that need to be evaluated.
-    waiter = waiters-head_
-    if waiter:
-      resume-waiters_ waiter
-      waiters-head_ = waiters-tail_ = null
-
-  resume-waiters_ waiter/Task_? -> none:
     while waiter:
-      waiter.resume_
+      // The same as $Task_.resume_.
+      if waiter.state_ == Task_.STATE-SUSPENDED:
+        current ::= Task_.current
+        previous := current.previous-running_
+        current.previous-running_ = waiter
+        previous.next-running_ = waiter
+        waiter.previous-running_ = previous
+        waiter.next-running_ = current
+      waiter.state_ = Task_.STATE-RUNNING
       next := waiter.next-blocked_
       waiter.next-blocked_ = null
       waiter = next
@@ -220,8 +238,13 @@ class __Monitor__:
     try:
       self.monitor_ = this
       self.suspend_
-    finally:
+    finally: | is-exception _ |
       self.monitor_ = null
+      // Suspending handles messages, which can run out of memory. In that case the
+      // task leaves, but it is still in one of the lists. The list that contains
+      // it must not be used again: other tasks would be lost. Resume all tasks and
+      // let them check their conditions. That doesn't allocate.
+      if is-exception: resume_ --state-changed
 
   // The monitor object may have been registered as the 'object notifier'
   // for a timer operation. In that case, the $notify_ method will be called

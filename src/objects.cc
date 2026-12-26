@@ -283,6 +283,9 @@ void Stack::roots_do(Program* program, RootCallback* cb) {
   // grows it by 50%, to try to avoid too much churn.
   if (top > minimum_space && (Flags::shrink_stacks_a_lot || (cb->shrink_stacks() && top > length() >> 1))) {
     word reduction = top - minimum_space;
+    // Every task needs the initial length sooner or later. If a task had to grow its
+    // stack again, just to end, then running out of memory would end the process.
+    if (!Flags::shrink_stacks_a_lot) reduction = Utils::min(reduction, length() - initial_length());
     if (Flags::shrink_stacks_a_lot || reduction >= 8) {
       auto destin = _array_address(0);
       auto source = _array_address(reduction);

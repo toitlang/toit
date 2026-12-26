@@ -130,6 +130,10 @@ class Scheduler {
   // processes in the system.
   void gc(Process* process, bool malloc_failed, bool try_hard);
 
+  // Waits until another thread has collected garbage, but not longer than $us
+  // microseconds.
+  void wait_for_gc(int64 us);
+
   // For a thread that is not a scheduler thread and that wants memory: the
   // NimBLE host's callbacks, the mbedTLS allocation hook on the TLS thread.
   // Performs gc(null, true, true) (every idle or preempted process, trying

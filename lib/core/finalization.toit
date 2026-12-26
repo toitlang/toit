@@ -44,12 +44,15 @@ pending-finalizers_ ::= FinalizationStack_
 
 monitor FinalizationStack_:
   static IDLE-TIME-MS ::= 50
+  static FINALIZER-ATTEMPTS ::= 20
   lambdas_ ::= []
   task_ := null
 
   add lambda/Lambda -> none:
-    lambdas_.add lambda
+    // The task first: if there isn't enough memory for it, then the caller keeps the
+    // lambda and adds it again later. It must not be in the list then.
     ensure-finalization-task_
+    lambdas_.add lambda
 
   wait-for-next -> Lambda?:
     deadline := Time.monotonic-us + IDLE-TIME-MS * 1_000
@@ -58,7 +61,7 @@ monitor FinalizationStack_:
     return lambdas_.is-empty ? null : lambdas_.remove-last
 
   ensure-finalization-task_ -> none:
-    if task_ or lambdas_.is-empty: return
+    if task_: return
     // The task code runs outside the monitor, so the monitor
     // is unlocked when the finalizers are being processed but
     // locked when the finalizers are being added and removed.
@@ -68,11 +71,21 @@ monitor FinalizationStack_:
         while not self.is-canceled:
           next/Lambda? := null
           if lambdas_.is-empty:
-            next = wait-for-next
-            if not next: break
+            // Waiting handles messages and needs a timer. If there isn't enough
+            // memory for that, end the task: nobody could catch the exception.
+            catch: next = wait-for-next
+            if not next:
+              if lambdas_.is-empty: break
+              continue
           else:
             next = lambdas_.remove-last
-          catch --trace: next.call
+          // A finalizer that ran out of memory hasn't released its resource, and nobody
+          // else does. Only print the first trace.
+          attempts := 0
+          while is-out-of-memory_ (catch --trace=(attempts == 0): next.call):
+            if ++attempts >= FINALIZER-ATTEMPTS: break
+            wait-for-memory_
       finally:
         task_ = null
-        ensure-finalization-task_
+        // An exception would end the process.
+        while not lambdas_.is-empty and (catch: ensure-finalization-task_): wait-for-memory_

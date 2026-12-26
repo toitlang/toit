@@ -1002,7 +1002,10 @@ class Stack : public HeapObject {
   // Iterates over all frames on this stack and returns the number of frames.
   int frames_do(Program* program, FrameCallback* cb);
 
-  static INLINE word initial_length() { return 64; }
+  // Enough for the code that every task runs before and after its own code. If the
+  // stack had to grow for that, then running out of memory would happen where nobody
+  // can catch it, and not when the task is created.
+  static INLINE word initial_length() { return 96; }
   static INLINE word max_length();
 
   static Stack* cast(Object* stack) {

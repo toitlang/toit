@@ -2492,6 +2492,22 @@ PRIMITIVE(task_receive_message) {
   return result;
 }
 
+// Returns the monitor of the first notification, even if other messages are in
+// front of it. Doesn't allocate.
+PRIMITIVE(task_notification) {
+  ARGS(int, index, bool, remove)
+  Object* monitor = process->notification(index, remove);
+  return monitor ? monitor : process->null_object();
+}
+
+// Stops the process for a moment. For the rare case that there isn't enough
+// memory for a timer.
+PRIMITIVE(task_block_process) {
+  static const int BLOCK_US = 20 * 1000;
+  VM::current()->scheduler()->wait_for_gc(BLOCK_US);
+  return process->null_object();
+}
+
 PRIMITIVE(add_finalizer) {
   ARGS(HeapObject, object, Object, finalizer)
   bool make_weak = false;
