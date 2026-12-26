@@ -1078,4 +1078,158 @@ done:
 #endif
 }
 
+// Makes samples 2 to the power of 'bits' times louder. Samples that would become
+// too large are limited. The destination can be the source.
+PRIMITIVE(pcm_amplify) {
+#if !defined(CONFIG_TOIT_AUDIO) || !CONFIG_TOIT_AUDIO || \
+    !defined(CONFIG_TOIT_AUDIO_EXTRA) || !CONFIG_TOIT_AUDIO_EXTRA
+  FAIL(UNIMPLEMENTED);
+#else
+  ARGS(Blob, source, MutableBlob, destination, int, format, int, bits);
+  int sample_bytes = bytes_per_sample(format);
+  if (sample_bytes == 0 || bits < 0 || bits > 31) FAIL(INVALID_ARGUMENT);
+  word count = Utils::min(source.length(), destination.length()) / sample_bytes;
+  for (word i = 0; i < count; i++) {
+    int32 sample = read_q31(source.address() + i * sample_bytes, format);
+    write_q31(destination.address() + i * sample_bytes, format,
+              saturate_q31(static_cast<int64>(sample) * (static_cast<int64>(1) << bits)));
+  }
+  return Smi::from(count);
+#endif
+}
+
+// Computes how loud a spectrum is in overlapping bands.
+//
+// The 'spectrum' is the result of 'real_fft_q15' (without 'power'). Every bin
+// contributes to two neighbouring bands: the 'weights' (uint16) have for every
+// bin, starting with 'first_bin', the part of its energy that counts for the
+// band whose range it is in, in units of 1/4096. The rest counts for the next
+// one. The 'ends' (uint16) have for every band the index of the weight after its
+// last one. The first range is only the rising side of the lowest band.
+//
+// The 'destination' gets one uint32 per band: the square root of its energy,
+// times 64. So there is one less of them than of ends.
+PRIMITIVE(filterbank) {
+#if !defined(CONFIG_TOIT_AUDIO) || !CONFIG_TOIT_AUDIO || \
+    !defined(CONFIG_TOIT_AUDIO_EXTRA) || !CONFIG_TOIT_AUDIO_EXTRA
+  FAIL(UNIMPLEMENTED);
+#else
+  ARGS(Blob, spectrum, int, first_bin, Blob, weights, Blob, ends, MutableBlob, destination);
+  static const int ONE = 1 << 12;
+  int bins = weights.length() / 2;
+  int bands = ends.length() / 2 - 1;
+  if (first_bin < 0 || bands < 1 || destination.length() != bands * static_cast<int>(sizeof(uint32)) ||
+      first_bin > spectrum.length() / 4 || bins > spectrum.length() / 4 - first_bin) {
+    FAIL(INVALID_ARGUMENT);
+  }
+  const uint8* bin = spectrum.address() + first_bin * 4;
+  uint64 rising = 0;
+  int i = 0;
+  for (int band = 0; band <= bands; band++) {
+    int end = static_cast<uint16>(read_int16_le(ends.address() + band * 2));
+    if (end < i || end > bins) FAIL(OUT_OF_BOUNDS);
+    uint64 sum = rising;
+    rising = 0;
+    for (; i < end; i++, bin += 4) {
+      int32 real = read_int16_le(bin);
+      int32 imaginary = read_int16_le(bin + 2);
+      uint32 energy = static_cast<uint32>(real * real) + static_cast<uint32>(imaginary * imaginary);
+      int weight = Utils::min(ONE, static_cast<int>(static_cast<uint16>(read_int16_le(weights.address() + i * 2))));
+      sum += static_cast<uint64>(energy) * weight;
+      rising += static_cast<uint64>(energy) * (ONE - weight);
+    }
+    if (band == 0) continue;
+    uint32 root = static_cast<uint32>(sqrt(static_cast<double>(sum)) + 0.5);
+    memcpy(destination.address() + (band - 1) * sizeof(uint32), &root, sizeof(uint32));
+  }
+  return process->null_object();
+#endif
+}
+
+// Reduces the noise in the bands of 'filterbank', adapts their volume, and
+// converts them to logarithms with 8 bits.
+//
+// This is what the "micro frontend" of TensorFlow Lite Micro does after its
+// filterbank, with the same fixed point arithmetic. Models for keywords that
+// were trained with it need exactly the same input.
+//
+// The 'noise' (one int64 per band) is the average volume, which this function
+// updates. The 'gains' (int16) are the ones for the noise levels 0 and 1, and
+// then the three coefficients of a parabola for every other number of bits.
+//
+// The 'parameters' are int32 values: the number of bits by which the 'bands'
+// must be shifted to the right, how fast the average of the even and of the odd
+// bands changes, the part of the volume that always remains (these three in
+// units of 1/16384), and the logarithm that becomes 256 steps, times 64.
+PRIMITIVE(normalize_bands) {
+#if !defined(CONFIG_TOIT_AUDIO) || !CONFIG_TOIT_AUDIO || \
+    !defined(CONFIG_TOIT_AUDIO_EXTRA) || !CONFIG_TOIT_AUDIO_EXTRA
+  FAIL(UNIMPLEMENTED);
+#else
+  ARGS(Blob, bands, MutableBlob, noise, Blob, gains, Blob, parameters, MutableBlob, destination);
+  static const int SMOOTHING_BITS = 10;
+  static const int UNIT_BITS = 14;
+  static const int GAIN_COUNT = 2 + 31 * 3;
+  int count = destination.length();
+  int32 values[5];
+  if (bands.length() != count * static_cast<int>(sizeof(uint32)) ||
+      noise.length() != count * static_cast<int>(sizeof(int64)) ||
+      gains.length() != GAIN_COUNT * 2 || parameters.length() != sizeof(values)) {
+    FAIL(INVALID_ARGUMENT);
+  }
+  memcpy(values, parameters.address(), sizeof(values));
+  int shift = values[0];
+  int range = values[4];
+  if (shift < 0 || shift > 31 || range <= 0) FAIL(OUT_OF_RANGE);
+  for (int i = 1; i <= 3; i++) {
+    if (values[i] < 0 || values[i] > (1 << UNIT_BITS)) FAIL(OUT_OF_RANGE);
+  }
+
+  for (int i = 0; i < count; i++) {
+    uint32 band;
+    memcpy(&band, bands.address() + i * sizeof(band), sizeof(band));
+    int64 signal = band >> shift;
+    int64 scaled = signal << SMOOTHING_BITS;
+    int smoothing = values[1 + (i & 1)];
+
+    int64 average;
+    memcpy(&average, noise.address() + i * sizeof(average), sizeof(average));
+    // Whatever the caller has written there, the products below can't overflow.
+    average = Utils::max(static_cast<int64>(0), Utils::min(average, static_cast<int64>(1) << 42));
+    average = (scaled * smoothing + average * ((1 << UNIT_BITS) - smoothing)) >> UNIT_BITS;
+    memcpy(noise.address() + i * sizeof(average), &average, sizeof(average));
+
+    int64 remaining = (signal * values[3]) >> UNIT_BITS;
+    int64 reduced = (scaled - Utils::min(average, scaled)) >> SMOOTHING_BITS;
+    signal = Utils::max(remaining, reduced);
+
+    // The gain is a parabola between two powers of two of the noise.
+    uint32 level = static_cast<uint32>(Utils::min(average, static_cast<int64>(0xffffffff)));
+    int64 gain;
+    if (level < 2) {
+      gain = read_int16_le(gains.address() + level * 2);
+    } else {
+      int interval = 32 - Utils::clz(level);
+      uint32 fraction = interval < 11 ? level << (11 - interval) : level >> (interval - 11);
+      fraction &= 0x3ff;
+      const uint8* entry = gains.address() + (interval * 3 - 4) * 2;
+      int64 result = (read_int16_le(entry + 4) * static_cast<int32>(fraction)) >> 5;
+      result += read_int16_le(entry + 2) * 32;
+      result = (result * fraction + (1 << 14)) >> 15;
+      gain = result + read_int16_le(entry);
+    }
+    // Only a wrong table has negative gains.
+    gain = Utils::max(static_cast<int64>(0), gain);
+
+    int64 ratio = (signal * gain) >> 6;
+    int64 compressed = ratio < (2 << 12) ? (ratio * ratio) >> 20 : (ratio >> 6) - (1 << 6);
+    compressed <<= 3;
+    int64 logarithm = compressed > 1 ? static_cast<int64>(logf(static_cast<float>(compressed)) * 64.0f + 0.5f) : 0;
+    int64 output = (logarithm * 256 + range / 2) / range - 128;
+    destination.address()[i] = static_cast<uint8>(Utils::max(-128, static_cast<int>(Utils::min(output, static_cast<int64>(127)))));
+  }
+  return process->null_object();
+#endif
+}
+
 }  // namespace toit.
