@@ -14,6 +14,7 @@
 // directory of this repository.
 
 #include "resource.h"
+#include "fault_injection.h"
 #include "flags.h"
 #include "interpreter.h"
 #include "objects_inline.h"
@@ -467,6 +468,7 @@ bool Scheduler::kill(const Program* program) {
 }
 
 void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
+  FaultInjection::Scope scope(false);
   bool doing_idle_process_gc = try_hard || malloc_failed || (process && process->system_refused_memory());
   bool doing_cross_process_gc = false;
   // Avoid getting time if we don't need it.  Best-case scavenges
@@ -754,6 +756,7 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
     process->set_idle_since_gc(false);
     if (process->signals() == 0) {
       Unlocker unlock(locker);
+      FaultInjection::Scope scope(process != boot_process_);
       result = interpreter->run();
     }
     preemption_method_header_bcp = interpreter->preemption_method_header_bcp();
@@ -948,6 +951,7 @@ void Scheduler::wait_for_any_gc_to_complete(Locker& locker, Process* process, Pr
 
 SchedulerThread* Scheduler::start_thread(Locker& locker) {
   if (num_threads_ == max_threads_) return null;
+  FaultInjection::Scope scope(false);  // Allocation failures are fatal here.
   // On FreeRTOS we start both threads at boot time and then don't start
   // other threads. This should be enough, and should ensure that allocation
   // does not fail. On other platforms we assume that allocation will

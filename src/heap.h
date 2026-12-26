@@ -17,6 +17,7 @@
 
 #include <atomic>
 
+#include "fault_injection.h"
 #include "heap_roots.h"
 #include "linked.h"
 #include "objects.h"
@@ -184,10 +185,12 @@ class ObjectHeap {
  private:
   Program* const program_;
   HeapObject* _allocate_raw(word byte_size) {
+    if (FaultInjection::should_fail(FaultInjection::OBJECT, byte_size)) return null;
     return two_space_heap_.allocate(byte_size);
   }
 
   inline word allocate_new_space(word byte_size) {
+    if (FaultInjection::should_fail(FaultInjection::OBJECT, byte_size)) return 0;
     return two_space_heap_.allocate_new_space(byte_size);
   }
 

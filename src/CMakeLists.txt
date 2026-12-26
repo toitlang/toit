@@ -69,7 +69,7 @@ file(GLOB run_SRC
 )
 
 # Exclude files with a main(), and files that are not used in the compiler.
-list(FILTER toit_core_SRC EXCLUDE REGEX "/(toit|toit_run|toit_run_image|vessel|vm|objects_runtime).cc$")
+list(FILTER toit_core_SRC EXCLUDE REGEX "/(toit|toit_run|toit_run_image|vessel|vm|objects_runtime|fault_injection_wrappers).cc$")
 list(REMOVE_ITEM toit_core_SRC ${run_SRC})
 
 # Files that are used in the VM, but not in the compiler.
@@ -189,6 +189,15 @@ if (NOT ${TOIT_IS_EMBEDDED})
     )
   set_target_properties(toit.run PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/sdk/lib/toit/bin")
   add_dependencies(build_tools toit.run)
+  if ("${CMAKE_SYSTEM_NAME}" STREQUAL "Linux" AND NOT "${CMAKE_BUILD_TYPE}" STREQUAL "Release")
+    # Lets 'fault_injection.cc' decide whether an allocation fails.
+    target_sources(toit.run PRIVATE fault_injection_wrappers.cc)
+    target_link_options(toit.run PRIVATE "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc")
+    if ("${CMAKE_BUILD_TYPE}" MATCHES "^[AT]san$")
+      # The sanitizers bring their own versions of 'new'. See 'top.cc'.
+      target_link_options(toit.run PRIVATE "-Wl,--wrap=_ZnwmRKSt9nothrow_t,--wrap=_ZnamRKSt9nothrow_t,--wrap=_ZnwjRKSt9nothrow_t,--wrap=_ZnajRKSt9nothrow_t")
+    endif()
+  endif()
 
   add_executable(
     toit_run_image
