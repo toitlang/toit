@@ -729,6 +729,9 @@ namespace toit {
   PRIMITIVE(fir, 6)                          \
   PRIMITIVE(biquad, 6)                       \
   PRIMITIVE(resample_linear, 8)              \
+  PRIMITIVE(pcm_amplify, 4)                  \
+  PRIMITIVE(filterbank, 5)                   \
+  PRIMITIVE(normalize_bands, 5)              \
 
 #define MODULE_EVENTS(PRIMITIVE)             \
   PRIMITIVE(read_state, 2)                   \
