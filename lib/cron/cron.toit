@@ -228,6 +228,8 @@ class CronSchedule:
     else if range-and-step.size == 2:
       step = parse-cardinal_ range-and-step[1]
       if single-digit: end = max
+      // A larger step makes no difference, but adding it could overflow.
+      if step > max: step = max + 1
       if step > 1: extra = 0
     else: throw "Cron: too many slashes: $range"
     if start < min: throw "Cron: beginning of range $start below min $min"

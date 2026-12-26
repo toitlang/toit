@@ -16,25 +16,20 @@ class Hmac extends Checksum:
 
   /**
   Construct an Hmac checksum object.
-  The $key must be a string or byte array.
   The $block-size must be the block size of the underlying hash.
   The $hasher-creator is a lambda that should create a new $Checksum object.
   */
-  constructor --block-size/int key hasher-creator/Lambda:
-    if key.size > block-size:
+  constructor --block-size/int key/io.Data hasher-creator/Lambda:
+    if key.byte-size > block-size:
       key = checksum hasher-creator.call key
-    if key is string:
-      s := key as string
-      key = ByteArray block-size
-      key.replace 0 s
-    else:
-      key += ByteArray block-size - key.size  // Zero pad and copy.
-    key.size.repeat: key[it] ^= 0x36  // Xor with ipad.
+    padded := ByteArray block-size
+    padded.replace 0 key  // Zero pad and copy.
+    block-size.repeat: padded[it] ^= 0x36  // Xor with ipad.
     hasher_ = hasher-creator.call
-    hasher_.add key  // Start with the key xor ipad.
-    key.size.repeat: key[it] ^= 0x6a  // == 0x36 ^ 0x5c  // Xor with opad instead.
+    hasher_.add padded  // Start with the key xor ipad.
+    block-size.repeat: padded[it] ^= 0x6a  // == 0x36 ^ 0x5c  // Xor with opad instead.
     final-hasher_ = hasher-creator.call
-    final-hasher_.add key  // Start with the key xor opad.
+    final-hasher_.add padded  // Start with the key xor opad.
 
   constructor.private_ .final-hasher_ .hasher_:
 
@@ -60,9 +55,8 @@ HMAC using Sha-224 as the underlying hash.
 class HmacSha224 extends Hmac:
   /**
   Construct an Hmac SHA224 Checksum object.
-  The $key must be a string or byte array.
   */
-  constructor key:
+  constructor key/io.Data:
     super --block-size=Sha224.BLOCK-SIZE key:: Sha224
 
 /**
@@ -71,9 +65,8 @@ HMAC using Sha-256 as the underlying hash.
 class HmacSha256 extends Hmac:
   /**
   Construct an Hmac SHA256 Checksum object.
-  The $key must be a string or byte array.
   */
-  constructor key:
+  constructor key/io.Data:
     super --block-size=Sha256.BLOCK-SIZE key:: Sha256
 
 /**
@@ -82,9 +75,8 @@ HMAC using Sha-384 as the underlying hash.
 class HmacSha384 extends Hmac:
   /**
   Construct an Hmac SHA384 Checksum object.
-  The $key must be a string or byte array.
   */
-  constructor key:
+  constructor key/io.Data:
     super --block-size=Sha384.BLOCK-SIZE key:: Sha384
 
 /**
@@ -93,47 +85,42 @@ HMAC using Sha-512 as the underlying hash.
 class HmacSha512 extends Hmac:
   /**
   Construct an Hmac SHA512 Checksum object.
-  The $key must be a string or byte array.
   */
-  constructor key:
+  constructor key/io.Data:
     super --block-size=Sha512.BLOCK-SIZE key:: Sha512
 
 /**
 Computes the HMAC using Sha-224 of the given $data.
-The $data must be a string or byte array.
-The $key (secret) must be a string or byte array.
+The $key is the secret.
 */
-hmac-sha224 --key data -> ByteArray:
+hmac-sha224 --key/io.Data data/io.Data -> ByteArray:
   hmac := HmacSha224 key
   hmac.add data
   return hmac.get
 
 /**
 Computes the HMAC using Sha-256 of the given $data.
-The $data must be a string or byte array.
-The $key (secret) must be a string or byte array.
+The $key is the secret.
 */
-hmac-sha256 --key data -> ByteArray:
+hmac-sha256 --key/io.Data data/io.Data -> ByteArray:
   hmac := HmacSha256 key
   hmac.add data
   return hmac.get
 
 /**
 Computes the HMAC using Sha-384 of the given $data.
-The $data must be a string or byte array.
-The $key (secret) must be a string or byte array.
+The $key is the secret.
 */
-hmac-sha384 --key data -> ByteArray:
+hmac-sha384 --key/io.Data data/io.Data -> ByteArray:
   hmac := HmacSha384 key
   hmac.add data
   return hmac.get
 
 /**
 Computes the HMAC using Sha-512 of the given $data.
-The $data must be a string or byte array.
-The $key (secret) must be a string or byte array.
+The $key is the secret.
 */
-hmac-sha512 --key data -> ByteArray:
+hmac-sha512 --key/io.Data data/io.Data -> ByteArray:
   hmac := HmacSha512 key
   hmac.add data
   return hmac.get

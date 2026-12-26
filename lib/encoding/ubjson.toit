@@ -69,6 +69,7 @@ class Encoder:
     buffer_.write-byte '#'
     encode-int_ map.size
     map.do: | key value |
+      if key is not io.Data: throw INVALID-OBJECT-ERROR
       encode-string-inner_ key
       encode_ value
 

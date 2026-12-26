@@ -2,8 +2,6 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
-import io show BIG-ENDIAN
-
 OPTION-OBSERVE ::= 6
 OPTION-URI-PATH ::= 11
 OPTION-BLOCK-2 ::= 23
@@ -18,17 +16,15 @@ class Option:
   constructor.string .number str/string:
     value = str.to-byte-array
 
+  /**
+  Constructs an option with the unsigned integer $u.
+
+  The value is encoded with as few bytes as possible, as RFC 7252 recommends.
+  */
   constructor.uint .number u/int:
-    if u == 0:
-      value = ByteArray 0
-    else if u < 256:
-      value = ByteArray 1 --initial=u
-    else if u < 256 * 256:
-      value = ByteArray 2
-      BIG-ENDIAN.put-uint16 value 0 u
-    else:
-      value = ByteArray 4
-      BIG-ENDIAN.put-uint32 value 0 u
+    if u < 0: throw "OUT_OF_RANGE"
+    size := (64 - u.count-leading-zeros + 7) / 8
+    value = ByteArray size: (u >> (8 * (size - 1 - it))) & 0xff
 
   as-string: return value.to-string
 
