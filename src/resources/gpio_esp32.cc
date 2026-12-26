@@ -473,9 +473,18 @@ PRIMITIVE(config) {
 
   if (input) {
     // The gpio driver enables interrupts automatically for input pins. Since this is handled more fine-grained
-    // in config_interrupt we disable the interrupt.
-    err = gpio_intr_disable(static_cast<gpio_num_t>(num));
-    if (err != ESP_OK) return Primitive::os_error(err, process);
+    // in config_interrupt we disable the interrupt, unless a task is already waiting for it.
+    if (resource->has_interrupt_listeners()) {
+      // The level might have changed while the interrupt was disabled. Wake the waiting tasks
+      // so they look at the pin again. We don't change the timestamp of the last edge, as
+      // they would otherwise assume that the pin had the level they are waiting for.
+      auto event_source = EventQueueEventSource::instance();
+      Locker locker(event_source->mutex());
+      event_source->set_state(locker, resource, resource->state() | GPIO_STATE_EDGE_TRIGGERED);
+    } else {
+      err = gpio_intr_disable(static_cast<gpio_num_t>(num));
+      if (err != ESP_OK) return Primitive::os_error(err, process);
+    }
   }
 
   return process->null_object();
