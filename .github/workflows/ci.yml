@@ -1083,72 +1083,39 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Set up constants
-        id: constants
-        shell: bash
-        run: |
-          echo flaky_result_dir=flaky-result >> $GITHUB_OUTPUT
-          echo flaky_result_name=flaky-result-${{ github.run_id }}-${{ github.run_attempt }} >> $GITHUB_OUTPUT
-          echo external_result_dir=external-result >> $GITHUB_OUTPUT
-          echo external_result_name=external-result-${{ github.run_id }}-${{ github.run_attempt }} >> $GITHUB_OUTPUT
+      - uses: actions/checkout@v7
 
+      - name: Test the result check
+        run: python3 tools/ci/check-test-results-test.py
+
+      # Take the results of all attempts. After "Re-run failed jobs" this
+      # attempt only has the results of the shards that ran again.
       - name: Retrieve
         uses: actions/download-artifact@v8
         with:
-          pattern: ${{ steps.constants.outputs.flaky_result_name }}*
+          pattern: flaky-result-${{ github.run_id }}-*
           path: flaky-result
-          merge-multiple: true
 
       - name: Retrieve
         uses: actions/download-artifact@v8
         with:
-          pattern: ${{ steps.constants.outputs.external_result_name }}*
+          pattern: external-result-${{ github.run_id }}-*
           path: external-result
-          merge-multiple: true
 
-      - name: List downloaded files
-        # This is mostly for debugging purposes.
+      - name: Check external and flaky
         shell: bash
         run: |
-          find .
-
-      - name: Check external
-        shell: bash
-        id: external
-        run: |
-          for f in external-result/*; do
-            echo "$f: $(cat $f)";
+          require=
+          if [[ "$DO_TESTS" == "true" ]]; then require=--require; fi
+          result=0
+          for kind in external flaky; do
+            if ! python3 tools/ci/check-test-results.py $require $kind-result; then
+              echo "Found failures in $kind tests."
+              result=1
+            fi
           done
-          if grep "fail" external-result/*; then
-            echo "result=fail" >> $GITHUB_OUTPUT
-          else
-            echo "result=success" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Check flaky
-        shell: bash
-        id: flaky
-        run: |
-          for f in flaky-result/*; do
-            echo "$f: $(cat $f)";
-          done
-          if grep "fail" flaky-result/*; then
-            echo "result=fail" >> $GITHUB_OUTPUT
-          else
-            echo "result=success" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Check for failures
-        # We don't want to fail the action if it's a scheduled run.
-        if: github.event_name != 'schedule'
-        run: |
-          if [[ "${{ steps.external.outputs.result }}" == "fail" || \
-                "${{ steps.flaky.outputs.result }}" == "fail" ]]; then
-            echo "Found failures in external or flaky tests."
-            echo "external: ${{ steps.external.outputs.result }}"
-            echo "flaky: ${{ steps.flaky.outputs.result }}"
-            exit 1
-          fi
+          # We don't want to fail the action if it's a scheduled run.
+          if [[ "$GITHUB_EVENT_NAME" != "schedule" ]]; then exit $result; fi
 
   AUR:
     name: Update AUR package
