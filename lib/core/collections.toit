@@ -2210,9 +2210,6 @@ abstract class HashedInsertionOrderedCollection_:
   compare_ key key-or-probe:
     return key == key-or-probe
 
-  hash-code_ key:
-    return key.hash-code
-
   /** The number of elements in this instance. */
   size -> int:
     return size_
@@ -2315,9 +2312,6 @@ abstract class HashedInsertionOrderedCollection_:
   ///   and creating it takes longer than comparing a few keys.
   static MAX-SIZE-WITHOUT-INDEX_ ::= 4
 
-  /// The number of positions in the backing for each entry.
-  abstract step_ -> int
-
   /// We store this much of the hash code in each slot.
   static HASH-MASK_ ::= 0xfff
   static HASH-SHIFT_ ::= 12
@@ -2337,11 +2331,11 @@ abstract class HashedInsertionOrderedCollection_:
     append-position := null  // Use null/non-null to avoid calling block twice.
 
     // TODO(erik): Multiply by a large prime to mix up bad hash codes, e.g.
-    //               (0x1351d * (hash-code_ key)) & 0x3fffffff
+    //               (0x1351d * key.hash-code) & 0x3fffffff
     //             that doesn't allocate large integers.
     // Call this early so we can't get away with single-entry sets/maps
     // that have incompatible keys.
-    hash := hash-code_ key
+    hash := key.hash-code
 
     if not index_:
       if size_ == 0:
@@ -2352,19 +2346,24 @@ abstract class HashedInsertionOrderedCollection_:
           // $became-empty_.
           if backing_ is List_: backing_.truncate_ 0
           else: backing_ = List
-      step := step_
-      backing-size := backing_.size
-      if backing-size <= MAX-SIZE-WITHOUT-INDEX_ * step:
-        for i := 0; i < backing-size; i += step:
-          k := backing_[i]
-          // Compare the hash codes first. The keys may have different types, and
-          // their equality operators might not expect that.
-          if k is not Tombstone_ and hash == (hash-code_ k) and compare_ key k: return i
+      else:
+        step := this is Map ? Map.STEP_ : Set.STEP_
+        backing-size := backing_.size
+        if backing-size > MAX-SIZE-WITHOUT-INDEX_ * step:
+          // A collection that was built by the deserializer, which doesn't create an index.
+          rebuild_ size_
+        else:
+          for i := 0; i < backing-size; i += step:
+            k := backing_[i]
+            // Compare the hash codes first. The keys may have different types, and
+            // their equality operators might not expect that.
+            if k is not Tombstone_ and hash == k.hash-code and compare_ key k: return i
+      if not index_:
         append-position = not-found.call  // May not return.
         // The block can change the collection, so look at it again.
-        if not index_ and backing_.size <= MAX-SIZE-WITHOUT-INDEX_ * step: return APPEND_
-      // Too large, or a map that was built by the deserializer, which doesn't have an index.
-      if not index_: rebuild_ size_
+        if not index_:
+          if backing_.size <= MAX-SIZE-WITHOUT-INDEX_ * (this is Map ? Map.STEP_ : Set.STEP_): return APPEND_
+          rebuild_ size_
 
     return find-body_ key hash append-position not-found
       (: rebuild_ it)
@@ -2562,7 +2561,7 @@ abstract class HashedInsertionOrderedCollection_:
         if key is not Tombstone_:
           // There is always room, unless the collection is corrupt.
           if index-spaces-left_ == 0: throw "COLLECTION_CORRUPT"
-          hash := hash-code_ key
+          hash := key.hash-code
           slot := hash & index-mask
           slot-step := 1
           while index[slot] != 0:
@@ -2608,9 +2607,6 @@ See also https://docs.toit.io/language/listsetmap.
 */
 class Set extends HashedInsertionOrderedCollection_ implements Collection:
   static STEP_ ::= 1
-
-  step_ -> int:
-    return STEP_
 
   /**
   Removes the given $key from this instance.
@@ -2884,9 +2880,6 @@ A set that uses object identity instead of the == operator to test equality
 */
 class IdentitySet extends Set:
 
-  hash-code_ key:
-    return key.hash-code
-
   compare_ key key-or-probe:
     return identical key key-or-probe
 
@@ -2905,9 +2898,6 @@ See also https://docs.toit.io/language/listsetmap.
 */
 class Map extends HashedInsertionOrderedCollection_:
   static STEP_ ::= 2
-
-  step_ -> int:
-    return STEP_
 
   /**
   Constructs an empty map.
@@ -3412,9 +3402,6 @@ A map that uses object identity instead of the == operator to test equality
   identity hash code operation on arbitrary classes in Toit.
 */
 class IdentityMap extends Map:
-
-  hash-code_ key:
-    return key.hash-code
 
   compare_ key key-or-probe:
     return identical key key-or-probe
