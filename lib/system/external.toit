@@ -33,7 +33,7 @@ class Client:
   on-notify_/Lambda? := null
   is-closed_/bool := false
 
-  constructor.private_ .pid .id .on-notify_:
+  constructor.private_ .pid .id:
 
   /**
   Opens a client for an external process with the given $id.
@@ -49,8 +49,10 @@ class Client:
     pid := pid-for-external-id_ id
     if pid == -1: throw "NOT_FOUND"
     if clients_.contains pid: throw "ALREADY_IN_USE"
-    result := Client.private_ pid id on-notify
+    result := Client.private_ pid id
     clients_[pid] = result
+    // Go through the function so that the message handler is installed.
+    if on-notify: result.set-on-notify on-notify
     return result
 
   /** Closes the client. */
@@ -58,6 +60,7 @@ class Client:
     if is-closed_: return
     // Go through the function so that the ref-counting is correct.
     set-on-notify null
+    clients_.remove pid
     is-closed_ = true
 
   /** Whether the client is already closed. */
