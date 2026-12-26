@@ -25,6 +25,13 @@ class Provider extends ProxyingNetworkServiceProvider:
   lose-immediately/bool := false
   is-on/bool := false
   current/net.Interface? := null
+  // Whether the subclass calls $disconnect while the network is being opened or closed.
+  disconnect-in-between/bool := false
+  // A modem driver needs its session for closing the network.
+  session/monitor.Mutex ::= monitor.Mutex
+  on-closing/Lambda? := null
+  // Whether telling the clients fails, for example because there isn't enough memory.
+  fail-to-find-clients/bool := false
 
   constructor:
     super "system/network/lost-test" --major=0 --minor=1
@@ -43,14 +50,21 @@ class Provider extends ProxyingNetworkServiceProvider:
     open-count++
     current = net.open --name="modem-$open-count"
     if lose-immediately: current.close
+    if disconnect-in-between: disconnect
     return current
 
   close-network network/net.Interface -> none:
     expect-identical current network
-    network.close
+    if disconnect-in-between: disconnect
+    if on-closing: on-closing.call
+    session.do: network.close
     sleep --ms=close-ms
     current = null
     is-on = false
+
+  resources-do [block] -> none:
+    if fail-to-find-clients: throw "MALLOC_FAILED"
+    super block
 
   lose -> none:
     current.close
@@ -67,6 +81,9 @@ main:
   test-calls-while-closing provider
   test-lost-while-connecting provider
   test-disconnect provider
+  test-disconnect-while-changing provider
+  test-disconnect-with-session provider
+  test-failure-while-closing provider
   provider.uninstall
 
 expect-off provider/Provider -> none:
@@ -108,6 +125,8 @@ test-close-while-closing provider/Provider:
   expect-off provider
 
 test-calls-while-closing provider/Provider:
+  // Long enough for all the calls, even on a slow machine.
+  provider.close-ms = 1_000
   network := open
   task:: provider.lose
   sleep --ms=50
@@ -120,6 +139,7 @@ test-calls-while-closing provider/Provider:
   expect-throw "NETWORK_CLOSED": network.tcp-listen 0
   expect-throw "NETWORK_CLOSED": network.tcp-connect (net.SocketAddress (net.IpAddress #[127, 0, 0, 1]) 1)
   network.close
+  provider.close-ms = 200
   expect-off provider
 
 test-lost-while-connecting provider/Provider:
@@ -138,3 +158,49 @@ test-disconnect provider/Provider:
   expect-off provider
   // Does nothing without a network.
   provider.disconnect
+
+/** Subclasses can call 'disconnect' in the methods that open and close the network. */
+test-disconnect-while-changing provider/Provider:
+  provider.disconnect-in-between = true
+  with-timeout --ms=5_000:
+    network := open
+    expect-not network.is-closed
+    network.close
+  provider.disconnect-in-between = false
+  expect-off provider
+
+/**
+A driver can call 'disconnect' after an error while it uses the session of the modem.
+Another task that is closing the network needs the session, too.
+*/
+test-disconnect-with-session provider/Provider:
+  network := open
+  has-session := monitor.Latch
+  is-closing := monitor.Latch
+  done := monitor.Latch
+  provider.on-closing = :: is-closing.set true
+  task::
+    provider.session.do:
+      has-session.set true
+      is-closing.get
+      provider.disconnect
+    done.set true
+  has-session.get
+  with-timeout --ms=5_000:
+    network.close
+    done.get
+  provider.on-closing = null
+  expect-off provider
+
+/** The next client must get a new network, even if the old clients can't be told. */
+test-failure-while-closing provider/Provider:
+  old := open
+  provider.fail-to-find-clients = true
+  expect-throw "MALLOC_FAILED": provider.lose
+  provider.fail-to-find-clients = false
+  network := open
+  expect-equals "modem-$provider.open-count" network.name
+  network.udp-open.close
+  network.close
+  old.close
+  expect-off provider

@@ -253,13 +253,15 @@ monitor NetworkState:
     everything. The users of the module might not know yet that it is gone. They still
     count until they call $down.
 
-  Calls the $if-current block before disconnecting. Does nothing if the module was
-    already disconnected.
+  Calls the $if-current block before disconnecting. The module is disconnected even if
+    the block throws. Does nothing if the module was already disconnected.
   */
   close-module module/NetworkModule [--if-current] -> none:
     if not identical module module_: return
-    if-current.call
-    disconnect-module_
+    try:
+      if-current.call
+    finally:
+      disconnect-module_
 
   disconnect-module_ -> none:
     try:
@@ -494,13 +496,17 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
   The next client that connects opens the network again.
   */
   disconnect -> none:
+    // Subclasses can call this while the network is being opened or closed, also in the
+    // task that does it, or in one that this task waits for. Asking the $state_ for its
+    // module would block then.
+    if not network_: return
     if module := state_.module: close-module_ (module as ProxiedNetworkModule_)
 
   /** Closes the network of the $module, because it was lost. */
   close-module_ module/ProxiedNetworkModule_ -> none:
     // Closing the network calls this method again.
     if not module.network: return
-    users := []
+    users/List? := null
     // This can run in a canceled task. If the module isn't disconnected, then all
     // new clients get the network that doesn't work anymore.
     critical-do --no-respect-deadline:
@@ -509,10 +515,11 @@ abstract class ProxyingNetworkServiceProvider extends ServiceProvider
         // New clients wait until that is done, and get a new network. So only the current
         // clients must be told.
         state_.close-module module --if-current=:
+          users = []
           resources-do: | resource/ServiceResource |
             if resource is NetworkResource: users.add resource
       finally:
-        users.do: | resource/NetworkResource |
+        if users: users.do: | resource/NetworkResource |
           if not resource.is-closed:
             resource.notify_ NetworkService.NOTIFY-CLOSED --close
 
