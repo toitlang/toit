@@ -631,6 +631,10 @@ PRIMITIVE(errors_underrun) {
   return Primitive::integer(bus->tx_ ? bus->tx_->losses : 0, process);
 }
 
+PRIMITIVE(received) {
+  FAIL(UNSUPPORTED);
+}
+
 PRIMITIVE(errors_overrun) {
   ARGS(I2sResource, bus);
   return Primitive::integer(bus->rx_ ? bus->rx_->losses : 0, process);

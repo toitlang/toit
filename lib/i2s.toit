@@ -3,6 +3,7 @@
 // found in the lib/LICENSE file.
 
 import gpio
+import io
 import monitor show ResourceState_
 
 /**
@@ -600,6 +601,30 @@ class Bus:
       if needs-close: bus.close
 
   /**
+  Finds out when the data arrived.
+
+  Calls the $block with the number of bytes that the bus has received since
+    $start, and the time in microseconds at which it received the last one.
+    The number includes data that the program hasn't read yet, and data that got
+    lost in an overrun.
+
+  The time comes from the interrupt that reports a full buffer, and is that of
+    `Time.monotonic-us --no-since-wakeup` minus the time that the chip has spent
+    in deep sleep.
+  This allows to map every sample to a time, for example to compare the clock of
+    the microphones with the ones of other devices.
+
+  Only works on the ESP32.
+  */
+  received [block] -> any:
+    if not i2s_: throw "CLOSED"
+    result := ByteArray 16
+    i2s-received_ i2s_ result
+    return block.call
+        io.LITTLE-ENDIAN.int64 result 0
+        io.LITTLE-ENDIAN.int64 result 8
+
+  /**
   Number of encountered errors.
 
   If $overrun is true and includes overrun errors.
@@ -867,6 +892,9 @@ i2s-read-to-buffer_ i2s buffer:
 
 i2s-errors-underrun_ i2s -> int:
   #primitive.i2s.errors-underrun
+
+i2s-received_ i2s result/ByteArray -> none:
+  #primitive.i2s.received
 
 i2s-errors-overrun_ i2s -> int:
   #primitive.i2s.errors-overrun
