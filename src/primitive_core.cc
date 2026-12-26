@@ -2242,13 +2242,68 @@ PRIMITIVE(byte_array_new) {
   return result;
 }
 
+// The largest alignment of a byte array. It is enough for vector instructions,
+// DMA descriptors, and the lines of all caches.
+static const int MAX_EXTERNAL_ALIGNMENT = 128;
+
+// Returns memory that can be released with 'free', or null.
+static void* allocate_aligned(word size, int alignment, bool internal) {
+#if defined(TOIT_ESP32)
+  int caps = MALLOC_CAP_8BIT | (internal ? MALLOC_CAP_INTERNAL : MALLOC_CAP_DEFAULT);
+  return heap_caps_aligned_alloc(alignment, size, caps);
+#elif defined(TOIT_POSIX)
+  USE(internal);
+  void* result;
+  int error = posix_memalign(&result, Utils::max<int>(alignment, sizeof(void*)), size);
+  return error == 0 ? result : null;
+#else
+  UNREACHABLE();
+  return null;
+#endif
+}
+
 PRIMITIVE(byte_array_new_external) {
-  ARGS(int, length);
+  ARGS(int, length, bool, internal, int, alignment);
   if (length < 0) FAIL(OUT_OF_BOUNDS);
-  bool force_external = true;
-  ByteArray* result = process->allocate_byte_array(length, force_external);
+  if (alignment < 1 || alignment > MAX_EXTERNAL_ALIGNMENT) FAIL(OUT_OF_RANGE);
+  if (!Utils::is_power_of_two(alignment)) FAIL(INVALID_ARGUMENT);
+
+#ifndef TOIT_ESP32
+  // All other platforms only have one kind of memory.
+  internal = false;
+#endif
+
+  // Every 'malloc' returns addresses that are aligned to at least a word.
+  if (!internal && alignment <= static_cast<int>(sizeof(void*))) {
+    bool force_external = true;
+    ByteArray* result = process->allocate_byte_array(length, force_external);
+    if (result == null) FAIL(ALLOCATION_FAILED);
+    return result;
+  }
+
+#if defined(TOIT_ESP32) || defined(TOIT_POSIX)
+  if (!process->should_allow_external_allocation(length)) FAIL(ALLOCATION_FAILED);
+  void* memory;
+  {
+    HeapTagScope scope(ITERATE_CUSTOM_TAGS + EXTERNAL_BYTE_ARRAY_MALLOC_TAG);
+    // An empty byte array has memory too, like the ones from 'malloc'.
+    memory = allocate_aligned(length == 0 ? 1 : length, alignment, internal);
+  }
+  if (memory == null) {
+    process->object_heap()->set_last_allocation_result(ObjectHeap::ALLOCATION_OUT_OF_MEMORY);
+    FAIL(ALLOCATION_FAILED);
+  }
+  ASSERT(Utils::is_aligned(reinterpret_cast<uword>(memory), alignment));
+  AllocationManager allocation(process, memory, length);
+  ByteArray* result = process->object_heap()->allocate_external_byte_array(
+      length, unvoid_cast<uint8*>(memory), true);
   if (result == null) FAIL(ALLOCATION_FAILED);
+  allocation.keep_result();
   return result;
+#else
+  // The memory of a byte array must work with 'free'.
+  FAIL(UNIMPLEMENTED);
+#endif
 }
 
 PRIMITIVE(byte_array_replace) {

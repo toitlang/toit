@@ -12,9 +12,6 @@ import system
 remove-finalizer object -> bool:
   #primitive.core.remove-finalizer
 
-new-external size/int -> ByteArray:
-  #primitive.core.byte-array-new-external
-
 SIZE ::= 100_000
 COUNT ::= 100
 
@@ -25,7 +22,7 @@ allocated-memory -> int:
 main:
   before := allocated-memory
   COUNT.repeat:
-    bytes := new-external SIZE
+    bytes := ByteArray.external SIZE
     expect-equals SIZE bytes.size
     expect-not (remove-finalizer bytes)
   after := allocated-memory
