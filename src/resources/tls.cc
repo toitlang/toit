@@ -294,7 +294,14 @@ void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
   mbedtls_debug_set_threshold(2);
 #endif
 
-  mbedtls_ssl_conf_max_frag_len(conf, MBEDTLS_SSL_MAX_FRAG_LEN_4096);
+  // Ask servers to send records of at most 4096 bytes instead of 16384. A record
+  // can only be used after all of it has been received and verified, so it must
+  // fit in memory.
+  // The mbedtls_ssl_conf_max_frag_len function can't be used, as it rejects
+  // lengths that are bigger than the buffer for outgoing records. MbedTLS
+  // already limits those to their buffer, independently of this setting.
+  static_assert(MBEDTLS_SSL_IN_CONTENT_LEN >= 4096, "Incoming records don't fit");
+  conf->mfl_code = MBEDTLS_SSL_MAX_FRAG_LEN_4096;
 }
 
 int MbedTlsResourceGroup::init() {
