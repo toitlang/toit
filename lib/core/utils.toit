@@ -210,6 +210,24 @@ critical-do --respect-deadline/bool=true [block]:
     self.critical-count_--
 
 /**
+Calls the $block, which closes something that another task might be using.
+
+The current task won't be interrupted by a cancelation. It often closes things in a
+  finally block after a timeout. If its deadline has passed, or is about to pass, then
+  the $block gets $CLOSE-TIMEOUT-US_ nevertheless. It doesn't wait forever if the
+  other task never finishes.
+*/
+critical-close-do_ [block] -> none:
+  deadline := Task_.current.deadline
+  critical-do --no-respect-deadline:
+    if deadline:
+      with-timeout --us=(max (deadline - Time.monotonic-us) CLOSE-TIMEOUT-US_) block
+    else:
+      block.call
+
+CLOSE-TIMEOUT-US_ ::= 5_000_000
+
+/**
 Exits the VM with the given $status.
 
 # Argument $status

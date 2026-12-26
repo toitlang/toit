@@ -1164,7 +1164,8 @@ class Resource_:
       try:
         resource := resource_
         resource_ = null
-        resource-state_.dispose
+        // Disposing the state would throw in a canceled task.
+        critical-do: resource-state_.dispose
         ble-release-resource_ resource
       finally:
         remove-finalizer this
