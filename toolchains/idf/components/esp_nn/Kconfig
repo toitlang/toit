@@ -1,0 +1,5 @@
+# The options of ESP-NN itself. Without NN_SKIP_NUDGE its results are the same
+# byte for byte as the ones of the other implementations of the convolution.
+if TOIT_TENSOR_ESP_NN
+    orsource "../../../../third_party/esp-nn/Kconfig.projbuild"
+endif

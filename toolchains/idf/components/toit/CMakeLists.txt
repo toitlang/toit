@@ -6,7 +6,7 @@ set(TOIT_BASE_DIR ${COMPONENT_PATH}/../../../..)
 # still initializes PSRAM; nothing else pulls it in once lwIP is not built.
 set(TOIT_COMPONENT_REQUIRES
         "efuse" "esp_adc" "esp_eth" "esp_hw_support" "esp_netif" "esp_psram" "esp_rom"
-        "nvs_flash" "spi_flash" "mbedtls" "bt" "app_update" "ulp" "fatfs")
+        "nvs_flash" "spi_flash" "mbedtls" "bt" "app_update" "ulp" "fatfs" "esp_nn")
 if(CONFIG_TOIT_ENABLE_SPI_TARGET AND CONFIG_SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE)
     list(APPEND TOIT_COMPONENT_REQUIRES "esp_mm")
 endif()
