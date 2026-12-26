@@ -45,6 +45,7 @@ pending-finalizers_ ::= FinalizationStack_
 monitor FinalizationStack_:
   static IDLE-TIME-MS ::= 50
   static FINALIZER-ATTEMPTS ::= 20
+  static FINALIZER-PAUSE-MS ::= 500
   lambdas_ ::= []
   task_ := null
 
@@ -80,11 +81,19 @@ monitor FinalizationStack_:
           else:
             next = lambdas_.remove-last
           // A finalizer that ran out of memory hasn't released its resource, and nobody
-          // else does. Only print the first trace.
+          // else does. So never give up. Only print the first trace.
           attempts := 0
           while is-out-of-memory_ (catch --trace=(attempts == 0): next.call):
-            if ++attempts >= FINALIZER-ATTEMPTS: break
             wait-for-memory_
+            if ++attempts < FINALIZER-ATTEMPTS: continue
+            // The memory can be full for a long time. Try less often, and let the other
+            // finalizers have their turn. Swapping them doesn't need memory.
+            catch: sleep --ms=FINALIZER-PAUSE-MS
+            if not lambdas_.is-empty:
+              other/Lambda := lambdas_.first
+              lambdas_[0] = next
+              next = other
+              attempts = 0
       finally:
         task_ = null
         // An exception would end the process.
