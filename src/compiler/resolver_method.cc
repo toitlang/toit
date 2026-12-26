@@ -67,14 +67,10 @@ static void find_min_indentation(const char* content,
       }
       continue;
     }
-    if (content[i] == '\n') {
+    if (content[i] == '\n' || content[i] == '\r') {
       *contains_newline = true;
       at_newline = true;
-    } else if (content[i] == '\r') {
-      *contains_newline = true;
-      i++;
-      if (content[i] == '\n') continue;
-      at_newline = true;
+      if (content[i] == '\r' && content[i + 1] == '\n') i++;
     }
     i++;
   }
