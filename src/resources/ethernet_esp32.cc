@@ -40,6 +40,7 @@ enum {
   ETHERNET_CONNECTED    = 1 << 0,
   ETHERNET_DHCP_SUCCESS = 1 << 1,
   ETHERNET_DISCONNECTED = 1 << 2,
+  ETHERNET_IP_LOST      = 1 << 3,
 };
 
 enum {
@@ -125,7 +126,7 @@ class EthernetIpEvents : public SystemResource {
  public:
   TAG(EthernetIpEvents);
   explicit EthernetIpEvents(EthernetResourceGroup* group)
-      : SystemResource(group, IP_EVENT, IP_EVENT_ETH_GOT_IP) {
+      : SystemResource(group, IP_EVENT) {
     ip_address_ = 0;
   }
 
@@ -151,6 +152,9 @@ uint32_t EthernetResourceGroup::on_event(Resource* resource, word data, uint32_t
         break;
 
       case ETHERNET_EVENT_DISCONNECTED:
+        // Not sent when the driver starts without a cable, only when the link
+        // goes down.
+        state |= ETHERNET_DISCONNECTED;
         break;
 
       case ETHERNET_EVENT_START:
@@ -171,8 +175,19 @@ uint32_t EthernetResourceGroup::on_event(Resource* resource, word data, uint32_t
         break;
       }
 
+      case IP_EVENT_ETH_LOST_IP: {
+        EthernetIpEvents* ip_events = static_cast<EthernetIpEvents*>(resource);
+        // The timer behind this event can be from before the connection was
+        // closed and opened again. Nothing is lost before there is an address.
+        if (ip_events->ip_address() == 0) break;
+        ip_events->update_ip_address(0);
+        state |= ETHERNET_IP_LOST;
+        break;
+      }
+
       default:
-        ets_printf("unhandled Ethernet event: %d\n", system_event->id);
+        // The events of the other network interfaces.
+        break;
     }
   } else {
     FATAL("unhandled event: %d\n", system_event->base);

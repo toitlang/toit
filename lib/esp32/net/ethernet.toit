@@ -236,8 +236,11 @@ class EthernetServiceProvider extends EthernetServiceProviderBase_:
     unreachable
 
   connect client/int -> List:
-    state_.up: EthernetModule_ this create-resource-group_
+    module := (state_.up: EthernetModule_ this create-resource-group_) as EthernetModule_
     try:
+      // The link can be lost before the resource exists. The client would never
+      // hear about it. Nothing yields between this check and the creation.
+      if module.is-closed: throw "CONNECT_FAILED"
       resource := NetworkResource this client state_ --notifiable
       return [
         resource.serialize-for-rpc,
@@ -280,17 +283,24 @@ class EthernetModule_ implements NetworkModule:
   static ETHERNET-CONNECTED    ::= 1 << 0
   static ETHERNET-DHCP-SUCCESS ::= 1 << 1
   static ETHERNET-DISCONNECTED ::= 1 << 2
+  static ETHERNET-IP-LOST      ::= 1 << 3
 
   logger_/log.Logger ::= log.default.with-name "ethernet"
   service/EthernetServiceProvider
 
   resource-group_ := ?
+  ethernet-events_/monitor.ResourceState_? := null
+  ip-events_/monitor.ResourceState_? := null
   address_/net.IpAddress? := null
 
   constructor .service create-resource-group/Lambda:
     resource-group_ = create-resource-group.call
 
+  is-closed -> bool:
+    return resource-group_ == null
+
   address -> net.IpAddress:
+    if not address_: throw "NETWORK_CLOSED"
     return address_
 
   connect -> none:
@@ -303,36 +313,65 @@ class EthernetModule_ implements NetworkModule:
     resource-group := resource-group_
     if not resource-group: return
     resource-group_ = null
-    // Close before anything that can yield or throw. We may be running in a
-    // canceled task, and logging is an RPC to a service that may be gone.
-    ethernet-close_ resource-group
-    address_ = null
-    service.on-module-closed this
+    // We may be running in a canceled task, or after a timeout. Logging is an RPC
+    // to a service that may be gone, so it comes last.
+    try:
+      critical-do --no-respect-deadline:
+        if ethernet-events_:
+          ethernet-events_.dispose
+          ethernet-events_ = null
+        if ip-events_:
+          // Also ends the wait for an address.
+          ip-events_.dispose
+          ip-events_ = null
+    finally:
+      ethernet-close_ resource-group
+      address_ = null
+      service.on-module-closed this
     critical-do: logger_.debug "closed"
 
   wait-for-connected_ -> none:
     logger_.debug "connecting"
-    while true:
-      resource := ethernet-connect_ resource-group_
-      ethernet-events := monitor.ResourceState_ resource-group_ resource
-      state := ethernet-events.wait
-      ethernet-events.dispose
-      if (state & ETHERNET-CONNECTED) != 0:
-        logger_.debug "connected"
-        return
-      else if (state & ETHERNET-DISCONNECTED) != 0:
-        logger_.warn "connect failed"
-        throw "CONNECT_FAILED"
+    resource := ethernet-connect_ resource-group_
+    ethernet-events := monitor.ResourceState_ resource-group_ resource
+    ethernet-events_ = ethernet-events
+    state := ethernet-events.wait
+    if (state & ETHERNET-DISCONNECTED) != 0 or (state & ETHERNET-CONNECTED) == 0:
+      logger_.warn "connect failed"
+      throw "CONNECT_FAILED"
+    ethernet-events.clear-state ETHERNET-CONNECTED
+    // Set the callback before logging, which can yield. Otherwise we could miss
+    // that the link goes down.
+    ethernet-events.set-callback:: on-ethernet-event_ it
+    logger_.debug "connected"
 
   wait-for-dhcp-ip-address_ -> none:
+    if not resource-group_: throw "CONNECT_FAILED"
     resource := ethernet-setup-ip_ resource-group_
     ip-events := monitor.ResourceState_ resource-group_ resource
+    ip-events_ = ip-events
     state := ip-events.wait
-    ip-events.dispose
     if (state & ETHERNET-DHCP-SUCCESS) == 0: throw "IP_ASSIGN_FAILED"
-    ip := ethernet-get-ip_ resource
-    address_ = net.IpAddress ip
+    ip-events.clear-state ETHERNET-DHCP-SUCCESS
+    address_ = net.IpAddress (ethernet-get-ip_ resource)
+    ip-events.set-callback:: on-ip-event_ it
     logger_.info "network address dynamically assigned through dhcp" --tags={"ip": address_}
+
+  on-ethernet-event_ state/int -> none:
+    if (state & ETHERNET-DISCONNECTED) == 0: return
+    logger_.info "link lost"
+    disconnect
+
+  on-ip-event_ state/int -> none:
+    if (state & ETHERNET-IP-LOST) != 0:
+      disconnect
+    else if (state & ETHERNET-DHCP-SUCCESS) != 0:
+      ip-events := ip-events_
+      if not ip-events: return
+      ip-events.clear-state ETHERNET-DHCP-SUCCESS
+      // The server can assign a different address when the lease is renewed.
+      ip := ethernet-get-ip_ ip-events.resource
+      if ip: address_ = net.IpAddress ip
 
 ethernet-init_ mac-chip/int phy-chip/int phy-addr/int phy-reset-num/int mac-mdc-num/int mac-mdio-num/int:
   #primitive.ethernet.init
