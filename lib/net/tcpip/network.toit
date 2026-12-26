@@ -429,7 +429,9 @@ class Reactor_:
       if listeners_ and not listeners_.is-empty:
         address := StackNetwork.preferred-address_ stack_
         listeners_.do: | listener/ConnectivityListener_ |
-          listener.update stack_.link-up address
+          // A listener without memory must not affect the others, the packets,
+          // or the result of a command. Try again the next time.
+          if (catch: listener.update stack_.link-up address): effects_.connectivity-changed_ = true
 
   notify-tcp_ connection/TcpConnection --connected/bool=false --readable/bool=false
       --writable/bool=false --closed/string?=null -> none:

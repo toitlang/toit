@@ -53,10 +53,18 @@ class ConnectivityListener_:
     pending_ = true
     if running_: return
     running_ = true
-    task --background::
-      try:
-        while pending_:
-          pending_ = false
-          catch --trace: callback_.call last_
-      finally:
+    try:
+      task --background:: run_
+    finally: | failed _ |
+      // Without memory for the task, the next update must try again.
+      if failed:
         running_ = false
+        last_ = null
+
+  run_ -> none:
+    try:
+      while pending_:
+        pending_ = false
+        catch --trace: callback_.call last_
+    finally:
+      running_ = false
