@@ -83,7 +83,12 @@ class Registries:
   /**
   Searches for the given $search-string in the registry.
 
-  Aborts if no package or multiple packages match the search string.
+  Calls $if-absent if no package matches the search string. Calls $if-ambiguous
+    with the URLs of the packages if multiple packages match.
+
+  URLs that only differ in upper and lower case are considered to be the same
+    package. Git servers like GitHub ignore the case, and the owners of some packages
+    changed it from one version to the next.
 
   Returns the single description with the highest version of the matching package.
   */
@@ -98,20 +103,22 @@ class Registries:
       return search-results[0][1]
 
     if search-results.is-empty: return if-absent.call
-    if not registry-name:
-      // Test for the same package appearing in multiple registries.
-      urls := {}
-      search-results.do:
-        urls.add it[1].url
-      if urls.size == 1:
-        return search-results[0][1]
 
-    // If there is a full match, return that.
-    search-results.do:
-      if it[1].url == search-string:
-        return it[1]
+    descriptions := search-results.map: it[1]
+    // If there is a full match, use that.
+    full-matches := descriptions.filter: | description/Description |
+      description.url == search-string
+    if not full-matches.is-empty: return Registry.highest-version_ full-matches
 
-    return if-ambiguous.call
+    // The same package can appear in multiple registries.
+    packages := {}
+    descriptions.do: | description/Description |
+      packages.add description.url.to-ascii-lower
+    if packages.size == 1: return Registry.highest-version_ descriptions
+
+    urls := {}
+    descriptions.do: | description/Description | urls.add description.url
+    return if-ambiguous.call (List.from urls)
 
   /**
   Searches for the given $search-string in all registries.
@@ -342,10 +349,15 @@ abstract class Registry:
     return list-all-descriptions.filter: | description/Description |
       description.matches-free-text search-string
 
+  /**
+  Returns the description with the highest version.
+
+  Only returns a pre-release if there is no other version.
+  */
   static highest-version_ descriptions/List -> Description:
-    highest/Description := descriptions[0]
-    if descriptions.size == 1: return highest
-    descriptions[1..].do: | next/Description |
-      if highest.version < next.version: highest = next
-    return highest
+    released := descriptions.filter: | description/Description |
+      description.version.pre-releases.is-empty
+    candidates := released.is-empty ? descriptions : released
+    return candidates.reduce: | a/Description b/Description |
+      a.version < b.version ? b : a
 
