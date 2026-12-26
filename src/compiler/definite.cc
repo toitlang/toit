@@ -252,6 +252,9 @@ class DefiniteChecker : public Visitor {
 
     // We have to assume that the block/lambda is executed multiple times.
     state_.mark_all_as_partially_defined();
+    // The body starts a new path. The state can be marked as returned, as the
+    //   value of a `return` is visited after marking it.
+    state_.set_does_return(false);
 
     // We keep the loop state: if we reach a break or continue, it's ok to
     //   merge the data.

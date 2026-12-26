@@ -17,6 +17,11 @@ main:
   expect-equals 5 (in-block: true)
   expect-equals 6 (in-block: false)
 
+  expect-equals ["none", "v2", "v3"] (in-returned-block [1, 2, 3])
+  expect-equals "none" (in-returned-lambda 1)
+  expect-equals "v2" (in-returned-lambda 2)
+  expect-equals 7 (in-unreachable-block true)
+
   expect-equals 3 (A 3).field
   expect-throw "negative": A -1
 
@@ -69,6 +74,32 @@ in-block [block]:
   if block.call: return 5
   x = 6
   return x
+
+in-returned-block list/List -> List:
+  return list.map: | x |
+    value/string ::= ?
+    if x == 1: continue.map "none"
+    value = "v$x"
+    value
+
+in-returned-lambda x:
+  return call-it::
+    value/string ::= ?
+    if x == 1: continue.call-it "none"
+    value = "v$x"
+    value
+
+call-it fun/Lambda:
+  return fun.call
+
+in-unreachable-block condition:
+  if condition: return 7
+  throw "unreachable"
+  return [1].map: | x |
+    value ::= ?
+    if x == 1: continue.map 1
+    value = 2
+    value
 
 class A:
   field ::= ?
