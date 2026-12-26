@@ -117,6 +117,11 @@ class I2sResource: public EventQueueResource {
   void set_state(State new_state) { state_ = new_state; }
   State state() const { return state_; }
 
+  /// Whether the ESP-IDF channel has been initialized.
+  /// In duplex mode one direction can be initialized, while the other one failed.
+  bool is_initialized(bool is_tx) const { return is_tx ? tx_initialized_ : rx_initialized_; }
+  void set_initialized(bool is_tx) { (is_tx ? tx_initialized_ : rx_initialized_) = true; }
+
   bool receive_event(word* data) override;
 
   int errors_underrun() const {
@@ -170,6 +175,8 @@ class I2sResource: public EventQueueResource {
   mutable spinlock_t spinlock_;
   word pending_event_ = 0;
   State state_ = UNITIALIZED;
+  bool tx_initialized_ = false;
+  bool rx_initialized_ = false;
   int64 errors_underrun_ = 0;
   int64 errors_overrun_ = 0;
   int error_state_ = 0;
@@ -369,8 +376,7 @@ PRIMITIVE(configure) {
        int, ws_pin);
   esp_err_t err;
 
-  auto state = resource->state();
-  if (state == I2sResource::STARTED) FAIL(INVALID_STATE);
+  if (resource->state() == I2sResource::STARTED) FAIL(INVALID_STATE);
 
   if (bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32) FAIL(INVALID_ARGUMENT);
 
@@ -386,6 +392,13 @@ PRIMITIVE(configure) {
     case 1152:mclk_multiple = I2S_MCLK_MULTIPLE_1152; break;
     default: FAIL(INVALID_ARGUMENT);
   }
+
+  // ESP-IDF computes its clocks with 32 bits and divides by them. A sample rate of 0,
+  // or a rate for which a clock overflows to 0 would crash the device.
+  // As master the highest clock is a multiple of the rate. As slave it is up to
+  // 512 times the rate: 2 slots of 32 bits, sampled 8 times per bit.
+  uint64 max_clock_multiple = toit_mclk_multiplier > 512 ? toit_mclk_multiplier : 512;
+  if (sample_rate == 0 || sample_rate * max_clock_multiple > UINT32_MAX) FAIL(INVALID_ARGUMENT);
 
   if (format < 0 || format > 2) FAIL(INVALID_ARGUMENT);
   if (slots_in != 0 && slots_in != 4 && slots_in != 5) FAIL(INVALID_ARGUMENT);
@@ -412,10 +425,11 @@ PRIMITIVE(configure) {
   }
 
   for (int i = 0; i < 2; i++) {
-    i2s_chan_handle_t handle = i == 0 ? resource->tx_handle() : resource->rx_handle();
+    bool is_tx = i == 0;
+    i2s_chan_handle_t handle = is_tx ? resource->tx_handle() : resource->rx_handle();
     if (handle == null) continue;
 
-    int slots = i == 0 ? slots_out : slots_in;
+    int slots = is_tx ? slots_out : slots_in;
 
     i2s_slot_mode_t mono_or_stereo = slots < 3 ? I2S_SLOT_MODE_STEREO : I2S_SLOT_MODE_MONO;
 
@@ -473,9 +487,10 @@ PRIMITIVE(configure) {
         break;
     }
 
-    if (state == I2sResource::UNITIALIZED) {
+    if (!resource->is_initialized(is_tx)) {
       err = i2s_channel_init_std_mode(handle, &std_cfg);
       if (err != ESP_OK) return Primitive::os_error(err, process);
+      resource->set_initialized(is_tx);
     } else {
       err = i2s_channel_reconfig_std_clock(handle, &std_cfg.clk_cfg);
       if (err != ESP_OK) return Primitive::os_error(err, process);
@@ -509,7 +524,11 @@ PRIMITIVE(start) {
   }
   if (tx_handle != null) {
     err = i2s_channel_enable(tx_handle);
-    if (err != ESP_OK) return Primitive::os_error(err, process);
+    if (err != ESP_OK) {
+      // Don't leave the bus half started. It could neither be started nor stopped.
+      if (rx_handle != null) i2s_channel_disable(rx_handle);
+      return Primitive::os_error(err, process);
+    }
   }
   resource->set_state(I2sResource::STARTED);
 
