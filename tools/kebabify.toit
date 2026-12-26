@@ -167,10 +167,14 @@ migrate invocation/cli.Invocation toitc/string?:
 rename-files invocation/cli.Invocation:
   git := invocation["git"]
   sources := invocation["source"]
+  ui := invocation.cli.ui
 
   sources.do: | path/string |
     new-path := build-kebab-path path
     if new-path == path: continue.do
+    // Renaming would replace the other file.
+    if file.stat --no-follow-links new-path:
+      ui.abort "Can't rename '$path': '$new-path' already exists."
     if git:
       pipe.backticks "git" "mv" path new-path
     else:
