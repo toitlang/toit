@@ -389,26 +389,28 @@ class Stack:
 
   /**
   Handles the common case without intermediate objects: an unfragmented,
-    option-free IPv4 TCP segment from a unicast source, addressed to this
+    option-free TCP segment from a unicast source, addressed to this
     interface, for an established connection, carrying only ACK and PSH.
 
   Returns false when the frame needs the general path, which repeats every
     check; nothing has been changed in that case.
   */
   handle-fast_ frame/PacketView now-us/int effects/Effects -> bool:
-    config := ipv4_
-    if not config: return false
     data := frame.data_
     at := frame.from_
     size := frame.to_ - at
     if size < 54: return false
-    if data[at + 12] != 0x08 or data[at + 13] != 0x00: return false
     hardware := hardware-address
     if data[at] != hardware[0] or data[at + 1] != hardware[1] or
         data[at + 2] != hardware[2] or data[at + 3] != hardware[3] or
         data[at + 4] != hardware[4] or data[at + 5] != hardware[5]:
       return false
     if (data[at + 6] & 1) != 0: return false
+    if data[at + 12] == 0x86 and data[at + 13] == 0xdd:
+      return handle-fast-ipv6_ data at size now-us effects
+    if data[at + 12] != 0x08 or data[at + 13] != 0x00: return false
+    config := ipv4_
+    if not config: return false
     ip := at + 14
     if data[ip] != 0x45 or data[ip + 9] != tcp-wire.PROTOCOL-NUMBER or data[ip + 8] == 0: return false
     // No reserved bit, no more-fragments, offset zero; don't-fragment is fine.
@@ -437,6 +439,32 @@ class Stack:
     if not connection or connection.state != STATE-ESTABLISHED: return false
     end := ip + total-length
     if (tcp-wire.segment-checksum_ data (ip + 12) data tcp end) != 0: return false
+    return handle-fast-tcp_ connection data tcp end now-us effects
+
+  /** The IPv6 part of $handle-fast_, after the check of the hardware addresses. */
+  handle-fast-ipv6_ data/ByteArray at/int size/int now-us/int effects/Effects -> bool:
+    if not ipv6_ or size < 74: return false
+    ip := at + 14
+    // Any extension header needs the general path.
+    if data[ip] >> 4 != 6 or data[ip + 6] != tcp-wire.PROTOCOL-NUMBER or data[ip + 7] == 0: return false
+    tcp := ip + 40
+    end := tcp + (data[ip + 4] << 8 | data[ip + 5])
+    if end > at + size or end - ip > mtu or end < tcp + 20: return false
+    if data[tcp + 12] >> 4 != 5: return false
+    flags := data[tcp + 13]
+    if (flags & ~(tcp-wire.FLAG-ACK | tcp-wire.FLAG-PSH)) != 0 or (flags & tcp-wire.FLAG-ACK) == 0:
+      return false
+    connection := find-tcp-connection-in-ipv6-frame_ data (ip + 8)
+        (data[tcp] << 8 | data[tcp + 1])
+        (data[tcp + 2] << 8 | data[tcp + 3])
+    if not connection or connection.state != STATE-ESTABLISHED or connection.is-loopback: return false
+    if not ipv6_.owns connection.local-address: return false
+    sum := internet-checksum-sum_ data (ip + 8) tcp (tcp-wire.PROTOCOL-NUMBER + end - tcp)
+    if (internet-checksum-sum_ data tcp end sum) != 0xffff: return false
+    return handle-fast-tcp_ connection data tcp end now-us effects
+
+  handle-fast-tcp_ connection/TcpConnection data/ByteArray tcp/int end/int
+      now-us/int effects/Effects -> bool:
     sequence := BIG-ENDIAN.uint32 data (tcp + 4)
     acknowledgment := BIG-ENDIAN.uint32 data (tcp + 8)
     window := data[tcp + 14] << 8 | data[tcp + 15]
@@ -474,9 +502,13 @@ class Stack:
     for-us := target-protocol == config.address
     if not valid-unicast-ipv4-address sender-protocol or
         not config.is-on-link-unicast sender-protocol:
-      return for-us ? FrameResult.accepted : (drop_ "arp-not-for-us")
-    // Learn from any ARP naming us; refresh existing entries from any ARP.
-    neighbors_.learn sender-protocol sender-hardware now-us effects --create=for-us
+      if not for-us: return drop_ "arp-not-for-us"
+      // A host without an address checks whether it can take ours (RFC 5227).
+      // It has no address that we could learn, but needs the answer.
+      if sender-protocol != #[0, 0, 0, 0]: return FrameResult.accepted
+    else:
+      // Learn from any ARP naming us; refresh existing entries from any ARP.
+      neighbors_.learn sender-protocol sender-hardware now-us effects --create=for-us
     if operation == arp.OPERATION-REQUEST and for-us:
       reply := arp.build-reply packet hardware-address config.address
       effects.transmit (ethernet.build sender-hardware hardware-address \
@@ -642,7 +674,7 @@ class Stack:
       return handle-icmp-error_ message effects --loopback=(frame == null)
     if type != icmp4.TYPE-ECHO-REQUEST or message.code != 0:
       return drop_ "unsupported-icmp4-message"
-    if packet.payload.size > icmp-policy.max-echo-reply-bytes:
+    if packet.payload.size - icmp4.ECHO-HEADER-SIZE > icmp-policy.max-echo-reply-bytes:
       return drop_ "icmp4-echo-too-large"
     if not icmp-bucket_.take now-us: return FrameResult.accepted
     reply := icmp4.build-echo-reply message
@@ -1298,6 +1330,15 @@ class Stack:
           return connection
     return null
 
+  /** Matches the source and destination addresses at $data[$at..]. */
+  find-tcp-connection-in-ipv6-frame_ data/ByteArray at/int remote-port/int local-port/int -> TcpConnection?:
+    tcp-connections_.do: | connection/TcpConnection |
+      if connection.local-port == local-port and connection.remote-port == remote-port and
+          connection.state != STATE-CLOSED and connection.ipv6-pair_ and
+          connection.ipv6-pair_ == data[at..at + 32]:
+        return connection
+    return null
+
   find-tcp-connection_ remote/ByteArray remote-port/int local-port/int
       --local-address/ByteArray -> TcpConnection?:
     tcp-connections_.do: | connection/TcpConnection |
@@ -1702,7 +1743,7 @@ class Stack:
       drop-syn-entry_ entry
       return FrameResult.accepted
     if (flags & tcp-wire.FLAG-ACK) == 0: return FrameResult.accepted
-    if segment.acknowledgment-number != expected-ack or segment.sequence-number != expected-sequence:
+    if segment.acknowledgment-number != expected-ack:
       if not reset-bucket_.take now-us: return FrameResult.accepted
       reset := tcp-wire.build entry.local-address source listener.local-port segment.source-port
           segment.acknowledgment-number
@@ -1710,11 +1751,16 @@ class Stack:
           tcp-wire.FLAG-RST
           0
           (PacketView #[])
-      send-ipv4 source tcp-wire.PROTOCOL-NUMBER reset now-us effects
-          --source=entry.local-address
-          --dont-fragment
+      send-tcp_ entry.local-address source reset now-us effects
       return FrameResult.replied
     if not entry.syn-ack-admitted: return drop_ "tcp-unadmitted-syn-ack"
+    // Any segment in the window completes the handshake (RFC 9293 section
+    // 3.10.7.4). The final ACK and the first data can be lost or reordered.
+    if ((segment.sequence-number - expected-sequence) & 0xffff_ffff) > entry.promised-window:
+      return drop_ "tcp-unexpected-sequence"
+    // Keep the entry. The peer acknowledges the next SYN-ACK again, and by then
+    // the application may have accepted another connection.
+    if listener.accept-queue_.size >= listener.policy.backlog: return drop_ "tcp-listener-full"
     drop-syn-entry_ entry
     return promote_ entry segment now-us effects
 

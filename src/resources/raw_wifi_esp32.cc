@@ -43,6 +43,7 @@
 #include "../primitive.h"
 #include "../process.h"
 #include "../resource.h"
+#include "../rtc_memory_esp32.h"
 
 namespace toit {
 
@@ -613,6 +614,8 @@ void RawWifiResource::handle_wifi_event(int32_t event_id, void* event_data) {
     esp_err_t error = esp_wifi_internal_reg_rxcb(interface_, raw_wifi_receive<WIFI_IF_STA>);
     if (error == ESP_OK) set_link(true, 0);
     else note_failure(error);
+    auto event = unvoid_cast<wifi_event_sta_connected_t*>(event_data);
+    if (event != null) RtcMemory::set_wifi_channel(event->channel);
   } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
     auto event = unvoid_cast<wifi_event_sta_disconnected_t*>(event_data);
     int reason = event == null ? static_cast<int>(WIFI_REASON_UNSPECIFIED) : event->reason;
@@ -653,7 +656,15 @@ Object* RawWifiResource::init(Process* process, const uint8* ssid, int ssid_leng
     config.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
   } else {
     memcpy(config.sta.ssid, ssid, ssid_length);
+    // The driver doesn't need a terminating '\0' if the password fills the field.
     strncpy(char_cast(config.sta.password), password, sizeof(config.sta.password));
+    // Without a channel, start the scan at the one of the last connection. This
+    // saves more than two seconds if the access point is still there; otherwise
+    // the driver continues with the other channels.
+    if (channel == 0) {
+      channel = RtcMemory::wifi_channel();
+      if (channel > 13) channel = 0;
+    }
     config.sta.channel = channel;
     config.sta.scan_method = channel == 0 ? WIFI_ALL_CHANNEL_SCAN : WIFI_FAST_SCAN;
   }
@@ -741,7 +752,8 @@ PRIMITIVE(open) {
     FAIL(INVALID_ARGUMENT);
   }
   if (!ap && ssid_length != 0 && memchr(ssid.borrowed_address(), 0, ssid_length) != null) FAIL(INVALID_ARGUMENT);
-  if (password_length > 63 || (ap && password_length != 0 && password_length < 8)) FAIL(INVALID_ARGUMENT);
+  // A station password with 64 characters is the key itself, in hexadecimal.
+  if (password_length > (ap ? 63 : 64) || (ap && password_length != 0 && password_length < 8)) FAIL(INVALID_ARGUMENT);
   if (channel < (ap ? 1 : 0) || channel > 14) FAIL(INVALID_ARGUMENT);
   if (frame_capacity < kMinimumFrameCapacity || frame_capacity > kMaximumFrameCapacity) FAIL(INVALID_ARGUMENT);
   if (queue_size < 1 || queue_size > kMaximumQueueSize) FAIL(INVALID_ARGUMENT);
@@ -841,12 +853,15 @@ PRIMITIVE(write) {
     return BOOL(false);
   }
   if (error == ESP_ERR_NO_MEM || error == ESP_ERR_WIFI_POST || error == ESP_ERR_WIFI_NOT_STARTED ||
-      error == ESP_ERR_WIFI_NOT_CONNECT || error == ESP_ERR_WIFI_STATE) {
+      error == ESP_ERR_WIFI_NOT_CONNECT || error == ESP_ERR_WIFI_STATE ||
+      error == ESP_ERR_WIFI_NOT_ASSOC || error == ESP_ERR_WIFI_TX_DISALLOW) {
     return BOOL(false);
   }
   if (error != ESP_OK) {
+    // An exception here would close the whole network. Drop the frame instead;
+    // a link that stays broken is found by the disconnect event or the watchdog.
     ESP_LOGW("raw_wifi", "transmit failed: %s", esp_err_to_name(error));
-    return Primitive::os_error(error, process);
+    return BOOL(false);
   }
   return BOOL(true);
 }
