@@ -1,0 +1,18 @@
+== package.yaml
+environment:
+  sdk: "<3.0.0"
+dependencies:
+  local:
+    path: local
+==================
+Aborted
+[pkg, install, --recompute]
+Error: Invalid SDK constraint '<3.0.0': Missing minimum version, like '^2.0.0'.
+==================
+== package.lock
+sdk: ^2.0.0-alpha.30
+prefixes:
+  local: local
+packages:
+  local:
+    path: local
