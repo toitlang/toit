@@ -611,18 +611,45 @@ PRIMITIVE(readlink) {
   if (!success) WINDOWS_ERROR;
 
   auto reparse_data = reinterpret_cast<REPARSE_DATA_BUFFER*>(buffer);
-  if (reparse_data->ReparseTag != IO_REPARSE_TAG_SYMLINK) FAIL(INVALID_ARGUMENT);
+  const wchar_t* path_buffer;
+  USHORT link_name_offset;
+  USHORT link_name_bytes;
+  if (reparse_data->ReparseTag == IO_REPARSE_TAG_SYMLINK) {
+    path_buffer = reparse_data->SymbolicLinkReparseBuffer.PathBuffer;
+    link_name_offset = reparse_data->SymbolicLinkReparseBuffer.SubstituteNameOffset;
+    link_name_bytes = reparse_data->SymbolicLinkReparseBuffer.SubstituteNameLength;
+  } else if (reparse_data->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
+    // A junction: a link to a directory that everybody is allowed to create.
+    path_buffer = reparse_data->MountPointReparseBuffer.PathBuffer;
+    link_name_offset = reparse_data->MountPointReparseBuffer.SubstituteNameOffset;
+    link_name_bytes = reparse_data->MountPointReparseBuffer.SubstituteNameLength;
+  } else {
+    FAIL(INVALID_ARGUMENT);
+  }
 
   WideCharAllocationManager allocation(process);
-  USHORT link_name_bytes = reparse_data->SymbolicLinkReparseBuffer.SubstituteNameLength;
-
   word string_length = static_cast<word>(link_name_bytes / sizeof(wchar_t) + 1); // including null termination
   wchar_t* w_result = allocation.wcs_alloc(string_length);
-  memcpy(w_result,
-         reparse_data->SymbolicLinkReparseBuffer.PathBuffer +
-            reparse_data->SymbolicLinkReparseBuffer.SubstituteNameOffset / sizeof(WCHAR),
-         link_name_bytes);
+  memcpy(w_result, path_buffer + link_name_offset / sizeof(WCHAR), link_name_bytes);
   w_result[string_length - 1] = 0;
+
+  // Windows stores absolute targets as paths of the NT object manager, which
+  // can't be used for opening files.
+  const wchar_t* nt_prefix = LR"(\??\)";
+  const wchar_t* nt_unc_prefix = LR"(\??\UNC\)";
+  if (wcsncmp(w_result, nt_unc_prefix, wcslen(nt_unc_prefix)) == 0) {
+    // '\??\UNC\server\share' -> '\\server\share'.
+    w_result += wcslen(nt_unc_prefix) - 2;
+    w_result[0] = '\\';
+  } else if (wcsncmp(w_result, nt_prefix, wcslen(nt_prefix)) == 0) {
+    if (w_result[4] != 0 && w_result[5] == ':') {
+      // '\??\C:\foo' -> 'C:\foo'.
+      w_result += wcslen(nt_prefix);
+    } else {
+      // '\??\Volume{...}\foo' -> '\\?\Volume{...}\foo'.
+      w_result[1] = '\\';
+    }
+  }
 
   String* result = process->allocate_string(w_result);
   if (result == null) FAIL(ALLOCATION_FAILED);
