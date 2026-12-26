@@ -250,16 +250,29 @@ QueueHandle_t GpioResourceGroup::queue;
 // relevant to them.
 static word isr_counter = 0;
 
+// For each pin the counter of the last event that was pushed into the queue.
+// Only used in the interrupt handler.
+static word last_queued_event[SOC_GPIO_PIN_COUNT];
+
 void IRAM_ATTR GpioResourceGroup::isr_handler(void* arg) {
+  word pin = unvoid_cast<word>(arg);
+  word counter = isr_counter;
+  // Every user that starts listening increments the counter. If it is still the same as for
+  // the last event of this pin, then all current users are already informed by that one.
+  // Without this check, a signal that changes fast keeps the event thread so busy that no
+  // other thread can run. The queued value is one higher, as 0 stands for no event.
+  if (last_queued_event[pin] == counter + 1) return;
   GpioEvent event {
-    .pin = unvoid_cast<word>(arg),
+    .pin = pin,
     // Since real timestamps are hard to get inside an interrupt handler, we use
     // the isr_counter instead. It is monotonically increasing and grows exactly when
     // we need the values to change.
-    .timestamp = isr_counter,
+    .timestamp = counter,
   };
   BaseType_t higher_was_woken = pdFALSE;
-  xQueueSendToBackFromISR(queue, &event, &higher_was_woken);
+  if (xQueueSendToBackFromISR(queue, &event, &higher_was_woken) == pdTRUE) {
+    last_queued_event[pin] = counter + 1;
+  }
   // The ISR service of the ESP-IDF doesn't switch tasks. Without this, the event
   // thread would only run at the next tick, which is up to 10ms later.
   if (higher_was_woken == pdTRUE) portYIELD_FROM_ISR();
