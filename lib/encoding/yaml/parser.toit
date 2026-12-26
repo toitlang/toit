@@ -455,6 +455,11 @@ class Parser_ extends PegParserBase_:
     value.tag = props and props.tag
     return value
 
+  /** Returns the node for $props that aren't followed by any content. */
+  empty-node-with-props props/NodeProperty_ -> ValueNode_:
+    // An empty node with a string tag is the empty string.
+    return apply-props props (ValueNode_ (props.tag == STANDARD-STR-TAG_ ? "" : null))
+
   /**
   Finds the forbidden "---" and "..." that separate the documents from directives.
   Updates the $forbidden-mark mark if it finds one.
@@ -667,10 +672,32 @@ class Parser_ extends PegParserBase_:
 
   s-l-plus-block-collection n/int c/int -> ValueNode_?:
     try-parse:
-      props := optional --or-null: s-separate n + 1 c ? c-ns-properties n + 1 c : null
+      props := block-collection-properties n c
       if s-l-comments:
         if node := (seq-space n c or l-plus-block-mapping n):
           return apply-props props node
+    return null
+
+  /**
+  Parses the properties of a block collection.
+
+  The properties of a collection are followed by a line break. Otherwise, they
+    belong to the first key of a mapping:
+  ```
+  &collection
+  &key key: value
+  ```
+  */
+  block-collection-properties n/int c/int -> NodeProperty_?:
+    try-parse:
+      if s-separate n + 1 c:
+        if props := c-ns-properties n + 1 c:
+          if (lookahead: s-l-comments): return props
+    // The second property might already belong to the key.
+    try-parse:
+      if s-separate n + 1 c:
+        if props := c-ns-properties n + 1 c --single:
+          if (lookahead: s-l-comments): return props
     return null
 
   s-l-plus-block-scalar n/int c/int -> ValueNode_?:
@@ -809,8 +836,13 @@ class Parser_ extends PegParserBase_:
           if s-separate n c:
             if node := ns-flow-yaml-content n c:
               return apply-props props node
-        if e-node: return EMPTY-NODE_
+        // If the properties belong to a quoted string or a flow collection, then
+        // the node isn't empty, but must be parsed by $c-flow-json-node.
+        if not (lookahead: s-separate n c and match-chars JSON-NODE-START_):
+          return empty-node-with-props props
     return null
+
+  static JSON-NODE-START_ ::= { C-SEQUENCE-START_, C-MAPPING-START_, C-SINGLE-QUOTE_, C-DOUBLE-QUOTE_ }
 
   c-flow-json-node n/int c/int -> ValueNode_?:
     try-parse:
@@ -828,7 +860,7 @@ class Parser_ extends PegParserBase_:
         try-parse:
           if s-separate n c:
             if node := ns-flow-content n c: return apply-props props node
-        if e-node: return EMPTY-NODE_
+        return empty-node-with-props props
     return null
 
   c-ns-alias-node -> ValueNode_?:
@@ -915,8 +947,12 @@ class Parser_ extends PegParserBase_:
 
   ns-flow-map-explicit-entry n/int c/int -> List?:
     if entry := ns-flow-map-implicit-entry n c: return entry
-    check-valid-key EMPTY-NODE_
-    unreachable
+    // Only complain about a missing key if there really is none. A key that can't be
+    // parsed in this context, like a multi-line string, might be valid in another one.
+    if (lookahead: match-chars FLOW-ENTRY-END_): check-valid-key EMPTY-NODE_
+    return null
+
+  static FLOW-ENTRY-END_ ::= { C-COLLECT-ENTRY_, C-SEQUENCE-END_, C-MAPPING-END_ }
 
   ns-flow-map-implicit-entry n/int c/int -> List?:
     return ns-flow-map-yaml-key-entry n c or c-ns-flow-map-empty-key-entry n c or c-ns-flow-map-json-key-entry n c
@@ -1057,14 +1093,18 @@ class Parser_ extends PegParserBase_:
     return null
 
 
-  c-ns-properties n/int c/int -> NodeProperty_?:
+  /**
+  Parses a tag, an anchor, or both.
+  If $single is true, then only parses the first one.
+  */
+  c-ns-properties n/int c/int --single/bool=false -> NodeProperty_?:
     try-parse:
       if tag := c-ns-tag-property:
-        anchor := optional --or-null: s-separate n c ? c-ns-anchor-property : null
+        anchor := single ? null : optional --or-null: s-separate n c ? c-ns-anchor-property : null
         return NodeProperty_ tag anchor
     try-parse:
       if anchor := c-ns-anchor-property:
-        tag := optional --or-null: s-separate n c ? c-ns-tag-property : null
+        tag := single ? null : optional --or-null: s-separate n c ? c-ns-tag-property : null
         return NodeProperty_ tag anchor
     return null
 

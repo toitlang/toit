@@ -28,6 +28,9 @@ main:
   test-bad-escapes
   test-null-keys
   test-keys-without-hash-code
+  test-properties-of-keys
+  test-properties-of-empty-nodes
+  test-multi-line-explicit-keys
   test-not-a-number
   test-block-scalars-are-strings
   test-flow-scalar-with-leading-colon
@@ -692,6 +695,38 @@ test-keys-without-hash-code:
   // The encoder uses the parser.
   expect-equals "\"1.5: a\"" (yaml.stringify "1.5: a")
   expect-equals "\"true: a\"" (yaml.stringify "true: a")
+
+test-properties-of-keys:
+  // The first key of a block mapping.
+  expect-structural-equals {"a": "b", "c": "d"} (yaml.parse "&x a: b\nc: &y d")
+  expect-structural-equals {"p": {"k": 1, "b": "k"}} (yaml.parse "p:\n  &x k: 1\n  b: *x")
+  expect-structural-equals {"p": {"12": 1}} (yaml.parse "p:\n  !!str 12: 1")
+  expect-structural-equals [{"k": 1, "b": "k"}] (yaml.parse "-\n  &x k: 1\n  b: *x")
+  // Properties of the mapping, followed by properties of the first key.
+  expect-structural-equals {"p": {"k": 1}, "q": {"k": 1}, "r": "k"}
+      yaml.parse "p: &x\n  &y k: 1\nq: *x\nr: *y"
+  expect-structural-equals {"p": {"k": 1}, "q": "k"} (yaml.parse "p: !!map\n  &x k: 1\nq: *x")
+  expect-structural-equals {"p": {"k": 1}, "q": {"k": 1}} (yaml.parse "p: !!map &x\n  k: 1\nq: *x")
+  expect-parse-error "INVALID_YAML_DOCUMENT" "a: &x b: c"
+
+  // Quoted keys in flow mappings.
+  ["{&x 'a': 1, b: *x}", "{&x \"a\": 1, b: *x}", "{? &x 'a' : 1, b: *x}", "{!!str &x 'a': 1, b: *x}"].do:
+    expect-structural-equals {"a": 1, "b": "a"} (yaml.parse it)
+  expect-structural-equals [{"a": 1}, "a"] (yaml.parse "[&x 'a': 1, *x]")
+  expect-parse-error "LIST_KEYS_UNSUPPORTED" "{&x [a]: 1}"
+
+test-properties-of-empty-nodes:
+  expect-structural-equals {"a": null, "b": null} (yaml.parse "a: &x\nb: *x")
+  expect-structural-equals [null, null] (yaml.parse "[&x , *x]")
+  expect-structural-equals {"a": "", "b": ""} (yaml.parse "a: !!str\nb: !!str &x")
+  expect-structural-equals {"a": "", "b": null} (yaml.parse "{a: !!str , b: !!null }")
+  expect-parse-error "NULL_KEYS_UNSUPPORTED" "{&x : 1}"
+  expect-parse-error "NULL_KEYS_UNSUPPORTED" "? &x\n: 1"
+
+test-multi-line-explicit-keys:
+  ["{? 'a\n  b' : 1}", "{? \"a\n  b\" : 1}", "{? a\n  b : 1}"].do:
+    expect-structural-equals {"a b": 1} (yaml.parse it)
+    expect-structural-equals [{"a b": 1}] (yaml.parse "- $it")
 
 test-not-a-number:
   ["nan", "NaN", "inf", "-inf", "+inf", "infinity", "Infinity"].do:
