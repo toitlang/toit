@@ -178,7 +178,16 @@ PRIMITIVE(open) {
 
   DWORD open_flags = OPEN_EXISTING;
   if ((flags & FILE_CREAT) != 0 && (flags & FILE_TRUNC) != 0) open_flags = CREATE_ALWAYS;
-  else if ((flags & FILE_CREAT) != 0) open_flags = CREATE_NEW;
+  else if ((flags & FILE_CREAT) != 0) open_flags = OPEN_ALWAYS;
+  else if ((flags & FILE_TRUNC) != 0) open_flags = TRUNCATE_EXISTING;
+
+  if ((flags & FILE_APPEND) != 0 && (os_flags & GENERIC_WRITE) != 0 && open_flags != TRUNCATE_EXISTING) {
+    // With the right to append, but without the right to write data, all writes
+    // go to the end of the file. TRUNCATE_EXISTING needs the full GENERIC_WRITE,
+    // but then the file is empty anyway.
+    os_flags &= ~GENERIC_WRITE;
+    os_flags |= FILE_GENERIC_WRITE & ~FILE_WRITE_DATA;
+  }
 
   HANDLE handle = CreateFileW(path, os_flags, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                           open_flags, FILE_ATTRIBUTE_NORMAL, NULL);
