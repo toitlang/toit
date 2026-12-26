@@ -1,0 +1,31 @@
+tests/negative/defer-constructor-test.toit:12:12: error: Can't access instance members before `super` call
+    defer: hook
+           ^~~~
+tests/negative/defer-constructor-test.toit:18:18: error: Can't access instance members before `super` call
+    defer: print x
+                 ^
+tests/negative/defer-constructor-test.toit:27:7: error: Can't assign final field in dynamic part of constructor
+    x = 1
+      ^
+tests/negative/defer-constructor-test.toit:26:5: note: Expression that switched to dynamic part
+    defer: hook
+    ^~~~~
+tests/negative/defer-constructor-test.toit:32:12: error: Final field 'x' cannot be assigned
+    defer: x = 1
+           ^
+tests/negative/defer-constructor-test.toit:37:12: error: Super constructor calls must be at the top-level
+    defer: super
+           ^~~~~
+tests/negative/defer-constructor-test.toit:44:5: error: Only one super call at the top-level of a constructor is allowed
+    super
+    ^~~~~
+tests/negative/defer-constructor-test.toit:26:5: error: Field 'x' not initialized on all paths before implicit super-call
+    defer: hook
+    ^~~~~
+tests/negative/defer-constructor-test.toit:33:5: error: Field 'x' not initialized on all paths
+    super
+    ^~~~~
+tests/negative/defer-constructor-test.toit:51:5: error: Field 'x' not initialized on all paths
+    super
+    ^~~~~
+Compilation failed

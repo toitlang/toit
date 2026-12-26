@@ -131,6 +131,13 @@ void TraversingVisitor::visit_TryFinally(TryFinally* node) {
   }
 }
 
+void TraversingVisitor::visit_Defer(Defer* node) {
+  for (auto parameter : node->parameters()) {
+    parameter->accept(this);
+  }
+  node->body()->accept(this);
+}
+
 void TraversingVisitor::visit_Return(Return* node) {
   if (node->value() != null) node->value()->accept(this);
 }
@@ -408,6 +415,18 @@ class AstPrinter : public Visitor {
       printf(" | ");
     }
     node->handler()->accept(this);
+  }
+
+  void visit_Defer(Defer* node) {
+    printf("defer:");
+    if (!node->parameters().is_empty()) {
+      printf("|");
+      for (auto parameter : node->parameters()) {
+        visit(parameter);
+      }
+      printf("|");
+    }
+    node->body()->accept(this);
   }
 
   void visit_Return(Return* node) {
@@ -793,6 +812,15 @@ Source::Range TryFinally::full_range() const {
     result = result.extend(handler_parameters_.last()->full_range());
   }
   result = result.extend(handler_->full_range());
+  return result;
+}
+
+Source::Range Defer::full_range() const {
+  auto result = selection_range();
+  if (!parameters_.is_empty()) {
+    result = result.extend(parameters_.last()->full_range());
+  }
+  result = result.extend(body_->full_range());
   return result;
 }
 

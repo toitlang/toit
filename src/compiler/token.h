@@ -258,6 +258,7 @@ enum Precedence {
   I(to)                                                                  \
   IN(enum_, "enum")                                                      \
   I(size)                                                                \
+  I(defer)                                                               \
 
 
 class Token {
@@ -303,7 +304,8 @@ ENTRY_POINTS(E)
         name == Symbols::switch_ ||
         name == Symbols::enum_ ||
         name == Symbols::mixin ||
-        name == Symbols::interface_;
+        name == Symbols::interface_ ||
+        name == Symbols::defer;
   }
 };
 

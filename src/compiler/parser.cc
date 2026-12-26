@@ -287,6 +287,7 @@ bool Parser::allowed_to_consume(Token::Kind token) {
       case IndentationStack::DELIMITED:
       case IndentationStack::LITERAL:
       case IndentationStack::TRY:
+      case IndentationStack::DEFER:
         return true;
     }
   }
@@ -328,6 +329,7 @@ bool Parser::consumer_exists(Token::Kind token, int next_line_indentation) {
       case IndentationStack::ASSIGNMENT:
       case IndentationStack::LOGICAL:
       case IndentationStack::BLOCK:
+      case IndentationStack::DEFER:
       case IndentationStack::SEQUENCE:
       case IndentationStack::CONDITIONAL:
         continue;
@@ -1307,7 +1309,7 @@ Sequence* Parser::parse_sequence() {
       report_error("Missing semicolon or missing newline");
     }
 
-    expressions.add(parse_expression_or_definition(true));
+    expressions.add(at_defer() ? parse_defer() : parse_expression_or_definition(true));
     needs_to_be_at_newline = true;
   }
   end_multiline_construct(IndentationStack::Kind::SEQUENCE);
@@ -1820,6 +1822,31 @@ Expression* Parser::parse_try_finally() {
   Sequence* handler = parse_sequence();
   end_multiline_construct(IndentationStack::TRY);
   return NEW_NODE(zone_new<TryFinally>(body, handler_parameters, handler), range);
+}
+
+/// Whether the parser is at a `defer` statement.
+///
+/// The word `defer` isn't reserved. It only starts a `defer` statement if
+///   it is at the beginning of a statement and followed by a `:`.
+bool Parser::at_defer() {
+  return at_pseudo(Symbols::defer) && peek_state(1).token == Token::COLON;
+}
+
+Expression* Parser::parse_defer() {
+  ASSERT(at_defer());
+  auto range = current_range();
+  start_multiline_construct(IndentationStack::DEFER);
+  consume();
+
+  delimit_with(Token::COLON);
+  bool has_parameters;
+  auto parameters = parse_block_parameters(&has_parameters);
+  auto body = parse_sequence();
+  if (body->expressions().is_empty()) {
+    report_error(range, "Missing body for 'defer'");
+  }
+  end_multiline_construct(IndentationStack::DEFER);
+  return NEW_NODE(zone_new<Defer>(parameters, body), range);
 }
 
 Expression* Parser::parse_precedence(Precedence precedence,
