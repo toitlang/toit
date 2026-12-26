@@ -108,6 +108,7 @@ class Dac:
     if not COSINE-WAVE-SCALE-1 <= scale <= COSINE-WAVE-SCALE-8: throw "INVALID_ARGUMENT"
     if phase != COSINE-WAVE-PHASE-0 and phase != COSINE-WAVE-PHASE-180: throw "INVALID_ARGUMENT"
     if not -1.0 <= offset <= 1.0: throw "INVALID_ARGUMENT"
+    if is-closed: throw "CLOSED"
     int-offset := (offset < 0.0 ? 128 * offset : 127 * offset).to-int
     dac-cosine-wave resource_ scale phase frequency int-offset
 

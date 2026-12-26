@@ -832,12 +832,14 @@ class Chip:
     return line-count_
 
   fetch-info_ -> none:
+    if not resource_: throw "CLOSED"
     info/List := gpio-linux-chip-info_ resource_
     name_ = info[0]
     label_ = info[1]
     line-count_ = info[2]
 
   pin-names -> List:
+    if not resource_: throw "CLOSED"
     return List pin-count:
       info := gpio-linux-chip-pin-info_ resource_ it
       info[0]
@@ -1009,6 +1011,9 @@ to-gpio-num_ value/any -> int:
   if value is Pin: return (value as Pin).num
   throw "INVALID_ARGUMENT"
 
+// The operations on pins only check for closed pins when the primitive has failed, so
+//   that the normal case stays as fast as possible.
+
 gpio-init_:
   #primitive.gpio.init
 
@@ -1022,13 +1027,13 @@ gpio-unuse_ resource-group num:
   #primitive.gpio.unuse
 
 gpio-config_ resource pull-up pull-down input output open-drain value:
-  #primitive.gpio.config
+  #primitive.gpio.config: throw (resource ? it : "CLOSED")
 
 gpio-get_ resource:
-  #primitive.gpio.get
+  #primitive.gpio.get: throw (resource ? it : "CLOSED")
 
 gpio-set_ resource value:
-  #primitive.gpio.set
+  #primitive.gpio.set: throw (resource ? it : "CLOSED")
 
 gpio-config-interrupt_ resource enabled/bool value/int:
   #primitive.gpio.config-interrupt
@@ -1037,10 +1042,10 @@ gpio-last-edge-trigger-timestamp_ resource:
   #primitive.gpio.last-edge-trigger-timestamp
 
 gpio-set-open-drain_ resource value/bool:
-  #primitive.gpio.set-open-drain
+  #primitive.gpio.set-open-drain: throw (resource ? it : "CLOSED")
 
 gpio-set-pull_ resource value/int:
-  #primitive.gpio.set-pull
+  #primitive.gpio.set-pull: throw (resource ? it : "CLOSED")
 
 gpio-linux-list-chips_ -> List:
   #primitive.gpio-linux.list-chips
@@ -1073,19 +1078,19 @@ gpio-linux-pin-close_ resource:
   #primitive.gpio-linux.pin-close
 
 gpio-linux-pin-configure_ resource pull-up pull-down input output open-drain value:
-  #primitive.gpio-linux.pin-configure
+  #primitive.gpio-linux.pin-configure: throw (resource ? it : "CLOSED")
 
 gpio-linux-pin-get_ resource:
-  #primitive.gpio-linux.pin-get
+  #primitive.gpio-linux.pin-get: throw (resource ? it : "CLOSED")
 
 gpio-linux-pin-set_ resource value:
-  #primitive.gpio-linux.pin-set
+  #primitive.gpio-linux.pin-set: throw (resource ? it : "CLOSED")
 
 gpio-linux-pin-set-open-drain_ resource value:
-  #primitive.gpio-linux.pin-set-open-drain
+  #primitive.gpio-linux.pin-set-open-drain: throw (resource ? it : "CLOSED")
 
 gpio-linux-pin-set-pull_ resource value:
-  #primitive.gpio-linux.pin-set-pull
+  #primitive.gpio-linux.pin-set-pull: throw (resource ? it : "CLOSED")
 
 gpio-linux-pin-config-edge-detection_ resource enabled/bool:
   #primitive.gpio-linux.pin-config-edge-detection

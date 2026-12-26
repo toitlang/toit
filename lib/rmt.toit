@@ -740,6 +740,7 @@ abstract class Channel_:
     corresponding resources are released.
   */
   reset -> none:
+    if not resource_: throw "CLOSED"
     critical-do --no-respect-deadline:
       rmt-disable_ resource_
       rmt-enable_ resource_
@@ -758,9 +759,11 @@ abstract class Channel_:
   apply-carrier frequency-hz/int --duty-factor/float --active-low/bool=false --always-on/bool=false -> none:
     if frequency-hz <= 0: throw "INVALID_ARGUMENT"
     if not 0.0 <= duty-factor <= 1.0: throw "INVALID_ARGUMENT"
+    if not resource_: throw "CLOSED"
     rmt-apply-carrier_ resource_ frequency-hz duty-factor active-low always-on
 
   disable-carrier -> none:
+    if not resource_: throw "CLOSED"
     rmt-apply-carrier_ resource_ 0 0.0 false false
 
 /**
@@ -870,6 +873,7 @@ class In extends Channel_:
   start-reading --min-ns/int=0 --max-ns/int --max-signal-count/int?=null -> none:
     hw-signals := memory-blocks_ * BYTES-PER-MEMORY-BLOCK / Signals.BYTES-PER-SIGNAL
     if not max-signal-count: max-signal-count = hw-signals
+    if not resource_: throw "CLOSED"
     if is-reading_: throw "INVALID_STATE"
     if not 0 <= max-signal-count <= hw-signals: throw "INVALID_ARGUMENT"
     if not 0 <= min-ns <= max-ns: throw "INVALID_ARGUMENT"
@@ -1019,6 +1023,7 @@ class Out extends Channel_:
     // The hardware interprets a loop count of 0 as a single iteration. Contrary to 1 it
     // is supported by all chips.
     if loop-count == 1: loop-count = 0
+    if not resource_: throw "CLOSED"
     if encoder and encoder.is-closed_: throw "ENCODER_CLOSED"
 
     do-transmit := :
@@ -1169,6 +1174,7 @@ class SynchronizationManager:
   Resets the sync manager, allowing for another synchronized write.
   */
   reset -> none:
+    if not resource_: throw "CLOSED"
     rmt-sync-manager-reset_ resource_
 
 /**
@@ -1337,7 +1343,7 @@ class Encoder:
     remove-finalizer this
 
   bake_ bytes/ByteArray:
-    if is-closed_: throw "ALREADY_CLOSED"
+    if is-closed_: throw "CLOSED"
     if resource_: return
     resource_ = rmt-encoder-new_ resource-freeing-module_ bytes
 
