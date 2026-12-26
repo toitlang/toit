@@ -148,7 +148,6 @@ int ProgramBuilder::create_method(word selector_offset,
   allocate_method(bytecodes.length(), max_height, &method_id, &method);
   (*method_selector_offsets_)[method_id] = selector_offset;
   method._initialize_method(selector_offset, is_field_accessor, arity, bytecodes, max_height);
-  global_max_stack_height_ = Utils::max(global_max_stack_height_, max_height);
   return method_id;
 }
 
@@ -240,6 +239,8 @@ void ProgramBuilder::allocate_method(int bytecode_size, int max_height, int* met
   all_bytecodes_.resize(all_bytecodes_.size() + allocation_size);
   Method result(&all_bytecodes_[*method_id]);
   *method = result;
+  // Also for blocks and lambdas: the garbage collector must leave enough stack for them.
+  global_max_stack_height_ = Utils::max(global_max_stack_height_, max_height);
 }
 
 void ProgramBuilder::set_built_in_class_tags_and_sizes() {
