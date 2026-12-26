@@ -114,36 +114,6 @@ uint32 BaseMbedTlsSocket::hash_subject(uint8* buffer, word length) {
   return Utils::crc32(0xce77509, buffer, length);
 }
 
-static void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
-  // Sanity check inputs for security.
-  if (nelem > 0xffff || size > 0xffff) return null;
-  HeapTagScope scope(ITERATE_CUSTOM_TAGS + BIGNUM_MALLOC_TAG);
-  size_t total_size = nelem * size;
-  void* result = calloc(1, total_size);
-  // The allocation functions of mbedTLS are global: other users of mbedTLS
-  // allocate through this function too, on their own tasks (on the ESP32,
-  // the WiFi supplicant with CONFIG_ESP_WIFI_MBEDTLS_CRYPTO). A thread the
-  // VM did not create does not collect: it gets null, as from mbedTLS's own
-  // calloc, and mbedTLS reports the failure to its caller.
-  // On a thread of the VM that is not a scheduler thread (the TLS thread,
-  // the NimBLE host under LE Secure Connections pairing) the collection
-  // runs on a scheduler thread while this one waits (bounded).
-  // Also guard with OS::prepare_timed_wait(): platform threads such as
-  // app_main, lwip, and sys_evt call Thread::ensure_system_thread() without
-  // a pre-allocated timed-wait timer, so a first timed wait under OOM would
-  // otherwise fail fatally. On spawned VM threads prepare_timed_wait() is a
-  // fast O(1) null check.
-  if (!result && Thread::current_or_null() != null && OS::prepare_timed_wait()) {
-    VM::current()->scheduler()->gc_on_scheduler_thread();
-    result = calloc(1, total_size);
-  }
-  return result;
-}
-
-static void tagging_mbedtls_free(void* address) {
-  free(address);
-}
-
 // Use the unparsed certificates on the process to find the right one
 // for this connection.
 static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate, mbedtls_x509_crt** chain) {
@@ -216,7 +186,13 @@ void BaseMbedTlsSocket::disable_certificate_validation() {
 }
 
 word BaseMbedTlsSocket::handshake() {
-  return mbedtls_ssl_handshake(&ssl);
+  MbedTlsAllocationCheck allocations;
+  int ret = mbedtls_ssl_handshake(&ssl);
+  if (ret == 0 || ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) return ret;
+  // If there isn't enough memory to check a certificate, then MbedTLS refuses it
+  // as if it was signed by somebody else. Report the real reason.
+  if (allocations.has_failed()) return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+  return ret;
 }
 
 #ifdef DEBUG_TLS
@@ -272,8 +248,8 @@ void BaseMbedTlsSocket::clear_error_data() {
   }
 }
 
-void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
-  mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
+int MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
+  install_mbedtls_allocator();
   mbedtls_ssl_config_init(conf);
   mbedtls_ssl_conf_rng(conf, mbedtls_ctr_drbg_random, &ctr_drbg_);
   auto transport = MBEDTLS_SSL_TRANSPORT_STREAM;
@@ -285,6 +261,8 @@ void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
                                             client_server,
                                             transport,
                                             MBEDTLS_SSL_PRESET_DEFAULT)) {
+    // The configuration of a server contains big numbers, which are allocated.
+    if (is_mbedtls_malloc_failure(ret)) return ret;
     FATAL("mbedtls_ssl_config_defaults returned %d", ret);
   }
   mbedtls_ssl_conf_session_tickets(conf, MBEDTLS_SSL_SESSION_TICKETS_ENABLED);
@@ -295,6 +273,7 @@ void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
 #endif
 
   mbedtls_ssl_conf_max_frag_len(conf, MBEDTLS_SSL_MAX_FRAG_LEN_4096);
+  return 0;
 }
 
 int MbedTlsResourceGroup::init() {
@@ -323,7 +302,7 @@ BaseMbedTlsSocket::BaseMbedTlsSocket(MbedTlsResourceGroup* group)
     , private_key_(null)
     ,   error_flags_(0) {
   mbedtls_ssl_init(&ssl);
-  group->init_conf(&conf_);
+  conf_status_ = group->init_conf(&conf_);
   for (int i = 0; i < ERROR_DETAILS; i++) error_details_[i] = null;
 }
 
@@ -511,9 +490,11 @@ PRIMITIVE(init) {
     FAIL(MALLOC_FAILED);
   }
 
+  MbedTlsAllocationCheck allocations;
   int ret = group->init();
   if (ret != 0) {
     group->tear_down();
+    if (allocations.has_failed()) FAIL(MALLOC_FAILED);
     return tls_error(null, process, ret);
   }
 
@@ -539,7 +520,8 @@ Object* MbedTlsResourceGroup::tls_socket_create(Process* process, const char* ho
   // Setting the hostname copies it and can fail (allocation, or a name that
   // is too long). Ignoring that left a socket that verified the peer
   // certificate against no name at all.
-  int ret = mbedtls_ssl_set_hostname(&socket->ssl, hostname);
+  int ret = socket->conf_status();
+  if (ret == 0) ret = mbedtls_ssl_set_hostname(&socket->ssl, hostname);
   if (ret != 0) {
     delete socket;
     return tls_error(null, process, ret);
@@ -743,6 +725,7 @@ static Object* add_global_root(const uint8* data, size_t length, Object* hash, P
     mbedtls_x509_crt cert;
     mbedtls_x509_crt_init(&cert);
     int ret;
+    MbedTlsAllocationCheck allocations;
     if (X509ResourceGroup::is_pem_format(data, length)) {
       ret = mbedtls_x509_crt_parse(&cert, data, length);
     } else {
@@ -750,6 +733,7 @@ static Object* add_global_root(const uint8* data, size_t length, Object* hash, P
     }
     if (ret != 0) {
       mbedtls_x509_crt_free(&cert);
+      if (allocations.has_failed()) FAIL(MALLOC_FAILED);
       int major_error = (-ret & 0xff80);
       if ((flags & IGNORE_UNSUPPORTED_HASH) != 0 &&
           (-major_error == MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG ||
@@ -801,7 +785,9 @@ PRIMITIVE(add_root_certificate) {
 PRIMITIVE(add_certificate) {
   ARGS(BaseMbedTlsSocket, socket, X509Certificate, certificate, blob_or_string_with_terminating_null, private_key, blob_or_string_with_terminating_null, password);
 
+  MbedTlsAllocationCheck allocations;
   int ret = socket->add_certificate(certificate, private_key, private_key_length, password, password_length);
+  if (ret != 0 && allocations.has_failed()) FAIL(MALLOC_FAILED);
   if (ret != 0) return tls_error(socket, process, ret);
   return process->null_object();
 }
@@ -998,7 +984,11 @@ PRIMITIVE(get_internals) {
 
 PRIMITIVE(get_random) {
   ARGS(MutableBlob, destination);
-  EntropyMixer::instance()->get_entropy(destination.address(), destination.length());
+  MbedTlsAllocationCheck allocations;
+  if (!EntropyMixer::instance()->get_entropy(destination.address(), destination.length())) {
+    if (allocations.has_failed()) FAIL(MALLOC_FAILED);
+    FAIL(ERROR);
+  }
   return process->null_object();
 }
 

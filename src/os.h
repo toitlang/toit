@@ -48,6 +48,11 @@ class Thread {
   void cancel();
   void join();
 
+  // The number of allocations of MbedTLS that failed on this thread. Only used
+  // by the thread itself. See MbedTlsAllocationCheck.
+  uint32 failed_mbedtls_allocations() const { return failed_mbedtls_allocations_; }
+  void count_failed_mbedtls_allocation() { failed_mbedtls_allocations_++; }
+
  protected:
   virtual void entry() = 0;
 
@@ -60,6 +65,7 @@ class Thread {
   const char* name_;
   void* handle_;
   Locker* locker_;
+  uint32 failed_mbedtls_allocations_ = 0;
 
   friend void* thread_start(void*);
   friend class Locker;
