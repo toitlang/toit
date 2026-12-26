@@ -225,8 +225,7 @@ class RmtPatternEncoder {
 
   void increase_ref() { ref_count_++; }
   void decrease_ref() {
-    ref_count_--;
-    if (ref_count_ == 0) delete this;
+    if (--ref_count_ == 0) delete this;
   }
 
   IRAM_ATTR uint8* data() const { return data_; }
@@ -289,7 +288,9 @@ class RmtPatternEncoder {
   static const int CHUNKS_OFFSET_INDEX = 8;
 
   uint8* data_;
-  int ref_count_ = 1;
+  // The event thread and the thread of the process can release their references at the
+  // same time, on different cores.
+  std::atomic<int> ref_count_{1};
 
   ~RmtPatternEncoder() {
     free(data_);
