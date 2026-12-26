@@ -121,8 +121,11 @@ class Pwm:
   // __TYPE-MIGRATION__ pin: Pin. Deprecated. Provide an integer instead.
   // __TYPE-MIGRATION__ pin: int
   start pin/any --duty-factor/num=0.0 -> PwmChannel:
-    channel := pwm-start_ pwm_ (to-pin-num_ pin) duty-factor.to-float
-    return PwmChannel.from-pwm_ this channel
+    // Allocated first, since nobody could close the native channel if there weren't
+    // enough memory for the object.
+    channel := PwmChannel.from-pwm_ this
+    channel.channel_ = pwm-start_ pwm_ (to-pin-num_ pin) duty-factor.to-float
+    return channel
 
   /** The frequency of this PWM. */
   frequency -> int:
@@ -155,9 +158,9 @@ Each channel has an individual duty cycle, configured as a duty factor
 */
 class PwmChannel:
   pwm_/Pwm
-  channel_ := ?
+  channel_ := null
 
-  constructor.from-pwm_ .pwm_ .channel_:
+  constructor.from-pwm_ .pwm_:
 
   /**
   Gets the current duty factor.

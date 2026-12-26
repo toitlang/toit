@@ -327,7 +327,7 @@ class Bus:
   */
   static SLOTS-MONO-RIGHT ::= 5
 
-  i2s_ := ?
+  i2s_ := null
   state_/ResourceState_? := null
 
   // The decoded GPIO numbers (or -1 for "no pin"). The channel reserves the
@@ -403,17 +403,21 @@ class Bus:
     invert-sck_ = invert-sck
     invert-ws_ = invert-ws
 
-    i2s_ = i2s-create_
-        resource-group_
-        (gpio.to-pin-num_ tx)
-        (gpio.to-pin-num_ rx)
-        (gpio.to-pin-num_ mclk)
-        (gpio.to-pin-num_ sck)
-        (gpio.to-pin-num_ ws)
-        master
-    state_ = ResourceState_ resource-group_ i2s_
-
-    add-finalizer this:: close
+    // First, so that somebody closes the channel if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    i2s_ = create-with-finalizer_ this (:: close):
+      i2s-create_
+          resource-group_
+          (gpio.to-pin-num_ tx)
+          (gpio.to-pin-num_ rx)
+          (gpio.to-pin-num_ mclk)
+          (gpio.to-pin-num_ sck)
+          (gpio.to-pin-num_ ws)
+          master
+    try:
+      state_ = ResourceState_ resource-group_ i2s_
+    finally:
+      if not state_: close
 
   /**
   Configures the channel.

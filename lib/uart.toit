@@ -41,8 +41,8 @@ class Port extends Object with io.InMixin implements reader.Reader:
   /** IRDA UART mode. */
   static MODE-IRDA ::= 2
 
-  uart_ := ?
-  state_/ResourceState_
+  uart_ := null
+  state_/ResourceState_? := null
 
   out_/UartWriter? := null
 
@@ -128,21 +128,20 @@ class Port extends Object with io.InMixin implements reader.Reader:
     if large-buffers == null: large-buffers = high-priority
     if large-buffers:
       tx-flags |= 16
-    uart_ = uart-create_
-      resource-group_
-      gpio.to-pin-num_ tx
-      gpio.to-pin-num_ rx
-      gpio.to-pin-num_ rts
-      gpio.to-pin-num_ cts
-      baud-rate
-      data-bits
-      stop-bits.value_
-      parity
-      tx-flags
-      mode
-    state_ = ResourceState_ resource-group_ uart_
-
-    add-finalizer this:: close
+    uart_ = create-with-finalizer_ this (:: close):
+      uart-create_
+          resource-group_
+          gpio.to-pin-num_ tx
+          gpio.to-pin-num_ rx
+          gpio.to-pin-num_ rts
+          gpio.to-pin-num_ cts
+          baud-rate
+          data-bits
+          stop-bits.value_
+          parity
+          tx-flags
+          mode
+    create-state_
 
   /**
   Constructs a UART port for the console UART.
@@ -172,10 +171,9 @@ class Port extends Object with io.InMixin implements reader.Reader:
   constructor.console --large-buffers/bool=false:
     rx-buffer-size := large-buffers ? 4096 : 768
     tx-buffer-size := 1024
-    uart_ = uart-create-console_ resource-group_ rx-buffer-size tx-buffer-size
-    state_ = ResourceState_ resource-group_ uart_
-
-    add-finalizer this:: close
+    uart_ = create-with-finalizer_ this (:: close):
+      uart-create-console_ resource-group_ rx-buffer-size tx-buffer-size
+    create-state_
 
   /**
   Constructs a UART port using a $device path.
@@ -197,10 +195,21 @@ class Port extends Object with io.InMixin implements reader.Reader:
       --stop-bits/StopBits=STOP-BITS-1
       --parity/int=PARITY-DISABLED:
     group := resource-group_
-    uart_ = uart-create-path_ group device baud-rate data-bits stop-bits.value_ parity
-    state_ = ResourceState_ group uart_
+    uart_ = create-with-finalizer_ this (:: close):
+      uart-create-path_ group device baud-rate data-bits stop-bits.value_ parity
+    create-state_
 
-    add-finalizer this:: close
+  /**
+  Creates the state for the native port. Closes this port if that fails.
+
+  If there isn't enough memory, then closing it often fails, too. Then the finalizer does it
+    later. That's why it is added before the native port is created.
+  */
+  create-state_ -> none:
+    try:
+      state_ = ResourceState_ resource-group_ uart_
+    finally:
+      if not state_: close
 
   out -> UartWriter:
     if not out_: out_ = UartWriter.private_ this
@@ -234,7 +243,7 @@ class Port extends Object with io.InMixin implements reader.Reader:
     mark-reader-closed_
     if out_: out_.mark-closed_
     critical-do:
-      state_.dispose
+      if state_: state_.dispose
       uart-close_ resource-group_ uart_
       uart_ = null
       remove-finalizer this
