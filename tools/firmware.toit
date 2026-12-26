@@ -1299,6 +1299,7 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
   // to entries in the partition table by allocating at the end
   // of the used part of the flash image.
   partitions := {:}
+  partition-names := {}
   parsed-partitions := invocation["partition"]
   parsed-partitions.do: | entry/Map |
     description := ?
@@ -1309,7 +1310,8 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
     if assign-index < 0: ui.abort "Malformed partition description '$description'."
     name := description[..assign-index]
     if not (0 < name.size <= 15): ui.abort "Malformed partition name '$name'."
-    if partitions.contains name: ui.abort "Duplicate partition named '$name'."
+    if partition-names.contains name: ui.abort "Duplicate partition named '$name'."
+    partition-names.add name
     value := description[assign-index + 1..]
     partition-content/ByteArray := ?
     if is-file:
@@ -1317,6 +1319,7 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
     else:
       size := int.parse value --if-error=:
         ui.abort "Malformed partition size '$value'."
+      if size < 0: ui.abort "Malformed partition size '$value'."
       partition-content = ByteArray size
     partition-content = pad partition-content 4096
 
@@ -1596,6 +1599,7 @@ flash invocation/cli.Invocation -> none:
     exception := catch: ubjson.decode config-encoded
     if exception: config-encoded = ubjson.encode (json.decode config-encoded)
 
+  exit-code := 0
   build-esp32-image invocation envelope --config-encoded=config-encoded
       --write=: | partitions/Map chip/string flashing/Map |
         tmp := directory.mkdtemp "/tmp/toit-flash-"
@@ -1640,16 +1644,17 @@ flash invocation/cli.Invocation -> none:
             else if it == "--flash_freq": "--flash-freq"
             else: it
 
-          code := pipe.run-program esptool + [
+          exit-code = pipe.run-program esptool + [
             "--port", port,
             "--baud", "$baud",
             "--chip", chip,
             "--before", before-args,
             "--after", after-args
           ] + ["write-flash"] + write-flash-args + partition-args
-          if code != 0: exit 1
         finally:
           directory.rmdir --recursive tmp
+  // Only exit after the temporary files have been deleted.
+  if exit-code != 0: exit 1
 
 flash-ec618 invocation/cli.Invocation envelope/Envelope -> none:
   ui := invocation.cli.ui
@@ -2191,8 +2196,9 @@ class ContainerEntry implements firmware-ec618.Container firmware-zephyr.Contain
 
   constructor .id .name .relocatable --.flags --.assets --.word-size:
 
+  /** The size of the relocated image without its assets. */
   relocated-size -> int:
-    return relocatable.size - (RelocationInformation.relocated-size relocatable.size --word-size=word-size)
+    return RelocationInformation.relocated-size relocatable.size --word-size=word-size
 
   /**
   Relocates the container to the given $relocation-base and updates the header.
