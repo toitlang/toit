@@ -470,6 +470,16 @@ uint32_t WifiResourceGroup::on_event(Resource* resource, word data, uint32_t sta
   return state;
 }
 
+// Copies the string into a field of the WiFi configuration. The driver doesn't
+// need a terminating '\0' if the string has the size of the field.
+template<size_t N>
+static bool copy_credential(uint8_t (&field)[N], const char* str) {
+  size_t length = strlen(str);
+  if (length > N) return false;
+  memcpy(field, str, length);
+  return true;
+}
+
 esp_err_t WifiResourceGroup::connect(WifiEvents* events, const char* ssid, const char* password) {
   if (!wifi_driver_start_memory_available()) return ESP_ERR_NO_MEM;
   // Configure the WiFi to _start_ the channel scan from the last connected channel.
@@ -485,8 +495,9 @@ esp_err_t WifiResourceGroup::connect(WifiEvents* events, const char* ssid, const
 
   wifi_config_t config;
   memset(&config, 0, sizeof(config));
-  strncpy(char_cast(config.sta.ssid), ssid, sizeof(config.sta.ssid) - 1);
-  strncpy(char_cast(config.sta.password), password, sizeof(config.sta.password) - 1);
+  if (!copy_credential(config.sta.ssid, ssid)) return ESP_ERR_INVALID_ARG;
+  // A password with 64 characters is a pre-shared key in hexadecimal.
+  if (!copy_credential(config.sta.password, password)) return ESP_ERR_INVALID_ARG;
   config.sta.channel = channel;
   config.sta.scan_method = (channel == 0)
       ? WIFI_ALL_CHANNEL_SCAN
@@ -523,9 +534,12 @@ esp_err_t WifiResourceGroup::establish(WifiEvents* events,
       : WIFI_AUTH_WPA2_PSK;
   wifi_config_t config;
   memset(&config, 0, sizeof(config));
-  strncpy(char_cast(config.ap.ssid), ssid, sizeof(config.ap.ssid) - 1);
+  if (!copy_credential(config.ap.ssid, ssid)) return ESP_ERR_INVALID_ARG;
+  config.ap.ssid_len = strlen(ssid);
   if (auth_mode != WIFI_AUTH_OPEN) {
-    strncpy(char_cast(config.ap.password), password, sizeof(config.ap.password) - 1);
+    // Here, the driver needs a terminated string.
+    if (password_length >= static_cast<int>(sizeof(config.ap.password))) return ESP_ERR_INVALID_ARG;
+    copy_credential(config.ap.password, password);
   }
   config.ap.channel = channel;
   config.ap.authmode = auth_mode;
@@ -569,6 +583,18 @@ esp_err_t WifiResourceGroup::start_scan(bool passive, int channel, uint32_t peri
 }
 
 MODULE_IMPLEMENTATION(wifi, MODULE_WIFI)
+
+// An SSID can contain any bytes. Returns a byte array if it isn't valid UTF-8,
+// since strings must be. Returns null if the allocation failed.
+static HeapObject* allocate_ssid(Process* process, const uint8_t* ssid) {
+  int length = strlen(reinterpret_cast<const char*>(ssid));
+  if (Utils::is_valid_utf_8(ssid, length)) {
+    return process->allocate_string(reinterpret_cast<const char*>(ssid), length);
+  }
+  ByteArray* result = process->allocate_byte_array(length);
+  if (result != null) memcpy(ByteArray::Bytes(result).address(), ssid, length);
+  return result;
+}
 
 PRIMITIVE(init) {
   ARGS(bool, ap);
@@ -864,7 +890,7 @@ PRIMITIVE(read_scan) {
 
   for (int i = 0; i < get_count; i++) {
     size_t offset = i * element_count;
-    String* ssid = process->allocate_string((char *)ap_record[i].ssid);
+    HeapObject* ssid = allocate_ssid(process, ap_record[i].ssid);
     if (ssid == null) FAIL(ALLOCATION_FAILED);
 
     size_t bssid_size = 6;
@@ -906,7 +932,7 @@ PRIMITIVE(ap_info) {
   Array* ap_array = process->object_heap()->allocate_array(element_count, Smi::zero());
   if (ap_array == null) FAIL(ALLOCATION_FAILED);
 
-  String* ssid = process->allocate_string((char*)ap_record.ssid);
+  HeapObject* ssid = allocate_ssid(process, ap_record.ssid);
   if (ssid == null) FAIL(ALLOCATION_FAILED);
 
   const size_t bssid_size = 6;
