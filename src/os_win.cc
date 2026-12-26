@@ -269,7 +269,7 @@ void OS::tear_down() {
 }
 
 Thread* Thread::current() {
-  Thread* result = unvoid_cast<Thread*>(pthread_getspecific(thread_key));
+  Thread* result = current_or_null();
   if (result == null) FATAL("thread must be present");
   return result;
 }

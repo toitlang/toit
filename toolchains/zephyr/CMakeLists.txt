@@ -34,9 +34,13 @@ if (TOIT_ZEPHYR_BUILD_VM)
     # the vendored Toit headers and configuration for every translation unit.
     zephyr_include_directories(
       "${TOIT_ROOT}/third_party/esp-idf/components/mbedtls/mbedtls/include"
+      "${TOIT_ROOT}/third_party/esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include"
+      "${TOIT_ROOT}/third_party/esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include"
       "${TOIT_ROOT}/mbedtls/include"
       "${CMAKE_CURRENT_LIST_DIR}/include")
-    zephyr_compile_definitions(MBEDTLS_CONFIG_FILE="${TOIT_ROOT}/mbedtls/include/zephyr_config.h")
+    zephyr_compile_definitions(
+      MBEDTLS_CONFIG_FILE="${TOIT_ROOT}/mbedtls/include/zephyr_config.h"
+      TF_PSA_CRYPTO_CONFIG_FILE="${TOIT_ROOT}/mbedtls/include/zephyr_psa_config.h")
   endif()
   set(TOIT_SYSTEM_NAME zephyr)
   set(TOIT_VM_LIBRARY_TYPE OBJECT)
@@ -48,10 +52,12 @@ if (TOIT_ZEPHYR_BUILD_VM)
   add_compile_definitions(TOIT_ZEPHYR RAW _POSIX_C_SOURCE=200809L _DEFAULT_SOURCE)
   include_directories("${CMAKE_CURRENT_LIST_DIR}/include")
   add_subdirectory("${TOIT_ROOT}" toit EXCLUDE_FROM_ALL)
-  foreach(target toit_vm mbedtls mbedcrypto mbedx509 everest p256m)
-    target_link_libraries(${target} PRIVATE zephyr_interface)
-    add_dependencies(${target} zephyr_generated_headers)
-    set_property(TARGET ${target} PROPERTY C_STANDARD 11)
+  foreach(target toit_vm mbedtls mbedx509 tfpsacrypto builtin everest p256-m extras platform utilities)
+    if (TARGET ${target})
+      target_link_libraries(${target} PRIVATE zephyr_interface)
+      add_dependencies(${target} zephyr_generated_headers)
+      set_property(TARGET ${target} PROPERTY C_STANDARD 11)
+    endif()
   endforeach()
   function(toit_compile_image name source assets)
     add_custom_command(OUTPUT "${name}.snapshot"
@@ -89,9 +95,13 @@ if (TOIT_ZEPHYR_BUILD_VM)
     target_compile_definitions(app PRIVATE TOIT_ZEPHYR_STARTUP_TEST=1)
   endif()
   target_include_directories(app PRIVATE "${TOIT_ROOT}/src" "${TOIT_ROOT}/include"
-    "${TOIT_ROOT}/third_party/esp-idf/components/mbedtls/mbedtls/include")
-  target_compile_definitions(app PRIVATE MBEDTLS_CONFIG_FILE="${TOIT_ROOT}/mbedtls/include/zephyr_config.h")
-  target_link_libraries(app PRIVATE toit_vm mbedtls mbedx509 mbedcrypto)
+    "${TOIT_ROOT}/third_party/esp-idf/components/mbedtls/mbedtls/include"
+    "${TOIT_ROOT}/third_party/esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include"
+    "${TOIT_ROOT}/third_party/esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include")
+  target_compile_definitions(app PRIVATE
+    MBEDTLS_CONFIG_FILE="${TOIT_ROOT}/mbedtls/include/zephyr_config.h"
+    TF_PSA_CRYPTO_CONFIG_FILE="${TOIT_ROOT}/mbedtls/include/zephyr_psa_config.h")
+  target_link_libraries(app PRIVATE toit_vm mbedtls mbedx509 tfpsacrypto)
 
   set(network_image "")
   set(network_arguments "")

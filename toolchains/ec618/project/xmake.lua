@@ -31,7 +31,7 @@ target(TARGET_NAME)
         LIB_USER = LIB_USER .. TOIT_BUILD .. "/src/libtoit_vm.a "
         LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/library/libmbedtls.a "
         LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/library/libmbedx509.a "
-        LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/library/libmbedcrypto.a "
+        LIB_USER = LIB_USER .. TOIT_BUILD .. "/mbedtls/tf-psa-crypto/core/libtfpsacrypto.a "
     end
 target_end()
 

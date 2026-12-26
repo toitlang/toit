@@ -18,10 +18,10 @@
 #ifdef TOIT_ESP32
 
 #include <esp_heap_caps.h>
-#include <esp_wifi.h>
 #include <nvs_flash.h>
-#if defined(CONFIG_TOIT_ENABLE_WIFI)
+#if defined(CONFIG_TOIT_ENABLE_WIFI) && (!defined(CONFIG_IDF_TARGET_ESP32P4))
 #include <esp_netif.h>
+#include <esp_wifi.h>
 #endif
 
 #include "wifi_espnow_esp32.h"
@@ -48,9 +48,8 @@ enum {
   WIFI_SCAN_DONE    = 1 << 5,
 };
 
-// Once the WiFi driver is initialized it stays so (esp_wifi_init returns at
-// once afterwards); only the error paths of the init primitive deinitialize
-// it.
+// Whether the WiFi driver is initialized (esp_wifi_init returns at once then).
+// Closing the resource group deinitializes it.
 static bool wifi_driver_initialized = false;
 // Whether the driver was started since boot (its first start calibrates the
 // PHY).
@@ -66,7 +65,7 @@ static bool wifi_driver_started = false;
 // - The first start allocates the PHY calibration data in the WiFi task
 //   and ESP-IDF aborts if it can't ("phy_init: failed to allocate memory for
 //   RF calibration data").
-// So before the first initialization the RX buffers and room for the rest
+// So before an initialization the RX buffers and room for the rest
 // of the initialization and the first start, and before the first start the
 // room for the start, are allocated and freed: if that fails, the call fails
 // with MALLOC_FAILED (ESP_ERR_NO_MEM) before the driver has allocated
@@ -170,15 +169,21 @@ class WifiResourceGroup : public ResourceGroup {
     clear_scan_records();
     esp_err_t err = ESP_OK;
     for (int i = 0; i < DEINIT_ATTEMPTS; i++) {
-      // Similar to the disconnect and stop, we might get an error from the
-      // esp-idf if a previous operation is still in process.
-      // We will try to deinit the WiFi a few times before giving up.
       err = esp_wifi_stop();
       if (err == ESP_OK) break;
-      // We couldn't stop. Wait a bit and try again.
       vTaskDelay(DEINIT_DELAY_MS / portTICK_PERIOD_MS);
     }
     FATAL_IF_NOT_ESP_OK(err);
+    for (int i = 0; i < DEINIT_ATTEMPTS; i++) {
+      // Similar to the disconnect and stop, we might get an error from the
+      // esp-idf if a previous operation is still in process.
+      // We will try to deinit the WiFi a few times before giving up.
+      err = esp_wifi_deinit();
+      if (err == ESP_OK) break;
+      vTaskDelay(DEINIT_DELAY_MS / portTICK_PERIOD_MS);
+    }
+    FATAL_IF_NOT_ESP_OK(err);
+    wifi_driver_initialized = false;
     esp_netif_destroy_default_wifi(netif_);
     wifi_espnow_pool.put(id_);
   }
@@ -311,7 +316,7 @@ uint32 WifiResourceGroup::on_event_wifi(Resource* resource, word data, uint32 st
       uint32 outcome = WIFI_DISCONNECTED;
       switch (reason) {
         case WIFI_REASON_ASSOC_LEAVE:
-        case WIFI_REASON_ASSOC_EXPIRE:
+        case WIFI_REASON_DISASSOC_DUE_TO_INACTIVITY:
         case WIFI_REASON_AUTH_EXPIRE:
         case WIFI_REASON_HANDSHAKE_TIMEOUT:
           reconnect = true;
@@ -436,6 +441,13 @@ uint32 WifiResourceGroup::on_event_ip(Resource* resource, word data, uint32 stat
     case IP_EVENT_PPP_GOT_IP:
     case IP_EVENT_PPP_LOST_IP: {
       // Ignore ethernet and PPP events.
+      break;
+    }
+
+    case IP_EVENT_NETIF_UP:
+    case IP_EVENT_NETIF_DOWN: {
+      // New in ESP-IDF 6: unified interface up/down notifications. The
+      // connection state already comes from the WiFi events.
       break;
     }
 
@@ -761,8 +773,8 @@ PRIMITIVE(disconnect) {
 PRIMITIVE(disconnect_reason) {
   ARGS(WifiEvents, wifi);
   switch (wifi->disconnect_reason()) {
-    case WIFI_REASON_ASSOC_EXPIRE:
     case WIFI_REASON_ASSOC_LEAVE:
+    case WIFI_REASON_DISASSOC_DUE_TO_INACTIVITY:
       return process->allocate_string_or_error("expired session");
     case WIFI_REASON_AUTH_EXPIRE:
       return process->allocate_string_or_error("expired authentication");

@@ -94,7 +94,7 @@ static ByteArray* init_common(Process* process, const char* mount_point,
     return null;
   }
 
-  char* mount_point_buffer = static_cast<char*>(malloc(strlen(mount_point)));
+  char* mount_point_buffer = static_cast<char*>(malloc(strlen(mount_point) + 1));
   if (!mount_point_buffer) {
     *error = Primitive::mark_as_error(process->program()->malloc_failed());
     return null;
@@ -168,7 +168,8 @@ PRIMITIVE(init_nor_flash) {
 #else
   ARGS(cstring, mount_point, SpiResourceGroup, spi_bus, int, gpio_cs,int, frequency, int, format_if_mount_failed, int, max_files, int, allocation_unit_size)
 
-  if (frequency < 0 || frequency > ESP_FLASH_80MHZ) FAIL(INVALID_ARGUMENT);
+  static const int kFreqMhz[] = { 5, 10, 20, 26, 40, 80 };
+  if (frequency < 0 || frequency >= static_cast<int>(ARRAY_SIZE(kFreqMhz))) FAIL(INVALID_ARGUMENT);
 
   // Decode the pin and reserve it from the shared pool. The reserver releases
   // it again if we leave without calling `keep()`.
@@ -182,19 +183,15 @@ PRIMITIVE(init_nor_flash) {
   ByteArray* proxy = init_common(process, mount_point, &group, &error);
   if (!proxy) return error;
 
-  // The `esp_flash_spi_device_config_t` struct has a deprecated 'speed' field which we
-  // don't initialize.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
   esp_flash_spi_device_config_t conf = {
       .host_id = spi_bus->host_device(),
       .cs_io_num = cs,
       .io_mode = SPI_FLASH_FASTRD,
       .input_delay_ns = 0,
       .cs_id = 0,
-      .freq_mhz = frequency
+      .freq_mhz = kFreqMhz[frequency],
+      .clock_source = SPI_CLK_SRC_DEFAULT,
   };
-#pragma GCC diagnostic pop
 
   esp_flash_t* chip;
   esp_err_t ret = spi_bus_add_flash_device(&chip, &conf);

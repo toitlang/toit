@@ -14,18 +14,6 @@
 // directory of this repository.
 
 #include "top.h"
-#if defined(TOIT_ESP32)
-#include <esp_random.h>
-#elif defined(TOIT_ZEPHYR)
-#include "entropy_mixer.h"
-#elif defined(TOIT_EC618)
-// The hardware TRNG, through the same entry the mbedtls entropy source uses
-// (os_ec618.cc, backed by rngGenRandom).
-extern "C" int mbedtls_hardware_poll(void* data, unsigned char* output,
-                                     size_t len, size_t* olen);
-#else
-#include <random>
-#endif
 
 #if !defined(TOIT_EMBEDDED) || defined(CONFIG_TOIT_CRYPTO)
 
@@ -34,12 +22,14 @@ extern "C" int mbedtls_hardware_poll(void* data, unsigned char* output,
 #endif
 
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include "mbedtls/gcm.h"
-#include "mbedtls/chachapoly.h"
-#include "mbedtls/ecdsa.h"
-#include "mbedtls/ecp.h"
-#include "mbedtls/pk.h"
-#include "mbedtls/rsa.h"
+#include <psa/crypto.h>
+#include <mbedtls/psa_util.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/platform_util.h>
+#include <mbedtls/private/bignum.h>
+#include <mbedtls/private/ecdsa.h>
+#include <mbedtls/private/ecp.h>
+#include <mbedtls/private/rsa.h>
 
 #include "aes.h"
 #include "objects.h"
@@ -58,7 +48,7 @@ extern "C" int mbedtls_hardware_poll(void* data, unsigned char* output,
 #include "os.h"
 #include "event_sources/async.h"
 
-#if (defined(MBEDTLS_CHACHAPOLY_C) && defined(MBEDTLS_CHACHA20_C)) || (defined(CONFIG_MBEDTLS_POLY1305_C) && defined(CONFIG_MBEDTLS_CHACHA20_C))
+#if defined(PSA_WANT_ALG_CHACHA20_POLY1305) || (defined(MBEDTLS_CHACHAPOLY_C) && defined(MBEDTLS_CHACHA20_C)) || (defined(CONFIG_MBEDTLS_POLY1305_C) && defined(CONFIG_MBEDTLS_CHACHA20_C))
 #define SUPPORT_CHACHA20_POLY1305 1
 #else
 #define SUPPORT_CHACHA20_POLY1305 0
@@ -185,6 +175,8 @@ PRIMITIVE(blake2s_get) {
 PRIMITIVE(sha_start) {
   ARGS(SimpleResourceGroup, group, int, bits);
   if (bits != 224 && bits != 256 && bits != 384 && bits != 512) FAIL(INVALID_ARGUMENT);
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return Sha::error(process, static_cast<int>(status));
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
@@ -205,6 +197,10 @@ PRIMITIVE(sha_clone) {
 
   Sha* child = _new Sha(parent);
   if (!child) FAIL(MALLOC_FAILED);
+  if (int error = child->status()) {
+    parent->resource_group()->unregister_resource(child);
+    return Sha::error(process, error);
+  }
   proxy->set_external_address(child);
   return proxy;
 }
@@ -295,25 +291,15 @@ This is used for popular TLS symmetric (post-handshake) crypto operations like
 class AeadContext : public SimpleResource {
  public:
   TAG(AeadContext);
-  // The cipher_id must currently be MBEDTLS_CIPHER_ID_AES or
-  // MBEDTLS_CIPHER_ID_CHACHA20.
-  AeadContext(SimpleResourceGroup* group, mbedtls_cipher_id_t cipher_id, bool encrypt)
+  AeadContext(SimpleResourceGroup* group,
+              mbedtls_svc_key_id_t key_id,
+              psa_algorithm_t alg,
+              bool encrypt)
       : SimpleResource(group)
-      , cipher_id_(cipher_id)
-      , encrypt_(encrypt) {
-    switch (cipher_id) {
-      case MBEDTLS_CIPHER_ID_AES:
-        mbedtls_gcm_init(&gcm_context_);
-        break;
-#if SUPPORT_CHACHA20_POLY1305
-      case MBEDTLS_CIPHER_ID_CHACHA20:
-        mbedtls_chachapoly_init(&chachapoly_context_);
-        break;
-#endif
-      default:
-        UNREACHABLE();
-    }
-  }
+      , key_id_(key_id)
+      , alg_(alg)
+      , operation_(PSA_AEAD_OPERATION_INIT)
+      , encrypt_(encrypt) {}
 
   virtual ~AeadContext();
 
@@ -321,92 +307,53 @@ class AeadContext : public SimpleResource {
   static const word BLOCK_SIZE = 16;
   static const word TAG_SIZE = 16;
 
-  inline mbedtls_chachapoly_context* chachapoly_context() { return &chachapoly_context_; }
-  inline mbedtls_gcm_context* gcm_context() { return &gcm_context_; }
-  inline mbedtls_cipher_id_t cipher_id() const { return cipher_id_; }
+  inline mbedtls_svc_key_id_t key_id() const { return key_id_; }
+  inline psa_algorithm_t alg() const { return alg_; }
+  inline psa_aead_operation_t* operation() { return &operation_; }
   inline bool is_encrypt() const { return encrypt_; }
   inline bool currently_generating_message() const { return currently_generating_message_; }
-  inline void set_currently_generating_message() { currently_generating_message_ = true; }
+  inline void set_currently_generating_message() {
+    currently_generating_message_ = true;
+    length_ = 0;
+    mbedtls_platform_zeroize(buffered_data_, sizeof(buffered_data_));
+  }
+  inline void finish_message() {
+    psa_aead_abort(&operation_);
+    operation_ = PSA_AEAD_OPERATION_INIT;
+    currently_generating_message_ = false;
+    length_ = 0;
+    mbedtls_platform_zeroize(buffered_data_, sizeof(buffered_data_));
+  }
   inline void increment_length(word by) { length_ += by; }
   inline uint8* buffered_data() { return buffered_data_; }
   inline word number_of_buffered_bytes() const { return length_ & (BLOCK_SIZE - 1); }
-  word update(word size, const uint8* input_data, uint8* output_data, uword* output_length = null);
-  word finish(uint8* output_data, word size);
+  psa_status_t update(word size, const uint8* input_data, uint8* output_data, size_t output_size, size_t* output_length);
 
  private:
   uint8 buffered_data_[BLOCK_SIZE];
   bool currently_generating_message_ = false;
   uint64_t length_ = 0;
-  mbedtls_cipher_id_t cipher_id_;
+  mbedtls_svc_key_id_t key_id_;
+  psa_algorithm_t alg_;
+  psa_aead_operation_t operation_;
   bool encrypt_;
-  union {
-    mbedtls_chachapoly_context chachapoly_context_;
-    mbedtls_gcm_context gcm_context_;
-  };
 };
 
-word AeadContext::update(word size, const uint8* input_data, uint8* output_data, uword* output_length) {
-  uword dummy;
-  if (output_length == null) {
-    ASSERT(size == Utils::round_down(size, BLOCK_SIZE));
-    output_length = &dummy;
-  }
-  switch (cipher_id_) {
-    case MBEDTLS_CIPHER_ID_AES: {
-#if MBEDTLS_VERSION_MAJOR >= 3
-      size_t written = 0;
-      int result = mbedtls_gcm_update(&gcm_context_, input_data, size, output_data, size, &written);
-      *output_length = written;
-      return result;
-#else
-      *output_length = size;
-      return mbedtls_gcm_update(&gcm_context_, size, input_data, output_data);
-#endif
-    }
-#if SUPPORT_CHACHA20_POLY1305
-    case MBEDTLS_CIPHER_ID_CHACHA20:
-      *output_length = size;
-      return mbedtls_chachapoly_update(&chachapoly_context_, size, input_data, output_data);
-#endif
-    default:
-      UNREACHABLE();
-  }
-}
-
-word AeadContext::finish(uint8* output_data, word size) {
-  switch (cipher_id_) {
-    case MBEDTLS_CIPHER_ID_AES:
-#if MBEDTLS_VERSION_MAJOR >= 3
-      size_t output_length;
-      return mbedtls_gcm_finish(&gcm_context_, null, 0, &output_length, output_data, size);
-#else
-      return mbedtls_gcm_finish(&gcm_context_, output_data, size);
-#endif
-#if SUPPORT_CHACHA20_POLY1305
-    case MBEDTLS_CIPHER_ID_CHACHA20:
-      ASSERT(size == TAG_SIZE);
-      return mbedtls_chachapoly_finish(&chachapoly_context_, output_data);
-#endif
-    default:
-      UNREACHABLE();
-  }
+psa_status_t AeadContext::update(word size, const uint8* input_data, uint8* output_data, size_t output_size, size_t* output_length) {
+  *output_length = 0;
+  if (size == 0) return PSA_SUCCESS;
+  return psa_aead_update(&operation_, input_data, static_cast<size_t>(size), output_data, output_size, output_length);
 }
 
 
 
-AeadContext::~AeadContext(){
-  switch (cipher_id_) {
-    case MBEDTLS_CIPHER_ID_AES:
-      mbedtls_gcm_free(&gcm_context_);
-      break;
-#if SUPPORT_CHACHA20_POLY1305
-    case MBEDTLS_CIPHER_ID_CHACHA20:
-      mbedtls_chachapoly_free(&chachapoly_context_);
-      break;
-#endif
-    default:
-      UNREACHABLE();
+AeadContext::~AeadContext() {
+  psa_aead_abort(&operation_);
+  if (!mbedtls_svc_key_id_is_null(key_id_)) {
+    psa_destroy_key(key_id_);
+    key_id_ = MBEDTLS_SVC_KEY_ID_INIT;
   }
+  mbedtls_platform_zeroize(buffered_data_, sizeof(buffered_data_));
 }
 
 PRIMITIVE(aead_init) {
@@ -415,53 +362,49 @@ PRIMITIVE(aead_init) {
     FAIL(INVALID_ARGUMENT);
   }
 
-  if (key.length() != 16 && key.length() != 24 && key.length() != 32) FAIL(INVALID_ARGUMENT);
-
-  ByteArray* proxy = process->object_heap()->allocate_proxy();
-  if (proxy == null) FAIL(ALLOCATION_FAILED);
-
-  mbedtls_cipher_id_t mbedtls_cipher;
+  psa_key_type_t key_type;
+  psa_algorithm_t psa_alg;
 
   switch (algorithm) {
     case ALGORITHM_AES_GCM:
-      mbedtls_cipher = MBEDTLS_CIPHER_ID_AES;
+      if (key.length() != 16 && key.length() != 24 && key.length() != 32) {
+        FAIL(INVALID_ARGUMENT);
+      }
+      key_type = PSA_KEY_TYPE_AES;
+      psa_alg = PSA_ALG_GCM;
       break;
 #if SUPPORT_CHACHA20_POLY1305
     case ALGORITHM_CHACHA20_POLY1305:
-      mbedtls_cipher = MBEDTLS_CIPHER_ID_CHACHA20;
+      if (key.length() != 32) FAIL(INVALID_ARGUMENT);
+      key_type = PSA_KEY_TYPE_CHACHA20;
+      psa_alg = PSA_ALG_CHACHA20_POLY1305;
       break;
 #endif
     default:
       FAIL(UNIMPLEMENTED);
   }
 
-  AeadContext* aead_context = _new AeadContext(
-      group,
-      mbedtls_cipher,
-      encrypt);
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return mbedtls_error(process, status);
 
+  ByteArray* proxy = process->object_heap()->allocate_proxy();
+  if (proxy == null) FAIL(ALLOCATION_FAILED);
+
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
+  psa_set_key_type(&attributes, key_type);
+  psa_set_key_bits(&attributes, key.length() * BYTE_BIT_SIZE);
+  psa_set_key_usage_flags(&attributes, encrypt ? PSA_KEY_USAGE_ENCRYPT : PSA_KEY_USAGE_DECRYPT);
+  psa_set_key_algorithm(&attributes, psa_alg);
+
+  mbedtls_svc_key_id_t key_id = MBEDTLS_SVC_KEY_ID_INIT;
+  status = psa_import_key(&attributes, key.address(), key.length(), &key_id);
+  if (status != PSA_SUCCESS) return mbedtls_error(process, status);
+
+  AeadContext* aead_context = _new AeadContext(group, key_id, psa_alg, encrypt);
   if (!aead_context) {
+    psa_destroy_key(key_id);
     FAIL(MALLOC_FAILED);
-  }
-
-  int err = 0;
-  switch (mbedtls_cipher) {
-    case MBEDTLS_CIPHER_ID_AES:
-      err = mbedtls_gcm_setkey(aead_context->gcm_context(), mbedtls_cipher, key.address(), key.length() * BYTE_BIT_SIZE);
-      break;
-#if SUPPORT_CHACHA20_POLY1305
-    case MBEDTLS_CIPHER_ID_CHACHA20:
-      ASSERT(key.length() * BYTE_BIT_SIZE == 256);
-      err = mbedtls_chachapoly_setkey(aead_context->chachapoly_context(), key.address());
-      break;
-#endif
-    default:
-      UNREACHABLE();
-  }
-
-  if (err != 0) {
-    group->unregister_resource(aead_context);
-    return mbedtls_error(process, err);
   }
 
   proxy->set_external_address(aead_context);
@@ -493,55 +436,21 @@ PRIMITIVE(aead_start_message) {
   if (context->currently_generating_message() != 0) FAIL(INVALID_ARGUMENT);
   if (nonce.length() != AeadContext::NONCE_SIZE) FAIL(INVALID_ARGUMENT);
   context->set_currently_generating_message();
-  int result = 0;
-  switch (context->cipher_id()) {
-    case MBEDTLS_CIPHER_ID_AES: {
-      int mode = context->is_encrypt() ? MBEDTLS_GCM_ENCRYPT : MBEDTLS_GCM_DECRYPT;
-#if MBEDTLS_VERSION_MAJOR >= 3
-      result = mbedtls_gcm_starts(
-          context->gcm_context(),
-          mode,
-          nonce.address(),
-          nonce.length());
-      if (result == 0 && authenticated_data.length() != 0) {
-        result = mbedtls_gcm_update_ad(
-            context->gcm_context(),
-            authenticated_data.address(),
-            authenticated_data.length());
-      }
-#else
-      result = mbedtls_gcm_starts(
-          context->gcm_context(),
-          mode,
-          nonce.address(),
-          nonce.length(),
-          authenticated_data.address(),
-          authenticated_data.length());
-#endif
-      break;
-    }
-#if SUPPORT_CHACHA20_POLY1305
-    case MBEDTLS_CIPHER_ID_CHACHA20: {
-      ASSERT(nonce.length() == 12);
-      mbedtls_chachapoly_mode_t mode = context->is_encrypt() ? MBEDTLS_CHACHAPOLY_ENCRYPT : MBEDTLS_CHACHAPOLY_DECRYPT;
-      result = mbedtls_chachapoly_starts(
-          context->chachapoly_context(),
-          nonce.address(),
-          mode);
-      if (result == 0 && authenticated_data.length() != 0) {
-        result = mbedtls_chachapoly_update_aad(
-            context->chachapoly_context(),
-            authenticated_data.address(),
-            authenticated_data.length());
-      }
-      break;
-    }
-#endif
-    default:
-      UNREACHABLE();
+
+  psa_status_t status = context->is_encrypt()
+      ? psa_aead_encrypt_setup(context->operation(), context->key_id(), context->alg())
+      : psa_aead_decrypt_setup(context->operation(), context->key_id(), context->alg());
+  if (status == PSA_SUCCESS) {
+    status = psa_aead_set_nonce(context->operation(), nonce.address(), nonce.length());
+  }
+  if (status == PSA_SUCCESS && authenticated_data.length() != 0) {
+    status = psa_aead_update_ad(context->operation(), authenticated_data.address(), authenticated_data.length());
   }
 
-  if (result != 0) return mbedtls_error(process, result);
+  if (status != PSA_SUCCESS) {
+    context->finish_message();
+    return mbedtls_error(process, status);
+  }
 
   return process->null_object();
 }
@@ -569,6 +478,11 @@ PRIMITIVE(aead_add) {
     // Output byte array not big enough.
     return process->null_object();
   }
+  if (in_length > 0 && output_length > 0 &&
+      in_address < out_address + output_length &&
+      out_address < in_address + in_length) {
+    FAIL(INVALID_ARGUMENT);
+  }
 
   word buffered = context->number_of_buffered_bytes();
   // We cache buffered above because the next line changes the result of
@@ -585,21 +499,37 @@ PRIMITIVE(aead_add) {
     in_length -= to_copy;
     if (buffered + to_copy == BLOCK_SIZE) {
       // We filled the temporary buffer.
-      context->update(BLOCK_SIZE, context->buffered_data(), out_address);
-      out_address += BLOCK_SIZE;
+      size_t written = 0;
+      psa_status_t status = context->update(BLOCK_SIZE, context->buffered_data(), out_address, BLOCK_SIZE, &written);
+      if (status != PSA_SUCCESS) {
+        context->finish_message();
+        return mbedtls_error(process, status);
+      }
+      ASSERT(written == static_cast<size_t>(BLOCK_SIZE));
+      out_address += written;
     }
   }
 
   word to_process = Utils::round_down(in_length, BLOCK_SIZE);
   ASSERT(out_address + to_process <= out.address() + out.length());
 
-  context->update(to_process, in_address, out_address);
+  if (to_process > 0) {
+    size_t written = 0;
+    psa_status_t status = context->update(to_process, in_address, out_address, static_cast<size_t>(to_process), &written);
+    if (status != PSA_SUCCESS) {
+      context->finish_message();
+      return mbedtls_error(process, status);
+    }
+    ASSERT(written == static_cast<size_t>(to_process));
+    out_address += written;
+  }
 
   in_address  += to_process;
   in_length   -= to_process;
-  out_address += to_process;
 
-  memcpy(context->buffered_data(), in_address, in_length);
+  if (in_length > 0) {
+    memcpy(context->buffered_data(), in_address, in_length);
+  }
 
   // Return the amount of data output.
   return Smi::from(out_address - out.address());
@@ -623,14 +553,45 @@ PRIMITIVE(aead_finish) {
   if (result == null) FAIL(ALLOCATION_FAILED);
   ByteArray::Bytes result_bytes(result);
 
-  uword rest_output = 0;
-  int ok = context->update(rest, context->buffered_data(), result_bytes.address(), &rest_output);
-  if (ok != 0) return mbedtls_error(process, ok);
+  uint8 final_block[AeadContext::BLOCK_SIZE];
+  uint8 finish_block[AeadContext::BLOCK_SIZE];
+  size_t rest_output = 0;
+  size_t finish_output = 0;
+  size_t tag_length = 0;
+  uint8 tag[AeadContext::TAG_SIZE];
 
-  ok = context->finish(
-      result_bytes.address() + rest_output,
-      result_bytes.length() - rest_output);
-  if (ok != 0) return mbedtls_error(process, ok);
+  psa_status_t status = context->update(rest, context->buffered_data(), final_block, sizeof(final_block), &rest_output);
+  if (status == PSA_SUCCESS) {
+    status = psa_aead_finish(
+        context->operation(),
+        finish_block,
+        sizeof(finish_block),
+        &finish_output,
+        tag,
+        sizeof(tag),
+        &tag_length);
+  }
+  context->finish_message();
+
+  if (status != PSA_SUCCESS ||
+      rest_output + finish_output != static_cast<size_t>(rest) ||
+      tag_length != static_cast<size_t>(AeadContext::TAG_SIZE)) {
+    mbedtls_platform_zeroize(final_block, sizeof(final_block));
+    mbedtls_platform_zeroize(finish_block, sizeof(finish_block));
+    mbedtls_platform_zeroize(tag, sizeof(tag));
+    return mbedtls_error(process, status != PSA_SUCCESS ? status : PSA_ERROR_CORRUPTION_DETECTED);
+  }
+
+  if (rest_output > 0) {
+    memcpy(result_bytes.address(), final_block, rest_output);
+  }
+  if (finish_output > 0) {
+    memcpy(result_bytes.address() + rest_output, finish_block, finish_output);
+  }
+  memcpy(result_bytes.address() + rest_output + finish_output, tag, tag_length);
+  mbedtls_platform_zeroize(final_block, sizeof(final_block));
+  mbedtls_platform_zeroize(finish_block, sizeof(finish_block));
+  mbedtls_platform_zeroize(tag, sizeof(tag));
 
   return result;
 }
@@ -643,53 +604,71 @@ Returns non-zero if the tag does not match.
 PRIMITIVE(aead_verify) {
   ARGS(AeadContext, context, Blob, verification_tag, MutableBlob, rest);
   if (context->is_encrypt()) FAIL(INVALID_ARGUMENT);
+  if (!context->currently_generating_message()) FAIL(INVALID_ARGUMENT);
   if (verification_tag.length() != AeadContext::TAG_SIZE) FAIL(INVALID_ARGUMENT);
-  if (rest.length() < context->number_of_buffered_bytes()) FAIL(INVALID_ARGUMENT);
+  word buffered = context->number_of_buffered_bytes();
+  if (rest.length() < buffered) FAIL(INVALID_ARGUMENT);
 
-  uword rest_output = 0;
-  int ok = context->update(context->number_of_buffered_bytes(), context->buffered_data(), rest.address(), &rest_output);
-  if (ok != 0) return mbedtls_error(process, ok);
+  uint8 final_block[AeadContext::BLOCK_SIZE];
+  uint8 finish_block[AeadContext::BLOCK_SIZE];
+  size_t rest_output = 0;
+  size_t finish_output = 0;
 
-  ASSERT(rest_output < AeadContext::BLOCK_SIZE);
-  ASSERT(rest_output <= static_cast<uword>(rest.length()));
-  uint8 plaintext_and_tag[AeadContext::BLOCK_SIZE + AeadContext::TAG_SIZE];
-  word plaintext_from_finish = rest.length() - rest_output;
-  ok = context->finish(plaintext_and_tag, AeadContext::TAG_SIZE + plaintext_from_finish);
-  if (ok != 0) {
-    return mbedtls_error(process, ok);
+  psa_status_t status = context->update(buffered, context->buffered_data(), final_block, sizeof(final_block), &rest_output);
+  if (status == PSA_SUCCESS) {
+    status = psa_aead_verify(
+        context->operation(),
+        finish_block,
+        sizeof(finish_block),
+        &finish_output,
+        verification_tag.address(),
+        AeadContext::TAG_SIZE);
   }
-  uint8 zero = 0;
-  // Constant time calculation.
-  for (word i = 0; i < AeadContext::TAG_SIZE; i++) {
-    zero |= plaintext_and_tag[plaintext_from_finish + i] ^ verification_tag.address()[i];
+  context->finish_message();
+
+  if (status == PSA_ERROR_INVALID_SIGNATURE) {
+    mbedtls_platform_zeroize(final_block, sizeof(final_block));
+    mbedtls_platform_zeroize(finish_block, sizeof(finish_block));
+    return Smi::from(1);
   }
-  if (zero == 0) {
-    memcpy(rest.address() + rest_output, plaintext_and_tag, plaintext_from_finish);
+  if (status != PSA_SUCCESS) {
+    mbedtls_platform_zeroize(final_block, sizeof(final_block));
+    mbedtls_platform_zeroize(finish_block, sizeof(finish_block));
+    return mbedtls_error(process, status);
   }
-  return Smi::from(zero);
+
+  ASSERT(rest_output + finish_output <= static_cast<size_t>(rest.length()));
+  if (rest_output > 0) {
+    memcpy(rest.address(), final_block, rest_output);
+  }
+  if (finish_output > 0) {
+    memcpy(rest.address() + rest_output, finish_block, finish_output);
+  }
+  mbedtls_platform_zeroize(final_block, sizeof(final_block));
+  mbedtls_platform_zeroize(finish_block, sizeof(finish_block));
+  return Smi::zero();
 }
 
 AesContext::AesContext(
     SimpleResourceGroup* group,
-    const Blob* key,
-    bool encrypt) : SimpleResource(group) {
-  mbedtls_aes_init(&context_);
-  if (encrypt) {
-    mbedtls_aes_setkey_enc(&context_, key->address(), key->length() * BYTE_BIT_SIZE);
-  } else {
-    mbedtls_aes_setkey_dec(&context_, key->address(), key->length() * BYTE_BIT_SIZE);
-  }
-}
+    mbedtls_svc_key_id_t key_id,
+    bool encrypt)
+    : SimpleResource(group)
+    , key_id_(key_id)
+    , encrypt_(encrypt) {}
 
 AesContext::~AesContext() {
-  mbedtls_aes_free(&context_);
+  if (!mbedtls_svc_key_id_is_null(key_id_)) {
+    psa_destroy_key(key_id_);
+    key_id_ = MBEDTLS_SVC_KEY_ID_INIT;
+  }
 }
 
 AesCbcContext::AesCbcContext(
     SimpleResourceGroup* group,
-    const Blob* key,
+    mbedtls_svc_key_id_t key_id,
     const uint8* iv,
-    bool encrypt) : AesContext(group, key, encrypt) {
+    bool encrypt) : AesContext(group, key_id, encrypt) {
   memcpy(iv_, iv, sizeof(iv_));
 }
 
@@ -707,16 +686,37 @@ PRIMITIVE(aes_init) {
     FAIL(INVALID_ARGUMENT);
   }
 
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return mbedtls_error(process, status);
+
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
+  psa_algorithm_t alg = (iv.length() == 0) ? PSA_ALG_ECB_NO_PADDING : PSA_ALG_CBC_NO_PADDING;
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
+  psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
+  psa_set_key_bits(&attributes, key.length() * BYTE_BIT_SIZE);
+  psa_set_key_usage_flags(&attributes, encrypt ? PSA_KEY_USAGE_ENCRYPT : PSA_KEY_USAGE_DECRYPT);
+  psa_set_key_algorithm(&attributes, alg);
+
+  mbedtls_svc_key_id_t key_id = MBEDTLS_SVC_KEY_ID_INIT;
+  status = psa_import_key(&attributes, key.address(), key.length(), &key_id);
+  if (status != PSA_SUCCESS) return mbedtls_error(process, status);
+
   if (iv.length() == 0) {
-    AesContext* aes = _new AesContext(group, &key, encrypt);
-    if (!aes) FAIL(MALLOC_FAILED);
+    AesContext* aes = _new AesContext(group, key_id, encrypt);
+    if (!aes) {
+      psa_destroy_key(key_id);
+      FAIL(MALLOC_FAILED);
+    }
     proxy->set_external_address(aes);
   } else {
-    AesCbcContext* aes = _new AesCbcContext(group, &key, iv.address(), encrypt);
-    if (!aes) FAIL(MALLOC_FAILED);
+    AesCbcContext* aes = _new AesCbcContext(group, key_id, iv.address(), encrypt);
+    if (!aes) {
+      psa_destroy_key(key_id);
+      FAIL(MALLOC_FAILED);
+    }
     proxy->set_external_address(aes);
   }
 
@@ -725,40 +725,92 @@ PRIMITIVE(aes_init) {
 
 PRIMITIVE(aes_cbc_crypt) {
   ARGS(AesCbcContext, context, Blob, input, bool, encrypt);
+  if (encrypt != context->is_encrypt()) FAIL(INVALID_ARGUMENT);
   if ((input.length() % AesContext::AES_BLOCK_SIZE) != 0) FAIL(INVALID_ARGUMENT);
 
   ByteArray* result = process->allocate_byte_array(input.length());
   if (result == null) FAIL(ALLOCATION_FAILED);
+  if (input.length() == 0) return result;
 
   ByteArray::Bytes output_bytes(result);
 
-  mbedtls_aes_crypt_cbc(
-      &context->context_,
-      encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,
-      input.length(),
-      static_cast<AesCbcContext*>(context)->iv_,
-      input.address(),
-      output_bytes.address());
+  uint8 next_iv[AesContext::AES_BLOCK_SIZE];
+  if (!encrypt) {
+    memcpy(next_iv, input.address() + input.length() - AesContext::AES_BLOCK_SIZE, AesContext::AES_BLOCK_SIZE);
+  }
+
+  psa_cipher_operation_t op = PSA_CIPHER_OPERATION_INIT;
+  Defer abort_op{ [&op] { psa_cipher_abort(&op); } };
+
+  psa_status_t status = encrypt
+      ? psa_cipher_encrypt_setup(&op, context->key_id(), PSA_ALG_CBC_NO_PADDING)
+      : psa_cipher_decrypt_setup(&op, context->key_id(), PSA_ALG_CBC_NO_PADDING);
+  if (status == PSA_SUCCESS) {
+    status = psa_cipher_set_iv(&op, context->iv_, AesContext::AES_BLOCK_SIZE);
+  }
+  size_t out_len = 0;
+  if (status == PSA_SUCCESS) {
+    status = psa_cipher_update(&op, input.address(), input.length(),
+                               output_bytes.address(), output_bytes.length(), &out_len);
+  }
+  uint8 finish_buf[AesContext::AES_BLOCK_SIZE];
+  size_t finish_len = 0;
+  if (status == PSA_SUCCESS) {
+    status = psa_cipher_finish(&op, finish_buf, sizeof(finish_buf), &finish_len);
+  }
+  if (status != PSA_SUCCESS || out_len + finish_len != static_cast<size_t>(input.length())) {
+    mbedtls_platform_zeroize(finish_buf, sizeof(finish_buf));
+    return mbedtls_error(process, status != PSA_SUCCESS ? status : PSA_ERROR_CORRUPTION_DETECTED);
+  }
+  if (finish_len > 0) {
+    memcpy(output_bytes.address() + out_len, finish_buf, finish_len);
+  }
+  mbedtls_platform_zeroize(finish_buf, sizeof(finish_buf));
+
+  if (encrypt) {
+    memcpy(context->iv_, output_bytes.address() + input.length() - AesContext::AES_BLOCK_SIZE, AesContext::AES_BLOCK_SIZE);
+  } else {
+    memcpy(context->iv_, next_iv, AesContext::AES_BLOCK_SIZE);
+  }
 
   return result;
 }
 
 PRIMITIVE(aes_ecb_crypt) {
   ARGS(AesContext, context, Blob, input, bool, encrypt);
+  if (encrypt != context->is_encrypt()) FAIL(INVALID_ARGUMENT);
   if ((input.length() % AesContext::AES_BLOCK_SIZE) != 0) FAIL(INVALID_ARGUMENT);
 
   ByteArray* result = process->allocate_byte_array(input.length());
   if (result == null) FAIL(ALLOCATION_FAILED);
+  if (input.length() == 0) return result;
 
   ByteArray::Bytes output_bytes(result);
 
-  for (word offset = 0; offset < input.length(); offset += AesContext::AES_BLOCK_SIZE) {
-    mbedtls_aes_crypt_ecb(
-        &context->context_,
-        encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,
-        input.address() + offset,
-        output_bytes.address() + offset);
+  psa_cipher_operation_t op = PSA_CIPHER_OPERATION_INIT;
+  Defer abort_op{ [&op] { psa_cipher_abort(&op); } };
+
+  psa_status_t status = encrypt
+      ? psa_cipher_encrypt_setup(&op, context->key_id(), PSA_ALG_ECB_NO_PADDING)
+      : psa_cipher_decrypt_setup(&op, context->key_id(), PSA_ALG_ECB_NO_PADDING);
+  size_t out_len = 0;
+  if (status == PSA_SUCCESS) {
+    status = psa_cipher_update(&op, input.address(), input.length(),
+                               output_bytes.address(), output_bytes.length(), &out_len);
   }
+  uint8 finish_buf[AesContext::AES_BLOCK_SIZE];
+  size_t finish_len = 0;
+  if (status == PSA_SUCCESS) {
+    status = psa_cipher_finish(&op, finish_buf, sizeof(finish_buf), &finish_len);
+  }
+  if (status != PSA_SUCCESS || out_len + finish_len != static_cast<size_t>(input.length())) {
+    mbedtls_platform_zeroize(finish_buf, sizeof(finish_buf));
+    return mbedtls_error(process, status != PSA_SUCCESS ? status : PSA_ERROR_CORRUPTION_DETECTED);
+  }
+  if (finish_len > 0) {
+    memcpy(output_bytes.address() + out_len, finish_buf, finish_len);
+  }
+  mbedtls_platform_zeroize(finish_buf, sizeof(finish_buf));
 
   return result;
 }
@@ -777,35 +829,6 @@ PRIMITIVE(aes_ecb_close) {
   return process->null_object();
 }
 
-
-static int rsa_rng(void* /*ctx*/, unsigned char* buffer, size_t len) {
-#if defined(TOIT_ESP32)
-  esp_fill_random(buffer, len);
-#elif defined(TOIT_ZEPHYR)
-  while (len != 0) {
-    size_t count = Utils::min(len, static_cast<size_t>(MBEDTLS_ENTROPY_BLOCK_SIZE));
-    if (!EntropyMixer::instance()->get_entropy(buffer, count)) return -1;
-    buffer += count;
-    len -= count;
-  }
-#elif defined(TOIT_EC618)
-  // The hardware TRNG (see the declaration at the top of this file);
-  // std::random_device on newlib is a deterministically seeded PRNG —
-  // unusable for RSA. Any nonzero return aborts the mbedtls operation.
-  size_t filled = 0;
-  if (mbedtls_hardware_poll(null, buffer, len, &filled) != 0 || filled != len) {
-    return -1;
-  }
-#else
-  // Use std::random_device when no platform hardware RNG is available.
-  static thread_local std::random_device device;
-  static thread_local std::uniform_int_distribution<> distribution(0, 255);
-  for (size_t i = 0; i < len; i++) {
-    buffer[i] = static_cast<unsigned char>(distribution(device));
-  }
-#endif
-  return 0;
-}
 
 static mbedtls_md_type_t get_md_alg(int id) {
   switch (id) {
@@ -826,6 +849,9 @@ static bool is_pem(Blob key) {
 // Returns 0 on success, a non-zero mbedtls error code on failure.
 // The caller is responsible for calling mbedtls_pk_free on *pk in all cases.
 static int rsa_parse_key_from_blob(mbedtls_pk_context* pk, Blob key, Blob password, bool is_private, Process* process) {
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return status;
+
   // mbedtls_pk_parse_key / mbedtls_pk_parse_public_key require the buffer to
   // be null-terminated when the input is PEM. For DER, the null byte is
   // actually harmful if it's passed as part of the length.
@@ -839,7 +865,7 @@ static int rsa_parse_key_from_blob(mbedtls_pk_context* pk, Blob key, Blob passwo
 
   if (pem) {
     buf = unvoid_cast<unsigned char*>(malloc(key.length() + 1));
-    if (!buf) return MBEDTLS_ERR_PK_ALLOC_FAILED;
+    if (!buf) return PSA_ERROR_INSUFFICIENT_MEMORY;
     memcpy(buf, key.address(), key.length());
     buf[key.length()] = '\0';
     parse_buf = buf;
@@ -854,14 +880,80 @@ static int rsa_parse_key_from_blob(mbedtls_pk_context* pk, Blob key, Blob passwo
     const unsigned char* pwd = password.length() > 0 ? password.address() : null;
     ret = mbedtls_pk_parse_key(pk,
                                parse_buf, parse_len,
-                               pwd, password.length(),
-                               rsa_rng, null);
+                               pwd, password.length());
   } else {
     ret = mbedtls_pk_parse_public_key(pk, parse_buf, parse_len);
   }
-  free(buf);  // Safe: free(null) is a no-op.
+  if (buf != null) {
+    if (is_private) mbedtls_platform_zeroize(buf, parse_len);
+    free(buf);
+  }
   return ret;
 }
+
+static int generate_rsa_pk(mbedtls_pk_context* pk, int bits) {
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return status;
+
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
+  psa_set_key_type(&attributes, PSA_KEY_TYPE_RSA_KEY_PAIR);
+  psa_set_key_bits(&attributes, bits);
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_EXPORT);
+
+  mbedtls_svc_key_id_t key_id = MBEDTLS_SVC_KEY_ID_INIT;
+  status = psa_generate_key(&attributes, &key_id);
+  if (status != PSA_SUCCESS) return status;
+  Defer destroy_key{ [&key_id] { psa_destroy_key(key_id); } };
+
+  return mbedtls_pk_copy_from_psa(key_id, pk);
+}
+
+static psa_ecc_family_t ecc_family_from_group(mbedtls_ecp_group_id grp_id, size_t* key_bits) {
+  switch (grp_id) {
+    case MBEDTLS_ECP_DP_SECP256R1:
+      *key_bits = 256;
+      return PSA_ECC_FAMILY_SECP_R1;
+    case MBEDTLS_ECP_DP_SECP384R1:
+      *key_bits = 384;
+      return PSA_ECC_FAMILY_SECP_R1;
+    case MBEDTLS_ECP_DP_SECP521R1:
+      *key_bits = 521;
+      return PSA_ECC_FAMILY_SECP_R1;
+    case MBEDTLS_ECP_DP_SECP256K1:
+      *key_bits = 256;
+      return PSA_ECC_FAMILY_SECP_K1;
+    case MBEDTLS_ECP_DP_BP256R1:
+      *key_bits = 256;
+      return PSA_ECC_FAMILY_BRAINPOOL_P_R1;
+    case MBEDTLS_ECP_DP_BP384R1:
+      *key_bits = 384;
+      return PSA_ECC_FAMILY_BRAINPOOL_P_R1;
+    case MBEDTLS_ECP_DP_BP512R1:
+      *key_bits = 512;
+      return PSA_ECC_FAMILY_BRAINPOOL_P_R1;
+    case MBEDTLS_ECP_DP_CURVE25519:
+      *key_bits = 255;
+      return PSA_ECC_FAMILY_MONTGOMERY;
+    case MBEDTLS_ECP_DP_CURVE448:
+      *key_bits = 448;
+      return PSA_ECC_FAMILY_MONTGOMERY;
+    default:
+      *key_bits = 0;
+      return 0;
+  }
+}
+
+struct ScopedDerBuffer {
+  unsigned char* buf;
+  size_t zeroize_len;
+  ~ScopedDerBuffer() {
+    if (buf != null) {
+      if (zeroize_len > 0) mbedtls_platform_zeroize(buf, zeroize_len);
+      free(buf);
+    }
+  }
+};
 
 // Helper: export an mbedtls_pk_context to a freshly-allocated ByteArray in DER format.
 // Returns null and sets *ret_code to a non-zero mbedtls error on failure.
@@ -869,9 +961,10 @@ static ByteArray* rsa_export_der(mbedtls_pk_context* pk, Process* process, bool 
   size_t buf_size = is_private ? RSA_PRV_DER_MAX_BYTES : RSA_PUB_DER_MAX_BYTES;
   unsigned char* buf = unvoid_cast<unsigned char*>(malloc(buf_size));
   if (!buf) {
-    *ret_code = MBEDTLS_ERR_PK_ALLOC_FAILED;
+    *ret_code = PSA_ERROR_INSUFFICIENT_MEMORY;
     return null;
   }
+  ScopedDerBuffer cleanup_buf{ buf, is_private ? buf_size : 0 };
 
   int ret;
   if (is_private) {
@@ -881,7 +974,6 @@ static ByteArray* rsa_export_der(mbedtls_pk_context* pk, Process* process, bool 
   }
 
   if (ret < 0) {
-    free(buf);
     *ret_code = ret;
     return null;
   }
@@ -891,12 +983,10 @@ static ByteArray* rsa_export_der(mbedtls_pk_context* pk, Process* process, bool 
   // the buffer directly without copying.
   ByteArray* result = process->allocate_byte_array(ret, /*force_external*/ true);
   if (result == null) {
-    free(buf);
     *ret_code = 0;  // Indicate allocation failure, not mbedtls error.
     return null;
   }
   memcpy(ByteArray::Bytes(result).address(), buf + buf_size - ret, ret);
-  free(buf);
   *ret_code = ret;  // Positive value = success, indicates byte count.
   return result;
 }
@@ -918,7 +1008,10 @@ class RsaGenerationEventSource : public AsyncEventSource {
   AsyncEventThread* thread() {
     if (thread_ == null) {
       thread_ = _new AsyncEventThread("RSA Gen", this);
-      if (thread_) thread_->start();
+      if (thread_ && !thread_->start(12 * KB)) {
+        delete thread_;
+        thread_ = null;
+      }
     }
     return thread_;
   }
@@ -947,7 +1040,10 @@ class RsaGenerationResource : public Resource {
       : Resource(group), bits_(bits) {}
 
   ~RsaGenerationResource() {
-    if (prv_buf_) free(prv_buf_);
+    if (prv_buf_) {
+      mbedtls_platform_zeroize(prv_buf_, prv_len_ > 0 ? prv_len_ : RSA_PRV_DER_MAX_BYTES);
+      free(prv_buf_);
+    }
     if (pub_buf_) free(pub_buf_);
   }
 
@@ -1009,7 +1105,11 @@ class RsaGenerationResource : public Resource {
   }
 
   void free_and_release_buffers() {
-    free(prv_buf_); prv_buf_ = null;
+    if (prv_buf_) {
+      mbedtls_platform_zeroize(prv_buf_, prv_len_ > 0 ? prv_len_ : RSA_PRV_DER_MAX_BYTES);
+      free(prv_buf_);
+      prv_buf_ = null;
+    }
     free(pub_buf_); pub_buf_ = null;
   }
 
@@ -1044,6 +1144,9 @@ PRIMITIVE(rsa_generate_start) {
   ARGS(RsaGenerationResourceGroup, group, int, bits);
   if (bits != 1024 && bits != 2048 && bits != 3072 && bits != 4096) FAIL(INVALID_ARGUMENT);
 
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return mbedtls_error(process, status);
+
   RsaGenerationResource* resource = _new RsaGenerationResource(group, bits);
   if (!resource) FAIL(MALLOC_FAILED);
 
@@ -1073,10 +1176,7 @@ PRIMITIVE(rsa_generate_start) {
     RsaGenerationResource* res = static_cast<RsaGenerationResource*>(r);
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
-    int ret = mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA));
-    if (ret == 0) {
-      ret = mbedtls_rsa_gen_key(mbedtls_pk_rsa(pk), rsa_rng, null, res->bits(), 65537);
-    }
+    int ret = generate_rsa_pk(&pk, res->bits());
 
     if (ret == 0) {
       unsigned char* prv = res->prv_buf();
@@ -1086,8 +1186,9 @@ PRIMITIVE(rsa_generate_start) {
       if (prv_len < 0 || pub_len < 0) {
         ret = prv_len < 0 ? prv_len : pub_len;
       } else {
-        // mbedtls writes from the end. Move to start.
+        // mbedtls writes from the end. Move to start and zeroize tail before shrinking.
         memmove(prv, prv + RSA_PRV_DER_MAX_BYTES - prv_len, prv_len);
+        mbedtls_platform_zeroize(prv + prv_len, RSA_PRV_DER_MAX_BYTES - prv_len);
         memmove(pub, pub + RSA_PUB_DER_MAX_BYTES - pub_len, pub_len);
 
         // RSA_PRV_DER_MAX_BYTES is typically ~550 bytes, but generated keys
@@ -1201,10 +1302,7 @@ PRIMITIVE(rsa_generate) {
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
-  int ret = mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA));
-  if (ret != 0) return mbedtls_error(process, ret);
-
-  ret = mbedtls_rsa_gen_key(mbedtls_pk_rsa(pk), rsa_rng, null, bits, 65537);
+  int ret = generate_rsa_pk(&pk, bits);
   if (ret != 0) return mbedtls_error(process, ret);
 
   int prv_ret, pub_ret;
@@ -1244,12 +1342,12 @@ PRIMITIVE(rsa_sign) {
 
   int ret = rsa_parse_key_from_blob(&pk, private_key_der, Blob(), true,process);
   if (ret != 0) return mbedtls_error(process, ret);
-  if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
+  if (!PSA_KEY_TYPE_IS_RSA(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
   uint8_t sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
   size_t actual_len = 0;
   ret = mbedtls_pk_sign(&pk, md_alg, digest.address(), digest.length(),
-                        sig, sizeof(sig), &actual_len, rsa_rng, null);
+                        sig, sizeof(sig), &actual_len);
 
   if (ret != 0) return mbedtls_error(process, ret);
 
@@ -1273,7 +1371,7 @@ PRIMITIVE(rsa_verify) {
 
   int ret = rsa_parse_key_from_blob(&pk, public_key_der, Blob(), false, process);
   if (ret != 0) return mbedtls_error(process, ret);
-  if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
+  if (!PSA_KEY_TYPE_IS_RSA(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
   ret = mbedtls_pk_verify(&pk, md_alg, digest.address(), digest.length(), signature.address(), signature.length());
   // A failed allocation says nothing about the signature. Failing lets the
@@ -1292,7 +1390,7 @@ PRIMITIVE(rsa_get_private_key_der) {
 
   int ret = rsa_parse_key_from_blob(&pk, key, password, true, process);
   if (ret != 0) return mbedtls_error(process, ret);
-  if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
+  if (!PSA_KEY_TYPE_IS_RSA(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
   int export_ret;
   ByteArray* result = rsa_export_der(&pk, process, true, &export_ret);
@@ -1318,7 +1416,7 @@ PRIMITIVE(rsa_get_public_key_der) {
     ret = rsa_parse_key_from_blob(&pk, key, Blob(), false, process);
   }
   if (ret != 0) return mbedtls_error(process, ret);
-  if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
+  if (!PSA_KEY_TYPE_IS_RSA(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
   int export_ret;
   ByteArray* result = rsa_export_der(&pk, process, false, &export_ret);
@@ -1336,27 +1434,44 @@ PRIMITIVE(rsa_encrypt) {
   if (is_pem(public_key_der)) FAIL(INVALID_ARGUMENT);
   if (padding_mode != RSA_PADDING_PKCS1_V15 && padding_mode != RSA_PADDING_OAEP_V21) FAIL(INVALID_ARGUMENT);
 
+  psa_algorithm_t psa_alg = PSA_ALG_RSA_PKCS1V15_CRYPT;
+  if (padding_mode == RSA_PADDING_OAEP_V21) {
+    mbedtls_md_type_t hash = get_md_alg(hash_id);
+    if (hash == MBEDTLS_MD_NONE) FAIL(INVALID_ARGUMENT);
+    psa_alg = PSA_ALG_RSA_OAEP(mbedtls_md_psa_alg_from_type(hash));
+  }
+
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
-  int ret = rsa_parse_key_from_blob(&pk, public_key_der, Blob(), false,process);
+  int ret = rsa_parse_key_from_blob(&pk, public_key_der, Blob(), false, process);
   if (ret != 0) return mbedtls_error(process, ret);
-  if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
+  if (!PSA_KEY_TYPE_IS_RSA(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
-  int padding = (padding_mode == RSA_PADDING_OAEP_V21) ? MBEDTLS_RSA_PKCS_V21 : MBEDTLS_RSA_PKCS_V15;
-  mbedtls_md_type_t hash = get_md_alg(hash_id);
-  mbedtls_rsa_set_padding(mbedtls_pk_rsa(pk), padding, hash);
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
+  ret = mbedtls_pk_get_psa_attributes(&pk, PSA_KEY_USAGE_ENCRYPT, &attributes);
+  if (ret != 0) return mbedtls_error(process, ret);
+  psa_set_key_algorithm(&attributes, psa_alg);
 
-  size_t output_size = mbedtls_pk_get_len(&pk);
+  mbedtls_svc_key_id_t key_id = MBEDTLS_SVC_KEY_ID_INIT;
+  ret = mbedtls_pk_import_into_psa(&pk, &attributes, &key_id);
+  if (ret != 0) return mbedtls_error(process, ret);
+  Defer destroy_key{ [&key_id] { psa_destroy_key(key_id); } };
+
+  size_t output_size = (mbedtls_pk_get_bitlen(&pk) + 7) / 8;
   ByteArray* result = process->allocate_byte_array(output_size, /*force_external*/ true);
   if (result == null) FAIL(ALLOCATION_FAILED);
 
   size_t output_len = 0;
-  ret = mbedtls_pk_encrypt(&pk, data.address(), data.length(),
-                           ByteArray::Bytes(result).address(), &output_len, output_size, rsa_rng, null);
+  psa_status_t status = psa_asymmetric_encrypt(key_id, psa_alg,
+                                               data.address(), data.length(),
+                                               null, 0,
+                                               ByteArray::Bytes(result).address(),
+                                               output_size, &output_len);
 
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (status != PSA_SUCCESS) return mbedtls_error(process, status);
 
   result->resize_external(process, output_len);
   return result;
@@ -1368,27 +1483,44 @@ PRIMITIVE(rsa_decrypt) {
   if (is_pem(private_key_der)) FAIL(INVALID_ARGUMENT);
   if (padding_mode != RSA_PADDING_PKCS1_V15 && padding_mode != RSA_PADDING_OAEP_V21) FAIL(INVALID_ARGUMENT);
 
+  psa_algorithm_t psa_alg = PSA_ALG_RSA_PKCS1V15_CRYPT;
+  if (padding_mode == RSA_PADDING_OAEP_V21) {
+    mbedtls_md_type_t hash = get_md_alg(hash_id);
+    if (hash == MBEDTLS_MD_NONE) FAIL(INVALID_ARGUMENT);
+    psa_alg = PSA_ALG_RSA_OAEP(mbedtls_md_psa_alg_from_type(hash));
+  }
+
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
   int ret = rsa_parse_key_from_blob(&pk, private_key_der, Blob(), true, process);
   if (ret != 0) return mbedtls_error(process, ret);
-  if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA)) FAIL(INVALID_ARGUMENT);
+  if (!PSA_KEY_TYPE_IS_RSA(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
-  int padding = (padding_mode == RSA_PADDING_OAEP_V21) ? MBEDTLS_RSA_PKCS_V21 : MBEDTLS_RSA_PKCS_V15;
-  mbedtls_md_type_t hash = get_md_alg(hash_id);
-  mbedtls_rsa_set_padding(mbedtls_pk_rsa(pk), padding, hash);
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
+  ret = mbedtls_pk_get_psa_attributes(&pk, PSA_KEY_USAGE_DECRYPT, &attributes);
+  if (ret != 0) return mbedtls_error(process, ret);
+  psa_set_key_algorithm(&attributes, psa_alg);
 
-  size_t output_size = mbedtls_pk_get_len(&pk);
+  mbedtls_svc_key_id_t key_id = MBEDTLS_SVC_KEY_ID_INIT;
+  ret = mbedtls_pk_import_into_psa(&pk, &attributes, &key_id);
+  if (ret != 0) return mbedtls_error(process, ret);
+  Defer destroy_key{ [&key_id] { psa_destroy_key(key_id); } };
+
+  size_t output_size = (mbedtls_pk_get_bitlen(&pk) + 7) / 8;
   ByteArray* result = process->allocate_byte_array(output_size, /*force_external*/ true);
   if (result == null) FAIL(ALLOCATION_FAILED);
 
   size_t output_len = 0;
-  ret = mbedtls_pk_decrypt(&pk, data.address(), data.length(),
-                           ByteArray::Bytes(result).address(), &output_len, output_size, rsa_rng, null);
+  psa_status_t status = psa_asymmetric_decrypt(key_id, psa_alg,
+                                               data.address(), data.length(),
+                                               null, 0,
+                                               ByteArray::Bytes(result).address(),
+                                               output_size, &output_len);
 
-  if (ret != 0) return mbedtls_error(process, ret);
+  if (status != PSA_SUCCESS) return mbedtls_error(process, status);
 
   result->resize_external(process, output_len);
   return result;
@@ -1410,7 +1542,7 @@ static Object* ec_get_der_helper(Process* process, ByteArray* result, Blob key, 
     result->resize_external(process, 0);
     return mbedtls_error(process, ret);
   }
-  if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECKEY)) {
+  if (!PSA_KEY_TYPE_IS_ECC(mbedtls_pk_get_key_type(&pk))) {
     result->resize_external(process, 0);
     FAIL(INVALID_ARGUMENT);
   }
@@ -1418,6 +1550,7 @@ static Object* ec_get_der_helper(Process* process, ByteArray* result, Blob key, 
   size_t buf_size = is_private ? RSA_PRV_DER_MAX_BYTES : RSA_PUB_DER_MAX_BYTES;
   unsigned char* buf = unvoid_cast<unsigned char*>(malloc(buf_size));
   if (!buf) FAIL(MALLOC_FAILED);
+  ScopedDerBuffer cleanup_buf{ buf, is_private ? buf_size : 0 };
 
   if (is_private) {
     ret = mbedtls_pk_write_key_der(&pk, buf, buf_size);
@@ -1426,14 +1559,12 @@ static Object* ec_get_der_helper(Process* process, ByteArray* result, Blob key, 
   }
 
   if (ret < 0) {
-    free(buf);
     result->resize_external(process, 0);
     return mbedtls_error(process, ret);
   }
 
   ASSERT(ret <= ByteArray::Bytes(result).length());
   memcpy(ByteArray::Bytes(result).address(), buf + buf_size - ret, ret);
-  free(buf);
   result->resize_external(process, ret);
   return result;
 }
@@ -1443,18 +1574,32 @@ PRIMITIVE(ec_generate_key) {
 
   const mbedtls_ecp_curve_info* info = mbedtls_ecp_curve_info_from_name(curve_name);
   if (info == null) FAIL(INVALID_ARGUMENT);
+  size_t key_bits = 0;
+  psa_ecc_family_t family = ecc_family_from_group(info->grp_id, &key_bits);
+  if (family == 0) FAIL(INVALID_ARGUMENT);
+
+  psa_status_t status = ensure_psa_crypto_initialized();
+  if (status != PSA_SUCCESS) return mbedtls_error(process, status);
 
   Array* pair = process->object_heap()->allocate_array(2, process->null_object());
   if (pair == null) FAIL(ALLOCATION_FAILED);
+
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
+  psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_KEY_PAIR(family));
+  psa_set_key_bits(&attributes, key_bits);
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_EXPORT);
+
+  mbedtls_svc_key_id_t key_id = MBEDTLS_SVC_KEY_ID_INIT;
+  status = psa_generate_key(&attributes, &key_id);
+  if (status != PSA_SUCCESS) return mbedtls_error(process, status);
 
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   Defer free_pk{ [&pk] { mbedtls_pk_free(&pk); } };
 
-  int ret = mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
-  if (ret != 0) return mbedtls_error(process, ret);
-
-  ret = mbedtls_ecp_gen_key(info->grp_id, mbedtls_pk_ec(pk), rsa_rng, null);
+  int ret = mbedtls_pk_copy_from_psa(key_id, &pk);
+  psa_destroy_key(key_id);
   if (ret != 0) return mbedtls_error(process, ret);
 
   int prv_ret, pub_ret;
@@ -1487,12 +1632,12 @@ PRIMITIVE(ec_sign) {
 
   int ret = rsa_parse_key_from_blob(&pk, private_key_der, Blob(), true, process);
   if (ret != 0) return mbedtls_error(process, ret);
-  if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECKEY)) FAIL(INVALID_ARGUMENT);
+  if (!PSA_KEY_TYPE_IS_ECC(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
   uint8_t sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
   size_t actual_len = 0;
   ret = mbedtls_pk_sign(&pk, md_alg, digest.address(), digest.length(),
-                        sig, sizeof(sig), &actual_len, rsa_rng, null);
+                        sig, sizeof(sig), &actual_len);
 
   if (ret != 0) return mbedtls_error(process, ret);
 
@@ -1514,7 +1659,7 @@ PRIMITIVE(ec_verify) {
 
   int ret = rsa_parse_key_from_blob(&pk, public_key_der, Blob(), false, process);
   if (ret != 0) return mbedtls_error(process, ret);
-  if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECKEY)) FAIL(INVALID_ARGUMENT);
+  if (!PSA_KEY_TYPE_IS_ECC(mbedtls_pk_get_key_type(&pk))) FAIL(INVALID_ARGUMENT);
 
   ret = mbedtls_pk_verify(&pk, md_alg, digest.address(), digest.length(), signature.address(), signature.length());
   // A failed allocation says nothing about the signature. Failing lets the
@@ -1564,38 +1709,36 @@ PRIMITIVE(ec_compute_shared_secret) {
     return mbedtls_error(process, ret);
   }
 
-  if (!mbedtls_pk_can_do(&pk_prv, MBEDTLS_PK_ECKEY) || !mbedtls_pk_can_do(&pk_pub, MBEDTLS_PK_ECKEY)) {    
+  psa_key_type_t prv_type = mbedtls_pk_get_key_type(&pk_prv);
+  psa_key_type_t pub_type = mbedtls_pk_get_key_type(&pk_pub);
+  if (!PSA_KEY_TYPE_IS_ECC(prv_type) || !PSA_KEY_TYPE_IS_ECC(pub_type)) {
+    FAIL(INVALID_ARGUMENT);
+  }
+  if (PSA_KEY_TYPE_ECC_GET_FAMILY(prv_type) != PSA_KEY_TYPE_ECC_GET_FAMILY(pub_type) ||
+      mbedtls_pk_get_bitlen(&pk_prv) != mbedtls_pk_get_bitlen(&pk_pub)) {
     FAIL(INVALID_ARGUMENT);
   }
 
-  mbedtls_ecp_keypair *ec_prv = mbedtls_pk_ec(pk_prv);
-  mbedtls_ecp_keypair *ec_pub = mbedtls_pk_ec(pk_pub);
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  Defer reset_attributes{ [&attributes] { psa_reset_key_attributes(&attributes); } };
+  ret = mbedtls_pk_get_psa_attributes(&pk_prv, PSA_KEY_USAGE_DERIVE, &attributes);
+  if (ret != 0) return mbedtls_error(process, ret);
 
-  if (ec_prv->grp.id == MBEDTLS_ECP_DP_NONE || ec_prv->grp.id != ec_pub->grp.id) {    
-    FAIL(INVALID_ARGUMENT);
+  mbedtls_svc_key_id_t key_id = MBEDTLS_SVC_KEY_ID_INIT;
+  ret = mbedtls_pk_import_into_psa(&pk_prv, &attributes, &key_id);
+  if (ret != 0) return mbedtls_error(process, ret);
+  Defer destroy_key{ [&key_id] { psa_destroy_key(key_id); } };
+
+  size_t actual_len = 0;
+  psa_status_t status = psa_raw_key_agreement(PSA_ALG_ECDH, key_id,
+                                              pk_pub.pub_raw, pk_pub.pub_raw_len,
+                                              ByteArray::Bytes(result).address(),
+                                              GLEN_MAX, &actual_len);
+  if (status != PSA_SUCCESS) {
+    return mbedtls_error(process, status);
   }
 
-  mbedtls_ecp_point R;
-  mbedtls_ecp_point_init(&R);
-
-  ret = mbedtls_ecp_mul(&ec_prv->grp, &R, &ec_prv->d, &ec_pub->Q, rsa_rng, null);
-  if (ret != 0) {
-    mbedtls_ecp_point_free(&R);    
-    return mbedtls_error(process, ret);
-  }
-
-  size_t glen = (ec_prv->grp.pbits + 7) / 8;
-  ASSERT(glen <= ByteArray::Bytes(result).length());
-
-  ret = mbedtls_mpi_write_binary(&R.X, ByteArray::Bytes(result).address(), glen);
-  
-  mbedtls_ecp_point_free(&R);
-
-  if (ret != 0) {    
-    return mbedtls_error(process, ret);
-  }
-
-  result->resize_external(process, glen);
+  result->resize_external(process, actual_len);
   return result;
 }
 }

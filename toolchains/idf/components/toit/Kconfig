@@ -232,6 +232,7 @@ menu "Toit"
         config TOIT_ENABLE_ESPNOW
             boolean "Enable ESP-Now on ESP32"
             default "y"
+            depends on !IDF_TARGET_ESP32P4 && ESP_WIFI_ENABLED
             help
                 ESP-Now support in the Toit binary.
 
