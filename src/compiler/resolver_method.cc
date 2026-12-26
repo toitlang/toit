@@ -1814,7 +1814,8 @@ void MethodResolver::visit_If(ast::If* node) {
     ir_no = resolve_expression(ast_no, "If branches may not evaluate to blocks");
   }
   ir::Expression* result;
-  if (has_declaring_condition) {
+  // The condition is an error, and not a definition, if the variable is a block.
+  if (has_declaring_condition && !ir_condition->is_Error()) {
     auto declaration = ir_condition->as_AssignmentDefine();
     auto local = declaration->local();
     auto ref = zone_new<ir::ReferenceLocal>(local, 0, local->range());
@@ -3965,6 +3966,11 @@ ir::Expression* MethodResolver::_assign_index(ast::Binary* node,
         // NOTE: this changes the tree into a DAG for Literal nodes.
         arguments_builder_store.add(argument);
       } else {
+        if (argument->is_block()) {
+          // The argument is needed twice, but blocks can't be stored in the temporary variable.
+          report_error(argument->range(), "Can't use a block as index of a compound assignment");
+          argument = zone_new<ir::Error>(argument->range(), list_of(argument));
+        }
         auto tmp = create_temp(argument);
         arguments_builder_read.add(zone_new<ir::ReferenceLocal>(tmp, 0, argument->range()));
         arguments_builder_store.add(zone_new<ir::ReferenceLocal>(tmp, 0, argument->range()));
