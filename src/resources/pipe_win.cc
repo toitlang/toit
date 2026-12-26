@@ -743,6 +743,36 @@ static DWORD __attribute__((stdcall)) copy_pipe_thread(void* data) {
   return result;
 }
 
+// The threads that copy data to stdout and stderr, and that might not have ended
+// yet. Protected by the global mutex.
+static std::vector<HANDLE> output_threads;
+
+// The writer only knows that its data is in the pipe to the copying thread. When
+// the program ends, that thread may still have to write it to the real output.
+static void wait_for_output_threads() {
+  // All resources are closed at this point, so the threads end once they have
+  // copied everything.
+  for (auto thread : output_threads) WaitForSingleObject(thread, INFINITE);
+}
+
+static void add_output_thread(HANDLE thread) {
+  static bool is_registered = false;
+  Locker locker(OS::global_mutex());
+  if (!is_registered) {
+    is_registered = true;
+    atexit(wait_for_output_threads);
+  }
+  // Release the ones that have ended, so that they don't accumulate if many Toit
+  // processes use the standard pipes.
+  for (size_t i = output_threads.size(); i > 0; i--) {
+    HANDLE other = output_threads[i - 1];
+    if (WaitForSingleObject(other, 0) != WAIT_OBJECT_0) continue;
+    CloseHandle(other);
+    output_threads.erase(output_threads.begin() + i - 1);
+  }
+  output_threads.push_back(thread);
+}
+
 PRIMITIVE(fd_to_pipe) {
   ARGS(PipeResourceGroup, resource_group, int, fd);
 
@@ -837,9 +867,9 @@ PRIMITIVE(fd_to_pipe) {
       SetLastError(error);
       WINDOWS_ERROR;
     }
-    // Detach the copy thread: closing the thread handle frees kernel resources
-    // once the thread exits without ever blocking the VM scheduler thread.
-    CloseHandle(thread);
+    // The thread is on its own from here on, so closing the pipe never blocks the
+    // VM. Only the end of the program waits for it.
+    add_output_thread(thread);
     pipe_resource = _new WritePipeResource(resource_group, write, event);
     ASSERT(pipe_resource);  // Can't fail on host platforms.
   }
