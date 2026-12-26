@@ -165,9 +165,9 @@ parse-resolv-conf_ resolv-conf/string -> List:
   resolv-conf.split "\n": | line/string |
     hash := line.index-of "#"
     if hash >= 0: line = line[..hash]
+    line = line.trim
     // The keyword and the address can be separated by spaces and tabs.
-    line = (line.replace --all "\t" " ").trim
-    if line.starts-with "nameserver ":
+    if line.starts-with "nameserver " or line.starts-with "nameserver\t":
       server := line[11..].trim
       if net.IpAddress.is-valid server --accept-ipv4=true --accept-ipv6=false:
         nameservers.add server
