@@ -418,8 +418,12 @@ uword toit_v2_allocate_double(void* process, uint64 bits);
 // point. 0 on failure.
 uword toit_v2_allocate_exception(void* process, uword value, uword message_kind,
                                  const uword* words, uword count);
-// MAY GC. Allocates an array of [length] elements, all [filler]. 0 on failure.
-uword toit_v2_allocate_array(void* process, uword length, uword filler);
+// MAY GC (steps 1 and 2). Runs one step of the primitive GC-and-retry
+// protocol for a Rust primitive that returned NeedsGc: step 1 scavenges,
+// step 2 runs a full/cross-process GC (setting retrying_primitive_), step 3
+// reports the allocation failure and calls leave_primitive(), step 0 calls
+// leave_primitive() after a successful or non-OOM retry.
+void toit_v2_collect(void* process, uword step);
 // MAY GC. Replaces the current task's stack by one with at least [needed]
 // free words between the frames and the object stack.
 uword toit_v2_grow_stack(void* process, uword needed);

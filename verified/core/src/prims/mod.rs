@@ -225,7 +225,7 @@ pub fn call(module: u8, index: u16, mem: &StackMem, at: usize, n: usize, heap: &
         // The task primitives are completed by the machine (C++).
         toit_spec::v2::prim::machine_completed(module, index) ==> r.0 is NotPorted,
         // The ports of `never_falls_back` complete the primitive in Rust.
-        module == 0 && never_falls_back(index as int, n as int) ==> completes(r.0),
+        (module == 0 && never_falls_back(index as int, n as int)) <==> completes_in_rust(r.0),
 {
     if module != 0 || n > 6 {
         return (PrimOutcome::NotPorted, Ghost(Value::Smi(0)));
@@ -402,6 +402,7 @@ pub fn family(i: usize) -> (f: u8)
             | ix::COUNT_LEADING_ZEROS
             | ix::POPCOUNT
             | ix::OBJECT_CLASS_ID
+            | ix::WORD_SIZE
             => 1,
         ix::ARRAY_LENGTH
             | ix::ARRAY_AT
@@ -439,6 +440,11 @@ pub fn family(i: usize) -> (f: u8)
             | ix::READ_UINT_LITTLE_ENDIAN | ix::PUT_UINT_BIG_ENDIAN | ix::PUT_UINT_LITTLE_ENDIAN
             | ix::PUT_FLOAT_64_LITTLE_ENDIAN | ix::PUT_FLOAT_32_LITTLE_ENDIAN
             | ix::INT_VECTOR_EQUALS | ix::STRING_FROM_RUNE
+            | ix::INT64_TO_STRING | ix::UINT64_TO_STRING
+            | ix::PRINTF_STYLE_INT64_TO_STRING | ix::SMI_TO_STRING_BASE_10
+            | ix::INT_PARSE | ix::CRC
+            | ix::BYTE_ARRAY_IS_VALID_STRING_CONTENT | ix::BYTE_ARRAY_CONVERT_TO_STRING
+            | ix::STRING_TO_UTF_16 | ix::UTF_16_TO_STRING
             => 3,
         ix::FLOAT_UNARY_MINUS
             | ix::FLOAT_SQRT
@@ -487,61 +493,130 @@ pub open spec fn never_falls_back(i: int, n: int) -> bool {
     ||| never_falls_back_floats(i, n)
 }
 
-/// Integers: results in the smi range, no allocation.
+/// Integers: all 39 ported integer primitives.
 pub open spec fn never_falls_back_ints(i: int, n: int) -> bool {
+    ||| (i == ix::SMI_ADD && n == 2)
+    ||| (i == ix::SMI_SUBTRACT && n == 2)
+    ||| (i == ix::SMI_MULTIPLY && n == 2)
+    ||| (i == ix::SMI_DIVIDE && n == 2)
     ||| (i == ix::SMI_MOD && n == 2)
+    ||| (i == ix::SMI_AND && n == 2)
+    ||| (i == ix::SMI_OR && n == 2)
+    ||| (i == ix::SMI_XOR && n == 2)
     ||| (i == ix::SMI_SHIFT_RIGHT && n == 2)
-    ||| (i == ix::SMI_NOT && n == 1)
-    ||| (i == ix::COUNT_LEADING_ZEROS && n == 1)
-    ||| (i == ix::POPCOUNT && n == 1)
-    ||| (i == ix::OBJECT_CLASS_ID && n == 1)
+    ||| (i == ix::SMI_UNSIGNED_SHIFT_RIGHT && n == 2)
+    ||| (i == ix::SMI_SHIFT_LEFT && n == 2)
     ||| (i == ix::SMI_LESS_THAN && n == 2)
     ||| (i == ix::SMI_LESS_THAN_OR_EQUAL && n == 2)
     ||| (i == ix::SMI_GREATER_THAN && n == 2)
     ||| (i == ix::SMI_GREATER_THAN_OR_EQUAL && n == 2)
     ||| (i == ix::SMI_EQUALS && n == 2)
+    ||| (i == ix::LARGE_INTEGER_ADD && n == 2)
+    ||| (i == ix::LARGE_INTEGER_SUBTRACT && n == 2)
+    ||| (i == ix::LARGE_INTEGER_MULTIPLY && n == 2)
+    ||| (i == ix::LARGE_INTEGER_DIVIDE && n == 2)
+    ||| (i == ix::LARGE_INTEGER_MOD && n == 2)
+    ||| (i == ix::LARGE_INTEGER_AND && n == 2)
+    ||| (i == ix::LARGE_INTEGER_OR && n == 2)
+    ||| (i == ix::LARGE_INTEGER_XOR && n == 2)
+    ||| (i == ix::LARGE_INTEGER_SHIFT_RIGHT && n == 2)
+    ||| (i == ix::LARGE_INTEGER_UNSIGNED_SHIFT_RIGHT && n == 2)
+    ||| (i == ix::LARGE_INTEGER_SHIFT_LEFT && n == 2)
     ||| (i == ix::LARGE_INTEGER_LESS_THAN && n == 2)
     ||| (i == ix::LARGE_INTEGER_LESS_THAN_OR_EQUAL && n == 2)
     ||| (i == ix::LARGE_INTEGER_GREATER_THAN && n == 2)
     ||| (i == ix::LARGE_INTEGER_GREATER_THAN_OR_EQUAL && n == 2)
     ||| (i == ix::LARGE_INTEGER_EQUALS && n == 2)
+    ||| (i == ix::SMI_UNARY_MINUS && n == 1)
+    ||| (i == ix::SMI_NOT && n == 1)
+    ||| (i == ix::LARGE_INTEGER_UNARY_MINUS && n == 1)
+    ||| (i == ix::LARGE_INTEGER_NOT && n == 1)
+    ||| (i == ix::COUNT_LEADING_ZEROS && n == 1)
+    ||| (i == ix::POPCOUNT && n == 1)
+    ||| (i == ix::OBJECT_CLASS_ID && n == 1)
+    ||| (i == ix::WORD_SIZE && n == 0)
 }
 
-/// Arrays: no allocation, no list backing.
+/// Arrays: all 8 ported array and list primitives.
 pub open spec fn never_falls_back_arrays(i: int, n: int) -> bool {
     ||| (i == ix::ARRAY_LENGTH && n == 1)
     ||| (i == ix::ARRAY_AT && n == 2)
     ||| (i == ix::ARRAY_AT_PUT && n == 3)
+    ||| (i == ix::ARRAY_NEW && n == 2)
+    ||| (i == ix::ARRAY_EXPAND && n == 4)
     ||| (i == ix::ARRAY_REPLACE && n == 5)
     ||| (i == ix::REBUILD_HASH_INDEX && n == 2)
     ||| (i == ix::LIST_ADD && n == 2)
 }
 
-/// Strings and blobs without allocation: strings only, or blobs where an
-/// opaque byte array is a failure (a resource proxy) or the empty blob (a
-/// neutered one), as for the C++; the byte-array accessors, which read an
-/// opaque byte array's tag and length as the C++ does.
+/// Strings, byte arrays, and blobs: all 33 ported primitives.
 pub open spec fn never_falls_back_blobs(i: int, n: int) -> bool {
-    ||| (i == ix::STRING_HASH_CODE && n == 1)
-    ||| (i == ix::STRING_RAW_AT && n == 2)
-    ||| (i == ix::STRING_COMPARE && n == 2)
-    ||| (i == ix::INT_VECTOR_EQUALS && n == 2)
     ||| (i == ix::BYTE_ARRAY_IS_RAW_BYTES && n == 1)
     ||| (i == ix::BYTE_ARRAY_LENGTH && n == 1)
-    ||| (i == ix::BYTE_ARRAY_AT && n == 2)
-    ||| (i == ix::BYTE_ARRAY_AT_PUT && n == 3)
+    ||| (i == ix::STRING_LENGTH && n == 1)
+    ||| (i == ix::STRING_HASH_CODE && n == 1)
+    ||| (i == ix::BLOB_HASH_CODE && n == 1)
     ||| (i == ix::STRING_RUNE_COUNT && n == 1)
+    ||| (i == ix::CONCAT_STRINGS && n == 1)
+    ||| (i == ix::BYTE_ARRAY_AT && n == 2)
+    ||| (i == ix::BYTE_ARRAY_NEW && n == 2)
+    ||| (i == ix::STRING_AT && n == 2)
+    ||| (i == ix::STRING_RAW_AT && n == 2)
     ||| (i == ix::BLOB_EQUALS && n == 2)
-    ||| (i == ix::BLOB_INDEX_OF && n == 4)
-    ||| (i == ix::COMPARE_SIMPLE_JSON_STRING && n == 3)
+    ||| (i == ix::STRING_COMPARE && n == 2)
+    ||| (i == ix::STRING_ADD && n == 2)
+    ||| (i == ix::JSON_SKIP_WHITESPACE && n == 2)
+    ||| (i == ix::HASH_SIMPLE_JSON_STRING && n == 2)
     ||| (i == ix::SIZE_OF_JSON_NUMBER && n == 2)
+    ||| (i == ix::BYTE_ARRAY_AT_PUT && n == 3)
+    ||| (i == ix::STRING_SLICE && n == 3)
+    ||| (i == ix::COMPARE_SIMPLE_JSON_STRING && n == 3)
+    ||| (i == ix::BLOB_INDEX_OF && n == 4)
+    ||| (i == ix::BYTE_ARRAY_REPLACE && n == 5)
+    ||| (i == ix::STRING_WRITE_TO_BYTE_ARRAY && n == 5)
+    ||| (i == ix::READ_INT_BIG_ENDIAN && n == 4)
+    ||| (i == ix::READ_UINT_BIG_ENDIAN && n == 4)
+    ||| (i == ix::READ_INT_LITTLE_ENDIAN && n == 4)
+    ||| (i == ix::READ_UINT_LITTLE_ENDIAN && n == 4)
+    ||| (i == ix::PUT_UINT_BIG_ENDIAN && n == 5)
+    ||| (i == ix::PUT_UINT_LITTLE_ENDIAN && n == 5)
+    ||| (i == ix::PUT_FLOAT_64_LITTLE_ENDIAN && n == 4)
+    ||| (i == ix::PUT_FLOAT_32_LITTLE_ENDIAN && n == 4)
+    ||| (i == ix::INT_VECTOR_EQUALS && n == 2)
+    ||| (i == ix::STRING_FROM_RUNE && n == 1)
+    ||| (i == ix::INT64_TO_STRING && n == 2)
+    ||| (i == ix::UINT64_TO_STRING && n == 1)
+    ||| (i == ix::PRINTF_STYLE_INT64_TO_STRING && n == 2)
+    ||| (i == ix::SMI_TO_STRING_BASE_10 && n == 1)
+    ||| (i == ix::INT_PARSE && n == 4)
+    ||| (i == ix::CRC && n == 6)
+    ||| (i == ix::BYTE_ARRAY_IS_VALID_STRING_CONTENT && n == 3)
+    ||| (i == ix::BYTE_ARRAY_CONVERT_TO_STRING && n == 3)
+    ||| (i == ix::STRING_TO_UTF_16 && n == 1)
+    ||| (i == ix::UTF_16_TO_STRING && n == 1)
 }
 
-/// Floats: no new double.
+/// Floats: all 26 ported float primitives.
 pub open spec fn never_falls_back_floats(i: int, n: int) -> bool {
+    ||| (i == ix::FLOAT_UNARY_MINUS && n == 1)
+    ||| (i == ix::FLOAT_SQRT && n == 1)
+    ||| (i == ix::FLOAT_CEIL && n == 1)
+    ||| (i == ix::FLOAT_FLOOR && n == 1)
+    ||| (i == ix::FLOAT_TRUNC && n == 1)
     ||| (i == ix::FLOAT_SIGN && n == 1)
     ||| (i == ix::FLOAT_IS_NAN && n == 1)
     ||| (i == ix::FLOAT_IS_FINITE && n == 1)
+    ||| (i == ix::FLOAT_TO_RAW && n == 1)
+    ||| (i == ix::FLOAT_TO_RAW32 && n == 1)
+    ||| (i == ix::NUMBER_TO_FLOAT && n == 1)
+    ||| (i == ix::NUMBER_TO_INTEGER && n == 1)
+    ||| (i == ix::RAW_TO_FLOAT && n == 1)
+    ||| (i == ix::RAW32_TO_FLOAT && n == 1)
+    ||| (i == ix::FLOAT_ADD && n == 2)
+    ||| (i == ix::FLOAT_SUBTRACT && n == 2)
+    ||| (i == ix::FLOAT_MULTIPLY && n == 2)
+    ||| (i == ix::FLOAT_DIVIDE && n == 2)
+    ||| (i == ix::FLOAT_MOD && n == 2)
     ||| (i == ix::FLOAT_LESS_THAN && n == 2)
     ||| (i == ix::FLOAT_LESS_THAN_OR_EQUAL && n == 2)
     ||| (i == ix::FLOAT_GREATER_THAN && n == 2)
@@ -551,9 +626,15 @@ pub open spec fn never_falls_back_floats(i: int, n: int) -> bool {
     ||| (i == ix::MIN_SPECIAL_COMPARE_TO && n == 2)
 }
 
-/// A primitive outcome that completes the PRIMITIVE without C++.
+/// A primitive outcome that completes the PRIMITIVE immediately without allocation retry.
 pub open spec fn completes(r: PrimOutcome) -> bool {
     r is Success || r is Failure
+}
+
+/// A primitive outcome that completes the PRIMITIVE in Rust (possibly after
+/// `NeedsGc` collection and retry) without falling back to the C++ primitive.
+pub open spec fn completes_in_rust(r: PrimOutcome) -> bool {
+    !(r is NotPorted)
 }
 
 /// The dispatch table of the core module.
@@ -566,12 +647,12 @@ pub fn dispatch(index: u16, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         contract(c.p, index as int, a, old(heap), final(heap), r.0, r.1@),
         (index == 115 || index == 116) ==> r.0 is NotPorted,
-        never_falls_back(index as int, a.n as int) ==> completes(r.0),
+        never_falls_back(index as int, a.n as int) <==> completes_in_rust(r.0),
 {
     let i = index as usize;
     proof {
+        assert(i as int == index as int);
         if never_falls_back(index as int, a.n as int) {
-            assert(i as int == index as int);
             assert(never_falls_back_ints(i as int, a.n as int) || never_falls_back_arrays(i as int, a.n as int)
                 || never_falls_back_blobs(i as int, a.n as int) || never_falls_back_floats(i as int, a.n as int));
         }
@@ -736,6 +817,25 @@ pub proof fn lemma_post_refl(p: &Program, h: &Heap)
     } by {
         match objs[i].body {
             Body::Instance(f) => {},
+            _ => {},
+        }
+    }
+}
+
+/// Arguments valid in `h0` remain valid after a `heap_post` transition to `h1`.
+pub proof fn lemma_args_post(p: &Program, h0: &Heap, h1: &Heap, a: &Args)
+    requires heap_post(p, h0, h1), args_rel(a, h0),
+    ensures args_rel(a, h1),
+{
+    assert forall|k: int| 0 <= k < a.n implies a.w@[k] == enc(h1.addrs(), #[trigger] a.vs@[k])
+        && good(h1.objs(), a.vs@[k]) && encodable(h1.addrs(), a.vs@[k]) by {
+        let v = a.vs@[k];
+        assert(a.w@[k] == enc(h0.addrs(), v));
+        assert(good(h0.objs(), v) && encodable(h0.addrs(), v));
+        match v {
+            Value::Obj(id) => {
+                assert(h1.addrs().subrange(0, h0.addrs().len() as int)[id as int] == h0.addrs()[id as int]);
+            },
             _ => {},
         }
     }

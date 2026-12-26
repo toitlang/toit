@@ -28,6 +28,7 @@
 // primitive reads its arguments, the stack re-read after a GC, the copies
 // of stack growth, and the epoch accounting the core relies on (an
 // unchanged epoch word means nothing moved).
+#include <stdlib.h>
 #include "../model/objects.gen.h"
 #include "../model/retry.h"
 //@ #include "../model/arith.gh"
@@ -36,6 +37,7 @@
 // verifies those bodies with ownership of a whole instance.
 #define Instance_at Instance_at_field
 #define Instance_at_put__word_Objectp Instance_at_put_field
+#define Instance_at_put__int_Objectp Instance_at_put_field
 #define HeapObject__at_put HeapObject_store_remembered_field
 
 typedef struct Object Stack;
@@ -476,15 +478,127 @@ Object *Program_malloc_failed(Program *self);
 Object *Program_cross_process_gc(Program *self);
 //@ requires [_]program(self, ?ids);
 //@ ensures result == root_cross_process_gc(self);
-// C++: the lambda at src/interpreter_v2.cc:358:54 (the closure rules)
-struct toit_v2_allocate_instance_lambda1 { Process *process; uword class_id; };
-HeapObject *toit_v2_allocate_instance_lambda1_call(struct toit_v2_allocate_instance_lambda1 *closure);
+
+// Exception allocation support (toit_v2_allocate_exception).
+struct HeapRoot {
+  Object *obj_;
+};
+typedef struct HeapRoot HeapRoot;
+/*@
+fixpoint int exception_cid(Program *prog) {
+  return nth(Program_exception_class_id_INDEX, builtin_ids(prog));
+}
+fixpoint oinfo v_obj(vmv v, void *r) {
+  switch (v) { case vmv(s, len, top, ft, bci, bs, objs, H): return H(r); }
+}
+lemma void v_obj_instance_new(vmv b, void *r, int c)
+  requires instance_new(v_H(b), r, c) == true;
+  ensures has_tag(v_H(b), r, INSTANCE_TAG) == true &*& header_cid(o_hw(v_obj(b, r))) == c &*& o_len(v_obj(b, r)) == class_fields(c);
+{
+  switch (b) { case vmv(s, len, top, ft, bci, bs, objs, H): }
+}
+predicate ext_root(Process *p, HeapRoot *r; bool is_const, Object *orig);
+predicate exception_alloc_post(Process *p, Program *prog, vmv a, int n, vmv b, int n2, Object *val, void *r) =
+  same_frames(a, b) == true &*& n <= n2 &*& n2 <= n + 6 * GC_EPOCHS &*&
+  (r == 0 ? true :
+     mem(r, v_objs(b)) == true &*&
+     instance_new(v_H(b), r, exception_cid(prog)) == true &*&
+     in_program_heap(p, r) == false &*&
+     nth(0, o_words(v_obj(b, r))) == val &*&
+     good(v_objs(b), nth(1, o_words(v_obj(b, r)))) == true);
+
+lemma void vm_open_field(Process *p, vmv b, int nb, void *inst, int index)
+  requires vm(p, b, nb) &*& mem(inst, v_objs(b)) == true &*& has_tag(v_H(b), inst, INSTANCE_TAG) == true &*&
+           0 <= index &*& index < o_len(v_obj(b, inst));
+  ensures format2_heap(process_heap_address(p)) == true &*&
+          current_stack(p, _, v_s(b)) &*& stack(v_s(b), v_len(b), v_top(b), v_ftop(b), ?bci, ?bs) &*&
+          stack_ok(v_len(b), v_top(b), v_ftop(b), bs) == true &*&
+          epoch(p, nb) &*& 0 <= nb &*&
+          b == vmv(v_s(b), v_len(b), v_top(b), v_ftop(b), bci, bs, v_objs(b), v_H(b)) &*&
+          header(inst, o_hw(v_obj(b, inst))) &*& addr_ok(inst) == true &*& 1 <= (uword)inst &*&
+          obj_facts(v_objs(b), v_H(b), inst) == true &*& o_aux(v_obj(b, inst)) == nil &*&
+          length(o_words(v_obj(b, inst))) == o_len(v_obj(b, inst)) &*&
+          forall(o_words(v_obj(b, inst)), (good)(v_objs(b))) == true &*&
+          pointers((void **)raw(inst) + 1, index, take(index, o_words(v_obj(b, inst)))) &*&
+          pointer((void **)raw(inst) + 1 + index, nth(index, o_words(v_obj(b, inst)))) &*&
+          pointers((void **)raw(inst) + 1 + index + 1, o_len(v_obj(b, inst)) - index - 1, drop(index + 1, o_words(v_obj(b, inst)))) &*&
+          heap_rest(v_objs(b), v_H(b), inst) &*& o_len(v_obj(b, inst)) <= MAX_OBJECT_WORDS;
+{
+  open vm(p, b, nb);
+  heap_open(inst);
+  open body(inst, _, _, _, _, _);
+  open instance_body(inst, _, _);
+  pointers_focus((void **)raw(inst) + 1, index);
+}
+
+lemma void vm_close_field(Process *p, vmv b, int nb, void *inst, int index, Object *val)
+  requires format2_heap(process_heap_address(p)) == true &*&
+           current_stack(p, _, v_s(b)) &*& stack(v_s(b), v_len(b), v_top(b), v_ftop(b), ?bci, ?bs) &*&
+           stack_ok(v_len(b), v_top(b), v_ftop(b), bs) == true &*&
+           epoch(p, nb) &*& 0 <= nb &*&
+           b == vmv(v_s(b), v_len(b), v_top(b), v_ftop(b), bci, bs, v_objs(b), v_H(b)) &*&
+           mem(inst, v_objs(b)) == true &*& has_tag(v_H(b), inst, INSTANCE_TAG) == true &*&
+           0 <= index &*& index < o_len(v_obj(b, inst)) &*& good(v_objs(b), val) == true &*&
+           addr_ok(inst) == true &*& o_len(v_obj(b, inst)) <= MAX_OBJECT_WORDS &*&
+           obj_facts(v_objs(b), v_H(b), inst) == true &*& o_aux(v_obj(b, inst)) == nil &*&
+           length(o_words(v_obj(b, inst))) == o_len(v_obj(b, inst)) &*&
+           forall(o_words(v_obj(b, inst)), (good)(v_objs(b))) == true &*&
+           header(inst, o_hw(v_obj(b, inst))) &*&
+           pointers((void **)raw(inst) + 1, index, take(index, o_words(v_obj(b, inst)))) &*&
+           pointer((void **)raw(inst) + 1 + index, val) &*&
+           pointers((void **)raw(inst) + 1 + index + 1, o_len(v_obj(b, inst)) - index - 1, drop(index + 1, o_words(v_obj(b, inst)))) &*&
+           heap_rest(v_objs(b), v_H(b), inst);
+  ensures vm(p, with_heap(b, v_objs(b), put_field(v_H(b), inst, index, val)), nb);
+{
+  list<void *> objs = v_objs(b);
+  fixpoint(void *, oinfo) H = v_H(b);
+  pointers_unfocus((void **)raw(inst) + 1, index, o_words(H(inst)));
+  fixpoint(void *, oinfo) H2 = put_field(H, inst, index, val);
+  close instance_body(inst, o_len(H(inst)), update(index, val, o_words(H(inst))));
+  close body(inst, 2 * INSTANCE_TAG, o_len(H2(inst)), o_aux(H2(inst)), o_number(H2(inst)), o_words(H2(inst)));
+  open heap_rest(objs, H, inst);
+  distinct_mem_remove(inst, objs);
+  heap_rest_put(remove(inst, objs), objs, H, inst, index, val);
+  close heap_rest(objs, H2, inst);
+  open header(inst, _);
+  close header(inst, o_hw(H2(inst)));
+  forall_good_update(o_words(H(inst)), objs, index, val);
+  heap_close(inst);
+  close vm(p, with_heap(b, objs, H2), nb);
+}
+@*/
+void HeapRoot_ctor(HeapRoot *self, Object *obj);
+//@ requires self->obj_ |-> _;
+//@ ensures self->obj_ |-> obj;
+void ObjectHeap_add_external_root(ObjectHeap *self, HeapRoot *root);
+/*@ requires [?fp]process(?p, ?prog, ?ids) &*& self == process_heap_address(p) &*& vm(p, ?a, ?n) &*&
+             root->obj_ |-> ?o &*& good(v_objs(a), o) == true; @*/
+/*@ ensures [fp]process(p, prog, ids) &*& vm(p, a, n) &*&
+            ext_root(p, root, is_smi_w((uword)o) || in_program_heap(p, o), o); @*/
+void ObjectHeap_remove_external_root(ObjectHeap *self, HeapRoot *root);
+/*@ requires [?fp]process(?p, ?prog, ?ids) &*& self == process_heap_address(p) &*& vm(p, ?b, ?n) &*&
+             ext_root(p, root, ?is_const, ?orig); @*/
+/*@ ensures [fp]process(p, prog, ids) &*& vm(p, b, n) &*&
+            root->obj_ |-> ?o2 &*& good(v_objs(b), o2) == true &*& (is_const ? o2 == orig : true); @*/
+// C++: the lambda at src/interpreter_v2.cc:372:77 (the closure rules)
+struct v2_allocate_instance_lambda1 { Process *process; uword class_id; };
+HeapObject *v2_allocate_instance_lambda1_call(struct v2_allocate_instance_lambda1 *closure);
 /*@ requires [?fc]closure->process |-> ?p &*& [fc]closure->class_id |-> ?c &*& [?fp]process(p, ?prog, ?ids) &*& heap(?objs, ?H) &*&
                c < MAX_CLASS_IDS &*& class_tag(c) == INSTANCE_TAG; @*/
 /*@ ensures [fc]closure->process |-> p &*& [fc]closure->class_id |-> c &*& [fp]process(p, prog, ids) &*&
               allocated(objs, H, p, result, ?objs2, ?H2) &*& (result == 0 ? true : instance_new(H2, result, c) == true); @*/
 
-// C++: the lambda at src/interpreter_v2.cc:430:52 (the closure rules)
+// C++: the lambda at src/interpreter_v2.cc:419:68 (the closure rules)
+struct v2_allocate_byte_array_lambda1 { Process *process; word size; };
+HeapObject *v2_allocate_byte_array_lambda1_call(struct v2_allocate_byte_array_lambda1 *closure);
+/*@ requires [?fc]closure->process |-> ?p &*& [fc]closure->size |-> ?sz &*& [?fp]process(p, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+               0 <= sz &*& sz <= MAX_BLOB; @*/
+/*@ ensures [fc]closure->process |-> p &*& [fc]closure->size |-> sz &*& [fp]process(p, prog, ids) &*&
+              allocated(objs, H, p, result, ?objs2, ?H2) &*&
+              (result == 0 ? true : has_tag(H2, result, BYTE_ARRAY_TAG) == true &*&
+                blob_ok(H2, result, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(H2, result) == sz); @*/
+
+// C++: the lambda at src/interpreter_v2.cc:467:76 (the closure rules)
 struct toit_v2_allocate_double_lambda1 { Process *process; double value; };
 HeapObject *toit_v2_allocate_double_lambda1_call(struct toit_v2_allocate_double_lambda1 *closure);
 //@ requires [?fc]closure->process |-> ?p &*& [fc]closure->value |-> ?v &*& [?fp]process(p, ?prog, ?ids) &*& heap(?objs, ?H);
@@ -661,12 +775,20 @@ uword toit_v2_current_stack(void *process);
 //@ ensures [f]current_stack((Process *)process, t, s) &*& result == (uword)s;
 
 // C++: src/interpreter_v2.cc v2_allocate
-uword v2_allocate__toit_v2_allocate_instance_lambda1(Process *process, char *reason, struct toit_v2_allocate_instance_lambda1 *allocate);
+HeapObject *v2_allocate__v2_allocate_instance_lambda1(Process *process, char *reason, struct v2_allocate_instance_lambda1 *allocate);
 /*@ requires [?fc]allocate->process |-> process &*& [fc]allocate->class_id |-> ?c &*& [?fp]process(process, ?prog, ?ids) &*&
              vm(process, ?a, ?n) &*& c < MAX_CLASS_IDS &*& class_tag(c) == INSTANCE_TAG; @*/
 /*@ ensures [fc]allocate->process |-> process &*& [fc]allocate->class_id |-> c &*& [fp]process(process, prog, ids) &*&
-            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, ?r, ?objsm, ?Hm) &*& result == (uword)r &*&
-            (r == 0 ? true : instance_new(v_H(b), r, c) == true); @*/
+            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : instance_new(v_H(b), result, c) == true); @*/
+
+// C++: src/interpreter_v2.cc v2_allocate_instance
+Instance *v2_allocate_instance(Process *process, uword class_id);
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& vm(process, ?a, ?n) &*&
+             class_id < MAX_CLASS_IDS &*& class_tag(class_id) == INSTANCE_TAG; @*/
+/*@ ensures [fp]process(process, prog, ids) &*& vm(process, ?b, ?n2) &*&
+            alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : instance_new(v_H(b), result, class_id) == true); @*/
 
 // C++: src/interpreter_v2.cc toit_v2_allocate_instance
 uword toit_v2_allocate_instance(void *raw_process, uword class_id);
@@ -676,13 +798,71 @@ uword toit_v2_allocate_instance(void *raw_process, uword class_id);
             alloc_post((Process *)raw_process, a, n, b, n2, ?r, ?objsm, ?Hm) &*& result == (uword)r &*&
             (r == 0 ? true : instance_new(v_H(b), r, class_id) == true); @*/
 
+// C++: src/heap_roots.h toit::HeapRoot::slot
+Object **HeapRoot_slot(HeapRoot *self);
+//@ requires true;
+//@ ensures result == &self->obj_;
+
+// C++: src/interpreter_v2.cc v2_encode_exception_trace (trusted: contract only)
+bool v2_encode_exception_trace(Process *process, Object *value, uword message_kind, uword *words, uword count, uint8 **out_buffer, word *out_size);
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& vm(process, ?a, ?n) &*&
+             good(v_objs(a), value) == true &*& count <= 4 &*&
+             [?fw]uintptrs((uword *)words, count, ?ws) &*&
+             *out_buffer |-> _ &*& *out_size |-> _; @*/
+/*@ ensures [fp]process(process, prog, ids) &*& vm(process, a, n) &*&
+            [fw]uintptrs((uword *)words, count, ws) &*&
+            (result ?
+               *out_buffer |-> ?buf &*& *out_size |-> ?sz &*&
+               0 <= sz &*& sz <= MAX_BLOB &*&
+               malloc_block(buf, ?cap) &*& sz <= cap &*& uchars(buf, cap, _) :
+               *out_buffer |-> _ &*& *out_size |-> _); @*/
+
+// C++: src/interpreter_v2.cc v2_copy_byte_array_content (trusted: contract only)
+void v2_copy_byte_array_content(ByteArray *array, uint8 *source, word size);
+/*@ requires [?fp]process(?p, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+             mem(array, objs) == true &*& has_tag(H, array, BYTE_ARRAY_TAG) == true &*&
+             blob_ok(H, array, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(H, array) == size &*&
+             in_program_heap(p, array) == false &*& 0 <= size &*&
+             [?fs]uchars((uint8 *)source, size, ?bs); @*/
+/*@ ensures [fp]process(p, prog, ids) &*& heap(objs, H) &*&
+            [fs]uchars((uint8 *)source, size, bs); @*/
+
 // C++: src/interpreter_v2.cc v2_allocate
-uword v2_allocate__toit_v2_allocate_double_lambda1(Process *process, char *reason, struct toit_v2_allocate_double_lambda1 *allocate);
+HeapObject *v2_allocate__v2_allocate_byte_array_lambda1(Process *process, char *reason, struct v2_allocate_byte_array_lambda1 *allocate);
+/*@ requires [?fc]allocate->process |-> process &*& [fc]allocate->size |-> ?sz &*& [?fp]process(process, ?prog, ?ids) &*&
+             vm(process, ?a, ?n) &*& 0 <= sz &*& sz <= MAX_BLOB; @*/
+/*@ ensures [fc]allocate->process |-> process &*& [fc]allocate->size |-> sz &*& [fp]process(process, prog, ids) &*&
+            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : has_tag(v_H(b), result, BYTE_ARRAY_TAG) == true &*&
+              blob_ok(v_H(b), result, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(v_H(b), result) == sz); @*/
+
+// C++: src/interpreter_v2.cc v2_allocate_byte_array
+ByteArray *v2_allocate_byte_array(Process *process, word size);
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& vm(process, ?a, ?n) &*& 0 <= size &*& size <= MAX_BLOB; @*/
+/*@ ensures [fp]process(process, prog, ids) &*& vm(process, ?b, ?n2) &*&
+            alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : has_tag(v_H(b), result, BYTE_ARRAY_TAG) == true &*&
+              blob_ok(v_H(b), result, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(v_H(b), result) == size); @*/
+
+// C++: src/interpreter_v2.cc toit_v2_allocate_exception
+uword toit_v2_allocate_exception(void *raw_process, uword raw_value, uword message_kind, uword *words, uword count);
+/*@ requires [?fp]process((Process *)raw_process, ?prog, ?ids) &*& vm((Process *)raw_process, ?a, ?n) &*&
+             0 <= exception_cid(prog) &*& exception_cid(prog) < MAX_CLASS_IDS &*&
+             class_tag(exception_cid(prog)) == INSTANCE_TAG &*& class_fields(exception_cid(prog)) == 2 &*&
+             good(v_objs(a), (Object *)raw_value) == true &*&
+             (is_smi_w(raw_value) || in_program_heap((Process *)raw_process, (Object *)raw_value) == true) &*&
+             count <= 4 &*& [?fw]uintptrs((uword *)words, count, ?ws); @*/
+/*@ ensures [fp]process((Process *)raw_process, prog, ids) &*& [fw]uintptrs((uword *)words, count, ws) &*&
+            vm((Process *)raw_process, ?b, ?n2) &*&
+            exception_alloc_post((Process *)raw_process, prog, a, n, b, n2, (Object *)raw_value, ?r) &*& result == (uword)r; @*/
+
+// C++: src/interpreter_v2.cc v2_allocate
+HeapObject *v2_allocate__toit_v2_allocate_double_lambda1(Process *process, char *reason, struct toit_v2_allocate_double_lambda1 *allocate);
 /*@ requires [?fc]allocate->process |-> process &*& [fc]allocate->value |-> ?v &*& [?fp]process(process, ?prog, ?ids) &*&
              vm(process, ?a, ?n); @*/
 /*@ ensures [fc]allocate->process |-> process &*& [fc]allocate->value |-> v &*& [fp]process(process, prog, ids) &*&
-            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, ?r, ?objsm, ?Hm) &*& result == (uword)r &*&
-            (r == 0 ? true : has_tag(v_H(b), r, DOUBLE_TAG) == true); @*/
+            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : has_tag(v_H(b), result, DOUBLE_TAG) == true); @*/
 
 // C++: src/interpreter_v2.cc toit_v2_allocate_double
 uword toit_v2_allocate_double(void *raw_process, uint64 bits);
@@ -690,6 +870,12 @@ uword toit_v2_allocate_double(void *raw_process, uint64 bits);
 /*@ ensures [fp]process((Process *)raw_process, prog, ids) &*& vm((Process *)raw_process, ?b, ?n2) &*&
             alloc_post((Process *)raw_process, a, n, b, n2, ?r, ?objsm, ?Hm) &*& result == (uword)r &*&
             (r == 0 ? true : has_tag(v_H(b), r, DOUBLE_TAG) == true); @*/
+
+// C++: src/interpreter_v2.cc toit_v2_collect
+void toit_v2_collect(void *raw_process, uword step);
+//@ requires vm((Process *)raw_process, ?a, ?n);
+/*@ ensures vm((Process *)raw_process, ?b, ?n2) &*& vm_equiv(a, b) == true &*& n <= n2 &*&
+            (step == 0 || step == 3 ? b == a && n2 == n : true); @*/
 
 // C++: src/interpreter_v2.cc toit_v2_try_allocate_large_integer
 uword toit_v2_try_allocate_large_integer(void *raw_process, int64 value);
@@ -1170,16 +1356,16 @@ uword toit_v2_current_stack(void *process)
 }
 
 // C++: src/interpreter_v2.cc v2_allocate
-uword v2_allocate__toit_v2_allocate_instance_lambda1(Process *process, char *reason, struct toit_v2_allocate_instance_lambda1 *allocate)
+HeapObject *v2_allocate__v2_allocate_instance_lambda1(Process *process, char *reason, struct v2_allocate_instance_lambda1 *allocate)
 /*@ requires [?fc]allocate->process |-> process &*& [fc]allocate->class_id |-> ?c &*& [?fp]process(process, ?prog, ?ids) &*&
              vm(process, ?a, ?n) &*& c < MAX_CLASS_IDS &*& class_tag(c) == INSTANCE_TAG; @*/
 /*@ ensures [fc]allocate->process |-> process &*& [fc]allocate->class_id |-> c &*& [fp]process(process, prog, ids) &*&
-            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, ?r, ?objsm, ?Hm) &*& result == (uword)r &*&
-            (r == 0 ? true : instance_new(v_H(b), r, c) == true); @*/
+            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : instance_new(v_H(b), result, c) == true); @*/
 {
   //@ open vm(process, a, n);
   //@ assert heap(?objs0, ?H0);
-  HeapObject *result = toit_v2_allocate_instance_lambda1_call(allocate);
+  HeapObject *result = v2_allocate_instance_lambda1_call(allocate);
   //@ open allocated(objs0, H0, process, result, ?objs1, ?H1);
   //@ if (result != 0) heap_facts(result);
   //@ close vm(process, with_heap(a, objs1, H1), n);
@@ -1201,7 +1387,7 @@ uword v2_allocate__toit_v2_allocate_instance_lambda1(Process *process, char *rea
     //@ same_frames_trans(a, b, b2);
     //@ open vm(process, b2, nb2);
     //@ assert heap(?objs3, ?H3);
-    result = toit_v2_allocate_instance_lambda1_call(allocate);
+    result = v2_allocate_instance_lambda1_call(allocate);
     //@ open allocated(objs3, H3, process, result, ?objs4, ?H4);
     //@ if (result != 0) heap_facts(result);
     //@ close vm(process, with_heap(b2, objs4, H4), nb2);
@@ -1212,17 +1398,31 @@ uword v2_allocate__toit_v2_allocate_instance_lambda1(Process *process, char *rea
     //@ close alloc_post(process, a, n, with_heap(b2, objs4, H4), nb2, result, objs3, H3);
   }
   ObjectHeap_leave_primitive(Process_object_heap(process));
-  return (uword)result;
+  return result;
 }
 
-// C++: the lambda at src/interpreter_v2.cc:358:54 (the closure rules)
-HeapObject *toit_v2_allocate_instance_lambda1_call(struct toit_v2_allocate_instance_lambda1 *closure)
+// C++: the lambda at src/interpreter_v2.cc:372:77 (the closure rules)
+HeapObject *v2_allocate_instance_lambda1_call(struct v2_allocate_instance_lambda1 *closure)
 /*@ requires [?fc]closure->process |-> ?p &*& [fc]closure->class_id |-> ?c &*& [?fp]process(p, ?prog, ?ids) &*& heap(?objs, ?H) &*&
                c < MAX_CLASS_IDS &*& class_tag(c) == INSTANCE_TAG; @*/
 /*@ ensures [fc]closure->process |-> p &*& [fc]closure->class_id |-> c &*& [fp]process(p, prog, ids) &*&
               allocated(objs, H, p, result, ?objs2, ?H2) &*& (result == 0 ? true : instance_new(H2, result, c) == true); @*/
 {
   return ObjectHeap_allocate_instance(Process_object_heap(closure->process), Smi_from((word)closure->class_id));
+}
+
+// C++: src/interpreter_v2.cc v2_allocate_instance
+Instance *v2_allocate_instance(Process *process, uword class_id)
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& vm(process, ?a, ?n) &*&
+             class_id < MAX_CLASS_IDS &*& class_tag(class_id) == INSTANCE_TAG; @*/
+/*@ ensures [fp]process(process, prog, ids) &*& vm(process, ?b, ?n2) &*&
+            alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : instance_new(v_H(b), result, class_id) == true); @*/
+{
+  struct v2_allocate_instance_lambda1 closure1;
+  closure1.process = process;
+  closure1.class_id = class_id;
+  return (Instance *)v2_allocate__v2_allocate_instance_lambda1(process, "'allocate instance'", &closure1);
 }
 
 // C++: src/interpreter_v2.cc toit_v2_allocate_instance
@@ -1233,20 +1433,184 @@ uword toit_v2_allocate_instance(void *raw_process, uword class_id)
             alloc_post((Process *)raw_process, a, n, b, n2, ?r, ?objsm, ?Hm) &*& result == (uword)r &*&
             (r == 0 ? true : instance_new(v_H(b), r, class_id) == true); @*/
 {
-  struct toit_v2_allocate_instance_lambda1 closure1;
   Process *process = v2_process(raw_process);
-  closure1.process = process;
-  closure1.class_id = class_id;
-  return v2_allocate__toit_v2_allocate_instance_lambda1(process, "'allocate instance'", &closure1);
+  return (uword)v2_allocate_instance(process, class_id);
+}
+
+// C++: src/heap_roots.h toit::HeapRoot::slot
+Object **HeapRoot_slot(HeapRoot *self)
+//@ requires true;
+//@ ensures result == &self->obj_;
+{
+  return &self->obj_;
 }
 
 // C++: src/interpreter_v2.cc v2_allocate
-uword v2_allocate__toit_v2_allocate_double_lambda1(Process *process, char *reason, struct toit_v2_allocate_double_lambda1 *allocate)
+HeapObject *v2_allocate__v2_allocate_byte_array_lambda1(Process *process, char *reason, struct v2_allocate_byte_array_lambda1 *allocate)
+/*@ requires [?fc]allocate->process |-> process &*& [fc]allocate->size |-> ?sz &*& [?fp]process(process, ?prog, ?ids) &*&
+             vm(process, ?a, ?n) &*& 0 <= sz &*& sz <= MAX_BLOB; @*/
+/*@ ensures [fc]allocate->process |-> process &*& [fc]allocate->size |-> sz &*& [fp]process(process, prog, ids) &*&
+            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : has_tag(v_H(b), result, BYTE_ARRAY_TAG) == true &*&
+              blob_ok(v_H(b), result, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(v_H(b), result) == sz); @*/
+{
+  //@ open vm(process, a, n);
+  //@ assert heap(?objs0, ?H0);
+  HeapObject *result = v2_allocate_byte_array_lambda1_call(allocate);
+  //@ open allocated(objs0, H0, process, result, ?objs1, ?H1);
+  //@ if (result != 0) heap_facts(result);
+  //@ close vm(process, with_heap(a, objs1, H1), n);
+  //@ with_heap_twice(a, objs1, H1, objs0, H0);
+  //@ with_heap_id(a);
+  //@ close alloc_post(process, a, n, with_heap(a, objs1, H1), n, result, objs0, H0);
+  for (int attempts = 1; result == 0 && attempts < 4; attempts++)
+  /*@ invariant [fc]allocate->process |-> process &*& [fc]allocate->size |-> sz &*& [fp]process(process, prog, ids) &*&
+                vm(process, ?b, ?nb) &*& alloc_post(process, a, n, b, nb, result, ?objsm, ?Hm) &*&
+                1 <= attempts &*& attempts <= 4 &*& nb <= n + (attempts - 1) * GC_EPOCHS &*&
+                (result == 0 ? true : has_tag(v_H(b), result, BYTE_ARRAY_TAG) == true &*&
+                  blob_ok(v_H(b), result, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(v_H(b), result) == sz); @*/
+  {
+    //@ open alloc_post(process, a, n, b, nb, result, objsm, Hm);
+    //@ with_heap_id(b);
+    v2_gc(process, false, attempts, false, reason, 0, 0);
+    //@ leak gc_action(_, _, _, _, _, _, _);
+    //@ assert vm(process, ?b2, ?nb2);
+    //@ vm_equiv_trans(a, b, b2);
+    //@ same_frames_trans(a, b, b2);
+    //@ open vm(process, b2, nb2);
+    //@ assert heap(?objs3, ?H3);
+    result = v2_allocate_byte_array_lambda1_call(allocate);
+    //@ open allocated(objs3, H3, process, result, ?objs4, ?H4);
+    //@ if (result != 0) heap_facts(result);
+    //@ close vm(process, with_heap(b2, objs4, H4), nb2);
+    //@ with_heap_twice(b2, objs4, H4, objs3, H3);
+    //@ with_heap_id(b2);
+    //@ same_frames_trans(a, b2, with_heap(b2, objs4, H4));
+    //@ if (epoch_word(nb2) == epoch_word(n)) epoch_unchanged(n, nb2);
+    //@ close alloc_post(process, a, n, with_heap(b2, objs4, H4), nb2, result, objs3, H3);
+  }
+  ObjectHeap_leave_primitive(Process_object_heap(process));
+  return result;
+}
+
+// C++: the lambda at src/interpreter_v2.cc:419:68 (the closure rules)
+HeapObject *v2_allocate_byte_array_lambda1_call(struct v2_allocate_byte_array_lambda1 *closure)
+/*@ requires [?fc]closure->process |-> ?p &*& [fc]closure->size |-> ?sz &*& [?fp]process(p, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+               0 <= sz &*& sz <= MAX_BLOB; @*/
+/*@ ensures [fc]closure->process |-> p &*& [fc]closure->size |-> sz &*& [fp]process(p, prog, ids) &*&
+              allocated(objs, H, p, result, ?objs2, ?H2) &*&
+              (result == 0 ? true : has_tag(H2, result, BYTE_ARRAY_TAG) == true &*&
+                blob_ok(H2, result, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(H2, result) == sz); @*/
+{
+  {
+    HeapObject * result0 = Process_allocate_byte_array(closure->process, closure->size, false);
+    //@ if (result0 != 0) close allocated(objs, H, p, result0, cons(result0, objs), _); else close allocated(objs, H, p, 0, objs, H);
+    return result0;
+  }
+}
+
+// C++: src/interpreter_v2.cc v2_allocate_byte_array
+ByteArray *v2_allocate_byte_array(Process *process, word size)
+/*@ requires [?fp]process(process, ?prog, ?ids) &*& vm(process, ?a, ?n) &*& 0 <= size &*& size <= MAX_BLOB; @*/
+/*@ ensures [fp]process(process, prog, ids) &*& vm(process, ?b, ?n2) &*&
+            alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : has_tag(v_H(b), result, BYTE_ARRAY_TAG) == true &*&
+              blob_ok(v_H(b), result, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(v_H(b), result) == size); @*/
+{
+  struct v2_allocate_byte_array_lambda1 closure1;
+  closure1.process = process;
+  closure1.size = size;
+  return (ByteArray *)v2_allocate__v2_allocate_byte_array_lambda1(process, "'raising'", &closure1);
+}
+
+// C++: src/interpreter_v2.cc toit_v2_allocate_exception
+uword toit_v2_allocate_exception(void *raw_process, uword raw_value, uword message_kind, uword *words, uword count)
+/*@ requires [?fp]process((Process *)raw_process, ?prog, ?ids) &*& vm((Process *)raw_process, ?a, ?n) &*&
+             0 <= exception_cid(prog) &*& exception_cid(prog) < MAX_CLASS_IDS &*&
+             class_tag(exception_cid(prog)) == INSTANCE_TAG &*& class_fields(exception_cid(prog)) == 2 &*&
+             good(v_objs(a), (Object *)raw_value) == true &*&
+             (is_smi_w(raw_value) || in_program_heap((Process *)raw_process, (Object *)raw_value) == true) &*&
+             count <= 4 &*& [?fw]uintptrs((uword *)words, count, ?ws); @*/
+/*@ ensures [fp]process((Process *)raw_process, prog, ids) &*& [fw]uintptrs((uword *)words, count, ws) &*&
+            vm((Process *)raw_process, ?b, ?n2) &*&
+            exception_alloc_post((Process *)raw_process, prog, a, n, b, n2, (Object *)raw_value, ?r) &*& result == (uword)r; @*/
+{
+  uint8 *encoded;
+  word encoded_size;
+  HeapRoot value_root;
+  HeapRoot trace_root;
+  Process *process = v2_process(raw_process);
+  Program *program = Process_program(process);
+  Object *value = (Object *)raw_value;
+  encoded = 0;
+  encoded_size = 0;
+  bool has_trace = v2_encode_exception_trace(process, value, message_kind, words, count, &encoded, &encoded_size);
+  HeapRoot_ctor(&value_root, value);
+  ObjectHeap_add_external_root(Process_object_heap(process), &value_root);
+  Object *trace = 0;
+  //@ vmv b1 = a;
+  //@ int n1 = n;
+  if (has_trace) {
+    //@ assert *(&encoded) |-> ?buf &*& *(&encoded_size) |-> ?sz &*& malloc_block(buf, ?cap) &*& uchars(buf, cap, _);
+    ByteArray *array = v2_allocate_byte_array(process, encoded_size);
+    //@ assert vm(process, ?bt, ?nt);
+    //@ open alloc_post(process, a, n, bt, nt, array, ?objst, ?Ht);
+    //@ b1 = bt;
+    //@ n1 = nt;
+    if (array != 0) {
+      //@ uchars_split(buf, sz);
+      //@ open vm(process, bt, nt);
+      v2_copy_byte_array_content(array, encoded, encoded_size);
+      //@ close vm(process, bt, nt);
+      //@ uchars_join(buf);
+      trace = array;
+    }
+    //@ uchars_to_chars(buf);
+    free((void *)encoded);
+  }
+  if (trace == 0) {
+    //@ open vm(process, b1, n1);
+    trace = Process_null_object(process);
+    //@ close vm(process, b1, n1);
+  }
+  HeapRoot_ctor(&trace_root, trace);
+  ObjectHeap_add_external_root(Process_object_heap(process), &trace_root);
+  uword class_id = (uword)Smi_value__Smip(Program_exception_class_id(program));
+  Instance *instance = v2_allocate_instance(process, class_id);
+  //@ assert vm(process, ?bi, ?ni);
+  //@ open alloc_post(process, b1, n1, bi, ni, instance, ?objsi, ?Hi);
+  //@ same_frames_trans(a, b1, bi);
+  ObjectHeap_remove_external_root(Process_object_heap(process), &trace_root);
+  ObjectHeap_remove_external_root(Process_object_heap(process), &value_root);
+  if (instance == 0) {
+    //@ close exception_alloc_post(process, prog, a, n, bi, ni, value, 0);
+    return 0;
+  }
+  //@ v_obj_instance_new(bi, instance, exception_cid(prog));
+  //@ vm_open_field(process, bi, ni, instance, 0);
+  Instance_at_put__word_Objectp(instance, 0, *HeapRoot_slot(&value_root));
+  //@ leak remembered_instance(instance);
+  //@ vm_close_field(process, bi, ni, instance, 0, value);
+  //@ vmv bi1 = with_heap(bi, v_objs(bi), put_field(v_H(bi), instance, 0, value));
+  //@ assert trace_root.obj_ |-> ?tr;
+  //@ vm_open_field(process, bi1, ni, instance, 1);
+  Instance_at_put__word_Objectp(instance, 1, *HeapRoot_slot(&trace_root));
+  //@ leak remembered_instance(instance);
+  //@ vm_close_field(process, bi1, ni, instance, 1, tr);
+  //@ vmv bi2 = with_heap(bi1, v_objs(bi1), put_field(v_H(bi1), instance, 1, tr));
+  //@ with_heap_twice(bi, v_objs(bi), put_field(v_H(bi), instance, 0, value), v_objs(bi), put_field(put_field(v_H(bi), instance, 0, value), instance, 1, tr));
+  //@ same_frames_trans(a, bi, bi2);
+  //@ close exception_alloc_post(process, prog, a, n, bi2, ni, value, instance);
+  return (uword)instance;
+}
+
+// C++: src/interpreter_v2.cc v2_allocate
+HeapObject *v2_allocate__toit_v2_allocate_double_lambda1(Process *process, char *reason, struct toit_v2_allocate_double_lambda1 *allocate)
 /*@ requires [?fc]allocate->process |-> process &*& [fc]allocate->value |-> ?v &*& [?fp]process(process, ?prog, ?ids) &*&
              vm(process, ?a, ?n); @*/
 /*@ ensures [fc]allocate->process |-> process &*& [fc]allocate->value |-> v &*& [fp]process(process, prog, ids) &*&
-            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, ?r, ?objsm, ?Hm) &*& result == (uword)r &*&
-            (r == 0 ? true : has_tag(v_H(b), r, DOUBLE_TAG) == true); @*/
+            vm(process, ?b, ?n2) &*& alloc_post(process, a, n, b, n2, result, ?objsm, ?Hm) &*&
+            (result == 0 ? true : has_tag(v_H(b), result, DOUBLE_TAG) == true); @*/
 {
   //@ open vm(process, a, n);
   //@ assert heap(?objs0, ?H0);
@@ -1283,10 +1647,10 @@ uword v2_allocate__toit_v2_allocate_double_lambda1(Process *process, char *reaso
     //@ close alloc_post(process, a, n, with_heap(b2, objs4, H4), nb2, result, objs3, H3);
   }
   ObjectHeap_leave_primitive(Process_object_heap(process));
-  return (uword)result;
+  return result;
 }
 
-// C++: the lambda at src/interpreter_v2.cc:430:52 (the closure rules)
+// C++: the lambda at src/interpreter_v2.cc:467:76 (the closure rules)
 HeapObject *toit_v2_allocate_double_lambda1_call(struct toit_v2_allocate_double_lambda1 *closure)
 //@ requires [?fc]closure->process |-> ?p &*& [fc]closure->value |-> ?v &*& [?fp]process(p, ?prog, ?ids) &*& heap(?objs, ?H);
 /*@ ensures [fc]closure->process |-> p &*& [fc]closure->value |-> v &*& [fp]process(p, prog, ids) &*&
@@ -1307,7 +1671,29 @@ uword toit_v2_allocate_double(void *raw_process, uint64 bits)
   double value = bit_cast_double__unsignedlong(bits);
   closure1.process = process;
   closure1.value = value;
-  return v2_allocate__toit_v2_allocate_double_lambda1(process, "'allocate double'", &closure1);
+  return (uword)v2_allocate__toit_v2_allocate_double_lambda1(process, "'allocate double'", &closure1);
+}
+
+// C++: src/interpreter_v2.cc toit_v2_collect
+void toit_v2_collect(void *raw_process, uword step)
+//@ requires vm((Process *)raw_process, ?a, ?n);
+/*@ ensures vm((Process *)raw_process, ?b, ?n2) &*& vm_equiv(a, b) == true &*& n <= n2 &*&
+            (step == 0 || step == 3 ? b == a && n2 == n : true); @*/
+{
+  Process *process = v2_process(raw_process);
+  if (step == 1) {
+    v2_gc(process, false, 1, false, "primitive", 0, 0);
+    //@ leak gc_action(_, _, _, _, _, _, _);
+  } else if (step == 2) {
+    v2_gc(process, true, 2, true, "primitive", 0, 0);
+    //@ leak gc_action(_, _, _, _, _, _, _);
+  } else if (step == 3) {
+    v2_gc(process, true, 3, true, "primitive", 0, 0);
+    //@ leak gc_action(_, _, _, _, _, _, _);
+    ObjectHeap_leave_primitive(Process_object_heap(process));
+  } else {
+    ObjectHeap_leave_primitive(Process_object_heap(process));
+  }
 }
 
 // C++: src/interpreter_v2.cc toit_v2_try_allocate_large_integer

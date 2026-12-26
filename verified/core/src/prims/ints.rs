@@ -169,7 +169,8 @@ pub fn int_res(heap: &mut Heap, c: &Ctx, x: i64) -> (r: (PrimOutcome, Ghost<Valu
     requires heap_inv(c.p, old(heap)),
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
-        !(r.0 is NotPorted) ==> toit_spec::v2::prim_core::raw_integer_result(c.p.ap@,
+        completes_in_rust(r.0),
+        toit_spec::v2::prim_core::raw_integer_result(c.p.ap@,
             old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@), x),
         !(r.0 is Failure),
         r.0 is Success ==> int_val(final(heap).objs(), r.1@) == Some(x),
@@ -183,7 +184,10 @@ pub fn int_res(heap: &mut Heap, c: &Ctx, x: i64) -> (r: (PrimOutcome, Ghost<Valu
     }
     let cid = match builtin_with_tag(c.p, heap, BUILTIN_LARGE_INTEGER, LARGE_INTEGER_TAG) {
         Some(cid) => cid,
-        None => return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))),
+        None => {
+            proof { lemma_post_refl(c.p, heap); }
+            return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
+        },
     };
     let ghost h0 = *heap;
     let w = c.al.large_integer(heap, c.p, x);
@@ -211,7 +215,8 @@ pub fn binop(op: u8, large: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (Pr
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2, op <= SHL,
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
-        !(r.0 is NotPorted) ==> int_binop_contract(c.p.ap@, op, large, a.vs@, old(heap).objs(),
+        completes_in_rust(r.0),
+        int_binop_contract(c.p.ap@, op, large, a.vs@, old(heap).objs(),
             final(heap).objs(), ret_of(c.p, r.0, r.1@)),
         // A smi receiver's remainder and right shift are smis.
         !large && (op == MOD || op == SHR) ==> completes(r.0),
@@ -329,7 +334,8 @@ pub fn unop(op: u8, large: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (Pri
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1, op <= POPCOUNT,
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
-        !(r.0 is NotPorted) ==> int_unop_contract(c.p.ap@, op, large, a.vs@, old(heap).objs(),
+        completes_in_rust(r.0),
+        int_unop_contract(c.p.ap@, op, large, a.vs@, old(heap).objs(),
             final(heap).objs(), ret_of(c.p, r.0, r.1@)),
         // The complement of a smi and the bit counts are smis.
         (op == NOT && !large) || op == CLZ || op == POPCOUNT ==> completes(r.0),
@@ -379,12 +385,23 @@ pub fn object_class_id(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, 
     ok(c.p, heap, rw, rv)
 }
 
+/// `word_size`: returns the target's machine word size in bytes.
+pub fn word_size(heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)),
+    ensures
+        prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        r.0 is Success,
+{
+    let (rw, rv) = smi_res(heap, WORD_SIZE as i64);
+    ok(c.p, heap, rw, rv)
+}
+
 /// The integer family of the dispatch table.
 #[inline(always)]
 pub fn dispatch(i: usize, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)),
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), contract(c.p, i as int, a, old(heap), final(heap), r.0, r.1@),
-        never_falls_back_ints(i as int, a.n as int) ==> completes(r.0),
+        never_falls_back_ints(i as int, a.n as int) <==> completes_in_rust(r.0),
 {
     let n = a.n;
     match i {
@@ -427,6 +444,7 @@ pub fn dispatch(i: usize, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
         ix::COUNT_LEADING_ZEROS if n == 1 => unop(CLZ, false, a, heap, c),
         ix::POPCOUNT if n == 1 => unop(POPCOUNT, false, a, heap, c),
         ix::OBJECT_CLASS_ID if n == 1 => object_class_id(a, heap, c),
+        ix::WORD_SIZE if n == 0 => word_size(heap, c),
         _ => (PrimOutcome::NotPorted, Ghost(Value::Smi(0))),
     }
 }

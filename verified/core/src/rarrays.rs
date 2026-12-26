@@ -889,8 +889,13 @@ pub fn op_primitive(m: &mut Machine, r: &mut Regs, env: &Env, bci: usize, opcode
         return c3;
     }
     let (success, w, gv) = match rust_primitive_r(m, &*r, env, module, index, arity, e) {
-        Some(t) => t,
-        None => {
+        RustPrim::Done(success, w, gv) => (success, w, gv),
+        RustPrim::NeedsGc => {
+            let (r2, c) = retry_rust_primitive_r(m, *r, env, index, arity, ab);
+            set_regs(r, r2);
+            return c;
+        },
+        RustPrim::Fallback => {
             let (st, w, moved, Ghost(ms)) = cxx_call(m, *r, env, module, index, arity);
             if moved || !(st == V2_PRIMITIVE_SUCCESS || st == V2_PRIMITIVE_FAILURE) {
                 let (r2, c) = cxx_primitive_rest(m, Ghost(r0), env, st, w, moved, module, index, Ghost(m0), Ghost(ms), ab);
@@ -1189,24 +1194,177 @@ fn or_placeholder(m: &Machine, p: &Program, r: Option<Regs>, c: Ctl) -> (res: (R
     }
 }
 
+/// Outcome of `rust_primitive_r`.
+enum RustPrim {
+    Done(bool, usize, Ghost<Value>),
+    NeedsGc,
+    Fallback,
+}
+
+/// Collects garbage and retries a Rust primitive (`prims::call`) up to two
+/// collections (`alloc::gc_collect`, steps 1 and 2), throwing
+/// `ROOT_ALLOCATION_FAILED` if memory still does not fit on the third try.
+#[inline(never)]
+fn retry_rust_primitive_r(m: &mut Machine, r: Regs, env: &Env, index: u16, arity: usize, ab: &mut Abound) -> (res: (Regs, Ctl))
+    requires
+        abound_ok(&env.p, *old(ab)),
+        rinv(&env.p, *old(m), r),
+        r.sp@ >= r.fr@ + STACK_RESERVE,
+        step_ok(env.p.ap@, env.p.cert@, old(m).g@),
+        sp::step(env.p.ap@, old(m).g@) == Outcome2::Primitive(old(m).g@, 0, index),
+        cur_op(env.p.ap@, old(m).g@) == 89,
+        arity == sp::frame_height(old(m).g@),
+        r.ip@ + 4 < 0x1000_0000,
+        toit_spec::v2::verifier::prim_allowed(env.p.cert@.prim_arity, 0, index as int),
+        prims::never_falls_back(index as int, arity as int),
+    ensures
+        rpost(&env.p, *old(m), r, *final(m), res.0, res.1),
+        abound_ok(&env.p, *final(ab)),
+{
+    let p = &env.p;
+    let ghost ap = p.ap@;
+    let ghost m0 = *m;
+    let ghost g0 = m.g@;
+    let ghost w0 = m.with(r);
+    proof {
+        w0.lemma_frame(p);
+        crate::regs::lemma_bci(p, w0);
+    }
+    m.save_r(&r, p);
+    let ghost ms = *m;
+    proof {
+        assert(ms.with(r) == (Machine { mem: ms.mem, ..w0 }));
+        assert(ms.with(r).refines(p));
+        lemma_saved(p, ms.with(r));
+        assert(reloaded(ms, g0) == reloaded(ms.with(r), g0));
+        toit_spec::v2::gc::lemma_gc_steps_refl(ap, g0);
+    }
+    let al = env.rt.allocator();
+    let ghost mut gc = g0;
+    let mut step: usize = 1;
+    while step <= 2
+        invariant
+            1 <= step <= 2,
+            p == &env.p, ap == p.ap@, m0 == *old(m),
+            abound_ok(p, *ab),
+            rinv(p, m0, r),
+            r.sp@ >= r.fr@ + STACK_RESERVE,
+            step_ok(ap, p.cert@, m0.g@),
+            w0 == m0.with(r), g0 == m0.g@,
+            w0.inv(p),
+            sp::step(ap, g0) == Outcome2::Primitive(g0, 0, index),
+            cur_op(ap, g0) == 89,
+            arity == sp::frame_height(g0),
+            r.ip@ + 4 < 0x1000_0000,
+            toit_spec::v2::verifier::prim_allowed(p.cert@.prim_arity, 0, index as int),
+            prims::never_falls_back(index as int, arity as int),
+            ms == (Machine { mem: ms.mem, ..m0 }),
+            ms.mem@ == m0.mem@, ms.mem.sid() == m0.mem.sid(),
+            crate::alloc::saved(ms.with(r)),
+            toit_spec::v2::gc::gc_steps(ap, g0, gc),
+            reloaded(*m, gc).refines(p),
+        decreases 3 - step,
+    {
+        crate::alloc::gc_collect(m, env, step, Ghost(gc));
+        let ghost g2 = choose|g2: State2| #[trigger] crate::alloc::collect_post(p, *m, gc, g2, step);
+        reload(m, p, Ghost(g2));
+        let ghost mc = *m;
+        proof {
+            toit_spec::v2::gc::lemma_gc_steps_trans(ap, g0, gc, g2);
+            lemma_inv_gc(p, w0, mc);
+            toit_spec::v2::gc::lemma_gc_step_primitive(ap, g0, g2, 0, index);
+            mc.lemma_frame(p);
+            lemma_rust_args(p, mc, arity);
+            assert(crate::alloc::saved(mc));
+        }
+        let at = if m.len > 1 + m.base { m.len - 1 - m.base } else { 0 };
+        proof { assert(at == args_at(mc)); }
+        let ghost vs = prim_args(ap, g2);
+        let (res, v) = prims::call(0, index, &m.mem, at, arity, &mut m.heap, p, &al, Ghost(norm_args(vs)));
+        match res {
+            PrimOutcome::Success(w) => {
+                let ghost h2 = m.heap.objs();
+                let ghost gx = with_heap2(g2, h2);
+                m.g = Ghost(gx);
+                proof {
+                    lemma_refines_heap(p, mc, *m);
+                    assert(crate::alloc::saved(*m));
+                    lemma_saved(p, *m);
+                    lemma_completion(p, g2, index, h2, PrimRet::Success(v@), vs);
+                }
+                crate::alloc::gc_collect(m, env, 0, Ghost(gx));
+                proof {
+                    assert(crate::primitive::prim_call_post(p, *m, g2, 0, index, V2_PRIMITIVE_SUCCESS, w, gx, v@));
+                }
+                return cxx_primitive_rest(m, Ghost(r), env, V2_PRIMITIVE_SUCCESS, w, true, 0, index, Ghost(m0), Ghost(ms), ab);
+            },
+            PrimOutcome::Failure(w) => {
+                let ghost h2 = m.heap.objs();
+                let ghost gx = with_heap2(g2, h2);
+                m.g = Ghost(gx);
+                proof {
+                    lemma_refines_heap(p, mc, *m);
+                    assert(crate::alloc::saved(*m));
+                    lemma_saved(p, *m);
+                    lemma_completion(p, g2, index, h2, PrimRet::Failure(v@), vs);
+                    assert(g2.bci == g0.bci);
+                    crate::regs::lemma_bci(p, w0);
+                }
+                crate::alloc::gc_collect(m, env, 0, Ghost(gx));
+                proof {
+                    assert(crate::primitive::prim_call_post(p, *m, g2, 0, index, V2_PRIMITIVE_FAILURE, w, gx, v@));
+                }
+                return cxx_primitive_rest(m, Ghost(r), env, V2_PRIMITIVE_FAILURE, w, true, 0, index, Ghost(m0), Ghost(ms), ab);
+            },
+            _ => {
+                if step == 2 {
+                    let ghost err_v = ap.roots[ROOT_ALLOCATION_FAILED as int];
+                    proof {
+                        assert(*m == mc);
+                        lemma_saved(p, *m);
+                        lemma_completion(p, g2, index, g2.heap, PrimRet::OutOfMemory(err_v), vs);
+                    }
+                    crate::alloc::gc_collect(m, env, 3, Ghost(g2));
+                    proof {
+                        assert(reloaded(*m, g2).refines(p));
+                        assert(prog_rel(p, g2.heap, m.addr()));
+                        assert(p.roots@.len() == ap.roots.len() && ap.roots.len() == 35);
+                        assert(p.roots@[ROOT_ALLOCATION_FAILED as int] == enc(m.addr(), err_v));
+                        assert(const_ok(g2.heap, err_v));
+                        assert(g2 == with_heap2(g2, g2.heap));
+                        assert(crate::primitive::prim_call_post(p, *m, g2, 0, index,
+                            V2_PRIMITIVE_THROW, p.roots@[ROOT_ALLOCATION_FAILED as int], g2, err_v));
+                    }
+                    let w_err = p.roots.at(ROOT_ALLOCATION_FAILED);
+                    return cxx_primitive_rest(m, Ghost(r), env, V2_PRIMITIVE_THROW, w_err, true, 0, index, Ghost(m0), Ghost(ms), ab);
+                }
+                proof {
+                    assert(*m == mc);
+                    lemma_saved(p, *m);
+                    gc = g2;
+                }
+                step += 1;
+            },
+        }
+    }
+    unreachable!()
+}
+
 /// Completes a PRIMITIVE without the C++ primitive where it can: a
 /// primitive the process' policy denies (`Program::policy_entry`, the
 /// verifier's table) is not called at all, the step fails with
 /// PERMISSION_DENIED (`prim::prim_denied`); a core primitive the policy
 /// allows runs as its Rust port (`prims::call`) on the frame's parameters.
-/// `Some` with whether it succeeded and its result, which `complete_r`
-/// completes the step with as the protocol says, on the registers. `None`
-/// (nothing changed) for an allowed primitive without a port for these
-/// arguments, or when an allocation did not fit: then `op_primitive` calls
-/// the C++ primitive, and only then.
+/// `Done` with whether it succeeded and its result, which `complete_r`
+/// completes the step with as the protocol says, on the registers;
+/// `NeedsGc` when the port needs a collection and retry (`retry_rust_primitive_r`);
+/// `Fallback` (nothing changed) for an allowed primitive without a port.
 ///
-/// The ports of `prims::never_falls_back` never give `None`: for such a
-/// primitive the C++ primitive does not run. The method's arity, which the
-/// port is called with, is the arity the verifier's primitive table
-/// (`cert.prim_arity`) gives the primitive.
+/// The ports of `prims::never_falls_back` never give `Fallback`: for such a
+/// primitive the C++ primitive does not run.
 #[inline(always)]
 fn rust_primitive_r(m: &mut Machine, r: &Regs, env: &Env, module: u8, index: u16, arity: usize, e: u8)
-    -> (res: Option<(bool, usize, Ghost<Value>)>)
+    -> (res: RustPrim)
     requires
         // The policy's entry of the primitive (`Program::policy_entry`).
         e != X_PRIM_ABSENT,
@@ -1221,14 +1379,17 @@ fn rust_primitive_r(m: &mut Machine, r: &Regs, env: &Env, module: u8, index: u16
         arity == sp::frame_height(old(m).g@),
         r.ip@ + 4 < 0x1000_0000,
     ensures
-        res is None ==> *final(m) == *old(m),
-        res matches Some((success, w, v)) ==> prim_returned(&env.p, *old(m), *r, *final(m), success, w, v@),
+        res is Fallback ==> *final(m) == *old(m),
+        res matches RustPrim::Done(success, w, v) ==> prim_returned(&env.p, *old(m), *r, *final(m), success, w, v@),
+        res is NeedsGc ==> *final(m) == *old(m) && module == 0
+            && toit_spec::v2::verifier::prim_allowed(env.p.cert@.prim_arity, 0, index as int)
+            && prims::never_falls_back(index as int, arity as int),
         // Left to the C++ primitive only for a primitive the policy allows,
         // with the method's arity.
-        res is None ==> toit_spec::v2::verifier::prim_allowed(env.p.cert@.prim_arity, module as int, index as int)
+        res is Fallback ==> toit_spec::v2::verifier::prim_allowed(env.p.cert@.prim_arity, module as int, index as int)
             && env.p.cert@.prim_arity[module as int][index as int] == arity as int,
         // A port that never falls back completes the step: no C++ primitive.
-        module == 0 && prims::never_falls_back(index as int, arity as int) ==> res is Some,
+        module == 0 && prims::never_falls_back(index as int, arity as int) ==> !(res is Fallback),
 {
     let p = &env.p;
     let ghost ap = p.ap@;
@@ -1257,10 +1418,10 @@ fn rust_primitive_r(m: &mut Machine, r: &Regs, env: &Env, module: u8, index: u16
             assert(g == with_heap2(g, g.heap));
             assert(prim_returned(p, m0, *r, *m, false, p.roots@[ROOT_PERMISSION_DENIED as int], v));
         }
-        return Some((false, p.roots.at(ROOT_PERMISSION_DENIED), Ghost(v)));
+        return RustPrim::Done(false, p.roots.at(ROOT_PERMISSION_DENIED), Ghost(v));
     }
     if !(module == 0 && prims::family(index as usize) != 0) {
-        return None;
+        return RustPrim::Fallback;
     }
     proof {
         crate::regs::lemma_bci(p, w0);
@@ -1286,7 +1447,7 @@ fn rust_primitive_r(m: &mut Machine, r: &Regs, env: &Env, module: u8, index: u16
                 lemma_room_same(p, w0, m.with(*r));
                 assert(prim_returned(p, m0, *r, *m, true, w, v@));
             }
-            Some((true, w, v))
+            RustPrim::Done(true, w, v)
         },
         PrimOutcome::Failure(w) => {
             let ghost h2 = m.heap.objs();
@@ -1301,9 +1462,15 @@ fn rust_primitive_r(m: &mut Machine, r: &Regs, env: &Env, module: u8, index: u16
                 lemma_room_same(p, w0, m.with(*r));
                 assert(prim_returned(p, m0, *r, *m, false, w, v@));
             }
-            Some((false, w, v))
+            RustPrim::Done(false, w, v)
         },
-        _ => None,
+        PrimOutcome::NeedsGc => {
+            // Note: every ported primitive with the policy's arity is in
+            // `never_falls_back`; if a future partial port returned NeedsGc
+            // with another arity, fall back cleanly.
+            RustPrim::NeedsGc
+        },
+        PrimOutcome::NotPorted => RustPrim::Fallback,
     }
 }
 

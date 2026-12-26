@@ -312,6 +312,21 @@ static void v2_validate(Process* process, const char* where) {
 #endif
 
 static void v2_report_allocation_failure(Process* process, const char* reason, word parameter1, word parameter2) {
+  if (parameter1 == 0 && parameter2 == 0 && strcmp(reason, "primitive") == 0) {
+    Program* program = process->program();
+    Task* task = process->task();
+    Stack* stack = task != null ? task->stack() : null;
+    // Format-2 PRIMITIVE opcode (89): bytecodes[bci + 1] is module,
+    // bytecodes[bci + 2..3] is little-endian uint16 primitive index.
+    if (program != null && stack != null) {
+      word bci = stack->v2_bci();
+      if (0 <= bci && bci + 4 <= program->bytecodes.length() && program->bytecodes[bci] == 89) {
+        parameter1 = program->bytecodes[bci + 1];
+        parameter2 = static_cast<word>(program->bytecodes[bci + 2]) |
+                     (static_cast<word>(program->bytecodes[bci + 3]) << 8);
+      }
+    }
+  }
   report_allocation_failure(process, reason, parameter1, parameter2);
 }
 
@@ -330,7 +345,7 @@ static void v2_gc(Process* process, bool malloc_failed, int attempts, bool force
 }
 
 template <typename F>
-static uword v2_allocate(Process* process, const char* reason, F allocate) {
+static HeapObject* v2_allocate(Process* process, const char* reason, F allocate) {
   HW_PERF_SCOPE(HWP_ALLOC);
   HeapObject* result = allocate();
   for (int attempts = 1; result == null && attempts < 4; attempts++) {
@@ -338,7 +353,7 @@ static uword v2_allocate(Process* process, const char* reason, F allocate) {
     result = allocate();
   }
   process->object_heap()->leave_primitive();
-  return reinterpret_cast<uword>(result);
+  return result;
 }
 
 #ifdef TOIT_FREERTOS
@@ -353,11 +368,57 @@ V2_HOT uword toit_v2_current_stack(void* process) {
   return reinterpret_cast<uword>(v2_process(process)->task()->stack());
 }
 
+static Instance* v2_allocate_instance(Process* process, uword class_id) {
+  return static_cast<Instance*>(v2_allocate(process, "'allocate instance'", [&]() -> HeapObject* {
+    return process->object_heap()->allocate_instance(Smi::from(class_id));
+  }));
+}
+
 uword toit_v2_allocate_instance(void* raw_process, uword class_id) {
   Process* process = v2_process(raw_process);
-  return v2_allocate(process, "'allocate instance'", [&]() -> HeapObject* {
-    return process->object_heap()->allocate_instance(Smi::from(class_id));
-  });
+  return reinterpret_cast<uword>(v2_allocate_instance(process, class_id));
+}
+
+static bool v2_encode_exception_trace(Process* process, Object* value, uword message_kind,
+                                      const uword* words, uword count,
+                                      uint8** out_buffer, word* out_size) {
+  Program* program = process->program();
+  MallocedBuffer buffer(V2_STACK_ENCODING_BUFFER_SIZE);
+  if (!buffer.has_content()) return false;
+  ProgramOrientedEncoder encoder(program, &buffer);
+  Stack* stack = process->task()->stack();
+  Object* const* elements = reinterpret_cast<Object* const*>(words);
+  if (count > TOIT_V2_MESSAGE_MAX_WORDS) count = 0;
+  Stack::set_v2_frames_skip(0);
+  bool success;
+  if (message_kind == TOIT_V2_MESSAGE_WORD && count == 1) {
+    success = encoder.encode_error(value, elements[0], stack);
+  } else if (message_kind == TOIT_V2_MESSAGE_ARRAY) {
+    success = encoder.encode_error(value, elements, count, stack);
+  } else if (message_kind == TOIT_V2_MESSAGE_PRIMITIVE && count == 2) {
+    char message[64];
+    snprintf(message, sizeof(message), "Failed to find primitive %d:%d",
+             static_cast<int>(words[0]), static_cast<int>(words[1]));
+    success = encoder.encode_error(value, message, stack);
+  } else {
+    success = encoder.encode_error(value, "", stack);
+  }
+  Stack::set_v2_frames_skip(2);
+  if (!success) return false;
+  *out_size = buffer.size();
+  *out_buffer = buffer.take_content();
+  return true;
+}
+
+static void v2_copy_byte_array_content(ByteArray* array, const uint8* source, word size) {
+  ByteArray::Bytes content(array);
+  memcpy(content.address(), source, size);
+}
+
+static ByteArray* v2_allocate_byte_array(Process* process, word size) {
+  return static_cast<ByteArray*>(v2_allocate(process, "'raising'", [&]() -> HeapObject* {
+    return process->allocate_byte_array(size);
+  }));
 }
 
 uword toit_v2_allocate_exception(void* raw_process, uword raw_value, uword message_kind,
@@ -368,76 +429,58 @@ uword toit_v2_allocate_exception(void* raw_process, uword raw_value, uword messa
   // The trace, as Interpreter::push_error encodes it, with the raising
   // method as the top frame. Optional: a failure leaves the trace null.
   // The message words are only used here, before the first GC point.
-  Object* trace = process->null_object();
-  MallocedBuffer buffer(V2_STACK_ENCODING_BUFFER_SIZE);
-  if (buffer.has_content()) {
-    ProgramOrientedEncoder encoder(program, &buffer);
-    Stack* stack = process->task()->stack();
-    Object* const* elements = reinterpret_cast<Object* const*>(words);
-    if (count > TOIT_V2_MESSAGE_MAX_WORDS) count = 0;
-    Stack::set_v2_frames_skip(0);
-    bool success;
-    if (message_kind == TOIT_V2_MESSAGE_WORD && count == 1) {
-      success = encoder.encode_error(value, elements[0], stack);
-    } else if (message_kind == TOIT_V2_MESSAGE_ARRAY) {
-      success = encoder.encode_error(value, elements, count, stack);
-    } else if (message_kind == TOIT_V2_MESSAGE_PRIMITIVE && count == 2) {
-      char message[64];
-      snprintf(message, sizeof(message), "Failed to find primitive %d:%d",
-               static_cast<int>(words[0]), static_cast<int>(words[1]));
-      success = encoder.encode_error(value, message, stack);
-    } else {
-      success = encoder.encode_error(value, "", stack);
+  uint8* encoded = null;
+  word encoded_size = 0;
+  bool has_trace = v2_encode_exception_trace(
+      process, value, message_kind, words, count, &encoded, &encoded_size);
+  HeapRoot value_root(value);
+  process->object_heap()->add_external_root(&value_root);
+  Object* trace = null;
+  if (has_trace) {
+    ByteArray* array = v2_allocate_byte_array(process, encoded_size);
+    if (array != null) {
+      v2_copy_byte_array_content(array, encoded, encoded_size);
+      trace = array;
     }
-    Stack::set_v2_frames_skip(2);
-    if (success) {
-      word size = buffer.size();
-      uword bytes = v2_allocate(process, "'raising'", [&]() -> HeapObject* {
-        return process->allocate_byte_array(size);
-      });
-      if (bytes != 0) {
-        ByteArray::Bytes content(reinterpret_cast<ByteArray*>(bytes));
-        memcpy(content.address(), buffer.content(), size);
-        trace = reinterpret_cast<Object*>(bytes);
-      }
-    }
+    free(encoded);
   }
-  HeapRoot root(trace);
-  process->object_heap()->add_external_root(&root);
-  Smi* class_id = program->exception_class_id();
-  // A named function object, not a second lambda: two lambdas of one
-  // function passed to v2_allocate make ESBMC 8.6 check another program
-  // (verified/cxx/annotated/README.md, "Known model-checker pitfalls").
-  struct AllocateInstance {
-    Process*& process;
-    Smi*& class_id;
-    HeapObject* operator()() const {
-      return process->object_heap()->allocate_instance(class_id);
-    }
-  } allocate_instance = { process, class_id };
-  uword result = v2_allocate(process, "'raising'", allocate_instance);
-  process->object_heap()->remove_external_root(&root);
-  if (result == 0) return 0;
-  Instance* instance = reinterpret_cast<Instance*>(result);
-  instance->at_put(0, value);
-  instance->at_put(1, *root);
-  return result;
+  if (trace == null) {
+    trace = process->null_object();
+  }
+  HeapRoot trace_root(trace);
+  process->object_heap()->add_external_root(&trace_root);
+  uword class_id = static_cast<uword>(Smi::value(program->exception_class_id()));
+  Instance* instance = v2_allocate_instance(process, class_id);
+  process->object_heap()->remove_external_root(&trace_root);
+  process->object_heap()->remove_external_root(&value_root);
+  if (instance == null) {
+    return 0;
+  }
+  instance->at_put(0, *value_root.slot());
+  instance->at_put(1, *trace_root.slot());
+  return reinterpret_cast<uword>(instance);
 }
 
 uword toit_v2_allocate_double(void* raw_process, uint64 bits) {
   Process* process = v2_process(raw_process);
   double value = bit_cast<double>(bits);
-  return v2_allocate(process, "'allocate double'", [&]() -> HeapObject* {
+  return reinterpret_cast<uword>(v2_allocate(process, "'allocate double'", [&]() -> HeapObject* {
     return process->object_heap()->allocate_double(value);
-  });
+  }));
 }
 
-uword toit_v2_allocate_array(void* raw_process, uword length, uword filler) {
+void toit_v2_collect(void* raw_process, uword step) {
   Process* process = v2_process(raw_process);
-  if (length > static_cast<uword>(Array::max_length_in_process())) return 0;
-  return v2_allocate(process, "'allocate array'", [&]() -> HeapObject* {
-    return process->object_heap()->allocate_array(length, reinterpret_cast<Object*>(filler));
-  });
+  if (step == 1) {
+    v2_gc(process, false, 1, false, "primitive");
+  } else if (step == 2) {
+    v2_gc(process, true, 2, true, "primitive");
+  } else if (step == 3) {
+    v2_gc(process, true, 3, true, "primitive");
+    process->object_heap()->leave_primitive();
+  } else {
+    process->object_heap()->leave_primitive();
+  }
 }
 
 uword toit_v2_grow_stack(void* raw_process, uword needed) {

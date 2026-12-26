@@ -213,7 +213,7 @@ run root/string:
       problems.do: print "    $it"
   gaps.do: print "gap   $it"
   failures += check-assumptions root (table.get "assumption" --if-absent=: [])
-  failures += check-prim-retry root (table.get "prim_retry" --if-absent=: null)
+  failures += check-prim-retry root (table.get "prim_retry" --if-absent=: null) (table.get "unreachable" --if-absent=: null)
   failures += check-unreachable root (table.get "unreachable" --if-absent=: null) (table.get "prim_retry" --if-absent=: null)
   failures += check-prim-readonly root (table.get "prim_readonly" --if-absent=: null) (table.get "prim_retry" --if-absent=: null) (table.get "unreachable" --if-absent=: null)
   failures += check-never-oom root (table.get "prim_retry" --if-absent=: null) (table.get "unreachable" --if-absent=: null)
@@ -516,10 +516,12 @@ Checks the [prim_retry] table: every C++ primitive the untrusted policy
   harnesses that prove its stubbed callees, run at both widths too;
   "review", with the argument), (c) violates it (must name its fix).
 */
-check-prim-retry root/string table/Map? -> int:
-  if not table:
-    print "FAIL  no [prim_retry] table"
+check-prim-retry root/string table/Map? unreachable/Map? -> int:
+  if not table or not unreachable:
+    print "FAIL  no [prim_retry] or [unreachable] table"
     return 1
+  unreachable-names := {}
+  unreachable["primitives"].do: unreachable-names.add it
   repo := fs.dirname root
   test := (file.read-contents "$repo/$table["test"]").to-string
   run-sh := (file.read-contents "$root/cxx/annotated/run.sh").to-string
@@ -623,6 +625,9 @@ check-prim-retry root/string table/Map? -> int:
             problem.call "$name: no mutant `$mutant` (cpp_violation) in cxx/annotated/run.sh"
           else if not (command-at run-sh at).contains "\"oom_clean: ":
             problem.call "$name: the mutant $mutant does not expect an oom_clean property"
+        else if evidence == "unreachable":
+          if not unreachable-names.contains name:
+            problem.call "$name: unreachable evidence, not in [unreachable]"
         else if evidence == "review":
           if (entry.get "why" --if-absent=: "") == "": problem.call "$name: a review needs its argument (why)"
         else if evidence != "test":
@@ -635,7 +640,7 @@ check-prim-retry root/string table/Map? -> int:
     if not allowed.contains name: problem.call "$name is classified but not in the untrusted set"
   if failures == 0:
     count := : | key | counts.get key --if-absent=: 0
-    print "ok    prim_retry: $allowed.size primitives of the untrusted set classified: $(count.call "a") (a), $(count.call "b") (b: $(count.call "b verifast") proved and tested, $(count.call "b esbmc") proved by model-checker jobs ($(count.call "esbmc fast") fast, $(count.call "esbmc slow") slow job-widths), $(count.call "b test") tested, $(count.call "b review") reviewed), $(count.call "c") (c)"
+    print "ok    prim_retry: $allowed.size primitives of the untrusted set classified: $(count.call "a") (a), $(count.call "b") (b: $(count.call "b verifast") proved and tested, $(count.call "b esbmc") proved by model-checker jobs ($(count.call "esbmc fast") fast, $(count.call "esbmc slow") slow job-widths), $(count.call "b unreachable") unreachable (Rust port), $(count.call "b test") tested, $(count.call "b review") reviewed), $(count.call "c") (c)"
   return failures
 
 /**
@@ -686,6 +691,8 @@ untrusted-set repo/string prim-retry/Map -> List:
   allowed := []
   (policy-names policy "UNTRUSTED_CORE" "CoreIndex::").do: allowed.add "core.$it"
   (policy-names policy "UNTRUSTED_BITMAP" "BitmapIndex::").do: allowed.add "bitmap.$it"
+  if policy.contains "UNTRUSTED_PROGRAMS_REGISTRY[] = {":
+    (policy-names policy "UNTRUSTED_PROGRAMS_REGISTRY" "ProgramsRegistryIndex::").do: allowed.add "programs_registry.$it"
   (policy-names policy "WHOLE_MODULES" "MODULE_INDEX_").do: | module |
     (module-primitives header module).do: allowed.add "$module.$it"
   return allowed

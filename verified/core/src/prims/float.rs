@@ -85,7 +85,8 @@ pub fn double_res(heap: &mut Heap, c: &Ctx, bits: u64) -> (r: (PrimOutcome, Ghos
     requires heap_inv(c.p, old(heap)),
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
-        !(r.0 is NotPorted) ==> toit_spec::v2::prim_core::boxed_result(c.p.ap@, old(heap).objs(), final(heap).objs(),
+        completes_in_rust(r.0),
+        toit_spec::v2::prim_core::boxed_result(c.p.ap@, old(heap).objs(), final(heap).objs(),
             ret_of(c.p, r.0, r.1@), toit_spec::spec_common::DOUBLE_CLASS, Body::Double(bits)),
         !(r.0 is Failure),
         r.0 is Success ==> ({
@@ -94,28 +95,29 @@ pub fn double_res(heap: &mut Heap, c: &Ctx, bits: u64) -> (r: (PrimOutcome, Ghos
             &&& final(heap).objs()[v->Obj_0 as int].body == Body::Double(bits)
         }),
 {
-    if builtin_with_tag(c.p, heap, BUILTIN_DOUBLE, DOUBLE_TAG).is_none() {
-        return (PrimOutcome::NotPorted, Ghost(Value::Smi(0)));
+    if builtin_with_tag(c.p, heap, BUILTIN_DOUBLE, DOUBLE_TAG).is_some() {
+        let ghost h0 = *heap;
+        let w = c.al.double(heap, c.p, bits);
+        if w != 0 {
+            let ghost id = h0.objs().len() as int;
+            proof {
+                assert(heap.objs()[id] == heap.objs().last());
+                assert(heap.objs() =~= h0.objs().push(heap.objs().last()));
+                lemma_post_append(c.p, &h0, heap, w);
+            }
+            return (PrimOutcome::Success(w), Ghost(Value::Obj(id as usize)));
+        }
     }
-    let ghost h0 = *heap;
-    let w = c.al.double(heap, c.p, bits);
-    if w == 0 {
-        proof { lemma_post_refl(c.p, heap); }
-        return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
-    }
-    let ghost id = h0.objs().len() as int;
-    proof {
-        assert(heap.objs()[id] == heap.objs().last());
-        assert(heap.objs() =~= h0.objs().push(heap.objs().last()));
-        lemma_post_append(c.p, &h0, heap, w);
-    }
-    (PrimOutcome::Success(w), Ghost(Value::Obj(id as usize)))
+    proof { lemma_post_refl(c.p, heap); }
+    (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)))
 }
 
 /// float_add .. float_mod (`op` 0..4).
 pub fn float_binop(op: u8, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
-    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
-    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2, op <= 4,
+    ensures
+        prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let x = match double_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(x) => x,
@@ -131,9 +133,10 @@ pub fn float_binop(op: u8, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutco
 /// float_unary_minus, float_sqrt, float_ceil, float_floor, float_trunc
 /// (`op` 0..4).
 pub fn float_unop(op: u8, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
-    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1, op <= 4,
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
         op == 0 ==> contract(c.p, ix::FLOAT_UNARY_MINUS as int, a, old(heap), final(heap), r.0, r.1@),
         2 <= op <= 4 ==> contract(c.p, ix::FLOAT_CEIL as int + op as int - 2, a, old(heap), final(heap), r.0, r.1@),
 {
@@ -174,6 +177,7 @@ pub fn float_query(op: u8, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutco
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
         op <= 2 ==> completes(r.0),
         op <= 2 ==> toit_spec::v2::prim_core::float_classify_contract(c.p.ap@,
             toit_spec::v2::prim_core::I_FLOAT_SIGN + op, a.vs@, old(heap).objs(), final(heap).objs(),
@@ -214,6 +218,7 @@ pub fn number_to_float(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, 
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
         contract(c.p, ix::NUMBER_TO_FLOAT as int, a, old(heap), final(heap), r.0, r.1@),
 {
     match num_arg(heap, a.w[0], Ghost(a.vs@[0])) {
@@ -234,6 +239,7 @@ pub fn number_to_integer(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
         contract(c.p, ix::NUMBER_TO_INTEGER as int, a, old(heap), final(heap), r.0, r.1@),
 {
     if ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])).is_some() {
@@ -256,6 +262,7 @@ pub fn raw_to_float(raw32: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (Pri
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
         contract(c.p, if raw32 { ix::RAW32_TO_FLOAT as int } else { ix::RAW_TO_FLOAT as int },
             a, old(heap), final(heap), r.0, r.1@),
         (!raw32 && r.0 is Success) ==> ({
@@ -325,7 +332,7 @@ pub fn compare_to(min_special: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: 
 pub fn dispatch(i: usize, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)),
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), contract(c.p, i as int, a, old(heap), final(heap), r.0, r.1@),
-        never_falls_back_floats(i as int, a.n as int) ==> completes(r.0),
+        never_falls_back_floats(i as int, a.n as int) <==> completes_in_rust(r.0),
 {
     let n = a.n;
     match i {

@@ -314,7 +314,8 @@ fn new_array(heap: &mut Heap, c: &Ctx, len: usize, filler: usize, Ghost(fv): Gho
         filler == enc(old(heap).addrs(), fv), good(old(heap).objs(), fv), encodable(old(heap).addrs(), fv),
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
-        !(r.0 is NotPorted) ==> toit_spec::v2::prim_core::boxed_result(c.p.ap@, old(heap).objs(),
+        completes_in_rust(r.0),
+        toit_spec::v2::prim_core::boxed_result(c.p.ap@, old(heap).objs(),
             final(heap).objs(), ret_of(c.p, r.0, r.1@), toit_spec::spec_common::ARRAY_CLASS,
             Body::Array(Seq::new(len as nat, |i: int| fv))),
         !(r.0 is Failure),
@@ -326,7 +327,8 @@ fn new_array(heap: &mut Heap, c: &Ctx, len: usize, filler: usize, Ghost(fv): Gho
             && !final(heap).objs()[old(heap).objs().len() as int].ro,
 {
     if builtin_with_tag(c.p, heap, BUILTIN_ARRAY, ARRAY_TAG).is_none() {
-        return (PrimOutcome::NotPorted, Ghost(Value::Smi(0)));
+        proof { lemma_post_refl(c.p, heap); }
+        return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
     }
     let ghost h0 = *heap;
     let w = c.al.array(heap, c.p, len, filler, Ghost(fv));
@@ -353,6 +355,7 @@ fn new_array(heap: &mut Heap, c: &Ctx, len: usize, filler: usize, Ghost(fv): Gho
 pub fn array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
         contract(c.p, ix::ARRAY_NEW as int, a, old(heap), final(heap), r.0, r.1@),
 {
     let len = match int32_arg(heap, a.w[0], Ghost(a.vs@[0])) {
@@ -373,6 +376,7 @@ pub fn array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<
 pub fn array_expand(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 4,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
         contract(c.p, ix::ARRAY_EXPAND as int, a, old(heap), final(heap), r.0, r.1@),
 {
     let w = a.w[0];
@@ -879,7 +883,7 @@ pub fn rebuild_hash_index(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
 pub fn dispatch(i: usize, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)),
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), contract(c.p, i as int, a, old(heap), final(heap), r.0, r.1@),
-        never_falls_back_arrays(i as int, a.n as int) ==> completes(r.0),
+        never_falls_back_arrays(i as int, a.n as int) <==> completes_in_rust(r.0),
 {
     let n = a.n;
     match i {

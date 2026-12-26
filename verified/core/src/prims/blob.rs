@@ -38,7 +38,15 @@ use crate::view::*;
 use crate::prims::*;
 use crate::prims::array::{array_arg, word_arg, int32_arg, is_ro};
 #[cfg(verus_keep_ghost)]
-use crate::prims::array::{lemma_element_good, lemma_field_good};
+use crate::prims::array::{lemma_element_good, lemma_field_good, lemma_post_set_field};
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::sound::task_class;
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::verifier::task_class_ok;
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::types::p1;
+#[cfg(verus_keep_ghost)]
+use toit_spec::spec_common::class_tag;
 use crate::prims::index as ix;
 use crate::prims::fp;
 use toit_spec::types::{Value, HeapObj, Body};
@@ -159,10 +167,12 @@ fn empty_ranges(froms: &[i64; 8], tos: &[i64; 8], has: &[bool; 8], depth: usize)
 }
 
 /// `Object::byte_content` (`mode` STRINGS_ONLY or STRINGS_OR_BYTE_ARRAYS)
-/// and `Object::mutable_byte_content` (`mode` MUTABLE).
-pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghost<Value>, mode: u8) -> (r: BlobArg)
+/// and `Object::mutable_byte_content` (`mode` MUTABLE), starting at wrapper
+/// depth `start_depth` (`<= MAX_BYTE_CONTENT_DEPTH`).
+pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghost<Value>, mode: u8,
+    start_depth: usize) -> (r: BlobArg)
     requires
-        heap_inv(p, h), mode <= MUTABLE,
+        heap_inv(p, h), mode <= MUTABLE, start_depth <= MAX_BYTE_CONTENT_DEPTH,
         w == enc(h.addrs(), v), good(h.objs(), v), encodable(h.addrs(), v),
     ensures
         r is Ok ==> blob_ok(h, &r->Ok_0) && (mode == MUTABLE ==> r->Ok_0.c.writable()),
@@ -170,7 +180,7 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
         mode == STRINGS_ONLY ==> !(r is NotPorted),
         mode != MUTABLE ==> !(r is NotPorted),
         r is Empty ==> mode == STRINGS_OR_BYTE_ARRAYS,
-        (mode != MUTABLE && v is Obj && h.objs()[v->Obj_0 as int].body is Str) ==> r is Ok
+        (start_depth == 0 && mode != MUTABLE && v is Obj && h.objs()[v->Obj_0 as int].body is Str) ==> r is Ok
             && r->Ok_0.c.id() == v->Obj_0 as int && r->Ok_0.start == 0
             && r->Ok_0.len == content(h.objs()[v->Obj_0 as int]).len(),
 {
@@ -194,7 +204,6 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
     let mut tos: [i64; 8] = [0i64; 8];
     let mut has: [bool; 8] = [false; 8];
     let mut depth: usize = 0;
-    let ghost is_str = mode != MUTABLE && v is Obj && h.objs()[v->Obj_0 as int].body is Str;
     proof {
         if v is Obj {
             let id = v->Obj_0 as int;
@@ -205,10 +214,12 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
     loop
         invariant
             !(mode != MUTABLE && v is Obj && h.objs()[v->Obj_0 as int].body is Str),
-            heap_inv(p, h), mode <= MUTABLE, depth <= MAX_BYTE_CONTENT_DEPTH,
+            heap_inv(p, h), mode <= MUTABLE,
+            depth <= MAX_BYTE_CONTENT_DEPTH - start_depth,
+            start_depth <= MAX_BYTE_CONTENT_DEPTH,
             cur == enc(h.addrs(), cv), good(h.objs(), cv), encodable(h.addrs(), cv),
             froms@.len() == 8, tos@.len() == 8, has@.len() == 8,
-        decreases MAX_BYTE_CONTENT_DEPTH + 1 - depth,
+        decreases MAX_BYTE_CONTENT_DEPTH - start_depth + 1 - depth,
     {
         proof { lemma_word(h, cur, cv); }
         if cur & 1 == 0 { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
@@ -230,15 +241,6 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
         }
         if tag == BYTE_ARRAY_TAG {
             if mode == STRINGS_ONLY { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
-            // Only the model's byte arrays (V5). Of the opaque ones, a byte
-            // array that is not raw bytes (a resource proxy, a mapped file) is
-            // not a blob for the C++ either (`byte_content` and
-            // `mutable_byte_content` refuse an external tag other than
-            // RawByteTag). A raw one with a null address (a byte array a
-            // transferring send neutered: length 0) is an empty blob for the
-            // C++, its slices empty ones; where the C++ would read bytes at the
-            // null address (a non-zero length, which nothing makes) the port
-            // fails. As a mutable blob C++ handles it (an empty destination).
             if h.bytes_len(cur, Ghost(id)).is_none() {
                 let (etag, elen) = h.opaque_tag_len(cur, Ghost(id));
                 if etag != RAW_BYTE_TAG || elen != 0 { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
@@ -251,7 +253,9 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
                 None => BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE),
             };
         }
-        if tag != INSTANCE_TAG || depth >= MAX_BYTE_CONTENT_DEPTH { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
+        if tag != INSTANCE_TAG || depth >= MAX_BYTE_CONTENT_DEPTH || start_depth >= MAX_BYTE_CONTENT_DEPTH - depth {
+            return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
+        }
         let cid = h.class_id(cur, Ghost(id));
         if cid >= p.class_bits.len() { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
         let fields = (((p.class_bits.at(cid) >> 5u16) & 0x7ffu16) as usize);
@@ -264,8 +268,6 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
                 lemma_field_good(p, h, id, 1);
             }
             if mode == MUTABLE {
-                // Only a mutable wrapper is followed; an immutable one is
-                // copied by C++ (it allocates).
                 let is_mutable = h.field(cur, 1, Ghost(id));
                 if is_mutable != p.true_ { return BlobArg::NotPorted; }
             }
@@ -299,6 +301,198 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
             cur = wrapped;
         } else {
             return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
+        }
+        depth += 1;
+    }
+}
+
+/// `Object::byte_content` (`mode` STRINGS_ONLY or STRINGS_OR_BYTE_ARRAYS)
+/// and `Object::mutable_byte_content` (`mode` MUTABLE).
+#[inline(always)]
+pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghost<Value>, mode: u8) -> (r: BlobArg)
+    requires
+        heap_inv(p, h), mode <= MUTABLE,
+        w == enc(h.addrs(), v), good(h.objs(), v), encodable(h.addrs(), v),
+    ensures
+        r is Ok ==> blob_ok(h, &r->Ok_0) && (mode == MUTABLE ==> r->Ok_0.c.writable()),
+        r is Fail ==> r->Fail_0 == ROOT_WRONG_OBJECT_TYPE || r->Fail_0 == ROOT_PERMISSION_DENIED,
+        mode == STRINGS_ONLY ==> !(r is NotPorted),
+        mode != MUTABLE ==> !(r is NotPorted),
+        r is Empty ==> mode == STRINGS_OR_BYTE_ARRAYS,
+        (mode != MUTABLE && v is Obj && h.objs()[v->Obj_0 as int].body is Str) ==> r is Ok
+            && r->Ok_0.c.id() == v->Obj_0 as int && r->Ok_0.start == 0
+            && r->Ok_0.len == content(h.objs()[v->Obj_0 as int]).len(),
+{
+    blob_arg_at(h, p, k, w, Ghost(v), mode, 0)
+}
+
+/// Decoded mutable blob destination (`Object::mutable_byte_content`),
+/// including 2-field `CowByteArray_` unsharing and neutered empty byte arrays.
+pub enum MutBlob {
+    Some(Blob),
+    Empty,
+    Fail(usize),
+    NeedsGc,
+}
+
+pub fn mutable_blob_arg(heap: &mut Heap, c: &Ctx, k: &BlobClasses, w: usize, Ghost(v): Ghost<Value>) -> (r: MutBlob)
+    requires
+        heap_inv(c.p, old(heap)),
+        w == enc(old(heap).addrs(), v), good(old(heap).objs(), v), encodable(old(heap).addrs(), v),
+    ensures
+        r is NeedsGc ==> *final(heap) == *old(heap),
+        !(r is NeedsGc) ==> heap_post(c.p, old(heap), final(heap)),
+        r is Some ==> blob_ok(final(heap), &r->Some_0) && r->Some_0.c.writable(),
+        r is Fail ==> r->Fail_0 < ROOT_COUNT,
+{
+    let p = c.p;
+    let ghost h0 = *heap;
+    proof { lemma_post_refl(p, heap); }
+    let mut cur = w;
+    let ghost mut cv = v;
+    let mut froms: [i64; 8] = [0i64; 8];
+    let mut tos: [i64; 8] = [0i64; 8];
+    let mut has: [bool; 8] = [false; 8];
+    let mut depth: usize = 0;
+    loop
+        invariant
+            h0 == *old(heap), *heap == h0, heap_post(p, old(heap), heap), heap_inv(p, heap), p == c.p,
+            depth <= MAX_BYTE_CONTENT_DEPTH,
+            cur == enc(heap.addrs(), cv), good(heap.objs(), cv), encodable(heap.addrs(), cv),
+            froms@.len() == 8, tos@.len() == 8, has@.len() == 8,
+        decreases MAX_BYTE_CONTENT_DEPTH + 1 - depth,
+    {
+        proof { lemma_word(heap, cur, cv); }
+        if cur & 1 == 0 { return MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE); }
+        let ghost id = cv->Obj_0 as int;
+        proof {
+            assert(heap_model_ok(heap.objs(), heap.addrs(), heap.class_bits()));
+            assert(obj_model_ok(heap.objs()[id], heap.class_bits(), heap.addrs()));
+            assert(heap.objs()[id].ro == in_ro(p, heap.addrs()[id]));
+        }
+        if is_ro(p, cur) { return MutBlob::Fail(ROOT_PERMISSION_DENIED); }
+        let tag = heap.class_tag(cur, Ghost(id));
+        if tag == BYTE_ARRAY_TAG {
+            if heap.bytes_len(cur, Ghost(id)).is_none() {
+                let (etag, elen) = heap.opaque_tag_len(cur, Ghost(id));
+                if etag != RAW_BYTE_TAG || elen != 0 { return MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE); }
+                return if empty_ranges(&froms, &tos, &has, depth) { MutBlob::Empty } else { MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE) };
+            }
+            let base = heap.byte_array_content(cur, Ghost(id), true);
+            return match apply_ranges(base, &froms, &tos, &has, depth) {
+                Some(b) => MutBlob::Some(b),
+                None => MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE),
+            };
+        }
+        if tag != INSTANCE_TAG || depth >= MAX_BYTE_CONTENT_DEPTH {
+            return MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE);
+        }
+        let cid = heap.class_id(cur, Ghost(id));
+        if cid >= p.class_bits.len() { return MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE); }
+        let fields = (((p.class_bits.at(cid) >> 5u16) & 0x7ffu16) as usize);
+        if cid == k.cow {
+            if fields < 3 { return MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE); }
+            proof {
+                assert(heap.class_bits() == p.class_bits@) by { assert(prog_rel(p, heap.objs(), heap.addrs())); }
+                assert(heap.objs()[id].body->Instance_0.len() == ifc_bits(heap.class_bits(), cid as int));
+                lemma_field_good(p, heap, id, 0);
+                lemma_field_good(p, heap, id, 1);
+                assert(task_class_ok(p.ap@));
+                assert(class_tag(p1(p.ap@), task_class(p.ap@)) == TASK_TAG);
+                assert(class_tag(p1(p.ap@), cid as int) == heap.class_bits()[cid as int] & 0xf);
+            }
+            let backing = heap.field(cur, 0, Ghost(id));
+            let is_mutable = heap.field(cur, 1, Ghost(id));
+            let ghost bv = heap.objs()[id].body->Instance_0[0];
+            if is_mutable == p.true_ {
+                proof { cv = bv; }
+                has[depth] = false;
+                cur = backing;
+            } else {
+                let src_opt = match blob_arg_at(heap, p, k, backing, Ghost(bv), STRINGS_OR_BYTE_ARRAYS, depth + 1) {
+                    BlobArg::Ok(b) => Some(b),
+                    BlobArg::Empty => None,
+                    BlobArg::Fail(_) | BlobArg::NotPorted => return MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE),
+                };
+                let immutable_len: usize = match &src_opt {
+                    Some(b) => b.len,
+                    None => 0,
+                };
+                match new_byte_array(heap, c, immutable_len) {
+                    None => return MutBlob::NeedsGc,
+                    Some((new_ba, new_id)) => {
+                        if let Some(src) = src_opt {
+                            proof { lemma_blob_mono(&h0, heap, &src); }
+                            let dst_ct = heap.byte_array_content(new_ba, new_id, true);
+                            copy_into(heap, c, &dst_ct, 0, &src, 0, immutable_len, Ghost(h0));
+                        }
+                        let ghost h1 = *heap;
+                        let ghost new_val = Value::Obj(new_id@ as usize);
+                        proof {
+                            assert(h1.objs()[id] == h0.objs()[id]);
+                            assert(h1.objs()[new_id@].body is Bytes);
+                            assert(h1.addrs().len() == h1.objs().len()) by {
+                                assert(heap_model_ok(h1.objs(), h1.addrs(), h1.class_bits()));
+                            }
+                            assert(cur == h1.addrs()[id]) by {
+                                assert(h1.addrs().subrange(0, h0.addrs().len() as int)[id] == h0.addrs()[id]);
+                            }
+                            assert(new_ba == h1.addrs()[new_id@]);
+                        }
+                        heap.set_field(cur, 0, new_ba, Ghost(id), Ghost(new_val));
+                        let ghost h2 = *heap;
+                        proof {
+                            lemma_post_set_field(p, &h1, &h2, id, 0, new_val);
+                            lemma_post_trans(p, &h0, &h1, &h2);
+                        }
+                        let (true_w, Ghost(true_v)) = root(p, heap, ROOT_TRUE);
+                        heap.set_field(cur, 1, true_w, Ghost(id), Ghost(true_v));
+                        proof {
+                            lemma_post_set_field(p, &h2, heap, id, 1, true_v);
+                            lemma_post_trans(p, &h0, &h2, heap);
+                            assert(id < new_id@);
+                            assert(heap.objs()[new_id@] == h2.objs()[new_id@]);
+                            assert(h2.objs()[new_id@] == h1.objs()[new_id@]);
+                            assert(heap.objs()[new_id@].body is Bytes);
+                            assert(!heap.objs()[new_id@].ro);
+                            assert(heap.addrs()[new_id@] == new_ba);
+                            assert(heap.addrs().len() == heap.objs().len()) by {
+                                assert(heap_model_ok(heap.objs(), heap.addrs(), heap.class_bits()));
+                            }
+                        }
+                        let base = heap.byte_array_content(new_ba, new_id, true);
+                        return match apply_ranges(base, &froms, &tos, &has, depth) {
+                            Some(b) => MutBlob::Some(b),
+                            None => MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE),
+                        };
+                    },
+                }
+            }
+        } else if cid == k.ba_slice {
+            if fields < 4 { return MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE); }
+            proof {
+                assert(heap.class_bits() == p.class_bits@) by { assert(prog_rel(p, heap.objs(), heap.addrs())); }
+                lemma_field_good(p, heap, id, 0);
+                lemma_field_good(p, heap, id, 1);
+                lemma_field_good(p, heap, id, 2);
+            }
+            let wrapped = heap.field(cur, 0, Ghost(id));
+            let fw = heap.field(cur, 1, Ghost(id));
+            let tw = heap.field(cur, 2, Ghost(id));
+            proof {
+                lemma_word(heap, fw, heap.objs()[id].body->Instance_0[1]);
+                lemma_word(heap, tw, heap.objs()[id].body->Instance_0[2]);
+            }
+            if wrapped & 1 == 0 || fw & 1 != 0 || tw & 1 != 0 {
+                return MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE);
+            }
+            froms[depth] = smi_of_word(fw);
+            tos[depth] = smi_of_word(tw);
+            has[depth] = true;
+            proof { cv = heap.objs()[id].body->Instance_0[0]; }
+            cur = wrapped;
+        } else {
+            return MutBlob::Fail(ROOT_WRONG_OBJECT_TYPE);
         }
         depth += 1;
     }
@@ -401,6 +595,41 @@ pub fn new_string(heap: &mut Heap, c: &Ctx, n: usize) -> (r: Option<(usize, Ghos
     Some((w, Ghost(h0.objs().len() as int)))
 }
 
+/// A new zero-initialized byte array of `n` bytes.
+pub fn new_byte_array(heap: &mut Heap, c: &Ctx, n: usize) -> (r: Option<(usize, Ghost<int>)>)
+    requires heap_inv(c.p, old(heap)),
+    ensures
+        r is None ==> *final(heap) == *old(heap),
+        r is Some ==> ({
+            let (w, id) = r->Some_0;
+            &&& id@ == old(heap).objs().len()
+            &&& heap_post(c.p, old(heap), final(heap))
+            &&& final(heap).objs().len() == id@ + 1
+            &&& final(heap).objs().subrange(0, id@) == old(heap).objs()
+            &&& final(heap).addrs().subrange(0, id@) == old(heap).addrs()
+            &&& final(heap).addrs().len() == id@ + 1
+            &&& final(heap).cptrs().len() == id@ + 1
+            &&& final(heap).cptrs().subrange(0, id@) == old(heap).cptrs()
+            &&& w == final(heap).addrs()[id@]
+            &&& final(heap).objs()[id@].body is Bytes
+            &&& !final(heap).objs()[id@].ro
+            &&& content(final(heap).objs()[id@]).len() == n
+        }),
+{
+    if n >= crate::abs::MAX_BLOB_LENGTH { return None; }
+    if builtin_with_tag(c.p, heap, BUILTIN_BYTE_ARRAY, BYTE_ARRAY_TAG).is_none() { return None; }
+    let ghost h0 = *heap;
+    let w = c.al.byte_array(heap, c.p, n);
+    if w == 0 { return None; }
+    proof {
+        let id = h0.objs().len() as int;
+        assert(heap.objs()[id] == heap.objs().last());
+        assert(content(heap.objs().last()).len() == n);
+        lemma_post_append(c.p, &h0, heap, w);
+    }
+    Some((w, Ghost(h0.objs().len() as int)))
+}
+
 /// Content views stay valid when objects are appended.
 pub proof fn lemma_blob_mono(h0: &Heap, h1: &Heap, b: &Blob)
     requires
@@ -440,6 +669,8 @@ fn copy_into(heap: &mut Heap, c: &Ctx, dst: &Content, at: usize, b: &Blob, from:
         final(heap).objs().len() == old(heap).objs().len(),
         final(heap).addrs() == old(heap).addrs(),
         content_ok(final(heap), dst),
+        (final(heap).objs()[dst.id()].body is Bytes) == (old(heap).objs()[dst.id()].body is Bytes),
+        !old(heap).objs()[dst.id()].ro ==> !final(heap).objs()[dst.id()].ro,
         forall|x: &Blob| #[trigger] blob_ok(old(heap), x) ==> blob_ok(final(heap), x),
         forall|j: int| 0 <= j < old(heap).objs().len() && j != dst.id() ==>
             #[trigger] final(heap).objs()[j] == old(heap).objs()[j],
@@ -660,6 +891,7 @@ pub fn byte_array_at_put(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome
 pub fn byte_array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let n = match int32_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Ok(n) => n,
@@ -670,38 +902,29 @@ pub fn byte_array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
         Err(k) => return fail(c.p, heap, k),
     };
     if n < 0 { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
-    if builtin_with_tag(c.p, heap, BUILTIN_BYTE_ARRAY, BYTE_ARRAY_TAG).is_none() {
-        return (PrimOutcome::NotPorted, Ghost(Value::Smi(0)));
-    }
     let ghost h0 = *heap;
-    let w = c.al.byte_array(heap, c.p, n as usize);
-    if w == 0 {
-        proof { lemma_post_refl(c.p, heap); }
-        return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
-    }
-    let ghost id = h0.objs().len() as int;
-    proof {
-        assert(heap.objs()[id] == heap.objs().last());
-        lemma_post_append(c.p, &h0, heap, w);
-        assert(heap.addrs().len() == heap.objs().len()) by {
-            assert(heap_model_ok(heap.objs(), heap.addrs(), heap.class_bits()));
-        }
-    }
+    let (w, id) = match new_byte_array(heap, c, n as usize) {
+        Some(x) => x,
+        None => {
+            proof { lemma_post_refl(c.p, heap); }
+            return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
+        },
+    };
     if filler != 0 {
         let ghost h1 = *heap;
-        let ct = heap.byte_array_content(w, Ghost(id), true);
+        let ct = heap.byte_array_content(w, id, true);
         heap.content_fill(&ct, 0, n as usize, filler as u8);
         proof {
-            let s = content(heap.objs()[id]);
-            assert(heap.objs() == h1.objs().update(id, with_content(h1.objs()[id], s)));
-            lemma_post_content(c.p, &h1, heap, id, s);
+            let s = content(heap.objs()[id@]);
+            assert(heap.objs() == h1.objs().update(id@, with_content(h1.objs()[id@], s)));
+            lemma_post_content(c.p, &h1, heap, id@, s);
             lemma_post_trans(c.p, &h0, &h1, heap);
         }
     }
     proof {
-        assert(heap.addrs()[id] == w);
+        assert(heap.addrs()[id@] == w);
     }
-    (PrimOutcome::Success(w), Ghost(Value::Obj(id as usize)))
+    (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
 
 /// `byte_array_replace(receiver, index, source, from, to)`: memmove into a
@@ -709,42 +932,54 @@ pub fn byte_array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
 pub fn byte_array_replace(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 5,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let p = c.p;
+    let ghost h0 = *heap;
     let k = blob_classes(p, heap);
-    let dst = match blob_arg(heap, p, &k, a.w[0], Ghost(a.vs@[0]), MUTABLE) {
-        BlobArg::Ok(b) => b,
-        BlobArg::Fail(e) => return fail(p, heap, e),
-        BlobArg::NotPorted | BlobArg::Empty => return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))),
+    let dst_opt = match mutable_blob_arg(heap, c, &k, a.w[0], Ghost(a.vs@[0])) {
+        MutBlob::Some(b) => Some(b),
+        MutBlob::Empty => None,
+        MutBlob::Fail(e) => return fail_post(p, Ghost(h0), heap, e),
+        MutBlob::NeedsGc => return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0))),
     };
+    proof { lemma_args_post(p, &h0, heap, a); }
     let index = match int32_arg(heap, a.w[1], Ghost(a.vs@[1])) {
         Ok(i) => i,
-        Err(e) => return fail(p, heap, e),
+        Err(e) => return fail_post(p, Ghost(h0), heap, e),
     };
-    let src = match blob_arg(heap, p, &k, a.w[2], Ghost(a.vs@[2]), STRINGS_OR_BYTE_ARRAYS) {
-        BlobArg::Ok(b) => b,
-        BlobArg::Fail(_) => return fail(p, heap, ROOT_WRONG_BYTES_TYPE),
-        BlobArg::NotPorted | BlobArg::Empty => return not_ported(),
+    let src_opt = match blob_or_empty(heap, c, &k, a.w[2], Ghost(a.vs@[2]), ROOT_WRONG_BYTES_TYPE) {
+        Ok(b) => b,
+        Err(_) => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_BYTES_TYPE),
     };
     let from = match int32_arg(heap, a.w[3], Ghost(a.vs@[3])) {
         Ok(i) => i,
-        Err(e) => return fail(p, heap, e),
+        Err(e) => return fail_post(p, Ghost(h0), heap, e),
     };
     let to = match int32_arg(heap, a.w[4], Ghost(a.vs@[4])) {
         Ok(i) => i,
-        Err(e) => return fail(p, heap, e),
+        Err(e) => return fail_post(p, Ghost(h0), heap, e),
     };
-    if index < 0 || from < 0 || to < 0 || to as usize > src.len { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
+    let src_len: usize = match &src_opt { Some(b) => b.len, None => 0 };
+    let dst_len: usize = match &dst_opt { Some(b) => b.len, None => 0 };
+    if index < 0 || from < 0 || to < 0 || to as usize > src_len { return fail_post(p, Ghost(h0), heap, ROOT_OUT_OF_BOUNDS); }
     let length = to - from;
-    if length < 0 || index as usize + length as usize > dst.len { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
-    let ghost h0 = *heap;
+    if length < 0 || index as usize > dst_len || length as usize > dst_len - index as usize {
+        return fail_post(p, Ghost(h0), heap, ROOT_OUT_OF_BOUNDS);
+    }
     let n = length as usize;
-    heap.content_copy(&dst.c, dst.start + index as usize, &src.c, src.start + from as usize, n);
-    proof {
-        let id = dst.c.id();
-        let s = content(heap.objs()[id]);
-        assert(heap.objs() == h0.objs().update(id, with_content(h0.objs()[id], s)));
-        lemma_post_content(p, &h0, heap, id, s);
+    if n > 0 {
+        if let (Some(dst), Some(src)) = (dst_opt, src_opt) {
+            let ghost h1 = *heap;
+            heap.content_copy(&dst.c, dst.start + index as usize, &src.c, src.start + from as usize, n);
+            proof {
+                let id = dst.c.id();
+                let s = content(heap.objs()[id]);
+                assert(heap.objs() == h1.objs().update(id, with_content(h1.objs()[id], s)));
+                lemma_post_content(p, &h1, heap, id, s);
+                lemma_post_trans(p, &h0, &h1, heap);
+            }
+        }
     }
     let (rw, rv) = root(p, heap, ROOT_NULL);
     (PrimOutcome::Success(rw), rv)
@@ -821,7 +1056,8 @@ pub fn string_length(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gh
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
-        !(r.0 is NotPorted) ==> toit_spec::v2::prim_core::string_length_contract(c.p.ap@, a.vs@, old(heap).objs(),
+        completes(r.0),
+        toit_spec::v2::prim_core::string_length_contract(c.p.ap@, a.vs@, old(heap).objs(),
             final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
     let k = blob_classes(c.p, heap);
@@ -829,7 +1065,7 @@ pub fn string_length(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gh
         Ok(b) => b,
         Err(r) => return r,
     };
-    if b.len > MAX_SMI as usize { return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))); }
+    if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }
     let (rw, rv) = smi_res(heap, b.len as i64);
     ok(c.p, heap, rw, rv)
 }
@@ -840,7 +1076,7 @@ pub fn string_at(raw: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
-        raw ==> completes(r.0),
+        completes(r.0),
         ({
             let v = a.vs@[0];
             let i = a.vs@[1];
@@ -870,7 +1106,10 @@ pub fn string_at(raw: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
     }
     // A prefix: the sequence has 2..4 bytes in a valid string.
     let n: usize = if x < 0xe0 { 2 } else if x < 0xf0 { 3 } else if x < 0xf8 { 4 } else { 0 };
-    if n == 0 || i + n > b.len { return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))); }
+    if n == 0 || i + n > b.len {
+        let (rw, rv) = root(c.p, heap, ROOT_NULL);
+        return ok(c.p, heap, rw, rv);
+    }
     let mask: u8 = if n == 2 { 0x1f } else if n == 3 { 0x0f } else { 0x07 };
     let mut cp: i64 = (x & mask) as i64;
     proof { assert((x & mask) <= mask) by (bit_vector); }
@@ -921,13 +1160,17 @@ pub fn string_hash_code(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
 pub fn blob_hash_code(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes(r.0),
 {
     let k = blob_classes(c.p, heap);
-    let b = match blob_or_fail(heap, c, &k, a.w[0], Ghost(a.vs@[0]), STRINGS_OR_BYTE_ARRAYS, ROOT_WRONG_BYTES_TYPE) {
+    let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
         Err(r) => return r,
     };
-    let hash = hash_of(heap, &b, 0, b.len);
+    let hash: u16 = match b {
+        Some(b) => hash_of(heap, &b, 0, b.len),
+        None => 0,
+    };
     let (rw, rv) = smi_res(heap, hash as i64);
     ok(c.p, heap, rw, rv)
 }
@@ -1096,6 +1339,7 @@ fn validated_string(heap: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v
 pub fn string_add(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let k = blob_classes(c.p, heap);
     if !validated_string(heap, c.p, &k, a.w[0], Ghost(a.vs@[0])) { return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE); }
@@ -1108,8 +1352,8 @@ pub fn string_add(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost
         Ok(b) => b,
         Err(r) => return r,
     };
-    if x.len > MAX_BLOB_LENGTH || y.len > MAX_BLOB_LENGTH {
-        return (PrimOutcome::NotPorted, Ghost(Value::Smi(0)));
+    if x.len > MAX_SMI as usize || y.len > (MAX_SMI as usize) - x.len {
+        return fail(c.p, heap, ROOT_OUT_OF_RANGE);
     }
     let n = x.len + y.len;
     let ghost h0 = *heap;
@@ -1146,6 +1390,7 @@ pub proof fn lemma_new_res(h0: &Heap, h: &Heap, w: usize, id: int)
 pub fn string_slice(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 3,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let w = a.w[0];
     let sid = match string_arg(heap, w, Ghost(a.vs@[0])) {
@@ -1191,6 +1436,7 @@ pub fn string_slice(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gho
 pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let p = c.p;
     let aw = a.w[0];
@@ -1210,7 +1456,7 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
             0 <= aid@ < heap.objs().len(), heap.addrs().len() == heap.objs().len(),
             aw == heap.addrs()[aid@], heap.objs()[aid@].body is Array,
             heap.objs()[aid@].body->Array_0.len() == n, i <= n,
-            total <= MAX_BLOB_LENGTH,
+            total <= MAX_SMI as usize,
         decreases n - i,
     {
         proof { lemma_element_good(p, heap, aid@, i as int); }
@@ -1219,9 +1465,9 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
         if !validated_string(heap, p, &k, e, Ghost(ev)) { return fail(p, heap, ROOT_WRONG_OBJECT_TYPE); }
         let b = match blob_arg(heap, p, &k, e, Ghost(ev), STRINGS_ONLY) {
             BlobArg::Ok(b) => b,
-            _ => return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))),
+            _ => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
         };
-        if b.len > MAX_BLOB_LENGTH - total { return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))); }
+        if b.len > (MAX_SMI as usize) - total { return fail(p, heap, ROOT_OUT_OF_RANGE); }
         total = total + b.len;
         i += 1;
     }
@@ -1284,41 +1530,55 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
 pub fn string_write_to_byte_array(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 5,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let p = c.p;
     let k = blob_classes(p, heap);
-    let src = match blob_or_fail(heap, c, &k, a.w[0], Ghost(a.vs@[0]), STRINGS_OR_BYTE_ARRAYS, ROOT_WRONG_BYTES_TYPE) {
-        Ok(b) => b,
-        Err(r) => return r,
+    if let Err(r) = blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
+        return r;
+    }
+    let ghost h0 = *heap;
+    let dst_opt = match mutable_blob_arg(heap, c, &k, a.w[1], Ghost(a.vs@[1])) {
+        MutBlob::Some(b) => Some(b),
+        MutBlob::Empty => None,
+        MutBlob::Fail(e) => return fail_post(p, Ghost(h0), heap, e),
+        MutBlob::NeedsGc => return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0))),
     };
-    let dst = match blob_arg(heap, p, &k, a.w[1], Ghost(a.vs@[1]), MUTABLE) {
-        BlobArg::Ok(b) => b,
-        BlobArg::Fail(e) => return fail(p, heap, e),
-        BlobArg::NotPorted | BlobArg::Empty => return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))),
+    proof { lemma_args_post(p, &h0, heap, a); }
+    let src_opt = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
+        Ok(b) => b,
+        Err(_) => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_BYTES_TYPE),
     };
     let from = match word_arg(heap, a.w[2], Ghost(a.vs@[2])) {
         Some(n) => n,
-        None => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
+        None => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_OBJECT_TYPE),
     };
     let to = match word_arg(heap, a.w[3], Ghost(a.vs@[3])) {
         Some(n) => n,
-        None => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
+        None => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_OBJECT_TYPE),
     };
     let di = match word_arg(heap, a.w[4], Ghost(a.vs@[4])) {
         Some(n) => n,
-        None => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
+        None => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_OBJECT_TYPE),
     };
-    if to == from { return ok(p, heap, a.w[1], Ghost(a.vs@[1])); }
-    if from < 0 || to < 0 || to as usize > src.len || from > to { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
+    if to == from {
+        return (PrimOutcome::Success(a.w[1]), Ghost(a.vs@[1]));
+    }
+    let src_len: usize = match &src_opt { Some(b) => b.len, None => 0 };
+    let dst_len: usize = match &dst_opt { Some(b) => b.len, None => 0 };
+    if from < 0 || to < 0 || to as usize > src_len || from > to { return fail_post(p, Ghost(h0), heap, ROOT_OUT_OF_BOUNDS); }
     let n = (to - from) as usize;
-    if di < 0 || di as usize > dst.len || n > dst.len - di as usize { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
-    let ghost h0 = *heap;
-    heap.content_copy(&dst.c, dst.start + di as usize, &src.c, src.start + from as usize, n);
-    proof {
-        let id = dst.c.id();
-        let s = content(heap.objs()[id]);
-        assert(heap.objs() == h0.objs().update(id, with_content(h0.objs()[id], s)));
-        lemma_post_content(p, &h0, heap, id, s);
+    if di < 0 || di as usize > dst_len || n > dst_len - di as usize { return fail_post(p, Ghost(h0), heap, ROOT_OUT_OF_BOUNDS); }
+    if let (Some(dst), Some(src)) = (dst_opt, src_opt) {
+        let ghost h1 = *heap;
+        heap.content_copy(&dst.c, dst.start + di as usize, &src.c, src.start + from as usize, n);
+        proof {
+            let id = dst.c.id();
+            let s = content(heap.objs()[id]);
+            assert(heap.objs() == h1.objs().update(id, with_content(h1.objs()[id], s)));
+            lemma_post_content(p, &h1, heap, id, s);
+            lemma_post_trans(p, &h0, &h1, heap);
+        }
     }
     (PrimOutcome::Success(a.w[1]), Ghost(a.vs@[1]))
 }
@@ -1330,9 +1590,10 @@ pub fn string_write_to_byte_array(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (Pr
 pub fn json_skip_whitespace(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes(r.0),
 {
     let k = blob_classes(c.p, heap);
-    let b = match blob_or_fail(heap, c, &k, a.w[0], Ghost(a.vs@[0]), STRINGS_OR_BYTE_ARRAYS, ROOT_WRONG_BYTES_TYPE) {
+    let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -1342,15 +1603,17 @@ pub fn json_skip_whitespace(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
     };
     if offset < 0 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
     let mut i = offset as usize;
-    while i < b.len
-        invariant heap_inv(c.p, heap), blob_ok(heap, &b),
-        decreases b.len - i,
-    {
-        let x = blob_at(heap, &b, i);
-        if x != 0x20 && x != 0x0a && x != 0x09 && x != 0x0d { break; }
-        i += 1;
+    if let Some(b) = b {
+        while i < b.len
+            invariant heap_inv(c.p, heap), blob_ok(heap, &b),
+            decreases b.len - i,
+        {
+            let x = blob_at(heap, &b, i);
+            if x != 0x20 && x != 0x0a && x != 0x09 && x != 0x0d { break; }
+            i += 1;
+        }
     }
-    if i > MAX_SMI as usize { return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))); }
+    if i > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }
     let (rw, rv) = smi_res(heap, i as i64);
     ok(c.p, heap, rw, rv)
 }
@@ -1360,9 +1623,10 @@ pub fn json_skip_whitespace(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
 pub fn hash_simple_json_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes(r.0),
 {
     let k = blob_classes(c.p, heap);
-    let b = match blob_or_fail(heap, c, &k, a.w[0], Ghost(a.vs@[0]), STRINGS_OR_BYTE_ARRAYS, ROOT_WRONG_BYTES_TYPE) {
+    let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -1371,20 +1635,22 @@ pub fn hash_simple_json_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimO
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
     };
     if offset < 0 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
-    let start = offset as usize;
-    let mut i = start;
-    while i < b.len
-        invariant heap_inv(c.p, heap), blob_ok(heap, &b), start <= i,
-        decreases b.len - i,
-    {
-        let x = blob_at(heap, &b, i);
-        if x == 0x5c { break; }
-        if x == 0x22 {
-            let hash = hash_of(heap, &b, start, i - start);
-            let (rw, rv) = smi_res(heap, hash as i64);
-            return ok(c.p, heap, rw, rv);
+    if let Some(b) = b {
+        let start = offset as usize;
+        let mut i = start;
+        while i < b.len
+            invariant heap_inv(c.p, heap), blob_ok(heap, &b), start <= i,
+            decreases b.len - i,
+        {
+            let x = blob_at(heap, &b, i);
+            if x == 0x5c { break; }
+            if x == 0x22 {
+                let hash = hash_of(heap, &b, start, i - start);
+                let (rw, rv) = smi_res(heap, hash as i64);
+                return ok(c.p, heap, rw, rv);
+            }
+            i += 1;
         }
-        i += 1;
     }
     let (rw, rv) = smi_res(heap, -1);
     ok(c.p, heap, rw, rv)
@@ -1517,9 +1783,10 @@ fn put_bytes(heap: &mut Heap, c: &Ctx, b: &Blob, offset: usize, n: usize, value:
 pub fn read_endian(signed: bool, big: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 4,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let k = blob_classes(c.p, heap);
-    let b = match blob_or_fail(heap, c, &k, a.w[1], Ghost(a.vs@[1]), STRINGS_OR_BYTE_ARRAYS, ROOT_WRONG_BYTES_TYPE) {
+    let b_opt = match blob_or_empty(heap, c, &k, a.w[1], Ghost(a.vs@[1]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -1531,32 +1798,35 @@ pub fn read_endian(signed: bool, big: bool, a: &Args, heap: &mut Heap, c: &Ctx) 
         Some(x) => x,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
     };
+    let b_len: usize = match &b_opt { Some(b) => b.len, None => 0 };
     // The C++ checks in unsigned arithmetic: a negative width or offset is
     // huge. The signed reads reject width 0 (width - 1 wraps).
-    if offset < 0 || width < 0 || offset as usize > b.len { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
+    if offset < 0 || width < 0 || offset as usize > b_len { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
     let o = offset as usize;
     let w = width as usize;
     if signed {
-        if w == 0 || w - 1 >= 8 || o + (w - 1) >= b.len { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
+        if w == 0 || w - 1 >= 8 || o + (w - 1) >= b_len { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
     } else {
-        if w > 8 || o + w > b.len { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
+        if w > 8 || o + w > b_len { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
     }
     let mut value: u64 = 0;
-    let mut k: usize = 0;
-    while k < w
-        invariant heap_inv(c.p, heap), blob_ok(heap, &b), o + w <= b.len, k <= w, w <= 8,
-        decreases w - k,
-    {
-        // The most significant byte first.
-        let i = if big { k } else { w - 1 - k };
-        let x = blob_at(heap, &b, o + i);
-        if signed && k == 0 {
-            // Sign-extend the most significant byte.
-            value = if x >= 0x80 { (x as u64) | 0xffff_ffff_ffff_ff00u64 } else { x as u64 };
-        } else {
-            value = (value << 8u64) | (x as u64);
+    if let Some(b) = b_opt {
+        let mut k: usize = 0;
+        while k < w
+            invariant heap_inv(c.p, heap), blob_ok(heap, &b), o + w <= b.len, k <= w, w <= 8,
+            decreases w - k,
+        {
+            // The most significant byte first.
+            let i = if big { k } else { w - 1 - k };
+            let x = blob_at(heap, &b, o + i);
+            if signed && k == 0 {
+                // Sign-extend the most significant byte.
+                value = if x >= 0x80 { (x as u64) | 0xffff_ffff_ffff_ff00u64 } else { x as u64 };
+            } else {
+                value = (value << 8u64) | (x as u64);
+            }
+            k += 1;
         }
-        k += 1;
     }
     ints::int_res(heap, c, value as i64)
 }
@@ -1565,38 +1835,44 @@ pub fn read_endian(signed: bool, big: bool, a: &Args, heap: &mut Heap, c: &Ctx) 
 pub fn put_endian(big: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 5,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let p = c.p;
+    let ghost h0 = *heap;
     let k = blob_classes(p, heap);
-    let dst = match blob_arg(heap, p, &k, a.w[1], Ghost(a.vs@[1]), MUTABLE) {
-        BlobArg::Ok(b) => b,
-        BlobArg::Fail(e) => return fail(p, heap, e),
-        BlobArg::NotPorted | BlobArg::Empty => return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))),
+    let dst_opt = match mutable_blob_arg(heap, c, &k, a.w[1], Ghost(a.vs@[1])) {
+        MutBlob::Some(b) => Some(b),
+        MutBlob::Empty => None,
+        MutBlob::Fail(e) => return fail_post(p, Ghost(h0), heap, e),
+        MutBlob::NeedsGc => return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0))),
     };
+    proof { lemma_args_post(p, &h0, heap, a); }
     let width = match int32_arg(heap, a.w[2], Ghost(a.vs@[2])) {
         Ok(x) => x,
-        Err(e) => return fail(p, heap, e),
+        Err(e) => return fail_post(p, Ghost(h0), heap, e),
     };
     let offset = match word_arg(heap, a.w[3], Ghost(a.vs@[3])) {
         Some(x) => x,
-        None => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
+        None => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_OBJECT_TYPE),
     };
     let value = match ints::int_arg(heap, a.w[4], Ghost(a.vs@[4])) {
         Some(x) => x,
-        None => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
+        None => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_OBJECT_TYPE),
     };
-    if offset < 0 || width < 0 || offset as usize > dst.len { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
+    let dst_len: usize = match &dst_opt { Some(b) => b.len, None => 0 };
+    if offset < 0 || width < 0 || offset as usize > dst_len { return fail_post(p, Ghost(h0), heap, ROOT_OUT_OF_BOUNDS); }
     let o = offset as usize;
     let w = width as usize;
     if big {
-        // Widths 0..8 (C++: `unsigned_width > 8`; until wave 10 both accepted 9).
-        if w > 8 || o + w > dst.len { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
+        if w > 8 || w > dst_len - o { return fail_post(p, Ghost(h0), heap, ROOT_OUT_OF_BOUNDS); }
     } else {
-        if w == 0 || w - 1 >= 8 || o + (w - 1) >= dst.len { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
+        if w == 0 || w - 1 >= 8 || (w - 1) >= dst_len - o { return fail_post(p, Ghost(h0), heap, ROOT_OUT_OF_BOUNDS); }
     }
-    let ghost h0 = *heap;
-    proof { lemma_post_refl(p, heap); }
-    put_bytes(heap, c, &dst, o, w, value, big, Ghost(h0));
+    if w > 0 {
+        if let Some(dst) = dst_opt {
+            put_bytes(heap, c, &dst, o, w, value, big, Ghost(h0));
+        }
+    }
     let (rw, rv) = root(p, heap, ROOT_NULL);
     (PrimOutcome::Success(rw), rv)
 }
@@ -1606,28 +1882,35 @@ pub fn put_endian(big: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOut
 pub fn put_float(f64: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 4,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let p = c.p;
+    let ghost h0 = *heap;
     let k = blob_classes(p, heap);
-    let dst = match blob_arg(heap, p, &k, a.w[1], Ghost(a.vs@[1]), MUTABLE) {
-        BlobArg::Ok(b) => b,
-        BlobArg::Fail(e) => return fail(p, heap, e),
-        BlobArg::NotPorted | BlobArg::Empty => return (PrimOutcome::NotPorted, Ghost(Value::Smi(0))),
+    let dst_opt = match mutable_blob_arg(heap, c, &k, a.w[1], Ghost(a.vs@[1])) {
+        MutBlob::Some(b) => Some(b),
+        MutBlob::Empty => None,
+        MutBlob::Fail(e) => return fail_post(p, Ghost(h0), heap, e),
+        MutBlob::NeedsGc => return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0))),
     };
+    proof { lemma_args_post(p, &h0, heap, a); }
     let offset = match word_arg(heap, a.w[2], Ghost(a.vs@[2])) {
         Some(x) => x,
-        None => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
+        None => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_OBJECT_TYPE),
     };
     let x = match crate::prims::float::double_arg(heap, a.w[3], Ghost(a.vs@[3])) {
         Some(x) => x,
-        None => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
+        None => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_OBJECT_TYPE),
     };
     let n: usize = if f64 { 8 } else { 4 };
-    if offset < 0 || offset as usize > dst.len || offset as usize + n > dst.len { return fail(p, heap, ROOT_OUT_OF_BOUNDS); }
+    let dst_len: usize = match &dst_opt { Some(b) => b.len, None => 0 };
+    if offset < 0 || offset as usize > dst_len || n > dst_len - offset as usize {
+        return fail_post(p, Ghost(h0), heap, ROOT_OUT_OF_BOUNDS);
+    }
     let bits = if f64 { x } else { fp::to_raw32(x) as u64 };
-    let ghost h0 = *heap;
-    proof { lemma_post_refl(p, heap); }
-    put_bytes(heap, c, &dst, offset as usize, n, bits as i64, false, Ghost(h0));
+    if let Some(dst) = dst_opt {
+        put_bytes(heap, c, &dst, offset as usize, n, bits as i64, false, Ghost(h0));
+    }
     let (rw, rv) = root(p, heap, ROOT_NULL);
     (PrimOutcome::Success(rw), rv)
 }
@@ -1669,6 +1952,7 @@ pub fn int_vector_equals(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome
 pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
 {
     let rune = match int32_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Ok(x) => x,
@@ -1718,12 +2002,920 @@ pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
 
+// ---------------------------------------------------------------------------
+// Integer formatting, short decimal parsing, CRC, and UTF-8/UTF-16 helpers.
+
+spec fn pow2_int(k: nat) -> int
+    decreases k,
+{
+    if k == 0 { 1 } else { 2 * pow2_int((k - 1) as nat) }
+}
+
+proof fn lemma_pow2_64()
+    ensures pow2_int(64) == 0x1_0000_0000_0000_0000int,
+{
+    reveal_with_fuel(pow2_int, 65);
+}
+
+/// Shared implementation of `format_integer(process, value, base, unsigned)`.
+fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned: bool) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), 2 <= base <= 36,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
+        completes_in_rust(r.0),
+{
+    let negative = value < 0 && !unsigned;
+    let mut remaining: u64 = if value < 0 {
+        let complement: u64 = (-(value + 1)) as u64;
+        if negative { complement + 1 } else { u64::MAX - complement }
+    } else {
+        value as u64
+    };
+    let mut buf: [u8; 66] = [0u8; 66];
+    let mut start: usize = 66;
+    proof { lemma_pow2_64(); }
+    loop
+        invariant_except_break
+            2 <= start <= 66,
+            (remaining as int) < pow2_int((start - 2) as nat),
+        invariant
+            2 <= base <= 36,
+            1 <= start <= 66,
+            buf@.len() == 66,
+        ensures
+            1 <= start <= 65,
+        decreases start,
+    {
+        let quotient: u64 = remaining / base;
+        let digit: u64 = remaining % base;
+        proof {
+            assert(remaining == quotient * base + digit) by (nonlinear_arith)
+                requires 2 <= base <= 36, quotient == remaining / base, digit == remaining % base;
+            assert((quotient as int) * 2 <= (quotient as int) * (base as int)) by (nonlinear_arith)
+                requires 2 <= base <= 36;
+            if start >= 3 {
+                assert(pow2_int((start - 2) as nat) == 2 * pow2_int((start - 3) as nat));
+                assert((quotient as int) < pow2_int((start - 3) as nat));
+            } else {
+                assert(start == 2);
+                assert(pow2_int(0) == 1);
+                assert(remaining == 0);
+                assert(quotient == 0);
+            }
+        }
+        remaining = quotient;
+        start = start - 1;
+        let ch: u8 = if digit < 10 { (b'0' as u64 + digit) as u8 } else { (b'a' as u64 + (digit - 10)) as u8 };
+        buf[start] = ch;
+        if remaining == 0 { break; }
+    }
+    if negative {
+        start = start - 1;
+        buf[start] = b'-';
+    }
+    let n: usize = 66 - start;
+    let ghost h0 = *heap;
+    let (w, id) = match new_string(heap, c, n) {
+        Some(r) => r,
+        None => {
+            proof { lemma_post_refl(c.p, heap); }
+            return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
+        },
+    };
+    let dst = heap.string_content(w, id);
+    let mut k: usize = 0;
+    while k < n
+        invariant
+            heap_post(c.p, &h0, heap), content_ok(heap, &dst), dst.writable(), dst.slen() == n,
+            k <= n, start + n == 66, buf@.len() == 66, dst.id() == id@,
+            id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
+            w == heap.addrs()[id@],
+        decreases n - k,
+    {
+        let byte = buf[start + k];
+        let ghost h1 = *heap;
+        heap.content_set(&dst, k, byte);
+        proof {
+            let s = content(h1.objs()[id@]).update(k as int, byte);
+            lemma_post_content(c.p, &h1, heap, id@, s);
+            lemma_post_trans(c.p, &h0, &h1, heap);
+        }
+        k += 1;
+    }
+    proof { lemma_new_res(&h0, heap, w, id@); }
+    (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
+}
+
+pub fn int64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+{
+    let value = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
+        Some(v) => v,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    let base = match int32_arg(heap, a.w[1], Ghost(a.vs@[1])) {
+        Ok(b) => b,
+        Err(e) => return fail(c.p, heap, e),
+    };
+    if base < 2 || base > 36 { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }
+    format_integer_impl(heap, c, value, base as u64, false)
+}
+
+pub fn uint64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+{
+    let value = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
+        Some(v) => v,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    format_integer_impl(heap, c, value, 10, true)
+}
+
+pub fn smi_to_string_base_10(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+{
+    let value = match word_arg(heap, a.w[0], Ghost(a.vs@[0])) {
+        Some(v) => v,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    format_integer_impl(heap, c, value, 10, false)
+}
+
+pub fn printf_style_int64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+{
+    let value = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
+        Some(v) => v,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    let base = match int32_arg(heap, a.w[1], Ghost(a.vs@[1])) {
+        Ok(b) => b,
+        Err(e) => return fail(c.p, heap, e),
+    };
+    if base != 2 && base != 8 && base != 16 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+    format_integer_impl(heap, c, value, base as u64, true)
+}
+
+/// `int_parse(input, from, to, block_arg)`: short (<= 18 byte) signed decimal parser.
+pub fn int_parse(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 4,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+{
+    let k = blob_classes(c.p, heap);
+    let b_opt = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let from = match word_arg(heap, a.w[1], Ghost(a.vs@[1])) {
+        Some(n) => n,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    let to = match word_arg(heap, a.w[2], Ghost(a.vs@[2])) {
+        Some(n) => n,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    if let Err(e) = int32_arg(heap, a.w[3], Ghost(a.vs@[3])) {
+        return fail(c.p, heap, e);
+    }
+    let len: usize = match &b_opt { Some(b) => b.len, None => 0 };
+    if from < 0 || from >= to || to as usize > len {
+        return fail(c.p, heap, ROOT_OUT_OF_RANGE);
+    }
+    let slice_len: usize = (to - from) as usize;
+    if slice_len > 18 {
+        return fail(c.p, heap, ROOT_OUT_OF_RANGE);
+    }
+    let b = match b_opt {
+        Some(b) => b,
+        None => return fail(c.p, heap, ROOT_OUT_OF_RANGE),
+    };
+    let base_off: usize = from as usize;
+    let negative = blob_at(heap, &b, base_off) == b'-';
+    let first: usize = if negative { 1 } else { 0 };
+    if first == slice_len {
+        return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
+    }
+    let mut magnitude: i64 = 0;
+    let mut idx: usize = first;
+    while idx < slice_len
+        invariant
+            heap_inv(c.p, heap), blob_ok(heap, &b),
+            base_off + slice_len <= b.len, slice_len <= 18,
+            first <= idx <= slice_len,
+            0 <= magnitude < 1_000_000_000_000_000_000i64,
+        decreases slice_len - idx,
+    {
+        let ch = blob_at(heap, &b, base_off + idx);
+        if b'0' <= ch && ch <= b'9' {
+            if magnitude >= 100_000_000_000_000_000i64 {
+                return fail(c.p, heap, ROOT_OUT_OF_RANGE);
+            }
+            magnitude = magnitude * 10 + (ch - b'0') as i64;
+        } else if ch == b'_' {
+            if idx == first || idx == slice_len - 1 {
+                return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
+            }
+        } else {
+            return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
+        }
+        idx += 1;
+    }
+    let value: i64 = if negative { -magnitude } else { magnitude };
+    ints::int_res(heap, c, value)
+}
+
+/// Extracts the backing `Array` from a `List` instance, if `w` is one.
+fn list_backing_array(p: &Program, h: &Heap, w: usize, Ghost(v): Ghost<Value>) -> (r: Option<(usize, Ghost<int>)>)
+    requires
+        heap_inv(p, h),
+        w == enc(h.addrs(), v), good(h.objs(), v), encodable(h.addrs(), v),
+    ensures
+        r is Some ==> ({
+            let (aw, aid) = r->Some_0;
+            0 <= aid@ < h.objs().len() && aw == h.addrs()[aid@] && h.objs()[aid@].body is Array
+        }),
+{
+    proof { lemma_word(h, w, v); }
+    if w & 1 == 0 { return None; }
+    let ghost id = v->Obj_0 as int;
+    proof {
+        assert(heap_model_ok(h.objs(), h.addrs(), h.class_bits()));
+        assert(obj_model_ok(h.objs()[id], h.class_bits(), h.addrs()));
+    }
+    if h.class_tag(w, Ghost(id)) != INSTANCE_TAG { return None; }
+    let cid = h.class_id(w, Ghost(id));
+    if cid != p.list_class_id { return None; }
+    if cid >= p.class_bits.len() { return None; }
+    let fields = ((p.class_bits.at(cid) >> 5u16) & 0x7ffu16) as usize;
+    if fields < 2 { return None; }
+    proof {
+        assert(h.class_bits() == p.class_bits@) by { assert(prog_rel(p, h.objs(), h.addrs())); }
+        assert(h.objs()[id].body->Instance_0.len() == ifc_bits(h.class_bits(), cid as int));
+        lemma_field_good(p, h, id, 0);
+    }
+    let aw = h.field(w, 0, Ghost(id));
+    let ghost av = h.objs()[id].body->Instance_0[0];
+    match array_arg(h, aw, Ghost(av)) {
+        Some(aid) => Some((aw, aid)),
+        None => None,
+    }
+}
+
+/// `crc(accumulator, width, data, from, to, table_object)`.
+pub fn crc(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 6,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+{
+    let acc = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
+        Some(v) => v,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    let width = match word_arg(heap, a.w[1], Ghost(a.vs@[1])) {
+        Some(w) => w,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    let k = blob_classes(c.p, heap);
+    let data_opt = match blob_or_empty(heap, c, &k, a.w[2], Ghost(a.vs@[2]), ROOT_WRONG_BYTES_TYPE) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let from = match word_arg(heap, a.w[3], Ghost(a.vs@[3])) {
+        Some(n) => n,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    let to = match word_arg(heap, a.w[4], Ghost(a.vs@[4])) {
+        Some(n) => n,
+        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+    };
+    if (width != 0 && width < 8) || width > 64 {
+        return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
+    }
+    let big_endian = width != 0;
+    if to == from {
+        return ok(c.p, heap, a.w[0], Ghost(a.vs@[0]));
+    }
+    let data_len: usize = match &data_opt { Some(b) => b.len, None => 0 };
+    if from < 0 || to > data_len as i64 || from > to {
+        return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
+    }
+    let data = match data_opt {
+        Some(b) => b,
+        None => return fail(c.p, heap, ROOT_OUT_OF_BOUNDS),
+    };
+    let list_arr = list_backing_array(c.p, heap, a.w[5], Ghost(a.vs@[5]));
+    let mut byte_table: Option<Blob> = None;
+    if let Some((aw, aid)) = list_arr {
+        if heap.array_length(aw, aid) != 256 {
+            return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
+        }
+    } else {
+        match blob_arg(heap, c.p, &k, a.w[5], Ghost(a.vs@[5]), STRINGS_OR_BYTE_ARRAYS) {
+            BlobArg::Ok(tb) => {
+                if tb.len != 256 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+                byte_table = Some(tb);
+            },
+            BlobArg::Empty => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),
+            BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+        }
+    }
+    let mut checksum: u64 = acc as u64;
+    let mut i: usize = from as usize;
+    let end: usize = to as usize;
+    let shift: u64 = if big_endian { (width - 8) as u64 } else { 0 };
+    while i < end
+        invariant
+            heap_inv(c.p, heap),
+            blob_ok(heap, &data),
+            i <= end <= data.len,
+            big_endian ==> shift == (width - 8) as u64 && 8 <= width <= 64,
+            list_arr is Some ==> ({
+                let (aw, aid) = list_arr->Some_0;
+                0 <= aid@ < heap.objs().len() && aw == heap.addrs()[aid@]
+                    && heap.objs()[aid@].body is Array
+                    && heap.objs()[aid@].body->Array_0.len() == 256
+            }),
+            list_arr is None ==> byte_table is Some && blob_ok(heap, &byte_table->Some_0) && byte_table->Some_0.len == 256,
+        decreases end - i,
+    {
+        let byte = blob_at(heap, &data, i);
+        let shifted = if big_endian { checksum >> shift } else { checksum };
+        let idx: usize = (((byte as u64) ^ shifted) & 0xff) as usize;
+        proof { assert(((((byte as u64) ^ shifted) & 0xff) as usize) < 256) by (bit_vector); }
+        let entry: i64 = match list_arr {
+            Some((aw, aid)) => {
+                proof { lemma_element_good(c.p, heap, aid@, idx as int); }
+                let ew = heap.element(aw, idx, aid);
+                let ghost ev = heap.objs()[aid@].body->Array_0[idx as int];
+                match ints::int_arg(heap, ew, Ghost(ev)) {
+                    Some(v) => v,
+                    None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+                }
+            },
+            None => {
+                let tb = match &byte_table {
+                    Some(tb) => tb,
+                    None => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),
+                };
+                blob_at(heap, tb, idx) as i64
+            },
+        };
+        checksum = (if big_endian { checksum << 8u64 } else { checksum >> 8u64 }) ^ (entry as u64);
+        i += 1;
+    }
+    let rem_bits: i64 = width & 63;
+    proof {
+        assert((width & 63) >= 0 && (width & 63) <= 63) by (bit_vector);
+        assert(0u64 <= (rem_bits as u64) && (rem_bits as u64) <= 63u64
+            ==> (1u64 << (rem_bits as u64)) >= 1u64) by (bit_vector);
+    }
+    if rem_bits != 0 {
+        let mask: u64 = (1u64 << (rem_bits as u64)) - 1;
+        checksum = checksum & mask;
+    }
+    ints::int_res(heap, c, checksum as i64)
+}
+
+/// Exact RFC 3629 UTF-8 validation of `b[start..start+len]`.
+fn is_valid_utf8_blob(h: &Heap, b: &Blob, start: usize, len: usize) -> (r: bool)
+    requires blob_ok(h, b), start + len <= b.len,
+{
+    let mut i: usize = 0;
+    while i < len
+        invariant blob_ok(h, b), start + len <= b.len, i <= len,
+        decreases len - i,
+    {
+        let b0 = blob_at(h, b, start + i);
+        if b0 <= 0x7f {
+            i += 1;
+        } else if 0xc2 <= b0 && b0 <= 0xdf {
+            if len - i < 2 { return false; }
+            let b1 = blob_at(h, b, start + i + 1);
+            if b1 < 0x80 || b1 > 0xbf { return false; }
+            i += 2;
+        } else if b0 == 0xe0 {
+            if len - i < 3 { return false; }
+            let b1 = blob_at(h, b, start + i + 1);
+            let b2 = blob_at(h, b, start + i + 2);
+            if b1 < 0xa0 || b1 > 0xbf || b2 < 0x80 || b2 > 0xbf { return false; }
+            i += 3;
+        } else if (0xe1 <= b0 && b0 <= 0xec) || b0 == 0xee || b0 == 0xef {
+            if len - i < 3 { return false; }
+            let b1 = blob_at(h, b, start + i + 1);
+            let b2 = blob_at(h, b, start + i + 2);
+            if b1 < 0x80 || b1 > 0xbf || b2 < 0x80 || b2 > 0xbf { return false; }
+            i += 3;
+        } else if b0 == 0xed {
+            if len - i < 3 { return false; }
+            let b1 = blob_at(h, b, start + i + 1);
+            let b2 = blob_at(h, b, start + i + 2);
+            if b1 < 0x80 || b1 > 0x9f || b2 < 0x80 || b2 > 0xbf { return false; }
+            i += 3;
+        } else if b0 == 0xf0 {
+            if len - i < 4 { return false; }
+            let b1 = blob_at(h, b, start + i + 1);
+            let b2 = blob_at(h, b, start + i + 2);
+            let b3 = blob_at(h, b, start + i + 3);
+            if b1 < 0x90 || b1 > 0xbf || b2 < 0x80 || b2 > 0xbf || b3 < 0x80 || b3 > 0xbf { return false; }
+            i += 4;
+        } else if 0xf1 <= b0 && b0 <= 0xf3 {
+            if len - i < 4 { return false; }
+            let b1 = blob_at(h, b, start + i + 1);
+            let b2 = blob_at(h, b, start + i + 2);
+            let b3 = blob_at(h, b, start + i + 3);
+            if b1 < 0x80 || b1 > 0xbf || b2 < 0x80 || b2 > 0xbf || b3 < 0x80 || b3 > 0xbf { return false; }
+            i += 4;
+        } else if b0 == 0xf4 {
+            if len - i < 4 { return false; }
+            let b1 = blob_at(h, b, start + i + 1);
+            let b2 = blob_at(h, b, start + i + 2);
+            let b3 = blob_at(h, b, start + i + 3);
+            if b1 < 0x80 || b1 > 0x8f || b2 < 0x80 || b2 > 0xbf || b3 < 0x80 || b3 > 0xbf { return false; }
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// `byte_array_is_valid_string_content(bytes, start, end)`.
+pub fn byte_array_is_valid_string_content(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 3,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes(r.0),
+{
+    let k = blob_classes(c.p, heap);
+    let b_opt = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let start = match int32_arg(heap, a.w[1], Ghost(a.vs@[1])) {
+        Ok(n) => n,
+        Err(e) => return fail(c.p, heap, e),
+    };
+    let end = match int32_arg(heap, a.w[2], Ghost(a.vs@[2])) {
+        Ok(n) => n,
+        Err(e) => return fail(c.p, heap, e),
+    };
+    let len: usize = match &b_opt { Some(b) => b.len, None => 0 };
+    if start < 0 || start > end || end as usize > len {
+        return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
+    }
+    let valid = match b_opt {
+        Some(b) => is_valid_utf8_blob(heap, &b, start as usize, (end - start) as usize),
+        None => true,
+    };
+    ok_bool(c.p, heap, valid)
+}
+
+/// `byte_array_convert_to_string(bytes, start, end)`.
+pub fn byte_array_convert_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 3,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+{
+    let k = blob_classes(c.p, heap);
+    let b_opt = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let start = match int32_arg(heap, a.w[1], Ghost(a.vs@[1])) {
+        Ok(n) => n,
+        Err(e) => return fail(c.p, heap, e),
+    };
+    let end = match int32_arg(heap, a.w[2], Ghost(a.vs@[2])) {
+        Ok(n) => n,
+        Err(e) => return fail(c.p, heap, e),
+    };
+    let len: usize = match &b_opt { Some(b) => b.len, None => 0 };
+    if start < 0 || start > end || end as usize > len {
+        return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
+    }
+    let n: usize = (end - start) as usize;
+    if let Some(b) = &b_opt {
+        if !is_valid_utf8_blob(heap, b, start as usize, n) {
+            return fail(c.p, heap, ROOT_ILLEGAL_UTF_8);
+        }
+    }
+    let ghost h0 = *heap;
+    let (w, id) = match new_string(heap, c, n) {
+        Some(r) => r,
+        None => {
+            proof { lemma_post_refl(c.p, heap); }
+            return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
+        },
+    };
+    if let Some(b) = b_opt {
+        let dst = heap.string_content(w, id);
+        let ghost h1 = *heap;
+        proof { assert(content_ok(&h1, &b.c)); }
+        heap.content_copy(&dst, 0, &b.c, b.start + start as usize, n);
+        proof {
+            let s = content(heap.objs()[id@]);
+            assert(heap.objs() == h1.objs().update(id@, with_content(h1.objs()[id@], s)));
+            lemma_post_content(c.p, &h1, heap, id@, s);
+            lemma_post_trans(c.p, &h0, &h1, heap);
+        }
+    }
+    proof { lemma_new_res(&h0, heap, w, id@); }
+    (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
+}
+
+/// `Utils::bytes_in_utf_8_sequence` + `Utils::payload_from_prefix` for `string_to_utf_16`.
+#[inline(always)]
+fn utf8_seq_len(prefix: u8) -> (r: usize)
+    ensures 1 <= r <= 4,
+{
+    if prefix <= 0x7f { 1 }
+    else if (prefix & 0xe0) == 0xc0 { 2 }
+    else if (prefix & 0xf0) == 0xe0 { 3 }
+    else if (prefix & 0xf8) == 0xf0 { 4 }
+    else { 1 }
+}
+
+#[inline(always)]
+fn utf8_prefix_payload(prefix: u8, count: usize) -> (r: u32)
+    requires 2 <= count <= 4,
+    ensures r <= 0x1f,
+{
+    let mask: u8 = if count == 2 { 0x1f } else if count == 3 { 0x0f } else { 0x07 };
+    let res: u32 = (prefix & mask) as u32;
+    proof {
+        assert(mask <= 0x1fu8 ==> ((prefix & mask) as u32) <= 0x1fu32) by (bit_vector);
+    }
+    res
+}
+
+/// `string_to_utf_16(utf_8)`: UTF-8 string to native-endian (LE) UTF-16 byte array.
+pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+{
+    let ghost h0 = *heap;
+    let k = blob_classes(c.p, heap);
+    let b = match blob_arg(heap, c.p, &k, a.w[0], Ghost(a.vs@[0]), STRINGS_ONLY) {
+        BlobArg::Ok(b) => b,
+        BlobArg::Empty | BlobArg::NotPorted => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+        BlobArg::Fail(e) => return fail(c.p, heap, e),
+    };
+    if b.len > 0x0fff_ffff {
+        return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
+    }
+    // Pass 1: count UTF-16 code units.
+    let mut u16_len: usize = 0;
+    let mut i: usize = 0;
+    while i < b.len
+        invariant
+            *heap == h0,
+            blob_ok(heap, &b), b.len <= 0x0fff_ffff,
+            i <= b.len, u16_len <= i,
+        decreases b.len - i,
+    {
+        let prefix = blob_at(heap, &b, i);
+        let mut count = utf8_seq_len(prefix);
+        let mut cp: u32 = 0;
+        if prefix > 0x7f && (count < 2 || count > 4 || count > b.len - i) {
+            cp = 0xfffd;
+            count = 1;
+        } else if prefix > 0x7f {
+            cp = utf8_prefix_payload(prefix, count);
+            let mut j: usize = 1;
+            while j < count
+                invariant
+                    *heap == h0,
+                    blob_ok(heap, &b), 2 <= count <= 4, i + count <= b.len,
+                    1 <= j <= count,
+                    j == 1 ==> cp <= 0x1f,
+                    j == 2 ==> cp <= 0x7ff,
+                    j == 3 ==> cp <= 0x1_ffff,
+                    j == 4 ==> cp <= 0x7f_ffff,
+                decreases count - j,
+            {
+                let raw = blob_at(heap, &b, i + j);
+                let cb = (raw & 0x3f) as u32;
+                proof {
+                    assert(((raw & 0x3fu8) as u32) <= 0x3fu32) by (bit_vector);
+                    assert(cp <= 0x1fu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x7ffu32) by (bit_vector);
+                    assert(cp <= 0x7ffu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x1_ffffu32) by (bit_vector);
+                    assert(cp <= 0x1_ffffu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x7f_ffffu32) by (bit_vector);
+                }
+                cp = (cp << 6u32) | cb;
+                j += 1;
+            }
+        } else {
+            cp = prefix as u32;
+            count = 1;
+        }
+        if cp < 0x10000 {
+            u16_len += 1;
+        } else {
+            if count < 2 {
+                u16_len += 1;
+            } else {
+                u16_len += 2;
+            }
+        }
+        i += count;
+    }
+    let byte_len: usize = u16_len * 2;
+    let (w, id) = match new_byte_array(heap, c, byte_len) {
+        Some(r) => r,
+        None => {
+            proof { lemma_post_refl(c.p, heap); }
+            return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
+        },
+    };
+    let dst = heap.byte_array_content(w, id, true);
+    // Pass 2: write little-endian UTF-16 code units.
+    let mut out_units: usize = 0;
+    let mut p_idx: usize = 0;
+    while p_idx < b.len
+        invariant
+            h0 == *old(heap),
+            heap_post(c.p, &h0, heap),
+            blob_ok(heap, &b), b.len <= 0x0fff_ffff, b.c.id() < id@,
+            content_ok(heap, &dst), dst.writable(), dst.slen() == byte_len, dst.id() == id@,
+            byte_len == u16_len * 2, u16_len <= b.len,
+            p_idx <= b.len, out_units <= u16_len,
+            id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
+            w == heap.addrs()[id@],
+        decreases b.len - p_idx,
+    {
+        let prefix = blob_at(heap, &b, p_idx);
+        let mut count = utf8_seq_len(prefix);
+        let mut cp: u32 = 0;
+        if prefix > 0x7f && (count < 2 || count > 4 || count > b.len - p_idx) {
+            cp = 0xfffd;
+            count = 1;
+        } else if prefix > 0x7f {
+            cp = utf8_prefix_payload(prefix, count);
+            let mut j: usize = 1;
+            while j < count
+                invariant
+                    h0 == *old(heap),
+                    heap_post(c.p, &h0, heap),
+                    blob_ok(heap, &b), 2 <= count <= 4, p_idx + count <= b.len, b.c.id() < id@,
+                    1 <= j <= count,
+                    j == 1 ==> cp <= 0x1f,
+                    j == 2 ==> cp <= 0x7ff,
+                    j == 3 ==> cp <= 0x1_ffff,
+                    j == 4 ==> cp <= 0x7f_ffff,
+                decreases count - j,
+            {
+                let raw = blob_at(heap, &b, p_idx + j);
+                let cb = (raw & 0x3f) as u32;
+                proof {
+                    assert(((raw & 0x3fu8) as u32) <= 0x3fu32) by (bit_vector);
+                    assert(cp <= 0x1fu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x7ffu32) by (bit_vector);
+                    assert(cp <= 0x7ffu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x1_ffffu32) by (bit_vector);
+                    assert(cp <= 0x1_ffffu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x7f_ffffu32) by (bit_vector);
+                }
+                cp = (cp << 6u32) | cb;
+                j += 1;
+            }
+        } else {
+            cp = prefix as u32;
+            count = 1;
+        }
+        if cp < 0x10000 {
+            if out_units >= u16_len { return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT); }
+            let lo: u8 = (cp & 0xff) as u8;
+            let hi: u8 = ((cp >> 8u32) & 0xff) as u8;
+            let pos = out_units * 2;
+            let ghost h1 = *heap;
+            heap.content_set(&dst, pos, lo);
+            proof {
+                let s = content(h1.objs()[id@]).update(pos as int, lo);
+                lemma_post_content(c.p, &h1, heap, id@, s);
+                lemma_post_trans(c.p, &h0, &h1, heap);
+            }
+            let ghost h2 = *heap;
+            heap.content_set(&dst, pos + 1, hi);
+            proof {
+                let s = content(h2.objs()[id@]).update((pos + 1) as int, hi);
+                lemma_post_content(c.p, &h2, heap, id@, s);
+                lemma_post_trans(c.p, &h0, &h2, heap);
+            }
+            out_units += 1;
+        } else {
+            if out_units + 1 >= u16_len { return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT); }
+            let adj: u32 = cp - 0x10000;
+            proof {
+                assert(((adj >> 10u32) & 0x3ffu32) <= 0x3ffu32) by (bit_vector);
+                assert((adj & 0x3ffu32) <= 0x3ffu32) by (bit_vector);
+            }
+            let u0: u32 = 0xd800u32 + ((adj >> 10u32) & 0x3ffu32);
+            let u1: u32 = 0xdc00u32 + (adj & 0x3ffu32);
+            let pos = out_units * 2;
+            let bytes4: [u8; 4] = [
+                (u0 & 0xff) as u8, ((u0 >> 8u32) & 0xff) as u8,
+                (u1 & 0xff) as u8, ((u1 >> 8u32) & 0xff) as u8,
+            ];
+            let mut k2: usize = 0;
+            while k2 < 4
+                invariant
+                    h0 == *old(heap),
+                    heap_post(c.p, &h0, heap),
+                    blob_ok(heap, &b), b.c.id() < id@,
+                    content_ok(heap, &dst), dst.writable(),
+                    dst.slen() == byte_len, dst.id() == id@,
+                    pos + 4 <= byte_len, k2 <= 4, bytes4@.len() == 4,
+                    id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
+                    w == heap.addrs()[id@],
+                decreases 4 - k2,
+            {
+                let ghost hs = *heap;
+                let byte = bytes4[k2];
+                heap.content_set(&dst, pos + k2, byte);
+                proof {
+                    let s = content(hs.objs()[id@]).update((pos + k2) as int, byte);
+                    lemma_post_content(c.p, &hs, heap, id@, s);
+                    lemma_post_trans(c.p, &h0, &hs, heap);
+                }
+                k2 += 1;
+            }
+            out_units += 2;
+        }
+        p_idx += count;
+    }
+    if out_units != u16_len {
+        return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT);
+    }
+    proof { lemma_new_res(&h0, heap, w, id@); }
+    (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
+}
+
+/// `utf_16_to_string(utf_16)`: little-endian UTF-16 byte array to UTF-8 string.
+pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
+    requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
+    ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+{
+    let ghost h0 = *heap;
+    let k = blob_classes(c.p, heap);
+    let b_opt = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let byte_len: usize = match &b_opt { Some(b) => b.len, None => 0 };
+    if byte_len % 2 != 0 {
+        return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
+    }
+    if byte_len > 0x3fff_ffff {
+        return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
+    }
+    let units: usize = byte_len / 2;
+    // Pass 1: compute UTF-8 byte length (at most 3 * units).
+    let mut u8_len: usize = 0;
+    if let Some(b) = &b_opt {
+        let mut i: usize = 0;
+        while i < units
+            invariant
+                *heap == h0,
+                blob_ok(heap, b), b.len == byte_len, byte_len == units * 2, units <= 0x1fff_ffff,
+                i <= units, u8_len <= 3 * i,
+            decreases units - i,
+        {
+            let lo = blob_at(heap, b, i * 2) as u32;
+            let hi = blob_at(heap, b, i * 2 + 1) as u32;
+            let mut cp: u32 = lo | (hi << 8u32);
+            proof { assert(lo <= 0xffu32 && hi <= 0xffu32 ==> (lo | (hi << 8u32)) <= 0xffffu32) by (bit_vector); }
+            let mut step: usize = 1;
+            if 0xd800 <= cp && cp <= 0xdfff {
+                let mut decoded: u32 = 0xfffd;
+                if i + 1 < units {
+                    let lo2 = blob_at(heap, b, (i + 1) * 2) as u32;
+                    let hi2 = blob_at(heap, b, (i + 1) * 2 + 1) as u32;
+                    let p2: u32 = lo2 | (hi2 << 8u32);
+                    if 0xd800 <= cp && cp <= 0xdbff && 0xdc00 <= p2 && p2 <= 0xdfff {
+                        proof {
+                            assert(((cp & 0x3ffu32) << 10u32) <= 0xf_fc00u32) by (bit_vector);
+                            assert((p2 & 0x3ffu32) <= 0x3ffu32) by (bit_vector);
+                        }
+                        decoded = 0x10000u32 + ((cp & 0x3ffu32) << 10u32) + (p2 & 0x3ffu32);
+                        step = 2;
+                    }
+                }
+                cp = decoded;
+            }
+            if cp <= 0x7f { u8_len += 1; }
+            else if cp <= 0x7ff { u8_len += 2; }
+            else if cp <= 0xffff { u8_len += 3; }
+            else { u8_len += 4; }
+            i += step;
+        }
+    }
+    if (u8_len as i64) > MAX_SMI {
+        return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
+    }
+    let (w, id) = match new_string(heap, c, u8_len) {
+        Some(r) => r,
+        None => {
+            proof { lemma_post_refl(c.p, heap); }
+            return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
+        },
+    };
+    if let Some(b) = b_opt {
+        let dst = heap.string_content(w, id);
+        let mut out_pos: usize = 0;
+        let mut i: usize = 0;
+        while i < units
+            invariant
+                h0 == *old(heap),
+                heap_post(c.p, &h0, heap),
+                blob_ok(heap, &b), b.len == byte_len, byte_len == units * 2, units <= 0x1fff_ffff,
+                b.c.id() < id@,
+                content_ok(heap, &dst), dst.writable(), dst.slen() == u8_len, dst.id() == id@,
+                i <= units, out_pos <= u8_len,
+                id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
+                w == heap.addrs()[id@],
+            decreases units - i,
+        {
+            let lo = blob_at(heap, &b, i * 2) as u32;
+            let hi = blob_at(heap, &b, i * 2 + 1) as u32;
+            let mut cp: u32 = lo | (hi << 8u32);
+            proof { assert(lo <= 0xffu32 && hi <= 0xffu32 ==> (lo | (hi << 8u32)) <= 0xffffu32) by (bit_vector); }
+            let mut step: usize = 1;
+            if 0xd800 <= cp && cp <= 0xdfff {
+                let mut decoded: u32 = 0xfffd;
+                if i + 1 < units {
+                    let lo2 = blob_at(heap, &b, (i + 1) * 2) as u32;
+                    let hi2 = blob_at(heap, &b, (i + 1) * 2 + 1) as u32;
+                    let p2: u32 = lo2 | (hi2 << 8u32);
+                    if 0xd800 <= cp && cp <= 0xdbff && 0xdc00 <= p2 && p2 <= 0xdfff {
+                        proof {
+                            assert(((cp & 0x3ffu32) << 10u32) <= 0xf_fc00u32) by (bit_vector);
+                            assert((p2 & 0x3ffu32) <= 0x3ffu32) by (bit_vector);
+                        }
+                        decoded = 0x10000u32 + ((cp & 0x3ffu32) << 10u32) + (p2 & 0x3ffu32);
+                        step = 2;
+                    }
+                }
+                cp = decoded;
+            }
+            let enc_len: usize = if cp <= 0x7f { 1 } else if cp <= 0x7ff { 2 } else if cp <= 0xffff { 3 } else { 4 };
+            if enc_len > u8_len - out_pos {
+                return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT);
+            }
+            let bytes: [u8; 4] = if enc_len == 1 {
+                [cp as u8, 0, 0, 0]
+            } else if enc_len == 2 {
+                [(0xc0u32 | (cp >> 6u32)) as u8, (0x80u32 | (cp & 0x3fu32)) as u8, 0, 0]
+            } else if enc_len == 3 {
+                [
+                    (0xe0u32 | (cp >> 12u32)) as u8,
+                    (0x80u32 | ((cp >> 6u32) & 0x3fu32)) as u8,
+                    (0x80u32 | (cp & 0x3fu32)) as u8,
+                    0,
+                ]
+            } else {
+                [
+                    (0xf0u32 | (cp >> 18u32)) as u8,
+                    (0x80u32 | ((cp >> 12u32) & 0x3fu32)) as u8,
+                    (0x80u32 | ((cp >> 6u32) & 0x3fu32)) as u8,
+                    (0x80u32 | (cp & 0x3fu32)) as u8,
+                ]
+            };
+            let mut k2: usize = 0;
+            while k2 < enc_len
+                invariant
+                    h0 == *old(heap),
+                    heap_post(c.p, &h0, heap),
+                    blob_ok(heap, &b), b.c.id() < id@,
+                    content_ok(heap, &dst), dst.writable(),
+                    dst.slen() == u8_len, dst.id() == id@,
+                    out_pos + enc_len <= u8_len, k2 <= enc_len <= 4, bytes@.len() == 4,
+                    id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
+                    w == heap.addrs()[id@],
+                decreases enc_len - k2,
+            {
+                let ghost hs = *heap;
+                let byte = bytes[k2];
+                heap.content_set(&dst, out_pos + k2, byte);
+                proof {
+                    let s = content(hs.objs()[id@]).update((out_pos + k2) as int, byte);
+                    lemma_post_content(c.p, &hs, heap, id@, s);
+                    lemma_post_trans(c.p, &h0, &hs, heap);
+                }
+                k2 += 1;
+            }
+            out_pos += enc_len;
+            i += step;
+        }
+        if out_pos != u8_len {
+            return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT);
+        }
+    }
+    proof { lemma_new_res(&h0, heap, w, id@); }
+    (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
+}
+
 /// The blob family of the dispatch table.
 #[inline(always)]
 pub fn dispatch(i: usize, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)),
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), contract(c.p, i as int, a, old(heap), final(heap), r.0, r.1@),
-        never_falls_back_blobs(i as int, a.n as int) ==> completes(r.0),
+        never_falls_back_blobs(i as int, a.n as int) <==> completes_in_rust(r.0),
 {
     let n = a.n;
     match i {
@@ -1760,6 +2952,16 @@ pub fn dispatch(i: usize, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
         ix::PUT_FLOAT_32_LITTLE_ENDIAN if n == 4 => put_float(false, a, heap, c),
         ix::INT_VECTOR_EQUALS if n == 2 => int_vector_equals(a, heap, c),
         ix::STRING_FROM_RUNE if n == 1 => string_from_rune(a, heap, c),
+        ix::INT64_TO_STRING if n == 2 => int64_to_string(a, heap, c),
+        ix::UINT64_TO_STRING if n == 1 => uint64_to_string(a, heap, c),
+        ix::PRINTF_STYLE_INT64_TO_STRING if n == 2 => printf_style_int64_to_string(a, heap, c),
+        ix::SMI_TO_STRING_BASE_10 if n == 1 => smi_to_string_base_10(a, heap, c),
+        ix::INT_PARSE if n == 4 => int_parse(a, heap, c),
+        ix::CRC if n == 6 => crc(a, heap, c),
+        ix::BYTE_ARRAY_IS_VALID_STRING_CONTENT if n == 3 => byte_array_is_valid_string_content(a, heap, c),
+        ix::BYTE_ARRAY_CONVERT_TO_STRING if n == 3 => byte_array_convert_to_string(a, heap, c),
+        ix::STRING_TO_UTF_16 if n == 1 => string_to_utf_16(a, heap, c),
+        ix::UTF_16_TO_STRING if n == 1 => utf_16_to_string(a, heap, c),
         _ => (PrimOutcome::NotPorted, Ghost(Value::Smi(0))),
     }
 }

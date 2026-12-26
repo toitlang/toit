@@ -247,4 +247,30 @@ pub fn gc_allocate_double(m: &mut Machine, env: &Env, bits: u64, Ghost(g): Ghost
     m.allocate_double_raw(env, bits)
 }
 
+/// What one step of the primitive GC-and-retry protocol (`gc_collect`)
+/// leaves: collections from `g` to `g2` (`gc_steps`), the views representing
+/// `g2`; on `step` 0 or 3 (`leave_primitive` / failure report) no collection.
+pub open spec fn collect_post(p: &Program, m: Machine, g: State2, g2: State2, step: usize) -> bool {
+    &&& gc_steps(p.ap@, g, g2)
+    &&& reloaded(m, g2).refines(p)
+    &&& (step == 0 || step == 3) ==> g2 == g
+}
+
+/// TRUSTED (TRUSTED.md, "GC and allocation"): runs one step of the
+/// primitive GC-and-retry protocol (C++ `toit_v2_collect`, verified in
+/// `cxx/annotated/ffi/interpreter_v2.render`): `step` 1 scavenges, `step` 2
+/// runs a full/cross-process collection (`retrying_primitive_`), `step` 3
+/// reports the allocation failure and calls `leave_primitive`, `step` 0
+/// calls `leave_primitive` without collecting.
+#[verifier::external_body]
+#[inline(always)]
+pub fn gc_collect(m: &mut Machine, env: &Env, step: usize, Ghost(g): Ghost<State2>)
+    requires reloaded(*old(m), g).refines(&env.p),
+    ensures
+        exists|g2: State2| #[trigger] collect_post(&env.p, *final(m), g, g2, step),
+        (step == 0 || step == 3) ==> crate::primitive::unmoved(*final(m), *old(m)) && final(m).heap.objs() == old(m).heap.objs() && final(m).heap.addrs() == old(m).heap.addrs(),
+{
+    m.collect_raw(env, step);
+}
+
 } // verus!

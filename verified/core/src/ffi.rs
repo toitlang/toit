@@ -82,7 +82,7 @@ extern "C" {
     fn toit_v2_allocate_double(process: *mut c_void, bits: u64) -> usize;
     fn toit_v2_allocate_exception(process: *mut c_void, value: usize, message_kind: usize,
                                   words: *const usize, count: usize) -> usize;
-    fn toit_v2_allocate_array(process: *mut c_void, length: usize, filler: usize) -> usize;
+    fn toit_v2_collect(process: *mut c_void, step: usize);
     fn toit_v2_grow_stack(process: *mut c_void, needed: usize) -> usize;
     fn toit_v2_try_allocate_large_integer(process: *mut c_void, value: i64) -> usize;
     fn toit_v2_try_allocate_double(process: *mut c_void, bits: u64) -> usize;
@@ -178,12 +178,14 @@ impl Runtime {
         (r, moved)
     }
 
-    /// MAY GC. An array of `length` elements, all `filler`, or 0.
+    /// MAY GC (`step` 1 or 2). Runs one step of the primitive GC-and-retry
+    /// protocol (`toit_v2_collect`): steps 1 and 2 collect and replace the
+    /// stack view; steps 0 and 3 call `leave_primitive` (and report the
+    /// allocation failure on step 3) without collecting.
     #[verifier::external_body]
-    pub fn allocate_array(&self, stack: &mut StackMem, length: usize, filler: usize) -> usize {
-        let r = unsafe { toit_v2_allocate_array(self.process.cast(), length, filler) };
-        *stack = self.stack();
-        r
+    pub fn collect(&self, stack: &mut StackMem, step: usize) {
+        unsafe { toit_v2_collect(self.process.cast(), step) };
+        if step == 1 || step == 2 { *stack = self.stack(); }
     }
 
     /// MAY GC. Replaces the stack by a larger one with at least `needed`

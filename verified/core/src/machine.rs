@@ -417,18 +417,10 @@ impl Machine {
         if r == 0 { None } else { Some(r) }
     }
 
-    /// Cold path: runs out of line on a copy of the machine (see `cold!`).
+    /// Runs one step of the primitive GC-and-retry protocol (`alloc::gc_collect`).
     #[inline(always)]
-    pub fn alloc_array(&mut self, env: &Env, length: usize, filler: usize) -> Option<usize> {
-        cold!(self, |m| m.alloc_array_cold(env, length, filler))
-    }
-
-    #[inline(never)]
-    fn alloc_array_cold(&mut self, env: &Env, length: usize, filler: usize) -> Option<usize> {
-        self.save();
-        let r = env.rt.allocate_array(&mut self.mem, length, filler);
-        if !self.reload(&env.p) { return None; }
-        if r == 0 { None } else { Some(r) }
+    pub fn collect_raw(&mut self, env: &Env, step: usize) {
+        env.rt.collect(&mut self.mem, step);
     }
 
     /// After a call has set up the new frame (as format 1, which checks at
