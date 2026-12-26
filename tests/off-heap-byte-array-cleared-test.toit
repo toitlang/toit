@@ -11,16 +11,13 @@ import system
 create-off-heap-byte-array size/int -> ByteArray:
   #primitive.core.create-off-heap-byte-array
 
-new-external size/int -> ByteArray:
-  #primitive.core.byte-array-new-external
-
 SIZE ::= 4000
 COUNT ::= 200
 
 main:
   freed := []
   COUNT.repeat:
-    bytes := new-external SIZE
+    bytes := ByteArray.external SIZE
     bytes.fill 0x5a
     freed.add bytes
   freed = []

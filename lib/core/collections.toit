@@ -1217,9 +1217,20 @@ interface ByteArray extends io.Data:
 
   Note: bigger byte arrays are always external, even if allocated using
     the normal $(constructor size).
+
+  If $internal is true, then the data is in the internal memory of an ESP32. If
+    the ESP32 also has external memory (PSRAM), then the data could otherwise be
+    there, which is many times slower. Internal memory is small, and the network
+    needs it too, so this is only for data that is used all the time. Throws if
+    there isn't enough of it. Other platforms ignore this flag.
+
+  The address of the data is a multiple of $alignment, which must be a power of 2
+    and at most 128. Vector instructions, for example, are faster if the data
+    is aligned to 16 bytes. Not every platform supports more than 4: so far
+    these are the ESP32, Linux and macOS.
   */
-  constructor.external size/int:
-    #primitive.core.byte-array-new-external
+  constructor.external size/int --internal/bool=false --alignment/int=1:
+    return byte-array-new-external_ size internal alignment
 
   /**
   The number of bytes in this instance.
@@ -1688,7 +1699,7 @@ class ByteArray_ extends ByteArrayBase_:
 
   /** Deprecated. Use $(ByteArray.external size) instead. */
   constructor.external_ size/int:
-    #primitive.core.byte-array-new-external
+    return byte-array-new-external_ size false 1
 
   /**
   The number of bytes in this instance.
@@ -3739,3 +3750,6 @@ class MapStringify_:
   do [block] -> none:
     map.do: | key value |
       block.call "$key: $value"
+
+byte-array-new-external_ size/int internal/bool alignment/int -> ByteArray_:
+  #primitive.core.byte-array-new-external
