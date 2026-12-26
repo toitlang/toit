@@ -172,7 +172,9 @@ const FontCharacter* Font::_get_section_for_code_point(int code_point) {
   for (int i = 0; i < block_count_; i++) {
     const FontBlock* block = blocks_[i];
     if ((block->from() & _CACHE_MASK) <= code_point && code_point < block->to()) {
-      for (const FontCharacter* c = block->data(); !c->is_terminator(); c = c->next()) {
+      const FontCharacter* first = block->data();
+      if (first->is_terminator()) continue;
+      for (const FontCharacter* c = first; c != null; c = c->next()) {
         // Check if we found the first character in the same granularity
         // section as the code point we are seeking.
         if (_does_section_match(c, code_point)) return c;
