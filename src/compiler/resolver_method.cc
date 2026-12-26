@@ -1814,7 +1814,8 @@ void MethodResolver::visit_If(ast::If* node) {
     ir_no = resolve_expression(ast_no, "If branches may not evaluate to blocks");
   }
   ir::Expression* result;
-  if (has_declaring_condition) {
+  // The condition is an error, and not a definition, if the variable is a block.
+  if (has_declaring_condition && !ir_condition->is_Error()) {
     auto declaration = ir_condition->as_AssignmentDefine();
     auto local = declaration->local();
     auto ref = zone_new<ir::ReferenceLocal>(local, 0, local->range());

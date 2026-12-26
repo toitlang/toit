@@ -1,0 +1,10 @@
+tests/negative/if-define-block-test.toit:10:8: error: Condition can't be a block
+  if x := block: print x.call
+       ^~
+tests/negative/if-define-block-test.toit:11:8: error: Condition can't be a block
+  if y := (: 499): print y.call
+       ^~
+tests/negative/if-define-block-test.toit:15:3: error: Unresolved identifier: 'unresolved'
+  unresolved
+  ^~~~~~~~~~
+Compilation failed
