@@ -17,6 +17,7 @@ import .effects
 import .packet show PacketView
 import .reactor-link show ReactorLink LinkEvent
 import .reactor-wakeup show ReactorWakeup_
+import rpc.broker show RpcRequest_ RpcAnswerer_
 
 import .stack show Stack
 import .tcp show TcpConnection TcpPolicy STATE-CLOSED
@@ -333,6 +334,7 @@ class Reactor_:
 
   start_ on-failure/Lambda -> none:
     link_.attach-wakeup wakeup_
+    stack_.memory.use-process-memory
     effects_.transmitter = :: | frame/ByteArray length/int |
       link_.try-transmit frame --length=length --generation=link-generation_
     task --background::
@@ -350,14 +352,11 @@ class Reactor_:
         if if-open: return null
         throw "NETWORK_CLOSED"
       now := Time.monotonic-us
-      before := next-deadline_
       result := block.call stack_ now effects_
       dispatch_ now
-
-      // The reactor sleeps until the deadline it last saw; wake it only
-      // when the command armed an earlier one.
-      after := next-deadline_
-      if after and (not before or after < before): wakeup_.signal
+      // The reactor might sleep past a deadline that the command has set.
+      deadline := next-deadline_
+      if deadline: wakeup_.arm_ deadline
       result
 
   /** Services link events and timers; returns the next deadline. */
@@ -408,15 +407,15 @@ class Reactor_:
         owner := effect.endpoint.owner
         if owner: (owner as UdpSocket_).signal_.notify --error=effect.reason
       else if effect is TcpConnectedEffect:
-        notify-tcp_ effect.connection --connected
+        notify-tcp_ effect.connection now --connected
       else if effect is TcpReadableEffect:
-        notify-tcp_ effect.connection --readable
+        notify-tcp_ effect.connection now --readable
       else if effect is TcpWritableEffect:
-        notify-tcp_ effect.connection --writable
+        notify-tcp_ effect.connection now --writable
       else if effect is TcpEofEffect:
-        notify-tcp_ effect.connection --readable
+        notify-tcp_ effect.connection now --readable
       else if effect is TcpClosedEffect:
-        notify-tcp_ effect.connection --closed=effect.reason
+        notify-tcp_ effect.connection now --closed=effect.reason
       else if effect is TcpAcceptableEffect:
         owner := effect.listener.owner
         if owner: (owner as TcpServerSocket_).signal_.notify --readable
@@ -431,12 +430,14 @@ class Reactor_:
         listeners_.do: | listener/ConnectivityListener_ |
           listener.update stack_.link-up address
 
-  notify-tcp_ connection/TcpConnection --connected/bool=false --readable/bool=false
+  notify-tcp_ connection/TcpConnection now/int --connected/bool=false --readable/bool=false
       --writable/bool=false --closed/string?=null -> none:
     owner := connection.owner
     if not owner: return
-    (owner as TcpSocket_).signal_.notify --connected=connected --readable=readable \
+    socket := owner as TcpSocket_
+    socket.signal_.notify --connected=connected --readable=readable \
         --writable=writable --closed=closed
+    if socket.waiters_: socket.answer-waiters_ stack_ now effects_
 
   run_ -> none:
     while not closed_:
@@ -464,15 +465,26 @@ class Reactor_:
           dispatch_ now
         finally:
           link_.detach-wakeup wakeup_
+          wakeup_.close
     finally:
       wakeup_.signal
 
-/** Readiness flags of one socket facade. */
+/**
+Readiness flags of one socket facade.
+
+Several tasks may wait for the same flag, and one notification can stand for
+  more than one datagram or connection. The wait methods therefore leave the
+  flags set, so that all waiting tasks try again. A task that finds nothing
+  clears the flag. It does so inside its reactor command: no notification
+  can come between the failed attempt and the clearing.
+*/
 monitor SocketSignal_:
   connected_/bool := false
   readable_/bool := false
   writable_/bool := false
   closed_/string? := null
+  // An error that is reported to one waiting task. The socket stays usable.
+  error_/string? := null
 
   notify --connected/bool=false --readable/bool=false --writable/bool=false
       --closed/string?=null --error/string?=null -> none:
@@ -480,7 +492,10 @@ monitor SocketSignal_:
     if readable: readable_ = true
     if writable: writable_ = true
     if closed: closed_ = closed
-    if error: closed_ = error
+    if error: error_ = error
+
+  clear-readable -> none: readable_ = false
+  clear-writable -> none: writable_ = false
 
   closed-reason -> string?: return closed_
 
@@ -488,15 +503,20 @@ monitor SocketSignal_:
     await: connected_ or closed_
     if closed_: throw closed_
 
-  /** Waits for readability. Returns false when the socket is closed. */
+  /**
+  Waits for readability. Returns false when the socket is closed.
+  Throws a pending error once.
+  */
   wait-readable -> bool:
-    await: readable_ or closed_
-    readable_ = false
+    await: readable_ or error_ or closed_
+    if error_ and not closed_:
+      error := error_
+      error_ = null
+      throw error
     return closed_ == null
 
   wait-writable -> bool:
     await: writable_ or closed_
-    writable_ = false
     return closed_ == null
 
 class UdpSocket_ implements net-udp.MulticastSocket:
@@ -529,10 +549,13 @@ class UdpSocket_ implements net-udp.MulticastSocket:
       if not endpoint__: return null
       datagram := network_.reactor_.command --if-open: | stack/Stack _ |
         endpoint := endpoint__
-        endpoint and stack.udp-receive endpoint
+        received := endpoint and stack.udp-receive endpoint
+        if not received: signal_.clear-readable
+        received
       if datagram:
         return net-udp.Datagram datagram.data \
             (net.SocketAddress (net.IpAddress datagram.source-address) datagram.source-port)
+      if network_.reactor_.is-closed: return null
       if not signal_.wait-readable:
         reason := signal_.closed-reason
         if reason == "closed": return null
@@ -627,6 +650,17 @@ Default largest read result. Four segments per read keep the number of
 */
 READ-CHUNK-SIZE-DEFAULT_ ::= 5840
 
+/** A read or write of another process that waits for its socket. */
+class TcpWaiter_ implements RpcAnswerer_:
+  socket/TcpSocket_
+  request/RpcRequest_
+  data/ByteArray?  // The data to write, or null for a read.
+  next/TcpWaiter_? := null
+
+  constructor .socket .request .data:
+
+  on-canceled _ -> none: socket.remove-waiter_ this
+
 class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
     implements net-tcp.Socket:
   network_/StackNetwork
@@ -665,34 +699,108 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
       connection := connection__
       if not connection: return null
       result := network_.reactor_.command: | stack/Stack now/int effects/Effects |
-        stack.tcp-read connection now effects --max-size=(min network_.read-chunk-size stack.tcp-buffer-limit_)
+        received := read-now_ connection stack now effects
+        if not received: signal_.clear-readable
+        received
       if result: return result.size == 0 ? null : result
       if not signal_.wait-readable:
         reason := signal_.closed-reason
         if reason == "closed" or connection__ == null: return null
         throw reason
 
-  write data/io.Data from/int=0 to/int=data.byte-size -> int:
-    return try-write_ data from to
+  read-now_ connection/TcpConnection stack/Stack now/int effects/Effects -> ByteArray?:
+    return stack.tcp-read connection now effects --max-size=(min network_.read-chunk-size stack.tcp-buffer-limit_)
+
+  // The reads and writes of other processes that wait, in the order of their arrival.
+  waiters_/TcpWaiter_? := null
 
   /**
-  Writes an RPC argument owned by the socket. Keeps the array until the
-    bytes are acknowledged when it fits, or copies a prefix for a partial write.
+  Reads for the $request of another process, or writes $data if it is given.
+
+  Returns the result, which can be null at the end of the data. If the read or
+    write has to wait, returns $request instead, and answers it later. The
+    handler must return the result to the broker, so that no task waits
+    together with the caller.
+
+  Keeps $data until the peer has acknowledged it. Only data that is larger
+    than the send buffer is written partially.
   */
-  write-owned data/ByteArray -> int:
-    if data.size == 0: return 0
-    while true:
-      connection := connection_
-      written := network_.reactor_.command: | stack/Stack now/int effects/Effects |
-        // Check under the reactor lock on every wakeup. A full queue
-        // registers the writer and may have room for the whole array later.
-        free := connection.send-free-bytes
-        0 < free < data.size
-            ? (stack.tcp-write connection data now effects --to=free)
-            : ((stack.tcp-write-owned connection data now effects) ? data.size : 0)
-      if written > 0: return written
-      if not signal_.wait-writable:
-        throw (signal_.closed-reason or "NOT_CONNECTED")
+  serve request/RpcRequest_ --data/ByteArray?=null -> any:
+    if data and data.size == 0: return 0
+    if not connection__ and not data: return null
+    connection := connection_
+    return network_.reactor_.command: | stack/Stack now/int effects/Effects |
+      result := transfer_ connection data stack now effects
+      if not result:
+        if closed := signal_.closed_:
+          if closed != "closed" or data: throw closed
+          return null
+        add-waiter_ (TcpWaiter_ this request data)
+        continue.command request
+      result == #[] ? null : result
+
+  /**
+  Reads, or writes $data if it isn't null.
+
+  Returns the bytes or the number of written bytes. Returns null if the
+    connection isn't ready, and an empty array at the end of the data.
+  */
+  transfer_ connection/TcpConnection data/ByteArray? stack/Stack now/int effects/Effects -> any:
+    if not data: return read-now_ connection stack now effects
+    count := stack.tcp-write-owned connection data now effects
+    return count == 0 ? null : count
+
+  add-waiter_ waiter/TcpWaiter_ -> none:
+    waiter.request.answerer = waiter
+    last := waiters_
+    if not last:
+      waiters_ = waiter
+      return
+    while last.next: last = last.next
+    last.next = waiter
+
+  remove-waiter_ waiter/TcpWaiter_ -> none:
+    previous/TcpWaiter_? := null
+    current := waiters_
+    while current and not identical current waiter:
+      previous = current
+      current = current.next
+    if not current: return
+    if previous: previous.next = waiter.next
+    else: waiters_ = waiter.next
+
+  /** Answers the requests that can continue. Must run in a reactor command. */
+  answer-waiters_ stack/Stack now/int effects/Effects -> none:
+    // The notification of $signal_ yields. Another task might have started to
+    // close the socket. It then waits for the reactor, and answers the requests.
+    connection := connection__
+    if not connection: return
+    closed := signal_.closed_
+    waiter := waiters_
+    while waiter:
+      next := waiter.next
+      request := waiter.request
+      if request.is-answered:
+        // The command that added the waiter failed after that, and the caller got
+        // an exception.
+        remove-waiter_ waiter
+        waiter = next
+        continue
+      result := null
+      error := catch: result = transfer_ connection waiter.data stack now effects
+      if closed and (error or not result or result == #[]):
+        // The reason tells more than the state of the connection.
+        if closed == "closed" and not waiter.data: request.answer null
+        else: request.fail closed
+      else if error:
+        request.fail error.stringify
+      else if result:
+        request.answer (result == #[] ? null : result)
+      if request.is-answered: remove-waiter_ waiter
+      waiter = next
+
+  write data/io.Data from/int=0 to/int=data.byte-size -> int:
+    return try-write_ data from to
 
   try-write_ data/io.Data from/int to/int -> int:
     if not 0 <= from <= to <= data.byte-size: throw "OUT_OF_BOUNDS"
@@ -703,9 +811,11 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
       // writer as blocked so a writable notification follows.
       count := min (to - from) (max 1 connection.send-free-bytes)
       written := network_.reactor_.command: | stack/Stack now/int effects/Effects |
-        stack.tcp-write connection data now effects
+        accepted := stack.tcp-write connection data now effects
             --from=from
             --to=(from + count)
+        if accepted == 0: signal_.clear-writable
+        accepted
       if written > 0: return written
       if not signal_.wait-writable:
         throw (signal_.closed-reason or "NOT_CONNECTED")
@@ -732,6 +842,10 @@ class TcpSocket_ extends Object with io.CloseableInMixin io.CloseableOutMixin
           stack.tcp-close connection now effects
       finally:
         signal_.notify --closed="closed"
+        while waiter := waiters_:
+          waiters_ = waiter.next
+          if waiter.data: waiter.request.fail "closed"
+          else: waiter.request.answer null
         mark-reader-closed_
         mark-writer-closed_
 
@@ -750,21 +864,23 @@ class TcpServerSocket_ implements net-tcp.ServerSocket:
     return network_.reactor_.command: | stack/Stack _ |
       net.SocketAddress (StackNetwork.bound-address_ stack) listener.local-port
 
-  accept -> net-tcp.Socket?:
+  accept -> net-tcp.Socket:
     while true:
       listener := listener_
-      if not listener: return null
+      if not listener: throw "NOT_CONNECTED"
       socket := TcpSocket_ network_
       connection := network_.reactor_.command --if-open: | stack/Stack _ |
-        if not listener_: return null
+        if not listener_: throw "NOT_CONNECTED"
         connection := stack.tcp-accept listener
         if connection: connection.owner = socket
+        else: signal_.clear-readable
         connection
       if connection:
         socket.connection__ = connection
         socket.signal_.notify --connected
         return socket
-      if not signal_.wait-readable: return null
+      if network_.reactor_.is-closed: throw "NOT_CONNECTED"
+      if not signal_.wait-readable: throw "NOT_CONNECTED"
 
   close -> none:
     listener := listener_

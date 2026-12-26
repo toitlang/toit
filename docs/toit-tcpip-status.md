@@ -131,9 +131,11 @@ and TCP recovery after an ICMPv6 Packet Too Big message.
 
 ## Design rules
 
-- The core never allocates defensively against out-of-memory. A provider
-  that runs out of memory fails like any other process; the system restarts
-  it. Every transition is "allocate, then mutate, then emit effects".
+- The core doesn't handle failed allocations. A provider that runs out of
+  memory fails like any other process; the system restarts it. Every
+  transition is "allocate, then mutate, then emit effects". The core
+  therefore asks a guard (`memory-guard.toit`) before it opens another
+  connection, see "Many connections" below.
 - The raw Wi-Fi link lends one receive buffer at a time to the reactor.
   Parsing and checksums read that buffer directly. The reactor releases it
   after each frame, and the stack copies only the bytes it retains. Link
@@ -235,12 +237,22 @@ free and a 24 KiB block. Returning to normal requires 68 KiB free and a
 48 KiB block. Two qualifying samples can take the provider directly from
 critical to normal. The GC targets leave the system heap ceiling intact.
 
+Up to three TCP connections of an interface can use the bytes in the table.
+More connections share the memory of three: with ten connections in the
+normal mode, each one has 1752 bytes per direction. The minimum is 536
+bytes. The limits grow again when connections close.
+
 TCP throttles new writes and preserves unacknowledged bytes. It retires
 previously advertised receive space as the application reads, keeping the
 right edge of the receive window valid. The Wi-Fi limit applies to new
 frame admissions. Existing frames drain normally. The driver can drop
 arrivals when the queue is full. Tightening frees spare chunks and requests
 collection. The system heap ceiling and Wi-Fi driver pools stay unchanged.
+
+The ceiling leaves 64 KiB of the memory that is free at boot to the driver
+and the applications, or half of it on small targets. It only has to hold
+live data: the device restarts when the system process needs more. The GC
+target keeps the garbage of the stack small.
 
 In the [pressure benchmark](../examples/tcpip/pressure.md) the station
 held 1 KiB external arrays while uploading to a second ESP32 running the
@@ -275,6 +287,28 @@ adaptive policy. Across both boards, the minimum sampled free memory was
 48.9 KiB and the smallest observed largest free block was 40 KiB. Both
 links transferred 256 KiB with checksum verification. The original link
 continued to work after closing the additional interfaces.
+
+### Many connections
+
+A new connection is refused if the memory doesn't suffice for it: `connect`
+throws `RESOURCE_EXHAUSTED`, and the SYN of a peer is dropped, so that the
+peer tries again. Beyond the first three, a connection needs 4 KiB for itself,
+4 KiB for each open connection (less what it has already buffered), and 12 KiB
+that stay free for garbage and the driver. The first three need 4, 8 and
+12 KiB of free memory. Before a connection is refused, garbage is collected,
+and connections are dropped that the application has closed but that still
+wait for the peer. The memory below the limit for the heap of the system
+process counts with 8 KiB more, because that limit already leaves memory for
+the driver and the applications.
+
+A dropped connection whose data wasn't acknowledged is reset, so that the peer
+notices it. Garbage is also collected before a retransmission if less than
+8 KiB are free: the driver might have had no memory for the answer. Peers can
+cause at most one of these collections per second.
+
+Data of open connections is never dropped because of the memory. The limits of
+the queues bound it. Dropping didn't lower the peak of the memory in QEMU, and
+a connection whose data is always dropped can't continue.
 
 ## VM pool for external buffers (classic ESP32, 2026-12-16)
 

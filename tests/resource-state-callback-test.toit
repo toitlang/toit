@@ -12,6 +12,7 @@ main:
   test-blocking-callback
   test-sequential-callbacks
   test-dispose-in-callback
+  test-inline-callback
 
 /**
 A callback that blocks must not stop the process from handling messages.
@@ -80,6 +81,27 @@ test-dispose-in-callback:
       // Give a pending call the chance to run.
       sleep --ms=50
       expect-equals 1 calls
+
+/** An inline callback runs directly, without the flag for a pending task. */
+test-inline-callback:
+  with-timer: | state/monitor.ResourceState_ timer/Timer_ |
+    calls := 0
+    called := monitor.Channel 10
+    state.set-callback --inline:: | bits/int |
+      expect-equals 1 bits
+      expect-not state.callback-running_
+      calls++
+      called.try-send true
+    3.repeat:
+      state.clear-state 1
+      fire timer
+      with-timeout --ms=5_000: called.receive
+      expect-equals (it + 1) calls
+    // The default is still a separate task.
+    result := monitor.Latch
+    state.set-callback:: result.set state.callback-running_
+    fire timer
+    with-timeout --ms=5_000: expect result.get
 
 // A $monitor.ResourceState_ needs a real VM resource, whose notifications
 // arrive through the message queue. Timers exist on all platforms and their
