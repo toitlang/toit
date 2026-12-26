@@ -30,15 +30,19 @@ abstract class ByteOrder:
   Swaps the byte-order of all 16-bit integers in the $byte-array.
   If the integers were in little-endian order they then are in big-endian byte order
   If the integers were in big-endian order they then are in little-endian byte order.
+
+  If the size of the $byte-array isn't a multiple of 2, then the bytes after the last
+    complete integer are left unchanged.
   */
   static swap-16 byte-array/ByteArray -> none:
+    end := round-down byte-array.size 2
     if byte-array.size <= 8:
-      for i := 0; i < byte-array.size; i += 2:
+      for i := 0; i < end; i += 2:
         value := LITTLE-ENDIAN.uint16 byte-array i
         BIG-ENDIAN.put-uint16 byte-array i value
       return
     tmp := ByteArray (max byte-array.size 512)
-    List.chunk-up 0 byte-array.size 512: | from to size |
+    List.chunk-up 0 end 512: | from to size |
       half-size := size / 2
       blit byte-array[from + 1..to] tmp[0..size] half-size --source-pixel-stride=2 --destination-pixel-stride=2
       blit byte-array[from    ..to] tmp[1..size] half-size --source-pixel-stride=2 --destination-pixel-stride=2
@@ -48,10 +52,14 @@ abstract class ByteOrder:
   Swaps the byte-order of all 32-bit integers in the $byte-array.
   If the integers were in little-endian order they then are in big-endian byte order
   If the integers were in big-endian order they then are in little-endian byte order.
+
+  If the size of the $byte-array isn't a multiple of 4, then the bytes after the last
+    complete integer are left unchanged.
   */
   static swap-32 byte-array/ByteArray -> none:
+    end := round-down byte-array.size 4
     tmp := ByteArray (max byte-array.size 512)
-    List.chunk-up 0 byte-array.size 512: | from to size |
+    List.chunk-up 0 end 512: | from to size |
       quarter-size := size / 4
       slice := byte-array[from..to]
       buffer := tmp[..size]
