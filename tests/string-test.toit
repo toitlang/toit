@@ -1712,6 +1712,20 @@ test-substitute:
   result = " - {{{{}} - ".substitute: it == "{{"
   expect-equals " - true - " result
 
+  // The two delimiters can be the same.
+  result = "%a% and %b%, 100%".substitute --open="%" --close="%": "<$it>"
+  expect-equals "<a> and <b>, 100%" result
+
+  // The closing delimiter must not overlap with the opening one.
+  result = "x ||| y ||| z".substitute --open="||" --close="|": "<$it>"
+  expect-equals "x <> y <> z" result
+
+  // Unterminated variables are not changed.
+  ["{{", "a {{ b", "{{a}", "}} {{"].do: | str/string |
+    expect-equals str (str.substitute: throw "UNREACHABLE")
+  result = "{{a}} {{b".substitute: "<$it>"
+  expect-equals "<a> {{b" result
+
   // But we don't count opens and closes, so the closing sequence can't be in
   // the middle.
   result = " - {{{{}}}} - ".substitute: it == "{{"

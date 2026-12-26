@@ -1257,6 +1257,7 @@ abstract class string implements Comparable io.Data:
   If the block returns null then no change is performed at that
     point.  In this case the returned string will contain the delimiters, the
     contents and any white space.
+  An $open delimiter without a $close delimiter after it is not changed either.
   Returns the string with the substitutions performed.
   # Examples
   ```
@@ -1277,10 +1278,15 @@ abstract class string implements Comparable io.Data:
       if index == -1:
         parts.add input
         break
+      variable-start := index + open.size
+      variable-end := input.index-of close variable-start
+      if variable-end == -1:
+        // Without a closing delimiter this isn't a variable.
+        parts.add input
+        break
       parts.add input[..index]
-      substitution-size := input[index..].index-of close
-      variable := input[index + open.size..index + substitution-size]
-      input = input[index + substitution-size + close.size..]
+      variable := input[variable-start..variable-end]
+      input = input[variable-end + close.size..]
       replacement := block.call variable.trim
       parts.add
           replacement == null ? "$open$variable$close" : replacement
