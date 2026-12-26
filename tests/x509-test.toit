@@ -19,6 +19,12 @@ main:
   cert = net.Certificate.parse COMODO
   expect-equals "AAA Certificate Services" cert.common-name
 
+  cert = net.Certificate.parse LATIN-1-COMMON-NAME
+  expect-throw "ILLEGAL_UTF_8": cert.common-name
+
+  cert = net.Certificate.parse NO-COMMON-NAME
+  expect-null cert.common-name
+
 // Ebay.de sometimes uses this trusted root certificate.
 // Serial number 01:FD:6D:30:FC:A3:CA:51:A8:1B:BC:64:0E:35:03:2D
 TEST-USERTRUST-CERTIFICATE ::= """
@@ -158,3 +164,27 @@ COMODO ::= #[
     0xb2, 0x63, 0xe2, 0xf5, 0x62, 0x2c, 0x82, 0xd4, 0x6a, 0x00, 0x41, 0x50, 0xf1, 0x39, 0x83, 0x9f,
     0x95, 0xe9, 0x36, 0x96, 0x98, 0x6e,
 ]
+
+// A self-signed certificate. The common name is "Bjørn" in ISO-8859-1, stored
+// as a T61String.
+LATIN-1-COMMON-NAME ::= """-----BEGIN CERTIFICATE-----
+MIIBRDCB66ADAgECAhRgivJwqiUxuDt4GqGE0BJWsh+T/TAKBggqhkjOPQQDAjAQ
+MQ4wDAYDVQQDFAVCavhybjAgFw0yNjEyMjMxMTI5NDVaGA8yMTI2MTEyOTExMjk0
+NVowEDEOMAwGA1UEAxQFQmr4cm4wWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASF
+03o3q2Njc+MZJQkzTe5BWKgboTazm/rt/8GFbu7qct9Y7yUNwd2mJPgqlg9tJCT7
+ELmcKUMOmwT2Z2YzGYWmoyEwHzAdBgNVHQ4EFgQUr3GYG/00gjaA3MMrCjYk+Sk9
+c7kwCgYIKoZIzj0EAwIDSAAwRQIgXNhSd2i5qMFFs7tqOGihv+vW4qzHFXpM52n7
+kOnpX5oCIQD+zwjHD1ixJ/Z3o1PuVP3DAdozRAhkcyt2poQcafLWiA==
+-----END CERTIFICATE-----"""
+
+// A self-signed certificate where the subject only has an organization.
+NO-COMMON-NAME ::= """-----BEGIN CERTIFICATE-----
+MIIBdTCCARugAwIBAgIUZlNN7XYmmkE9vq/oqcS1EkodRoEwCgYIKoZIzj0EAwIw
+DzENMAsGA1UECgwEVG9pdDAgFw0yNjEyMjMxMTUxNTZaGA8yMTI2MTEyOTExNTE1
+NlowDzENMAsGA1UECgwEVG9pdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJuU
+68ZJM9m+I50bMPw7JI2Pbucz/OhVoDM4/39s02IaR7jCnONPuKvV/gb622IwjCwi
+v1hXSKGt+1ueDY7tCVqjUzBRMB0GA1UdDgQWBBS6u0hdo1XZe48k2SQvNCjvucIs
+yzAfBgNVHSMEGDAWgBS6u0hdo1XZe48k2SQvNCjvucIsyzAPBgNVHRMBAf8EBTAD
+AQH/MAoGCCqGSM49BAMCA0gAMEUCIQDb8LFoetp74AQjFUBsU7s+f9WsBIcOqLik
+Ly+HNPgtOQIgPZRR4qMJx2XL8toBaQx+/Bb0d9dCnPKDXM+idADY8Ds=
+-----END CERTIFICATE-----"""
