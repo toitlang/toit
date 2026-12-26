@@ -1,0 +1,11 @@
+Aborted
+[pkg, install]
+Error: Invalid lock file '<[*WORKING-DIR*]>/package.lock': Package 'not-localhost_<[*PORT*]>/pkg/foo-1' for prefix 'foo' not found.
+If it contains the conflicts of a merge, resolve them. Otherwise, delete
+  the file and run 'toit pkg install' to create a new one.
+==================
+Aborted
+[pkg, uninstall, foo]
+Error: Invalid lock file '<[*WORKING-DIR*]>/package.lock': Package 'not-localhost_<[*PORT*]>/pkg/foo-1' for prefix 'foo' not found.
+If it contains the conflicts of a merge, resolve them. Otherwise, delete
+  the file and run 'toit pkg install' to create a new one.

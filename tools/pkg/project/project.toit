@@ -69,11 +69,22 @@ class Project:
   lock-file/LockFile? := null
   ui_/cli.Ui
   owns-fs-lock_/bool := false
+  // The contents of the specification and the lock file, when they were loaded.
+  loaded-contents_/List? := null
 
   static PACKAGES-CACHE ::= ".packages"
   static FS-LOCK ::= ".lock"
   static CONTENTS-JSON ::= "contents.json"
   static README-MD ::= "README.md"
+
+  /**
+  The time after which the lock of another process is considered stale.
+
+  The process that holds the lock can only refresh it when it yields. Unpacking
+    a big package on a slow machine takes longer than the 1.5 seconds that are
+    the default of the lockfile library.
+  */
+  static FS-LOCK-STALE-DURATION_ ::= Duration --s=5
 
   constructor .config/ProjectConfiguration
       --empty-lock-file/bool=false
@@ -81,17 +92,8 @@ class Project:
       --ui/cli.Ui:
     ui_ = ui
 
-    if config.lock-file-exists and not config.specification-file-exists:
-      ui.abort "Project has a lock-file, but no specification file."
-
-    if config.specification-file-exists:
-      specification = ProjectSpecification.load this --ui=ui
-    else:
-      specification = ProjectSpecification.empty this --ui=ui
-
-    if config.lock-file-exists:
-      lock-file = LockFile.load specification
-    else if empty-lock-file:
+    load_
+    if not lock-file and empty-lock-file:
       lock-file = LockFile specification
 
     if config.lock-file-exists and not allow-lock-file-mismatch:
@@ -115,12 +117,51 @@ class Project:
           ui_.emit --warning "The following prefixes are only in package.yaml: $(only-in-specification.join ", ")"
         ui_.abort "The package.yaml file and package.lock file are not in sync."
 
+  /**
+  Loads the specification and the lock file.
+
+  Does nothing if they haven't changed since they were loaded the last time.
+  */
+  load_ -> none:
+    read := : | exists/bool path/string | exists ? file.read-contents path : null
+    contents := [
+      read.call config.specification-file-exists (Specification.file-name root),
+      read.call config.lock-file-exists (LockFile.file-name root),
+    ]
+    if contents == loaded-contents_: return
+
+    if config.lock-file-exists and not config.specification-file-exists:
+      ui_.abort "Project has a lock-file, but no specification file."
+
+    if config.specification-file-exists:
+      specification = ProjectSpecification.load this --ui=ui_
+    else:
+      specification = ProjectSpecification.empty this --ui=ui_
+
+    lock-file = config.lock-file-exists ? (LockFile.load specification) : null
+    loaded-contents_ = contents
+
+  /**
+  Runs the given $block while holding the lock of the package cache.
+
+  All changes to the package files must be done while holding the lock.
+  */
   with-package-cache-lock_ [block]:
     assert: not owns-fs-lock_
     ensure-packages-cache-dir_
-    fs-lock.with-lock packages-fs-lock-path_ --logger=ui_.logger:
+    // The lock of a process that was killed is never released. Remove it.
+    on-stale := : | path/string |
+      ui_.emit --warning "Removing stale lock '$path'."
+      // Another process might have removed the lock at the same time.
+      catch --unwind=(: it != "FILE_NOT_FOUND"): directory.rmdir path
+    fs-lock.with-lock packages-fs-lock-path_
+        --logger=ui_.logger
+        --stale-duration=FS-LOCK-STALE-DURATION_
+        --on-stale=on-stale:
       owns-fs-lock_ = true
       try:
+        // Another process might have changed the files while we were waiting.
+        load_
         token := Object
         block.call token
       finally:
@@ -169,6 +210,7 @@ class Project:
       remote/Description := remotes[i]
       constraint/Constraint? := constraints[i]
       constraint-str := constraint ? constraints[i].to-string : "^$(same-major-version_ remote.version)"
+      check-new-prefix_ prefix
       specification.add-remote-dependency --prefix=prefix --url=remote.url --constraint=constraint-str
     solution := solve-and-download_
         --no-update-everything
@@ -198,8 +240,13 @@ class Project:
         result.add highest
     return result
 
+  check-new-prefix_ prefix/string -> none:
+    if specification.has-package prefix:
+      ui_.abort "Project already has a package with prefix '$prefix'."
+
   install-local prefix/string path/string --registries/Registries -> none:
     with-package-cache-lock_: | fs-lock-token |
+      check-new-prefix_ prefix
       specification.add-local-dependency prefix path
       solution := solve-and-download_
           --no-update-everything
@@ -209,14 +256,19 @@ class Project:
       save
 
   uninstall prefix/string -> none:
-    specification.remove-dependency prefix
-    lock-file.update --remove-prefix=prefix
-    save
+    with-package-cache-lock_: | _ |
+      specification.remove-dependency prefix
+      if lock-file: lock-file.update --remove-prefix=prefix
+      save
 
   update prefixes/List --major/bool=false --registries/Registries -> none:
     if major and prefixes.is-empty:
       ui_.abort "The '--major' flag requires at least one package prefix."
 
+    with-package-cache-lock_: | fs-lock-token |
+      update_ prefixes --major=major --registries=registries --fs-lock-token=fs-lock-token
+
+  update_ prefixes/List --major/bool --registries/Registries --fs-lock-token/Object -> none:
     urls-to-update := {}
     major-requests := {:}
     prefixes.do: | selector/string |
@@ -243,41 +295,40 @@ class Project:
         ui_.abort "Package with prefix '$prefix' is local and cannot be updated."
       urls-to-update.add dependency[Specification.URL-KEY_]
 
-    with-package-cache-lock_: | fs-lock-token |
-      if major:
-        major-requests.do: | prefix/string requested-major/int |
-          dependency/Map := specification.dependencies[prefix]
-          dependency[Specification.VERSION-KEY_] = requested-major == -1
-              ? ">=0.0.0"
-              // Not '^N.0.0': for major 0 the caret only allows patch updates.
-              // The constraint is replaced with '^<picked>' after solving.
-              : ">=$requested-major.0.0,<$(requested-major + 1).0.0"
-
-      solution := solve-and-download_
-          --update-everything=prefixes.is-empty
-          --urls-to-update=urls-to-update
-          --registries=registries
-          --fs-lock-token=fs-lock-token
-
-      major-versions := {:}
-      if major:
-        major-requests.do: | prefix/string _ |
-          dependency/Map := specification.dependencies[prefix]
-          url/string := dependency[Specification.URL-KEY_]
-          constraint := Constraint.parse dependency[Specification.VERSION-KEY_]
-          picked-version/SemanticVersion? := null
-          solution.packages[url].do: | version/SemanticVersion |
-            if constraint.satisfies version and
-                (not picked-version or version > picked-version):
-              picked-version = version
-          assert: picked-version != null
-          major-versions[prefix] = picked-version
-
-      specification.update-remote-dependencies solution
-      major-versions.do: | prefix/string version/SemanticVersion |
+    if major:
+      major-requests.do: | prefix/string requested-major/int |
         dependency/Map := specification.dependencies[prefix]
-        dependency[Specification.VERSION-KEY_] = "^$version"
-      save
+        dependency[Specification.VERSION-KEY_] = requested-major == -1
+            ? ">=0.0.0"
+            // Not '^N.0.0': for major 0 the caret only allows patch updates.
+            // The constraint is replaced with '^<picked>' after solving.
+            : ">=$requested-major.0.0,<$(requested-major + 1).0.0"
+
+    solution := solve-and-download_
+        --update-everything=prefixes.is-empty
+        --urls-to-update=urls-to-update
+        --registries=registries
+        --fs-lock-token=fs-lock-token
+
+    major-versions := {:}
+    if major:
+      major-requests.do: | prefix/string _ |
+        dependency/Map := specification.dependencies[prefix]
+        url/string := dependency[Specification.URL-KEY_]
+        constraint := Constraint.parse dependency[Specification.VERSION-KEY_]
+        picked-version/SemanticVersion? := null
+        solution.packages[url].do: | version/SemanticVersion |
+          if constraint.satisfies version and
+              (not picked-version or version > picked-version):
+            picked-version = version
+        assert: picked-version != null
+        major-versions[prefix] = picked-version
+
+    specification.update-remote-dependencies solution
+    major-versions.do: | prefix/string version/SemanticVersion |
+      dependency/Map := specification.dependencies[prefix]
+      dependency[Specification.VERSION-KEY_] = "^$version"
+    save
 
   reusable-lock-file_ --recompute/bool -> LockFile?:
     candidate := lock-file
@@ -289,6 +340,8 @@ class Project:
     if reusable-lock-file and reusable-lock-file.is-downloaded: return
 
     with-package-cache-lock_: | fs-lock-token |
+      // The lock file might have changed while we were waiting.
+      reusable-lock-file = reusable-lock-file_ --recompute=recompute
       if reusable-lock-file:
         reusable-lock-file.install --fs-lock-token=fs-lock-token
         return
@@ -365,7 +418,8 @@ class Project:
     if file.is-directory dir: return
     if file.stat dir:
       ui_.abort "Expected '$dir' to be a directory, but it is a file."
-    directory.mkdir --recursive dir
+    // Another process might create the directory at the same time.
+    catch --unwind=(: not file.is-directory dir): directory.mkdir --recursive dir
     readme-path := fs.join dir README-MD
     file.write-contents --path=readme-path """
     # Package Cache Directory
@@ -439,11 +493,19 @@ class Project:
     contents-path := "$packages-cache-dir/$CONTENTS-JSON"
     if not file.is-file contents-path:
       return {:}
-    return json.decode (file.read-contents contents-path)
+    // The file is only a cache. If it was damaged by a crash, or if another
+    // process is just replacing it, then the packages are looked up again while
+    // holding the lock. This doesn't download them again.
+    catch:
+      contents := json.decode (file.read-contents contents-path)
+      if contents is Map: return contents
+    ui_.emit --verbose "Ignoring invalid '$contents-path'."
+    return {:}
 
   write-cached-repository-contents_ contents/Map --fs-lock-token/Object -> none:
     contents-path := "$packages-cache-dir/$CONTENTS-JSON"
-    file.write-contents (json.encode contents) --path=contents-path
+    // Other processes read the file without taking the lock.
+    replace-file contents-path (json.encode contents)
 
   is-downloaded url/string version/SemanticVersion --hash/string -> bool:
     // TODO(floitsch): don't read the contents every time.
@@ -500,6 +562,10 @@ class Project:
         if not version-hash:
           throw "Tag v$version not found for package '$url'"
         hash = version-hash
+      // An earlier download might have been interrupted. Its files can be
+      // incomplete, and must not be used.
+      if file.is-directory cached-repository-dir:
+        directory.rmdir --recursive --force cached-repository-dir
       download_ url version
           --destination=cached-repository-dir
           --hash=hash
