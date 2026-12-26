@@ -156,6 +156,8 @@ class UdpSocketResource : public WindowsResource {
     }
 
     if (!write_overlapped_.issued(send_result == 0, WSAGetLastError())) {
+      // Nothing was started, so no event will tell us that we can write again.
+      write_ready_ = true;
       return false;
     }
 
@@ -374,8 +376,10 @@ PRIMITIVE(receive) {
     DWORD error = WSAGetLastError();
     // If the socket received an ICMP unreachable (WSAECONNRESET), treat it as
     // "no data" and re-issue the read request. This matches Linux behavior.
+    // Always ask for the next datagram: the socket is still usable after an error.
+    bool issued = udp_resource->issue_read_request();
     if (error == WSAECONNRESET) {
-      if (!udp_resource->issue_read_request()) WINDOWS_ERROR;
+      if (!issued) WINDOWS_ERROR;
       return Smi::from(-1);
     }
     return windows_error(process, error);
