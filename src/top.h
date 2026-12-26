@@ -132,6 +132,9 @@
 #ifndef CONFIG_TOIT_AUDIO
 #define CONFIG_TOIT_AUDIO 1
 #endif
+#ifndef CONFIG_TOIT_TENSOR
+#define CONFIG_TOIT_TENSOR 1
+#endif
 #ifndef CONFIG_TOIT_AUDIO_EXTRA
 #define CONFIG_TOIT_AUDIO_EXTRA 1
 #endif

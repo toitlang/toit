@@ -52,6 +52,7 @@ namespace toit {
   M(font,    MODULE_FONT)                    \
   M(bitmap,  MODULE_BITMAP)                  \
   M(audio,   MODULE_AUDIO)                   \
+  M(tensor,  MODULE_TENSOR)                  \
   M(events,  MODULE_EVENTS)                  \
   M(wifi,    MODULE_WIFI)                    \
   M(ethernet, MODULE_ETHERNET)               \
@@ -729,6 +730,9 @@ namespace toit {
   PRIMITIVE(fir, 6)                          \
   PRIMITIVE(biquad, 6)                       \
   PRIMITIVE(resample_linear, 8)              \
+
+#define MODULE_TENSOR(PRIMITIVE)             \
+  PRIMITIVE(conv2d, 8)                       \
 
 #define MODULE_EVENTS(PRIMITIVE)             \
   PRIMITIVE(read_state, 2)                   \
