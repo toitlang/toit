@@ -384,6 +384,41 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  send-references-request --path/string line column --include-declaration/bool -> any:
+    return send-references-request --uri=(to-uri path) line column --include-declaration=include-declaration
+
+  send-references-request --uri/string line column --include-declaration/bool -> any:
+    result := connection_.request "textDocument/references" {
+      "textDocument": {
+        "uri": uri,
+      },
+      "position": {
+        "line": line,
+        "character": column,
+      },
+      "context": {
+        "includeDeclaration": include-declaration,
+      },
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
+  send-document-highlight-request --path/string line column -> any:
+    return send-document-highlight-request --uri=(to-uri path) line column
+
+  send-document-highlight-request --uri/string line column -> any:
+    result := connection_.request "textDocument/documentHighlight" {
+      "textDocument": {
+        "uri": uri,
+      },
+      "position": {
+        "line": line,
+        "character": column,
+      },
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-prepare-rename-request --path/string line column -> any:
     return send-prepare-rename-request --uri=(to-uri path) line column
 
@@ -423,6 +458,25 @@ class LspClient:
       "textDocument": {
         "uri": uri
       }
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
+  /**
+  Notifies the server that the configuration changed.
+
+  The $settings are sent with the notification. Servers that fetch their
+    configuration with a 'workspace/configuration' request ignore them.
+  */
+  send-did-change-configuration settings/Map? -> none:
+    connection_.send "workspace/didChangeConfiguration" {
+      "settings": settings,
+    }
+    if always-wait-for-idle: wait-for-idle
+
+  send-workspace-symbol-request query/string -> any:
+    result := connection_.request "workspace/symbol" {
+      "query": query,
     }
     if always-wait-for-idle: wait-for-idle
     return result

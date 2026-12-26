@@ -333,28 +333,52 @@ class Compiler:
   must be set to the importing file so that the compilation includes both
   files and can find cross-file references. When null, the cursor file
   itself is used as the entry point.
+
+  If $only-editable is true, then only references that the user can edit
+    are returned. That is, there are no results if the identifier is declared
+    in the SDK or in a (non-local) package, and references from such sources
+    are skipped. This is the mode that must be used for renaming.
+
+  Calls the $block with each reference (a $Location) and a boolean that is
+    true if the reference is the name of a declaration: the one of the
+    identifier itself, or of a declaration that overrides it.
   */
-  find-references --project-uri/string? --entry-uri/string?=null uri/string line-number/int column-number/int -> List/*<Location>*/:
+  find-references -> none
+      --project-uri/string?
+      --entry-uri/string?=null
+      --only-editable/bool
+      uri/string
+      line-number/int
+      column-number/int
+      [block]:
     path := translator.to-path uri --to-compiler
     entry-path := entry-uri != null
         ? (translator.to-path entry-uri --to-compiler)
         : path
+    command := only-editable ? "REFERENCES" : "ALL REFERENCES"
     // We don't care if the compiler crashed.
     // Just send the references we got.
     run --project-uri=project-uri
-        --compiler-input="REFERENCES\n$path\n$line-number\n$column-number\n$entry-path\n":
+        --compiler-input="$command\n$path\n$line-number\n$column-number\n$entry-path\n":
       |reader /io.Reader|
-      references := []
-
       while true:
-        line := reader.read-line
-        if line == null: break
+        // A reference consists of the path, the four coordinates of the
+        // range, and the declaration marker.
+        lines := []
+        while lines.size < 6:
+          line := reader.read-line
+          if not line: break
+          lines.add line
+        // At the end of the output there are no lines. With fewer lines than
+        // expected the compiler crashed in the middle of a reference.
+        if lines.size < 6: break
         location := Location
-          --uri= translator.to-uri line --from-compiler
-          --range= read-range reader
-        references.add location
-
-      return references
+          --uri= translator.to-uri lines[0] --from-compiler
+          --range= Range
+              Position (int.parse lines[1]) (int.parse lines[2])
+              Position (int.parse lines[3]) (int.parse lines[4])
+        block.call location (lines[5] == "1")
+      return
     unreachable
 
   prepare-rename --project-uri/string? uri/string line-number/int column-number/int -> Map?:
@@ -483,6 +507,9 @@ class Compiler:
     "interface",
     "parameter",
     "variable",
+    "property",
+    "method",
+    "function",
   ]
   static SEMANTIC-TOKEN-MODIFIERS ::= [
     "definition",

@@ -1,0 +1,27 @@
+tests/lsp/semantic-tokens-full.toit:94:16: error: Missing implementations for interface methods
+abstract class WithMixin extends Base with Mix implements Inter2:
+               ^~~~~~~~~
+tests/lsp/semantic-tokens-full.toit:92:3: note: Missing implementation for 'inter2-method'
+  inter2-method
+  ^~~~~~~~~~~~~
+tests/lsp/semantic-tokens-full.toit:78:3: error: Unresolved identifier: 'unresolved-function'
+  unresolved-function base
+  ^~~~~~~~~~~~~~~~~~~
+tests/lsp/semantic-tokens-full.toit:79:7: error: Class 'Base' does not have any static member or constructor with name 'unresolved-static'
+  Base.unresolved-static
+      ^~~~~~~~~~~~~~~~~~
+tests/lsp/semantic-tokens-full.toit:84:3: error: Definition of 'GLOBAL' shadows global variable
+  GLOBAL := 3
+  ^~~~~~
+tests/lsp/semantic-tokens-full.toit:15:1: note: Global definition of 'GLOBAL'
+GLOBAL ::= 42
+^~~~~~
+tests/lsp/semantic-tokens-full.toit:115:21: error: Can't access instance members in static contexts
+  static in-static: print 3
+                    ^~~~~
+tests/lsp/semantic-tokens-full.toit:107:10: error: Class 'WithMixin' does not have any method 'inter2-method'
+    this.inter2-method
+         ^~~~~~~~~~~~~
+tests/lsp/semantic-tokens-full.toit:82:8: error: Class 'Base' does not have any method 'unresolved-member'
+  base.unresolved-member 1
+       ^~~~~~~~~~~~~~~~~
