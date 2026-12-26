@@ -927,7 +927,7 @@ PRIMITIVE(conv2d) {
       .to = to,
       .depthwise = depthwise,
       .scratch = scratch.address(),
-      .scratch_size = scratch.length(),
+      .scratch_size = static_cast<int>(scratch.length()),
     };
     if (Helper::compute(rows)) return process->null_object();
   }
