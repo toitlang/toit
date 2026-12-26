@@ -413,15 +413,22 @@ static int dup_down(int from, int to) {
     // The subprocess inherits our stdxx handle, and no error is possible.
     return 0;
   }
-  if (from == to) return 0;
+  if (from == to) {
+    // The descriptor is already in place, but would be closed by exec.
+    int old_flags = fcntl(to, F_GETFD, 0);
+    if (old_flags < 0) return -1;
+    return fcntl(to, F_SETFD, old_flags & ~FD_CLOEXEC);
+  }
   // Close any unrelated fds that happen to be already on the desired number.
   // This is after fork, so only happens in the child, and they would have been
   // closed on exec anyway.
   close(to);  // Ignore errors.
   if (dup2(from, to) < 0) return -1;
-  if (close(from) < 0) return -1;
-  int old_flags = fcntl(to, F_GETFL, 0);
-  return fcntl(to, F_SETFL, old_flags & ~O_CLOEXEC);
+  // The copy stays open on exec.  Let exec close the original, as it might be
+  // needed for more than one of the child's descriptors.
+  int old_flags = fcntl(from, F_GETFD, 0);
+  if (old_flags < 0) return -1;
+  return fcntl(from, F_SETFD, old_flags | FD_CLOEXEC);
 }
 
 // Any argument that was a normal string need not be freed because it is
@@ -527,7 +534,7 @@ static Object* fork_helper(
   data_fds[4] = fd_4;
   int highest_child_fd = -1;
   for (int i = 4; i >= 0; i--) {
-    if (data_fds[i] > 0) {
+    if (data_fds[i] >= 0) {
       if (highest_child_fd < 0) highest_child_fd = i;
       if (data_fds[i] < -1) {
         free_args(argv, args);
@@ -561,7 +568,13 @@ static Object* fork_helper(
       // This is the success case, so we close the file descriptors that were
       // given to the child process.  (Harmlessly tries to close fd -1
       // sometimes.)
-      for (int i = 0; i <= highest_child_fd; i++) close(data_fds[i]);
+      for (int i = 0; i <= highest_child_fd; i++) {
+        bool already_closed = false;
+        for (int j = 0; j < i; j++) {
+          if (data_fds[j] == data_fds[i]) already_closed = true;
+        }
+        if (!already_closed) close(data_fds[i]);
+      }
       close(control_read);
       // Use the preallocated memory here for the resource, so we can be sure
       // the allocation will not fail.
@@ -570,7 +583,9 @@ static Object* fork_helper(
       return proxy;
     }
     // Child failed to exec its program, and sent us the errno through the
-    // control pipe.  Report the error as our own.
+    // control pipe.  Report the error as our own.  The descriptors for the
+    // child stay open, so that the caller can retry.
+    close(control_read);
     return Primitive::os_error(child_errno, process);
   }
 
@@ -599,6 +614,12 @@ static Object* fork_helper(
     // Change the directory of the child process to match the Toit task's current directory.
     int current_directory_fd = current_dir(process);
     if (fchdir(current_directory_fd) < 0) break;
+
+    // The control pipe must not be on one of the numbers we are about to
+    // overwrite.  The original is closed by exec.
+    int high_control_write = fcntl(control_write, F_DUPFD_CLOEXEC, 5);
+    if (high_control_write < 0) break;
+    control_write = high_control_write;
 
     // We want to move in, out, err, fd_3 and fd_4 to fds 0-4 so that they will be used
     // as stdin, stdout, stderr, 3 and 4 by the child process.  If one of those is already
@@ -634,16 +655,13 @@ static Object* fork_helper(
       }
       if (failed) break;
 
-      // Now the data fds are all certainly high.  Close the copies.
+      // Now the data fds are all certainly high.  Close the originals.  Ignore
+      // errors, as the same descriptor can be used more than once.
       for (int i = 0; i <= highest_child_fd; i++) {
-        if (old_fds[i] >= 0 && close(old_fds[i])) {
-          failed = true;
-          break;
-        }
+        if (old_fds[i] >= 0) close(old_fds[i]);
       }
-      if (failed) break;
       for (int i = 0; i < highest_child_fd; i++) {
-        if (close(blocking_fds[i] < 0)) {
+        if (close(blocking_fds[i]) < 0) {
           failed = true;
           break;
         }
@@ -652,7 +670,7 @@ static Object* fork_helper(
     }
 
     for (int i = 0; i <= highest_child_fd; i++) {
-      if (data_fds[i] != i && dup_down(data_fds[i], i)) {
+      if (dup_down(data_fds[i], i) < 0) {
         failed = true;
         break;
       }
