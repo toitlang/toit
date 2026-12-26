@@ -17,12 +17,14 @@
 
 #ifdef TOIT_ESP32
 
+#include <atomic>
 #include <soc/soc.h>
 #include <driver/rmt_tx.h>
 #include <driver/rmt_rx.h>
 #include <driver/rmt_encoder.h>
 #include <driver/gpio.h>
 #include <esp_attr.h>
+#include <esp_rom_sys.h>
 
 #include "../objects_inline.h"
 #include "../primitive.h"
@@ -94,30 +96,24 @@ class RmtIn : public RmtInOut {
     received_ = received;
   }
 
-  uint16 request_timestamp() const { return request_timestamp_; }
-  void set_request_timestamp(uint16 timestamp) { request_timestamp_ = timestamp; }
-
-  /// Sets the timestamp (operation_counter) of when the last done-operation
-  /// was called from the interrupt.
-  /// If the done-timestamp is before the read-start-timestamp we know that
-  /// it was for an earlier read-request.
-  RMT_IRAM_ATTR void set_done_timestamp(uint16 timestamp) {
-    // There is no need for locks, as setting the field is atomic.
-    done_timestamp_ = timestamp;
-  }
-
-  uint16 done_timestamp() const { return done_timestamp_; }
+  /// Whether the current receive operation has finished.
+  /// Set by the interrupt after it has set the received size. Cleared before
+  /// a new operation starts.
+  bool is_done() const { return done_.load(std::memory_order_acquire); }
+  RMT_IRAM_ATTR void set_done(bool value) { done_.store(value, std::memory_order_release); }
 
  private:
   friend class RmtResource;
 
   uint8* buffer_ = null;
   int received_ = -1;
-
-  uint16 request_timestamp_ = 0;
-  uint16 done_timestamp_ = 0;
+  std::atomic<bool> done_{false};
 };
 
+/// The buffer and the encoders of a transmission are released by the event source
+/// when the transmission is done, or by the process when it disables the channel.
+/// All accesses must thus hold the lock of the event source, except once the
+/// resource is unregistered.
 class RmtOut : public RmtInOut {
  public:
   ~RmtOut() override;
@@ -133,19 +129,11 @@ class RmtOut : public RmtInOut {
   RmtActivePatternEncoder* active_pattern_encoder() const { return active_pattern_encoder_; }
   void set_active_pattern_encoder(RmtActivePatternEncoder* encoder) { active_pattern_encoder_ = encoder; }
 
-  uint16 request_timestamp() const { return request_timestamp_; }
-  void set_request_timestamp(uint16 timestamp) { request_timestamp_ = timestamp; }
-
-  /// Sets the timestamp (operation_counter) of when the last done-operation
-  /// was called from the interrupt.
-  /// If the done-timestamp is before the read-start-timestamp we know that
-  /// it was for an earlier read-request.
-  RMT_IRAM_ATTR void set_done_timestamp(uint16 timestamp) {
-    // There is no need for locks, as setting the field is atomic.
-    done_timestamp_ = timestamp;
-  }
-
-  uint16 done_timestamp() const { return done_timestamp_; }
+  /// Whether the current transmission has finished.
+  /// Set by the interrupt. Cleared before a new transmission starts, so that a
+  /// delayed event of an earlier transmission isn't mistaken for the current one.
+  bool is_done() const { return done_.load(std::memory_order_acquire); }
+  RMT_IRAM_ATTR void set_done(bool value) { done_.store(value, std::memory_order_release); }
 
  private:
   friend class RmtResource;
@@ -154,9 +142,7 @@ class RmtOut : public RmtInOut {
   rmt_encoder_handle_t encoder_ = null;
   // May be null if we use the copy encoder.
   RmtActivePatternEncoder* active_pattern_encoder_ = null;
-
-  uint16 request_timestamp_ = 0;
-  uint16 done_timestamp_ = 0;
+  std::atomic<bool> done_{false};
 };
 
 class RmtResource : public EventQueueResource {
@@ -193,6 +179,9 @@ class RmtResource : public EventQueueResource {
   void set_state(State state) { state_ = state; }
 
   bool is_enabled() const { return state_ == ENABLED; }
+
+  /// Disables the ESP-IDF channel.
+  esp_err_t disable_channel();
 
   RmtIn* in() const {
     ASSERT(!is_tx_);
@@ -341,7 +330,7 @@ class RmtActivePatternEncoder {
   }
 
   RmtPatternEncoder* encoder;
-  uint bit_pos : 18;
+  uint bit_pos;
   uint has_encoded_start : 1;
   uint has_encoded_between  : 1;
   uint has_encoded_end: 1;
@@ -375,22 +364,6 @@ class RmtPatternEncoderResource : public Resource {
   RmtPatternEncoder* encoder_;
 };
 
-// A counter for identifying operations.
-// This counter is a replacement for timestamps which are hard to get inside an interrupt.
-// Each operation that expects a response through an interrupt, increments and saves
-// the counter.
-// Similarly, functions that are called by interrupts tag their response with the counter.
-// This way, we can know whether the interrupt was invoked before a new operation was started.
-// See RmtIn::set_done_timestamp for why this is important.
-static uint16 timestamp_counter = 0;
-
-/// Whether t1 is before t2.
-/// Takes wrap-around into account.
-static bool is_timestamp_before_or_equal(uint16 t1, uint16 t2) {
-  if (t1 <= t2) return (t2 - t1) < 0x3FFF;
-  return (t1 - t2) > 0xFFFF - 0x3FFF;
-}
-
 RmtIn::~RmtIn() {
   free(buffer_);
 }
@@ -402,6 +375,7 @@ esp_err_t RmtIn::disable() {
   buffer_ = null;
 
   received_ = -1;
+  set_done(false);
 
   return ESP_OK;
 }
@@ -430,8 +404,19 @@ esp_err_t RmtOut::disable() {
   return result;
 }
 
+esp_err_t RmtResource::disable_channel() {
+  esp_err_t err = ESP_ERR_INVALID_STATE;
+  // ESP-IDF can't disable a channel while an interrupt on the other core is
+  // finishing its operation. That only takes a few microseconds.
+  for (int i = 0; i < 10 && err == ESP_ERR_INVALID_STATE; i++) {
+    if (i != 0) esp_rom_delay_us(10);
+    err = rmt_disable(handle_);
+  }
+  return err;
+}
+
 RmtResource::~RmtResource() {
-  if (is_enabled()) rmt_disable(handle());
+  if (is_enabled()) disable_channel();
   FATAL_IF_NOT_ESP_OK(rmt_del_channel(handle_));
   vQueueDelete(queue());
   delete in_out_;
@@ -447,12 +432,11 @@ bool RmtResource::receive_event(word* data) {
       *data = kReadState;
     } else {
       // Write is finished.
-      auto request_timestamp = out()->request_timestamp();
-      auto done_timestamp = out()->request_timestamp();
-      if (is_timestamp_before_or_equal(request_timestamp, done_timestamp)) {
-        // This is the event for the current request.
-        // In theory it might have been for a previous request and was delayed
-        // long enough that the next request also finished, but that's ok. We
+      // The event source calls this function with its lock held.
+      if (out()->is_done()) {
+        // The current transmission has finished.
+        // In theory the event might have been for a previous transmission and was
+        // delayed long enough that the next one also finished, but that's ok. We
         // still need to free the buffers.
         if (out()->buffer_ != null) {
           free(out()->buffer_);
@@ -520,14 +504,14 @@ RMT_IRAM_ATTR static bool tx_done(rmt_channel_t* channel,
                                   void* user_ctx) {
   auto resource = reinterpret_cast<RmtResource*>(user_ctx);
   auto queue = resource->queue();
-  BaseType_t higher_was_woken;
+  BaseType_t higher_was_woken = pdFALSE;
   Event payload = {
     .state = kWriteState,
   };
-  resource->out()->set_done_timestamp(timestamp_counter);
+  resource->out()->set_done(true);
 
   // We don't use the return value of the queue-send. If the queue was full, then another
-  // done-event is already queued. Since we updated the timestamp that's ok. The
+  // done-event is already queued. Since we marked the operation as done that's ok. The
   // user will know what to do.
   xQueueSendFromISR(queue, &payload, &higher_was_woken);
   return higher_was_woken == pdTRUE;
@@ -538,16 +522,16 @@ RMT_IRAM_ATTR static bool rx_done(rmt_channel_t* channel,
                                   void* user_ctx) {
   auto resource = reinterpret_cast<RmtResource*>(user_ctx);
   auto queue = resource->queue();
-  BaseType_t higher_was_woken;
+  BaseType_t higher_was_woken = pdFALSE;
   Event payload = {
     .state = kReadState,
   };
   // Each symbol is 4 bytes long.
   resource->in()->set_received(static_cast<int>(event->num_symbols) * 4);
-  resource->in()->set_done_timestamp(timestamp_counter);
+  resource->in()->set_done(true);
 
   // We don't use the return value of the queue-send. If the queue was full, then another
-  // done-event is already queued. Since we updated the timestamp that's ok. The
+  // done-event is already queued. Since we marked the operation as done that's ok. The
   // user will know what to do.
   xQueueSendFromISR(queue, &payload, &higher_was_woken);
   return higher_was_woken == pdTRUE;
@@ -870,8 +854,10 @@ PRIMITIVE(enable) {
 
 PRIMITIVE(disable) {
   ARGS(RmtResource, resource)
+  // The event source may be releasing the buffers of a finished transmission.
+  Locker locker(EventQueueEventSource::instance()->mutex());
   if (resource->is_enabled()) {
-    esp_err_t err = rmt_disable(resource->handle());
+    esp_err_t err = resource->disable_channel();
     if (err != ESP_OK) return Primitive::os_error(err, process);
 
     if (resource->is_tx()) {
@@ -904,6 +890,8 @@ static Object* transmit(Process* process,
 
 
   auto out = resource->out();
+  // The event source may be releasing the buffers of the previous transmission.
+  Locker locker(EventQueueEventSource::instance()->mutex());
   if (out->buffer() != null) {
     // Some operation is still in progress.
     return process->false_object();
@@ -929,7 +917,7 @@ static Object* transmit(Process* process,
   if (pattern_encoder_resource != null) {
     // Must be in SRAM since it's used from within an interrupt.
     auto encoder_memory = heap_caps_malloc(sizeof(RmtActivePatternEncoder), SRAM_CAPS);
-    if (!encoder_memory) FAIL(ALLOCATION_FAILED);
+    if (!encoder_memory) FAIL(MALLOC_FAILED);
     auto active_encoder = new (encoder_memory) RmtActivePatternEncoder(bit_size, pattern_encoder_resource->encoder());
     // The minimal chunk size where the encoder can guarantee that it can make progress is the
     // maximum length of all possible sequences.
@@ -970,8 +958,7 @@ static Object* transmit(Process* process,
       .queue_nonblocking = false,
     },
   };
-  uint16 timestamp = ++timestamp_counter;
-  out->set_request_timestamp(timestamp);
+  out->set_done(false);
   esp_err_t err = rmt_transmit(resource->handle(), encoder_handle, buffer, items_bytes.length(), &transmit_config);
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
@@ -1004,6 +991,7 @@ PRIMITIVE(is_transmit_done) {
   if (!resource->is_tx()) FAIL(UNSUPPORTED);
 
   auto out = resource->out();
+  Locker locker(EventQueueEventSource::instance()->mutex());
   return BOOL(out->buffer() == null);
 }
 
@@ -1049,8 +1037,7 @@ PRIMITIVE(start_receive) {
       .en_partial_rx = false,
     },
   };
-  uint16 timestamp = ++timestamp_counter;
-  in->set_request_timestamp(timestamp);
+  in->set_done(false);
   esp_err_t err = rmt_receive(resource->handle(), buffer, max_size, &cfg);
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
@@ -1064,16 +1051,16 @@ PRIMITIVE(receive) {
   if (!resource->is_enabled()) FAIL(INVALID_STATE);
 
   auto in = resource->in();
-  uint16 done_timestamp = in->done_timestamp();
-  uint16 request_timestamp = in->request_timestamp();
-  if (!is_timestamp_before_or_equal(request_timestamp, done_timestamp)) {
+  if (!in->is_done()) {
     // We don't have the data yet.
     return process->null_object();
   }
 
   auto bytes = in->buffer();
   int received = in->received();
-  bytes = unvoid_cast<uint8*>(realloc(bytes, received));
+  // A 'realloc' to 0 bytes frees the buffer and returns null. The resource would keep
+  // the freed buffer.
+  bytes = unvoid_cast<uint8*>(realloc(bytes, Utils::max(received, 1)));
   if (bytes == null) FAIL(MALLOC_FAILED);
   // In case we run out of memory for the external memory we need to store the
   // realloced buffer.
@@ -1087,6 +1074,7 @@ PRIMITIVE(receive) {
 
   in->set_buffer(null);
   in->set_received(-1);
+  in->set_done(false);
 
   return result;
 }
