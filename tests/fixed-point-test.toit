@@ -183,6 +183,63 @@ main:
   // same hash code
   expect h != (FixedPoint 5.51).hash-code
 
+  test-float-comparison
+  test-parse-all-digits
+  test-overflow
+
+test-float-comparison:
+  // Multiplying these floats by 10000 or 100 doesn't give an integer.
+  [["-71.4934", -71.4934], ["1.1", 1.1], ["4.35", 4.35], ["0.29", 0.29], ["1.15", 1.15]].do:
+    fixed := FixedPoint it[0]
+    number/float := it[1]
+    expect fixed == number
+    expect fixed <= number
+    expect fixed >= number
+    expect-not fixed < number
+    expect-not fixed > number
+    expect-equals 0 (fixed.compare-to number)
+  expect (FixedPoint "4.35") < 4.350001
+  expect (FixedPoint "4.35") > 4.349999
+
+test-parse-all-digits:
+  // A float can't represent these numbers.
+  expect-equals 9007199254740993 (FixedPoint "90071992547409.93").value
+  expect-equals "90071992547409.93" "$(FixedPoint "90071992547409.93")"
+  expect-equals "-0.123456789012345678" "$(FixedPoint "-0.123456789012345678")"
+  expect-equals "-0.05" "$(FixedPoint "-0.05")"
+  expect-equals "-0.0500" "$(FixedPoint --decimals=4 "-0.05")"
+  expect-equals "-3.25" "$(FixedPoint.parse "ab-3.25cd" 2 7)"
+  // Superfluous digits are still rounded, and exponents are still accepted.
+  expect-equals "3.142" "$(FixedPoint --decimals=3 "3.14159")"
+  expect-equals "1500.00" "$(FixedPoint --decimals=2 "1.5e3")"
+  expect-throw "FLOAT_PARSING_ERROR": FixedPoint "1.x"
+
+test-overflow:
+  max := "92233720368547758.07"
+  expect-equals max "$(FixedPoint max)"
+  expect-equals "-$max" "$(FixedPoint "-$max")"
+  expect-equals "9.223372036854775807" "$(FixedPoint "9.223372036854775807")"
+  expect-equals "$int.MAX" "$(FixedPoint "$int.MAX")"
+  expect-equals int.MIN (FixedPoint "$int.MIN").value
+  [
+    "92233720368547758.08",
+    "-92233720368547758.09",
+    "92233720368547759.00",
+    "9.223372036854775808",
+    "$(int.MAX).5",
+    "$(int.MIN).5",
+  ].do: | str/string |
+    expect-throw "OUT_OF_RANGE": FixedPoint str
+  expect-throw "OUT_OF_RANGE": FixedPoint --decimals=2 "$int.MAX"
+
+  expect-equals "92233720368547758.00" "$(FixedPoint 92233720368547758)"
+  expect-throw "OUT_OF_RANGE": FixedPoint 92233720368547759
+  expect-throw "OUT_OF_RANGE": FixedPoint int.MIN
+  expect-equals int.MIN (FixedPoint --decimals=0 int.MIN).value
+
+  expect-equals "9.000000000000000000" "$((FixedPoint "9.0").with --decimals=18)"
+  expect-throw "OUT_OF_RANGE": (FixedPoint "10.0").with --decimals=18
+
 check-div-mod value/FixedPoint divisor/int:
   dividend := (value / divisor).to-int
   remainder := value % divisor
