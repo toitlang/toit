@@ -477,6 +477,7 @@ namespace toit {
   PRIMITIVE(pm_lock_acquire, 1)              \
   PRIMITIVE(pm_lock_release, 1)              \
   PRIMITIVE(pm_locks_dump, 0)                \
+  PRIMITIVE(wifi_time, 1)                    \
 
 #define MODULE_EC618(PRIMITIVE)              \
   PRIMITIVE(console_uart_id, 0)              \
