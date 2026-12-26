@@ -235,6 +235,22 @@ class TypeChecker : public ReturningVisitor<Type> {
     return Type::any();
   }
 
+  /// Whether the static [type] of a condition says that the value can't be null.
+  /// The type of a variable without explicit type comes from its initial value.
+  ///   Later assignments may store null.
+  bool is_never_null(Expression* node, Type type) {
+    if (is_a_bool(type) || type.is_nullable()) return false;
+    if (node->is_ReferenceLocal()) {
+      auto local = node->as_ReferenceLocal()->target();
+      return local->has_explicit_type() || local->is_effectively_final();
+    }
+    if (node->is_ReferenceGlobal()) {
+      auto global = node->as_ReferenceGlobal()->target();
+      return global->has_explicit_type() || global->is_effectively_final();
+    }
+    return true;
+  }
+
   Type visit_condition(Expression* node) {
     if (node->is_Not()) {
       return visit_Not(node->as_Not(), true);
@@ -242,7 +258,7 @@ class TypeChecker : public ReturningVisitor<Type> {
     auto result = visit(node);
     if (result.is_none()) {
       report_error(node->range(), "Condition can't be 'none'");
-    } else if (!is_a_bool(result) && !result.is_nullable()) {
+    } else if (is_never_null(node, result)) {
       report_warning(node->range(), "Condition always evaluates to true");
     }
     return result;
@@ -263,7 +279,7 @@ class TypeChecker : public ReturningVisitor<Type> {
     auto value_type = visit(node->value());
     if (value_type.is_none()) {
       report_error(node->value()->range(), "Argument to 'not' can't be 'none'");
-    } else if (warn_if_always_false && !is_a_bool(value_type) && !value_type.is_nullable()) {
+    } else if (warn_if_always_false && is_never_null(node->value(), value_type)) {
       report_warning(node->range(), "Condition always evaluates to false");
     }
     return boolean_type_;

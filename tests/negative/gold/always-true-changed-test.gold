@@ -1,0 +1,28 @@
+tests/negative/always-true-changed-test.toit:17:3: error: Unresolved identifier: 'unresolved'
+  unresolved
+  ^~~~~~~~~~
+tests/negative/always-true-changed-test.toit:49:6: warning: Condition always evaluates to true
+  if unchanged: null
+     ^~~~~~~~~
+tests/negative/always-true-changed-test.toit:50:6: warning: Condition always evaluates to false
+  if not unchanged: null
+     ^~~
+tests/negative/always-true-changed-test.toit:51:10: warning: Condition always evaluates to true
+  (:: if unchanged: null).call
+         ^~~~~~~~~
+tests/negative/always-true-changed-test.toit:55:6: warning: Condition always evaluates to true
+  if typed: null
+     ^~~~~
+tests/negative/always-true-changed-test.toit:56:6: warning: Condition always evaluates to false
+  if not typed: null
+     ^~~
+tests/negative/always-true-changed-test.toit:59:6: warning: Condition always evaluates to true
+  if unchanged-global: null
+     ^~~~~~~~~~~~~~~~
+tests/negative/always-true-changed-test.toit:60:6: warning: Condition always evaluates to true
+  if typed-global: null
+     ^~~~~~~~~~~~
+tests/negative/always-true-changed-test.toit:63:6: warning: Condition always evaluates to true
+  if Node: null
+     ^~~~
+Compilation failed
