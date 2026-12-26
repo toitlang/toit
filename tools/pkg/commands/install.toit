@@ -166,8 +166,9 @@ class InstallCommand extends PkgProjectCommand:
 
               If no 'package' is given, then the command downloads all dependencies.
                 If necessary, updates the lock-file. This can happen if the lock file doesn't exist
-                yet, or if the lock-file has local path dependencies (which could have their own
-                dependencies changed). Recomputation of the dependencies can also be forced by
+                yet, if a version in the lock file doesn't satisfy its constraint in the package.yaml
+                file anymore, or if the lock-file has local path dependencies (which could have their
+                own dependencies changed). Recomputation of the dependencies can also be forced by
                 providing the '--recompute' flag.
 
               If a 'package' is given finds the package with the given name or URL and installs it.

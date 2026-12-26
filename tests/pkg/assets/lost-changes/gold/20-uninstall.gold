@@ -1,0 +1,22 @@
+== package.yaml
+dependencies:
+  pkg3:
+    url: localhost:<[*PORT*]>/pkg/pkg3
+    version: ^3.1.2
+  pkg4:
+    url: localhost:<[*PORT*]>/pkg/pkg4
+    version: ^4.9.9
+==================
+== package.lock
+prefixes:
+  pkg3: localhost_<[*PORT*]>/pkg/pkg3-3
+  pkg4: localhost_<[*PORT*]>/pkg/pkg4-4
+packages:
+  localhost_<[*PORT*]>/pkg/pkg3-3:
+    hash: <[*HASH*]>
+    url: localhost:<[*PORT*]>/pkg/pkg3
+    version: 3.1.2
+  localhost_<[*PORT*]>/pkg/pkg4-4:
+    hash: <[*HASH*]>
+    url: localhost:<[*PORT*]>/pkg/pkg4
+    version: 4.9.9

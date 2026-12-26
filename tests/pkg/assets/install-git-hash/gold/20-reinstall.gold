@@ -8,17 +8,17 @@ packages:
     prefixes:
       pkg2: localhost_<[*PORT*]>/pkg/pkg2-2
     url: localhost:<[*PORT*]>/pkg/pkg1
-    version: 42.31.9
+    version: 1.31.9
   localhost_<[*PORT*]>/pkg/pkg2-2:
     hash: <[*HASH*]>
     prefixes:
       pre: localhost_<[*PORT*]>/pkg/pkg3-3
     url: localhost:<[*PORT*]>/pkg/pkg2
-    version: 42.31.9
+    version: 2.31.9
   localhost_<[*PORT*]>/pkg/pkg3-3:
     hash: <[*HASH*]>
     url: localhost:<[*PORT*]>/pkg/pkg3
-    version: 42.31.9
+    version: 3.31.9
 ==================
 // Install doesn't look at the version when there is a hash.
 ==================
@@ -32,8 +32,8 @@ Exit Code: 0
 ==================
 == contents.json
 localhost:<[*PORT*]>/pkg/pkg1:
-  42.31.9: localhost:<[*PORT*]>/pkg/pkg1/42.31.9
+  1.31.9: localhost:<[*PORT*]>/pkg/pkg1/1.31.9
 localhost:<[*PORT*]>/pkg/pkg2:
-  42.31.9: localhost:<[*PORT*]>/pkg/pkg2/42.31.9
+  2.31.9: localhost:<[*PORT*]>/pkg/pkg2/2.31.9
 localhost:<[*PORT*]>/pkg/pkg3:
-  42.31.9: localhost:<[*PORT*]>/pkg/pkg3/42.31.9
+  3.31.9: localhost:<[*PORT*]>/pkg/pkg3/3.31.9
