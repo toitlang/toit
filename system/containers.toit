@@ -151,6 +151,7 @@ abstract class ContainerImage:
 
 class ContainerImageFlash extends ContainerImage:
   id/uuid.Uuid ::= ?
+  flags/int ::= ?
   allocation_/FlashAllocation? := ?
 
   constructor manager/ContainerManager .allocation_:
@@ -158,10 +159,9 @@ class ContainerImageFlash extends ContainerImage:
     // allocation is freed. Maps still use the id after that if the image is
     // installed again.
     id = uuid.Uuid allocation_.id.to-byte-array
+    // The system can learn that a process has failed after the image was freed.
+    flags = allocation_.metadata[0]
     super manager
-
-  flags -> int:
-    return allocation_.metadata[0]
 
   data -> int:
     return LITTLE-ENDIAN.uint32 allocation_.metadata 1
@@ -179,8 +179,9 @@ class ContainerImageFlash extends ContainerImage:
       sleep --ms=10
 
   stop-all -> none:
-    manager.replaced-images_.do: | image/ContainerImageFlash |
-      if image.id == id: image.stop-processes_
+    // A copy, since replaced images are removed from the list as soon as they stop.
+    replaced := manager.replaced-images_.filter: | image/ContainerImageFlash | image.id == id
+    replaced.do: | image/ContainerImageFlash | image.stop-processes_
     stop-processes_
     manager.on-image-stop-all_ this
 

@@ -44,9 +44,15 @@ class TestImageFlash extends ContainerImageFlash:
   spawn container/Container arguments/any -> int:
     return TestImage.next-pid_++
 
-terminate manager/ContainerManager container/Container -> none:
+  stop-processes_ -> none:
+    if not is-running: return
+    sleep --ms=10
+    is-running = false
+    (manager.containers-by-id_.values.filter: it.image == this).do: terminate manager it
+
+terminate manager/ContainerManager container/Container --error/int=0 -> none:
   container.pids_.to-list.do: | pid/int |
-    manager.on-message SYSTEM-TERMINATED_ container.id pid 0
+    manager.on-message SYSTEM-TERMINATED_ container.id pid error
 
 main:
   registry := FlashRegistry.scan
@@ -63,6 +69,8 @@ main:
   test-uninstall manager
   test-late-spawn manager
   test-reinstall manager
+  test-uninstall-several-replaced manager
+  test-failure-of-freed-image manager
   test-restart-with-replaced manager id
   exit 0  // The installed service providers keep the process alive.
 
@@ -173,6 +181,41 @@ test-reinstall manager/ContainerManager:
   image.delete
   expect-null (manager.lookup-image id)
   expect-equals [] (allocated-data manager.image-registry id)
+
+/** Uninstalling also stops and frees all replaced images that are still running. */
+test-uninstall-several-replaced manager/ContainerManager:
+  id := uuid.Uuid.uuid5 "container-manager-test" "several-replaced"
+  registry := manager.image-registry
+  3.repeat:
+    image := TestImageFlash manager (allocate-image registry id --data=it)
+    replaced := manager.lookup-image id
+    if replaced: manager.replaced-images_.add replaced
+    manager.register-image image
+    image.load.start
+  expect-equals [0, 1, 2] (allocated-data registry id)
+  (manager.lookup-image id).delete
+  expect-null (manager.lookup-image id)
+  expect-equals [] (allocated-data registry id)
+  expect-equals 1 manager.containers-by-id_.size
+
+/**
+The flash of a replaced image is freed as soon as its processes have ended. The
+  manager may only learn later that one of them has failed.
+*/
+test-failure-of-freed-image manager/ContainerManager:
+  id := uuid.Uuid.uuid5 "container-manager-test" "failure-of-freed-image"
+  registry := manager.image-registry
+  image := TestImageFlash manager (allocate-image registry id --data=1)
+  manager.register-image image
+  container := image.load
+  container.start
+  manager.add-flash-image (allocate-image registry id --data=2)
+  image.is-running = false
+  manager.free-replaced-images_
+  expect-equals [2] (allocated-data registry id)
+  terminate manager container --error=1
+  expect-equals 1 manager.containers-by-id_.size
+  (manager.lookup-image id).delete
 
 /**
 If the device restarts before the old image is freed, then the next start
