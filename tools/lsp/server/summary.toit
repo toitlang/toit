@@ -18,7 +18,7 @@ import .uri-path-translator
 import .protocol.document-symbol as lsp
 import .protocol.document as lsp
 import .toitdoc-node
-import .utils show interval-binary-search
+import .utils show interval-binary-search utf-16-size
 
 ERROR-NAME ::= "<Error>"
 safe-name_ name/string -> string:
@@ -127,6 +127,17 @@ class Module:
   Finds the toplevel element with the given $id.
   Returns either a class or a method.
   */
+  /**
+  Variant of $(toplevel-element-with-id id) that returns null if there is no
+    element with the given $id.
+
+  References from other modules can be out of date, if this module was
+    analyzed more recently than the module that refers to it.
+  */
+  toplevel-element-with-id id/int [--if-absent] -> ToplevelElement?:
+    if not 0 <= id < classes.size + functions.size + globals.size: return if-absent.call
+    return toplevel-element-with-id id
+
   toplevel-element-with-id id/int -> ToplevelElement:
     if id < classes.size: return classes[id]
     id -= classes.size
@@ -170,6 +181,22 @@ class Module:
       c.methods.do check
 
     return best-match
+
+  /**
+  Returns the class that declares the given $member.
+
+  The $member must be a $Method or a $Field. Returns null if the $member
+    is not a member of any class in this module.
+  */
+  holder-of member/any -> Class?:
+    classes.do: | klass/Class |
+      if klass.statics.contains member
+          or klass.constructors.contains member
+          or klass.factories.contains member
+          or klass.fields.contains member
+          or klass.methods.contains member:
+        return klass
+    return null
 
   parse_ -> none:
     reader := ModuleReader summary-bytes_
@@ -224,8 +251,13 @@ class Type:
 
   kind / int ::= 0
   class-ref / ToplevelRef? ::= ?
+  /**
+  Whether this type was declared as nullable (as in `int?`).
+  Only class types can be nullable.
+  */
+  is-nullable / bool ::= false
 
-  constructor .class-ref: kind = 0
+  constructor .class-ref --.is-nullable=false: kind = 0
   constructor.internal_ .kind .class-ref:
 
   is-block -> bool: return kind == BLOCK-KIND
@@ -276,6 +308,11 @@ class Class implements ToplevelElement:
   is-interface -> bool: return kind == KIND-INTERFACE
   is-mixin -> bool: return kind == KIND-MIXIN
 
+  /** The $lsp.SymbolKind of this class. */
+  lsp-symbol-kind -> int:
+    // Mixins count as class.
+    return kind == KIND-INTERFACE ? lsp.SymbolKind.INTERFACE : lsp.SymbolKind.CLASS
+
   to-lsp-document-symbol lines/Lines -> lsp.DocumentSymbol:
     children := []
 
@@ -290,7 +327,7 @@ class Class implements ToplevelElement:
     fields.do: children.add (it.to-lsp-document-symbol lines)
     return lsp.DocumentSymbol
         --name=safe-name_ name
-        --kind= kind == KIND-INTERFACE ? lsp.SymbolKind.INTERFACE : lsp.SymbolKind.CLASS  // Mixins count as class.
+        --kind=lsp-symbol-kind
         --range=outline-range.to-lsp-range lines
         --selection-range=range.to-lsp-range lines
         --children=children
@@ -325,15 +362,16 @@ class Method implements ClassMember ToplevelElement:
   constructor --.name --.range --.outline-range --.toplevel-id --.kind --.parameters
       --.return-type --.is-abstract --.is-synthetic --.is-deprecated --.toitdoc:
 
-  to-lsp-document-symbol lines/Lines -> lsp.DocumentSymbol:
-    lsp-kind := -1
-    if kind == INSTANCE-KIND:         lsp-kind = lsp.SymbolKind.METHOD
-    else if kind == GLOBAL-FUN-KIND:  lsp-kind = lsp.SymbolKind.FUNCTION
-    else if kind == GLOBAL-KIND:      lsp-kind = lsp.SymbolKind.VARIABLE
-    else if kind == CONSTRUCTOR-KIND: lsp-kind = lsp.SymbolKind.CONSTRUCTOR
-    else if kind == FACTORY-KIND:     lsp-kind = lsp.SymbolKind.CONSTRUCTOR
-    else: throw "Unexpected method kind: $kind"
+  /** The $lsp.SymbolKind of this method. */
+  lsp-symbol-kind -> int:
+    if kind == INSTANCE-KIND:    return lsp.SymbolKind.METHOD
+    if kind == GLOBAL-FUN-KIND:  return lsp.SymbolKind.FUNCTION
+    if kind == GLOBAL-KIND:      return lsp.SymbolKind.VARIABLE
+    if kind == CONSTRUCTOR-KIND: return lsp.SymbolKind.CONSTRUCTOR
+    if kind == FACTORY-KIND:     return lsp.SymbolKind.CONSTRUCTOR
+    throw "Unexpected method kind: $kind"
 
+  to-lsp-document-symbol lines/Lines -> lsp.DocumentSymbol:
     details := ""
     if kind != GLOBAL-KIND:
       parameter-details := parameters.map:
@@ -347,7 +385,7 @@ class Method implements ClassMember ToplevelElement:
     return lsp.DocumentSymbol
         --name=safe-name_ name
         --detail=details
-        --kind=lsp-kind
+        --kind=lsp-symbol-kind
         --range=outline-range.to-lsp-range lines
         --selection-range=range.to-lsp-range lines
 
@@ -744,24 +782,35 @@ class ModuleReader extends ReaderBase:
   read-type -> Type:
     line := read-line
     if line == "[block]": return Type.BLOCK
+    // Nullable class types are prefixed with a line that only contains a '?'.
+    is-nullable := line == "?"
+    if is-nullable: line = read-line
 
     id := int.parse line
     if id == -1: return Type.ANY
     if id == -2: return Type.NONE
-    return Type (toplevel-ref-from-global-id id)
+    return Type (toplevel-ref-from-global-id id) --is-nullable=is-nullable
 
   read-range -> Range:
     return Range read-int read-int
 
 class Lines:
+  text_ / string
   offsets_ ::= []
   last-hit_ := 0
 
   constructor text/string:
+    text_ = text
     offsets_.add 0
-    text.size.repeat:
-      c := text.at it --raw
-      if c == '\n': offsets_.add (it + 1)
+    // Searching with the primitive of the byte array is much faster than
+    // looking at each character. Requests like the workspace-symbol search
+    // need the lines of many big files.
+    bytes := text.to-byte-array
+    index := 0
+    while true:
+      index = bytes.index-of '\n' --from=index
+      if index < 0: break
+      offsets_.add ++index
     offsets_.add text.size
 
   lsp-position-for-offset offset/int -> lsp.Position:
@@ -772,4 +821,5 @@ class Lines:
       return lsp.Position 0 0
 
     last-hit_ = interval-binary-search offsets_ offset --try-first=last-hit_
-    return lsp.Position last-hit_ (offset - offsets_[last-hit_])
+    // LSP positions count UTF-16 code units.
+    return lsp.Position last-hit_ (utf-16-size text_ offsets_[last-hit_] offset)
