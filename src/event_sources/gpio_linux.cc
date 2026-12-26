@@ -34,7 +34,6 @@ GpioEventSource::GpioEventSource() : EpollEventSourceBase("Gpio") {
 }
 
 GpioEventSource::~GpioEventSource() {
-  ASSERT(unregistered_resources_.is_empty());
   if (started_) stop();
   instance_ = null;
 }
@@ -49,26 +48,8 @@ void GpioEventSource::on_register_resource(Locker& locker, Resource* r) {
   EpollEventSourceBase::on_register_resource(locker, r);
 }
 
-void GpioEventSource::on_unregister_resource(Locker& locker, Resource* r) {
-  // At this point the resource is already unlinked from the event-source's
-  // resource list.
-  ASSERT(!is_linked_resource(r));
-  // Link it into the unregistered list. This way the gpio-thread can find
-  // the resource when it is removed.
-  unregistered_resources_.append(r);
-  EpollEventSourceBase::on_unregister_resource(locker, r);
-}
-
-void GpioEventSource::on_removed(int fd) {
-  Locker locker(mutex());
-  for (auto it : unregistered_resources_) {
-    auto resource = static_cast<GpioPinResource*>(it);
-    if (resource->fd() == fd) {
-      unregistered_resources_.unlink(it);
-      resource->removed_from_event_source();
-      return;
-    }
-  }
+void GpioEventSource::on_removed(Locker& locker, Resource* r) {
+  static_cast<GpioPinResource*>(r)->removed_from_event_source();
 }
 
 Resource* GpioEventSource::find_resource_for_fd(Locker& locker, int fd) {
