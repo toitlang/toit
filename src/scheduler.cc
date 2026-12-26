@@ -204,8 +204,6 @@ Scheduler::ExitState Scheduler::launch_program(Locker& locker, Process* process)
   while (ProcessGroup* group = groups_.remove_first()) {
     while (Process* process = group->processes().remove_first()) {
       Unlocker unlock(locker);
-      // TODO(kasper): We should let any ExternalSystemMessageHandler know that
-      // their process has been deleted.
       delete process;
     }
     delete group;
@@ -451,6 +449,14 @@ bool Scheduler::is_running(const Program* program) {
     }
   }
   return false;
+}
+
+void Scheduler::kill(int process_id) {
+  Locker locker(mutex_);
+  Process* process = find_process(locker, process_id);
+  if (process == null) return;
+  process->signal(Process::KILL);
+  process_ready(locker, process);
 }
 
 bool Scheduler::kill(const Program* program) {
@@ -813,7 +819,8 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
 
     case Interpreter::Result::YIELDED:
       wait_for_any_gc_to_complete(locker, process, Process::IDLE);
-      if (process->has_messages()) {
+      // An external process may have been killed while we waited.
+      if (process->has_messages() || process->signals() != 0) {
         process_ready(locker, process);
       }
       break;
@@ -851,7 +858,11 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
       // Send the termination message after having deleted the process. This ensures
       // that the message for the boot process will not be assumed to be handled by
       // the boot process that is going away.
-      if (send_system_message(locker, message) != MESSAGE_OK) {
+      if (!interpreted && boot_process_ == null) {
+        // Without a boot process the message would end the execution. An
+        // external process can end before the boot process has started.
+        delete message;
+      } else if (send_system_message(locker, message) != MESSAGE_OK) {
 #ifdef TOIT_EMBEDDED
         printf("[message: cannot send termination message for pid %d]\n", id);
 #endif
