@@ -243,7 +243,7 @@ class Aead_:
   This method is equivalent to calling $start, $add, and $finish, and
     therefore it closes this instance.
   */
-  encrypt plaintext/io.Data --authenticated-data="" -> ByteArray:
+  encrypt plaintext/io.Data --authenticated-data/io.Data="" -> ByteArray:
     if not aead_: throw "ALREADY_CLOSED"
 
     result := ByteArray plaintext.byte-size + TAG-SIZE
@@ -266,7 +266,7 @@ class Aead_:
   This method is equivalent to calling $start, $add, and $verify, and
     therefore it closes this instance.
   */
-  decrypt ciphertext/ByteArray --authenticated-data="" --verification-tag/ByteArray?=null -> ByteArray:
+  decrypt ciphertext/ByteArray --authenticated-data/io.Data="" --verification-tag/ByteArray?=null -> ByteArray:
     if not aead_: throw "ALREADY_CLOSED"
 
     if not verification-tag:
@@ -292,7 +292,7 @@ class Aead_:
   When decrypting, it is vital that the decrypted data is not used in any way
     before the verification tag has been verified with a call to $verify.
   */
-  start --authenticated-data="" -> none:
+  start --authenticated-data/io.Data="" -> none:
     aead-start-message_ aead_ authenticated-data initialization-vector_
 
   /**
@@ -367,8 +367,10 @@ aead-init_ group key/ByteArray algorithm/int encrypt/bool:
 aead-close_ aead:
   #primitive.crypto.aead-close
 
-aead-start-message_ aead authenticated-data initialization-vector/ByteArray -> none:
-  #primitive.crypto.aead-start-message
+aead-start-message_ aead authenticated-data/io.Data initialization-vector/ByteArray -> none:
+  #primitive.crypto.aead-start-message:
+    io.primitive-redo-io-data_ it authenticated-data: | bytes |
+      aead-start-message_ aead bytes initialization-vector
 
 /**
 If the result byte array was big enough, returns a Smi to indicate how much
