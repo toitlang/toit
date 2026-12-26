@@ -165,7 +165,13 @@ class LspServer:
       method := request["method"]
       params := request.get "params"
       verbose: "Request for $method $id"
-      response := handle_ method params
+      response := null
+      exception := catch --trace: response = handle_ method params
+      // The client waits for an answer to every request.
+      if exception:
+        response = ResponseError
+            --code=ErrorCodes.internal-error
+            --message="Error while handling '$method': $exception"
       verbose: "Request $method $id handled"
       if id and (open-requests_.contains id):
         // Only reply if we hadn't already replied with "Cancelled".

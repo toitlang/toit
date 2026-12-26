@@ -223,7 +223,15 @@ abstract class FilesystemBase implements Filesystem:
     does-exist := exists path
     is-reg := does-exist and is-regular-file path
     is-dir := does-exist and not is-reg and is-directory path
-    content := is-reg ? read-contents path : null
+    content/ByteArray? := null
+    if is-reg:
+      exception := catch: content = read-contents path
+      if exception:
+        // For example because of missing permissions. Without an answer the
+        // compiler would wait until it is killed. Let it report the file as
+        // missing instead.
+        verbose: "Couldn't read file: $path ($exception)"
+        return File false false false null
     return File does-exist is-reg is-dir content
 
   abstract sdk-path -> string

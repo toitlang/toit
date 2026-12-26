@@ -163,109 +163,121 @@ class Compiler:
     // TODO(1268): remove work-around
     latch := monitor.Latch
     analysis-task := task:: catch --trace:
-      paths := uris.map: | uri |
-        path := translator.to-path uri --to-compiler
-        // There are multiple ways to encode URIs. Check that the uri is already
-        // canonicalized.
-        assert: uri == (translator.to-uri path --from-compiler)
-        path
-      result := null
-
-      verbose: "Calling compiler analysis with $paths"
-      compiler-input := "ANALYZE\n$(paths.size)\n$(paths.join "\n")\n"
-      completed-successfully := run --project-uri=project-uri --compiler-input=compiler-input:
-        |reader /io.Reader|
-
-        summary := null
-
-        diagnostics-per-uri := Map
-        diagnostics-without-position := []
-
-        in-group := false
-        group-uri := null
-        group-diagnostic := null
-        related-information := null
-        while true:
-          line := reader.read-line
-          if line == null: break
-          if line == "": continue  // Empty lines are allowed.
-          if line == "SUMMARY":
-            assert: summary == null
-            summary = read-summary reader
-          else if line == "START GROUP":
-            assert: not in-group
-            assert: group-diagnostic == null
-            assert: related-information == null
-            in-group = true
-          else if line == "END GROUP":
-            group-diagnostic.related-information = related-information
-            (diagnostics-per-uri.get group-uri --init=(: [])).add group-diagnostic
-            in-group = false
-            group-uri = null
-            group-diagnostic = null
-            related-information = null
-          else if line == "WITH POSITION" or line == "NO POSITION":
-            with-position := line == "WITH POSITION"
-            severity := reader.read-line
-            error-path := null
-            error-uri := null
-            range := null
-            if with-position:
-              error-path = reader.read-line
-              error-uri = translator.to-uri error-path --from-compiler
-              range = read-range reader
-            msg-lines := []
-            while true:
-              line = reader.read-line
-              if line == "*******************": break
-              msg-lines.add line
-            msg := msg-lines.join "\n"
-
-            diagnostic-severity := ?
-            if severity == "error":
-              diagnostic-severity = DiagnosticSeverity.error
-            else if severity == "warning":
-              diagnostic-severity = DiagnosticSeverity.warning
-            else:
-              assert: severity == "information"
-              diagnostic-severity = DiagnosticSeverity.information
-            if not with-position:
-              verbose: "Diagnostic without position: $msg"
-              diagnostics-without-position.add msg
-            else if not in-group:
-              verbose: "Diagnostic for $error-uri: $msg"
-              (diagnostics-per-uri.get error-uri --init=(: [])).add
-                  Diagnostic
-                    --range=    range
-                    --message=  msg
-                    --severity= diagnostic-severity
-            else:
-              if group-uri == null:
-                verbose: "Starting group diagnostic for $error-uri: $msg"
-                group-uri = error-uri
-                group-diagnostic = Diagnostic
-                    --range=    range
-                    --message=  msg
-                    --severity= diagnostic-severity
-                related-information = []
-              else:
-                related-information.add
-                    DiagnosticRelatedInformation
-                        --location= Location
-                            --uri=   error-uri
-                            --range= range
-                        --message=msg
-          else:
-            // Just ignore the message for now.
-            if on-error_: on-error_.call "LSP Server: unexpected line from compiler: $line"
-          result = AnalysisResult diagnostics-per-uri diagnostics-without-position summary
-      latch.set (completed-successfully ? result : null)
+      result/AnalysisResult? := null
+      try:
+        result = analyze_ --project-uri=project-uri uris
+      finally:
+        // If the output of the compiler is incomplete, then parsing it throws.
+        // Without a value in the latch the caller would wait forever.
+        critical-do: latch.set result
     try:
       return latch.get
     finally:
       // If we are unwinding (typically because the request was canceled), the
       // task that actually runs the compiler must be stopped as well.
       if not latch.has-value: analysis-task.cancel
+
+  analyze_ --project-uri/string? uris/List -> AnalysisResult?:
+    paths := uris.map: | uri |
+      path := translator.to-path uri --to-compiler
+      // There are multiple ways to encode URIs. Check that the uri is already
+      // canonicalized.
+      assert: uri == (translator.to-uri path --from-compiler)
+      path
+    result := null
+
+    verbose: "Calling compiler analysis with $paths"
+    compiler-input := "ANALYZE\n$(paths.size)\n$(paths.join "\n")\n"
+    completed-successfully := run --project-uri=project-uri --compiler-input=compiler-input:
+      |reader /io.Reader|
+
+      summary := null
+
+      diagnostics-per-uri := Map
+      diagnostics-without-position := []
+
+      in-group := false
+      group-uri := null
+      group-diagnostic := null
+      related-information := null
+      while true:
+        line := reader.read-line
+        if line == null: break
+        if line == "": continue  // Empty lines are allowed.
+        if line == "SUMMARY":
+          assert: summary == null
+          summary = read-summary reader
+        else if line == "START GROUP":
+          assert: not in-group
+          assert: group-diagnostic == null
+          assert: related-information == null
+          in-group = true
+        else if line == "END GROUP":
+          group-diagnostic.related-information = related-information
+          (diagnostics-per-uri.get group-uri --init=(: [])).add group-diagnostic
+          in-group = false
+          group-uri = null
+          group-diagnostic = null
+          related-information = null
+        else if line == "WITH POSITION" or line == "NO POSITION":
+          with-position := line == "WITH POSITION"
+          severity := reader.read-line
+          error-path := null
+          error-uri := null
+          range := null
+          if with-position:
+            error-path = reader.read-line
+            error-uri = translator.to-uri error-path --from-compiler
+            range = read-range reader
+          msg-lines := []
+          while true:
+            line = reader.read-line
+            // The compiler was killed or crashed before it finished the
+            // diagnostic. Return from the block. The result isn't used.
+            if not line: continue.run
+            if line == "*******************": break
+            msg-lines.add line
+          msg := msg-lines.join "\n"
+
+          diagnostic-severity := ?
+          if severity == "error":
+            diagnostic-severity = DiagnosticSeverity.error
+          else if severity == "warning":
+            diagnostic-severity = DiagnosticSeverity.warning
+          else:
+            assert: severity == "information"
+            diagnostic-severity = DiagnosticSeverity.information
+          if not with-position:
+            verbose: "Diagnostic without position: $msg"
+            diagnostics-without-position.add msg
+          else if not in-group:
+            verbose: "Diagnostic for $error-uri: $msg"
+            (diagnostics-per-uri.get error-uri --init=(: [])).add
+                Diagnostic
+                  --range=    range
+                  --message=  msg
+                  --severity= diagnostic-severity
+          else:
+            if group-uri == null:
+              verbose: "Starting group diagnostic for $error-uri: $msg"
+              group-uri = error-uri
+              group-diagnostic = Diagnostic
+                  --range=    range
+                  --message=  msg
+                  --severity= diagnostic-severity
+              related-information = []
+            else:
+              related-information.add
+                  DiagnosticRelatedInformation
+                      --location= Location
+                          --uri=   error-uri
+                          --range= range
+                      --message=msg
+        else:
+          // Just ignore the message for now.
+          if on-error_: on-error_.call "LSP Server: unexpected line from compiler: $line"
+        result = AnalysisResult diagnostics-per-uri diagnostics-without-position summary
+    return completed-successfully ? result : null
 
   /**
   Gets all the completion from the compiler and calls the given $block
