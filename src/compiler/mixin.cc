@@ -44,6 +44,11 @@ class SuperCallVisitor : protected ir::ReplacingVisitor {
   explicit SuperCallVisitor(ir::Class* holder) : holder_(holder) {}
 
  protected:
+  ir::Node* visit_Method(ir::Method* node) override {
+    has_seen_super_ = false;
+    return ir::ReplacingVisitor::visit_Method(node);
+  }
+
   ir::Node* visit_Super(ir::Super* node) override {
     if (node->expression() == null) {
       auto replacement = visit_static_super_call(null, node->range());
@@ -206,6 +211,8 @@ class MixinConstructorVisitor : protected SuperCallVisitor {
 
   /// Field accesses are replaced with local variable accesses.
   ir::Node* visit_FieldLoad(ir::FieldLoad* node) override {
+    // The boxes of captured variables aren't related to the mixin.
+    if (node->is_box_load()) return SuperCallVisitor::visit_FieldLoad(node);
     ASSERT(field_to_local_.contains_key(node->field()));
     ASSERT(!has_seen_static_super_);
     return zone_new<ir::ReferenceLocal>(field_to_local_.at(node->field()), block_depth_, node->range());
@@ -213,6 +220,7 @@ class MixinConstructorVisitor : protected SuperCallVisitor {
 
   /// Field accesses are replaced with local variable accesses.
   ir::Node* visit_FieldStore(ir::FieldStore* node) override {
+    if (node->is_box_store()) return SuperCallVisitor::visit_FieldStore(node);
     ASSERT(field_to_local_.contains_key(node->field()));
     ASSERT(!has_seen_static_super_);
     auto result = zone_new<ir::AssignmentLocal>(field_to_local_.at(node->field()),
