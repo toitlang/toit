@@ -624,6 +624,24 @@ PRIMITIVE(readlink) {
          link_name_bytes);
   w_result[string_length - 1] = 0;
 
+  // Windows stores absolute targets as paths of the NT object manager, which
+  // can't be used for opening files.
+  const wchar_t* nt_prefix = LR"(\??\)";
+  const wchar_t* nt_unc_prefix = LR"(\??\UNC\)";
+  if (wcsncmp(w_result, nt_unc_prefix, wcslen(nt_unc_prefix)) == 0) {
+    // '\??\UNC\server\share' -> '\\server\share'.
+    w_result += wcslen(nt_unc_prefix) - 2;
+    w_result[0] = '\\';
+  } else if (wcsncmp(w_result, nt_prefix, wcslen(nt_prefix)) == 0) {
+    if (w_result[4] != 0 && w_result[5] == ':') {
+      // '\??\C:\foo' -> 'C:\foo'.
+      w_result += wcslen(nt_prefix);
+    } else {
+      // '\??\Volume{...}\foo' -> '\\?\Volume{...}\foo'.
+      w_result[1] = '\\';
+    }
+  }
+
   String* result = process->allocate_string(w_result);
   if (result == null) FAIL(ALLOCATION_FAILED);
 
