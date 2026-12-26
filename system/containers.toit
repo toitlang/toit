@@ -47,7 +47,13 @@ class Container:
 
   start arguments/any=image.default-arguments -> none:
     if pids_: throw "Already started"
-    pids_ = {image.spawn this arguments}
+    // Register the container before spawning it, so that it is known when
+    // the first messages from its process arrive.
+    image.manager.on-container-start_ this
+    try:
+      pids_ = {image.spawn this arguments}
+    finally: | is-exception _ |
+      if is-exception: image.manager.unregister-container_ this
 
   stop -> none:
     if not pids_: throw "Not started"
@@ -111,17 +117,12 @@ abstract class ContainerImage:
   abstract id -> uuid.Uuid
 
   load -> Container:
-    // We load the container without starting it, so we can
-    // register the container correctly before we receive the
-    // first events from it. This avoids a race condition
-    // that could occur because spawning a new process is
-    // inherently asynchronous and we need the client and the
-    // container manager to be ready for processing messages
-    // and close notifications.
+    // We load the container without starting it, so that the
+    // client can be ready for close notifications before we
+    // start it. This avoids a race condition that could occur
+    // because spawning a new process is inherently asynchronous.
     gid ::= container-next-gid_
-    container := Container this gid
-    manager.on-container-load_ container
-    return container
+    return Container this gid
 
   trace encoded/ByteArray -> bool:
     return false
@@ -300,6 +301,10 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
   containers-by-id_/Map ::= {:}     // Map<int, Container>
   containers-by-image_/Map ::= {:}  // Map<uuid.Uuid, Container>
 
+  // The processes of the system itself are in a group with a lower id than all
+  // containers.
+  first-gid_/int ::= container-next-gid_
+
   system-image_/ContainerImage? := null
   done_ ::= monitor.Latch
 
@@ -353,13 +358,22 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     if containers-by-id_.is-empty: return 0
     return done_.get
 
-  on-container-load_ container/Container -> none:
+  on-container-start_ container/Container -> none:
     containers/Map ::= containers-by-image_.get container.image.id --init=: {:}
     containers[container.id] = container
     containers-by-id_[container.id] = container
 
-  on-container-stop_ container/Container error/int -> none:
+  unregister-container_ container/Container -> none:
     containers-by-id_.remove container.id
+    image-id := container.image.id
+    // If the whole image is being stopped, then its entry is already gone.
+    containers/Map? ::= containers-by-image_.get image-id
+    if not containers: return
+    containers.remove container.id
+    if containers.is-empty: containers-by-image_.remove image-id
+
+  on-container-stop_ container/Container error/int -> none:
+    unregister-container_ container
     // If we've got an error in an image that run with the run.critical
     // flag, we treat that as a fatal error and terminate the system process.
     if error != 0 and container.image.run-critical:
@@ -386,7 +400,12 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
         error/int := arguments
         container.on-process-stop_ pid error
     else if type == SYSTEM-SPAWNED_:
-      if container: container.on-process-start_ pid
+      if container:
+        container.on-process-start_ pid
+      else if gid >= first-gid_:
+        // The container was stopped before we learned about the new process.
+        // Nobody else knows that the process is still running.
+        container-kill-pid_ pid
     else if type == SYSTEM-TRACE_:
       // Any process can send trace messages; drop malformed ones.
       if arguments is not ByteArray: return
