@@ -8,6 +8,7 @@ import net.tcpip show RawEthernetLink StackNetwork TcpPolicy
 import net.tcpip.network show TcpSocket_
 import system
 import system.api.ethernet show EthernetService
+import rpc.broker show RpcRequest_
 import system.api.network show NetworkService
 import system.base.network show ProxyingNetworkServiceProvider
 import system.services show ServiceProvider
@@ -39,21 +40,17 @@ class EthernetServiceProvider extends ProxyingNetworkServiceProvider:
         NetworkService.PROXY-UDP | NetworkService.PROXY-TCP
 
   handle index/int arguments/any --gid/int --client/int -> any:
+    if index == NetworkService.SOCKET-READ-INDEX:
+      request := RpcRequest_.current
+      socket := convert-to-socket_ client arguments
+      if socket is TcpSocket_: return (socket as TcpSocket_).serve request
     if index == NetworkService.SOCKET-WRITE-INDEX:
-      // The argument array can move from the RPC request to the send buffer.
+      request := RpcRequest_.current
       socket := convert-to-socket_ client arguments[0]
       data := arguments[1]
-      if socket is TcpSocket_ and data is ByteArray:
-        return (socket as TcpSocket_).write-owned data
+      // The argument array belongs to this request and can move into the send buffer.
+      if socket is TcpSocket_ and data is ByteArray: return (socket as TcpSocket_).serve request --data=data
     return super index arguments --gid=gid --client=client
-
-  connect client/int -> List:
-    connection := super client
-    // Closing a service client while link setup waits can precede registration of its resource.
-    if (pid --client=client) == null:
-      (resource client connection[0]).close
-      throw "Network closed"
-    return connection
 
   open-network -> net.Interface:
     link := RawEthernetLink.openeth
