@@ -79,8 +79,19 @@ class SocketHookProvider extends TestProvider:
     calls.add ["tcp-listen", port]
     return super client port
 
+/** A link that can fail after the stack has executed a command. */
+class FailingLink extends VirtualLink:
+  // The link fails once, as soon as this returns true.
+  fail-when/Lambda? := null
+
+  next-deadline -> int?:
+    if fail-when and fail-when.call:
+      fail-when = null
+      throw "OUT_OF_MEMORY"
+    return super
+
 main:
-  link-a := VirtualLink
+  link-a := FailingLink
   link-b := VirtualLink
   link-a.connect link-b
   peer := StackNetwork "b" link-b (InterfaceConfig #[2, 0, 0, 0, 0, 2] #[10, 0, 0, 2])
@@ -111,6 +122,7 @@ main:
     test-many-waiting-sockets network peer
     test-waiting-writers network peer
     test-close-while-data-arrives (provider.network_ as StackNetwork) peer
+    test-failing-command (provider.network_ as StackNetwork) peer link-a
     with-timeout --ms=2000:
       test-connectivity network (provider.network_ as StackNetwork)
     network.close
@@ -315,6 +327,39 @@ test-waiting-writers network/net.Interface peer/StackNetwork:
         expect-not-null result.get
     socket.close
     accepted.close
+  server.close
+
+/** The data of a write that has failed isn't sent later. */
+test-failing-command network/StackNetwork peer/StackNetwork link/FailingLink:
+  server := peer.tcp-listen 8085
+  socket := (network.tcp-connect "10.0.0.2" 8085) as TcpSocket_
+  accepted := server.accept
+  // Fill the buffers until a write has to wait.
+  sent := 0
+  while true:
+    request := RpcRequest_ -1 -1 0 null:: null
+    if not identical request (socket.serve request --data=(ByteArray 1000)):
+      sent += 1000
+      sleep --ms=5
+      continue
+    request.fail "canceled"
+    socket.remove-waiter_ socket.waiters_
+    break
+  request := RpcRequest_ -1 -1 0 null:: null
+  link.fail-when = :: socket.waiters_ != null
+  expect-throw "OUT_OF_MEMORY": socket.serve request --data=(ByteArray 1000: 1)
+  // The broker answers with the exception.
+  request.fail "OUT_OF_MEMORY"
+  received := 0
+  with-timeout --ms=5_000:
+    while received < sent:
+      data := accepted.in.read
+      expect (data.every: it == 0)
+      received += data.size
+  expect-null socket.waiters_
+  socket.close
+  expect-null accepted.in.read
+  accepted.close
   server.close
 
 /**
