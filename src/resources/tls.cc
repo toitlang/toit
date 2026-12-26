@@ -114,36 +114,6 @@ uint32 BaseMbedTlsSocket::hash_subject(uint8* buffer, word length) {
   return Utils::crc32(0xce77509, buffer, length);
 }
 
-static void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
-  // Sanity check inputs for security.
-  if (nelem > 0xffff || size > 0xffff) return null;
-  HeapTagScope scope(ITERATE_CUSTOM_TAGS + BIGNUM_MALLOC_TAG);
-  size_t total_size = nelem * size;
-  void* result = calloc(1, total_size);
-  // The allocation functions of mbedTLS are global: other users of mbedTLS
-  // allocate through this function too, on their own tasks (on the ESP32,
-  // the WiFi supplicant with CONFIG_ESP_WIFI_MBEDTLS_CRYPTO). A thread the
-  // VM did not create does not collect: it gets null, as from mbedTLS's own
-  // calloc, and mbedTLS reports the failure to its caller.
-  // On a thread of the VM that is not a scheduler thread (the TLS thread,
-  // the NimBLE host under LE Secure Connections pairing) the collection
-  // runs on a scheduler thread while this one waits (bounded).
-  // Also guard with OS::prepare_timed_wait(): platform threads such as
-  // app_main, lwip, and sys_evt call Thread::ensure_system_thread() without
-  // a pre-allocated timed-wait timer, so a first timed wait under OOM would
-  // otherwise fail fatally. On spawned VM threads prepare_timed_wait() is a
-  // fast O(1) null check.
-  if (!result && Thread::current_or_null() != null && OS::prepare_timed_wait()) {
-    VM::current()->scheduler()->gc_on_scheduler_thread();
-    result = calloc(1, total_size);
-  }
-  return result;
-}
-
-static void tagging_mbedtls_free(void* address) {
-  free(address);
-}
-
 // Use the unparsed certificates on the process to find the right one
 // for this connection.
 static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate, mbedtls_x509_crt** chain) {
@@ -273,7 +243,7 @@ void BaseMbedTlsSocket::clear_error_data() {
 }
 
 void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
-  mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
+  install_mbedtls_allocator();
   mbedtls_ssl_config_init(conf);
   mbedtls_ssl_conf_rng(conf, mbedtls_ctr_drbg_random, &ctr_drbg_);
   auto transport = MBEDTLS_SSL_TRANSPORT_STREAM;
@@ -998,7 +968,11 @@ PRIMITIVE(get_internals) {
 
 PRIMITIVE(get_random) {
   ARGS(MutableBlob, destination);
-  EntropyMixer::instance()->get_entropy(destination.address(), destination.length());
+  MbedTlsAllocationCheck allocations;
+  if (!EntropyMixer::instance()->get_entropy(destination.address(), destination.length())) {
+    if (allocations.has_failed()) FAIL(MALLOC_FAILED);
+    FAIL(ERROR);
+  }
   return process->null_object();
 }
 

@@ -33,7 +33,8 @@ class EntropyMixer {
  public:
   EntropyMixer()
 #if !defined(TOIT_EC618) && !defined(TOIT_ZEPHYR)
-    : mutex_(OS::allocate_mutex(4, "Entropy mutex")) {
+    // Level 1 (do not nest with OS::tls_mutex()): OOM inside Mbed TLS calls Scheduler::gc (level 2).
+    : mutex_(OS::allocate_mutex(1, "Entropy mutex")) {
     mbedtls_entropy_init(&context_);
 #else
     // On these embedded ports, static constructors run before the runtime is ready,
@@ -53,7 +54,8 @@ class EntropyMixer {
 #if defined(TOIT_EC618) || defined(TOIT_ZEPHYR)
   void set_up() {
     ASSERT(mutex_ == null);
-    mutex_ = OS::allocate_mutex(4, "Entropy mutex");
+    // Level 1 (do not nest with OS::tls_mutex()): OOM inside Mbed TLS calls Scheduler::gc (level 2).
+    mutex_ = OS::allocate_mutex(1, "Entropy mutex");
     mbedtls_entropy_init(&context_);
   }
 #endif
@@ -73,6 +75,13 @@ class EntropyMixer {
     ASSERT(mutex_ != null);
     Locker locker(mutex_);
     int result = mbedtls_entropy_func(&context_, data, size);
+    if (result != 0) {
+      // If MbedTLS runs out of memory it leaves an unusable context behind, and
+      // the next use would crash. Start again. The hardware sources are always
+      // polled before the entropy is used.
+      mbedtls_entropy_free(&context_);
+      mbedtls_entropy_init(&context_);
+    }
     return result == 0;
   }
 
