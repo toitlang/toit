@@ -645,8 +645,12 @@ class RemoteReadWriteElement_ extends Resource_:
         remote-service_.device.resource-state_.wait-for-state READY-TO-SEND-WITHOUT-RESPONSE-EVENT_
 
   request-read_ -> ByteArray:
-    resource-state_.clear-state VALUE-DATA-READY-EVENT_
+    // A read that timed out might have failed in the meantime.
+    resource-state_.clear-state VALUE-DATA-READY-EVENT_ | VALUE-DATA-READ-FAILED-EVENT_
     ble-request-read_ resource_
     state := resource-state_.wait-for-state VALUE-DATA-READY-EVENT_ | VALUE-DATA-READ-FAILED-EVENT_
-    if state & VALUE-DATA-READ-FAILED-EVENT_ != 0: throw-error_
+    if state & VALUE-DATA-READ-FAILED-EVENT_ != 0:
+      // Otherwise the next read or 'wait-for-notification' would fail as well.
+      resource-state_.clear-state VALUE-DATA-READ-FAILED-EVENT_
+      throw-error_
     return ble-get-value_ resource_
