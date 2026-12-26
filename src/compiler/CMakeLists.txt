@@ -58,7 +58,6 @@ target_link_libraries(
   ${TOIT_COMPILER_STATIC}
   ${YAML_STATIC_LIB_NAME}
   ${SEMVER_STATIC_LIB_NAME}
-  ${UTF_8_MANIFEST_LIB}
   )
 
 add_executable(
@@ -79,9 +78,12 @@ else()
   set(TOIT_WINDOWS_LIBS )
 endif()
 
+# The manifest must be linked directly into the executable. As part of a static
+# library the linker drops it, since nothing references it.
 target_link_libraries(
   toit.compile
   ${TOIT_COMPILER_STATIC}
+  ${UTF_8_MANIFEST_LIB}
   toit_compiler
   toit_core
   mbedtls
