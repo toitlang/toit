@@ -20,7 +20,7 @@ class Position extends MapWrapper:
   Line position i a document (zero-based).
   */
   line -> int:
-    return at_ "line"
+    return at_ "line": to-int_ it
 
   /**
   Character offset on a line in a document (zero-based). Assuming that the line is
@@ -31,7 +31,20 @@ class Position extends MapWrapper:
     line size.
   */
   character -> int:
-    return at_ "character"
+    return at_ "character": to-int_ it
+
+  /**
+  Converts the given $value to an integer, if it is a float without a
+    fractional part.
+
+  JSON doesn't distinguish between integers and floats, and some clients
+    write `1.0` for `1`.
+  */
+  static to-int_ value/any -> any:
+    if value is float and value.is-finite:
+      rounded/int := value.to-int
+      if rounded.to-float == value: return rounded
+    return value
 
   constructor line character:
     map_["line"]      = line

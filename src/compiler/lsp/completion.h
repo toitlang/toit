@@ -114,13 +114,20 @@ class CompletionHandler : public LspSelectionHandler {
 
   void complete_if_visible(Symbol name,
                            CompletionKind kind,
-                           const std::string& package_id);
+                           const std::string& package_id,
+                           Source::Range definition_range);
 
-  void complete_method(ir::Method* method, const std::string& package_id);
   void complete_entry(Symbol name,
                       const ResolutionEntry& entry,
                       CompletionKind kind_override = CompletionKind::NONE);
-  void complete(const std::string& name, CompletionKind kind);
+  /// Emits the completion.
+  ///
+  /// The [definition_range] is the range of the declaration the completion
+  /// refers to. The LSP server uses it to find the signature and the
+  /// documentation of the completion. It may be invalid.
+  void complete(const std::string& name,
+                CompletionKind kind,
+                Source::Range definition_range = Source::Range::invalid());
 
   Symbol prefix_ = Symbol::invalid();
   std::string package_id_ = std::string(Package::INVALID_PACKAGE_ID);

@@ -23,12 +23,16 @@ namespace compiler {
 
 class HoverHandler : public LspSelectionHandler {
  public:
+  /// If [accepts_unresolved_calls] is true, then a virtual call that doesn't
+  /// resolve to any method yields a method with the same name.
   HoverHandler(SourceManager* source_manager,
                ToitdocRegistry* toitdocs,
-               LspProtocol* protocol)
+               LspProtocol* protocol,
+               bool accepts_unresolved_calls = false)
       : LspSelectionHandler(protocol)
       , source_manager_(source_manager)
-      , toitdocs_(toitdocs) {}
+      , toitdocs_(toitdocs)
+      , accepts_unresolved_calls_(accepts_unresolved_calls) {}
 
   void import_path(const char* path,
                    const char* segment,
@@ -109,13 +113,23 @@ class HoverHandler : public LspSelectionHandler {
   /// case, the node is cached and `finalize` retries the lookup.
   void finalize();
 
+  /// Emits the hover for a local variable or parameter.
+  ///
+  /// Must be called after the type check, as the types of locals are
+  /// only inferred then.
+  void finalize_local();
+
  private:
   SourceManager* source_manager_;
   ToitdocRegistry* toitdocs_;
+  bool accepts_unresolved_calls_;
   ir::Node* deferred_node_ = null;
+  ir::Local* deferred_local_ = null;
 
   void emit_hover(ir::Node* node, const char* name);
   void emit_hover_for_entry(ResolutionEntry entry);
+  /// Whether the type of the given $local was written in the source.
+  bool has_declared_type(ir::Local* local);
 };
 
 } // namespace toit::compiler
