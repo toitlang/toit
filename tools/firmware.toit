@@ -512,6 +512,10 @@ get-container-name invocation/cli.Invocation -> string:
     ui.abort "Cannot install container with an empty name."
   if name.size > 14:
     ui.abort "Cannot install container with a name longer than 14 characters."
+  // The envelope is an 'ar' archive. Names are padded with spaces there, and can be
+  // terminated by a '/', so readers remove these characters from the end.
+  if name.ends-with "/" or name.ends-with " ":
+    ui.abort "Cannot install container with a name that ends with '/' or a space."
   return name
 
 is-system-name name/string -> bool:
@@ -768,8 +772,8 @@ extract-cmd -> cli.Command:
           firmware upgrades.
         - ubjson: a UBJSON encoding suitable for incremental updates.
 
-        The '--partition-table' and '--partition' option can only be used
-        for ESP32 envelopes with format 'image'. The '--partition-table'
+        The '--partitions' and '--partition' option can only be used
+        for ESP32 envelopes with format 'image'. The '--partitions'
         replaces the partition table that is in the envelope, and the
         '--partition' option replaces partitions or adds custom partitions
         to the image. See the 'flash' command for more details.
@@ -832,9 +836,9 @@ extract invocation/cli.Invocation -> none:
   partitions-args/List := invocation["partition"]
   if partition-table-path or not partitions-args.is-empty:
     if envelope.kind != Envelope.KIND-ESP32:
-      ui.abort "The '--partition-table' and '--partition' options can only be used for ESP32 envelopes."
+      ui.abort "The '--partitions' and '--partition' options can only be used for ESP32 envelopes."
     if invocation["format"] != "image":
-      ui.abort "The '--partition-table' and '--partition' options can only be used with the 'image' format."
+      ui.abort "The '--partitions' and '--partition' options can only be used with the 'image' format."
 
   config-encoded := ByteArray 0
   if config-path:
