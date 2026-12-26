@@ -24,6 +24,17 @@ main:
   test-reserved
   test-indented-block
   test-implicit-key
+  test-escapes
+  test-bad-escapes
+  test-null-keys
+  test-keys-without-hash-code
+  test-properties-of-keys
+  test-properties-of-empty-nodes
+  test-multi-line-explicit-keys
+  test-not-a-number
+  test-block-scalars-are-strings
+  test-flow-scalar-with-leading-colon
+  test-key-with-leading-question-mark
 
 test-stringify:
   expect-equals "testing" (yaml.stringify "testing")
@@ -649,3 +660,92 @@ test-implicit-key:
   expect-structural-equals {
     "foo/{bar}": "the '{' and '}' is valid in an implicit key."
   } result
+
+test-escapes:
+  expect-equals #[0x1b] (yaml.parse "\"\\e\"").to-byte-array
+  expect-equals "\u{a0}" (yaml.parse "\"\\_\"")
+  expect-equals "\u{85}\u{2028}\u{2029}" (yaml.parse "\"\\N\\L\\P\"")
+  expect-equals "🙈" (yaml.parse "\"\\ud83d\\ude48\"")
+  expect-equals "🙈" (yaml.parse "\"\\U0001f648\"")
+
+/// Errors must be reported through the block.
+expect-parse-error expected/string str/string:
+  error := null
+  yaml.parse str --if-error=: error = it
+  expect-equals expected error
+
+test-bad-escapes:
+  expect-parse-error "INVALID_SURROGATE_PAIR" "\"\\udc00\""
+  expect-parse-error "INVALID_SURROGATE_PAIR" "\"\\ud800\\n\""
+  expect-parse-error "INVALID_YAML_DOCUMENT" "\"\\ud800x\""
+  expect-parse-error "INVALID_CODE_POINT" "\"\\U00110000\""
+  expect-parse-error "INVALID_CODE_POINT" "\"\\UFFFFFFFF\""
+  expect-parse-error "INVALID_CODE_POINT" "\"\\U0000d800\""
+
+test-null-keys:
+  ["{: a}", "{? }", "[: a]", "[? ]", "{null: a}", "{a: 1, ~: 2}", "null: a", ": a", "? \n: a"].do:
+    expect-parse-error "NULL_KEYS_UNSUPPORTED" it
+
+test-keys-without-hash-code:
+  ["{1.5: a}", "1.5: a", "{.inf: a}", "? 1.5"].do:
+    expect-parse-error "FLOAT_KEYS_UNSUPPORTED" it
+  ["{true: a}", "false: a"].do:
+    expect-parse-error "BOOL_KEYS_UNSUPPORTED" it
+  expect-structural-equals { "1.5": "a", 1: "b" } (yaml.parse "{'1.5': a, 1: b}")
+  // The encoder uses the parser.
+  expect-equals "\"1.5: a\"" (yaml.stringify "1.5: a")
+  expect-equals "\"true: a\"" (yaml.stringify "true: a")
+
+test-properties-of-keys:
+  // The first key of a block mapping.
+  expect-structural-equals {"a": "b", "c": "d"} (yaml.parse "&x a: b\nc: &y d")
+  expect-structural-equals {"p": {"k": 1, "b": "k"}} (yaml.parse "p:\n  &x k: 1\n  b: *x")
+  expect-structural-equals {"p": {"12": 1}} (yaml.parse "p:\n  !!str 12: 1")
+  expect-structural-equals [{"k": 1, "b": "k"}] (yaml.parse "-\n  &x k: 1\n  b: *x")
+  // Properties of the mapping, followed by properties of the first key.
+  expect-structural-equals {"p": {"k": 1}, "q": {"k": 1}, "r": "k"}
+      yaml.parse "p: &x\n  &y k: 1\nq: *x\nr: *y"
+  expect-structural-equals {"p": {"k": 1}, "q": "k"} (yaml.parse "p: !!map\n  &x k: 1\nq: *x")
+  expect-structural-equals {"p": {"k": 1}, "q": {"k": 1}} (yaml.parse "p: !!map &x\n  k: 1\nq: *x")
+  expect-parse-error "INVALID_YAML_DOCUMENT" "a: &x b: c"
+
+  // Quoted keys in flow mappings.
+  ["{&x 'a': 1, b: *x}", "{&x \"a\": 1, b: *x}", "{? &x 'a' : 1, b: *x}", "{!!str &x 'a': 1, b: *x}"].do:
+    expect-structural-equals {"a": 1, "b": "a"} (yaml.parse it)
+  expect-structural-equals [{"a": 1}, "a"] (yaml.parse "[&x 'a': 1, *x]")
+  expect-parse-error "LIST_KEYS_UNSUPPORTED" "{&x [a]: 1}"
+
+test-properties-of-empty-nodes:
+  expect-structural-equals {"a": null, "b": null} (yaml.parse "a: &x\nb: *x")
+  expect-structural-equals [null, null] (yaml.parse "[&x , *x]")
+  expect-structural-equals {"a": "", "b": ""} (yaml.parse "a: !!str\nb: !!str &x")
+  expect-structural-equals {"a": "", "b": null} (yaml.parse "{a: !!str , b: !!null }")
+  expect-parse-error "NULL_KEYS_UNSUPPORTED" "{&x : 1}"
+  expect-parse-error "NULL_KEYS_UNSUPPORTED" "? &x\n: 1"
+
+test-multi-line-explicit-keys:
+  ["{? 'a\n  b' : 1}", "{? \"a\n  b\" : 1}", "{? a\n  b : 1}"].do:
+    expect-structural-equals {"a b": 1} (yaml.parse it)
+    expect-structural-equals [{"a b": 1}] (yaml.parse "- $it")
+
+test-not-a-number:
+  ["nan", "NaN", "inf", "-inf", "+inf", "infinity", "Infinity"].do:
+    expect-equals [it] (yaml.parse "[$it]")
+  expect (yaml.parse ".nan").is-nan
+  expect-equals float.INFINITY (yaml.parse ".inf")
+  expect-equals -float.INFINITY (yaml.parse "-.inf")
+  expect-equals [0.5, -0.5, 1.5, 1e3] (yaml.parse "[.5, -.5, +1.5, 1e3]")
+
+test-block-scalars-are-strings:
+  expect-equals "12" (yaml.parse "|-\n  12")
+  expect-equals "null" (yaml.parse ">-\n  null")
+  expect-equals "" (yaml.parse "|\n")
+
+test-flow-scalar-with-leading-colon:
+  expect-equals [":a", "::b"] (yaml.parse "[:a, ::b]")
+
+test-key-with-leading-question-mark:
+  expect-structural-equals { "?a": "b" } (yaml.parse "?a: b")
+  expect-structural-equals { "a": "b" } (yaml.parse "? a\n: b")
+  expect-structural-equals { "a": "b" } (yaml.parse "?\n  a\n:\n  b")
+  expect-structural-equals { "a": null, ":b": "c" } (yaml.parse "? a\n:b: c")
