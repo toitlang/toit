@@ -950,14 +950,7 @@ class Field : public Node {
 class FieldStub : public MethodInstance {
  public:
   FieldStub(Field* field, Class* holder, bool is_getter, Source::Range range, Source::Range outline_range)
-      : FieldStub(field->name(), field, holder, is_getter, range, outline_range) {}
-  FieldStub(Symbol name,
-            Field* field,
-            Class* holder,
-            bool is_getter,
-            Source::Range range,
-            Source::Range outline_range)
-      : MethodInstance(name,
+      : MethodInstance(field->name(),
                        holder,
                        ResolutionShape::for_instance_field_accessor(is_getter),
                        false,
@@ -1043,6 +1036,7 @@ class FieldStore : public Expression {
 
   void replace_receiver(Expression* new_receiver) { receiver_ = new_receiver; }
   void replace_value(Expression* new_value) { value_ = new_value; }
+  void replace_field(Field* new_field) { field_ = new_field; }
 
   bool is_box_store() const { return is_box_store_; }
   void mark_box_store() { is_box_store_ = true; }
@@ -1064,6 +1058,7 @@ class FieldLoad : public Expression {
   Field* field() const { return field_; }
 
   void replace_receiver(Expression* new_receiver) { receiver_ = new_receiver; }
+  void replace_field(Field* new_field) { field_ = new_field; }
 
   bool is_box_load() const { return is_box_load_; }
   void mark_box_load() { is_box_load_ = true; }
@@ -1178,6 +1173,7 @@ class TryFinally : public Expression {
   Expression* handler() const { return handler_; }
 
   void replace_body(Code* new_body) { body_ = new_body; }
+  void replace_handler_parameters(List<ir::Local*> new_parameters) { handler_parameters_ = new_parameters; }
   void replace_handler(Expression* new_handler) { handler_ = new_handler; }
 
  private:
@@ -1238,6 +1234,7 @@ class While : public Expression {
   void replace_condition(Expression* new_condition) { condition_ = new_condition; }
   void replace_body(Expression* new_body) { body_ = new_body; }
   void replace_update(Expression* new_update) { update_ = new_update; }
+  void replace_loop_variable(Local* new_loop_variable) { loop_variable_ = new_loop_variable; }
 
  private:
   Expression* condition_;
@@ -1604,6 +1601,7 @@ class ReferenceLocal : public Reference {
   IMPLEMENTS(ReferenceLocal)
 
   Local* target() const { return target_; }
+  void replace_target(Local* new_target) { target_ = new_target; }
   int block_depth() const { return block_depth_; }
   bool is_block() const { return target()->is_block(); }
 
@@ -1657,6 +1655,7 @@ class Call : public Expression {
 
   virtual Node* target() const = 0;
   List<Expression*> arguments() const { return arguments_; }
+  void replace_arguments(List<Expression*> new_arguments) { arguments_ = new_arguments; }
   CallShape shape() const { return shape_; }
 
   void mark_tail_call() { is_tail_call_ = true; }
@@ -1710,6 +1709,7 @@ class Lambda : public CallStatic {
   void set_captured_args(ir::Expression* new_captured) { arguments()[1] = new_captured; }
 
   Map<Local*, int> captured_depths() const { return captured_depths_; }
+  void replace_captured_depths(const Map<Local*, int>& new_depths) { captured_depths_ = new_depths; }
 
  private:
   Map<Local*, int> captured_depths_;
@@ -1938,6 +1938,7 @@ class Assignment : public Expression {
   Node* left() const { return left_; }
   Expression* right() const { return right_; }
 
+  void replace_left(Node* new_left) { left_ = new_left; }
   void replace_right(Expression* new_right) { right_ = new_right; }
 
   bool is_block() const { return right_->is_block(); }
