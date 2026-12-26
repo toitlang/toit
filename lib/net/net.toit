@@ -19,15 +19,37 @@ import system.base.network show NetworkResourceProxy
 
 export IpAddress SocketAddress
 
-service_/NetworkServiceClient? ::= (NetworkServiceClient).open
-    --if-absent=: null
+service-cache_/NetworkServiceClient? := null
 
-/// Gets the default network interface.
+service_ -> NetworkServiceClient?:
+  if not service-cache_:
+    service-cache_ = (NetworkServiceClient).open --if-absent=: null
+  return service-cache_
+
+/**
+Gets the default network interface.
+
+Uses the installed network service with the highest priority. Ethernet
+  has precedence over WiFi. However, Ethernet providers are typically installed
+  by a container, and are not available right after the boot. If a program
+  needs Ethernet, use `ethernet.open` from the `net.ethernet` library, which
+  waits for the provider.
+
+The service is remembered for later calls. If no connection can be
+  established, then the next call looks for the best service again.
+*/
 open -> Client
     --name/string?=null
     --service/NetworkServiceClientBase?=service_:
   if not service: throw "Network unavailable"
-  return Client service --name=name service.connect
+  connection/List? := null
+  try:
+    connection = service.connect
+  finally: | is-exception _ |
+    // A better service might be available when the caller tries again. Networks
+    // that already use the service keep it alive.
+    if is-exception and identical service service-cache_: service-cache_ = null
+  return Client service --name=name connection
 
 interface Interface implements udp.Interface tcp.Interface:
   name -> string
