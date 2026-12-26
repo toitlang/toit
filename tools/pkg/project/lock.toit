@@ -243,6 +243,7 @@ class LockFile:
 
 class LockFileBuilder:
   static ALLOWED-PACKAGE-CHARS_ ::= {'.', '-', '_', '/'}
+  static ALLOWED-LOCAL-PACKAGE-CHARS_ ::= {'.', '-', '_', '+', '*'}
 
   project_/Project
   solution_/solver.Solution
@@ -278,6 +279,22 @@ class LockFileBuilder:
           runes.add rune
         else:
           runes.add '_'
+    return string.from-runes runes
+
+  /**
+  Replaces the characters of $id that the compiler doesn't allow in package IDs.
+
+  Contrary to $to-valid-package-id_ keeps all characters that the compiler
+    accepts, so that the IDs in existing lock files don't change.
+  */
+  static to-valid-local-package-id_ id/string -> string:
+    runes := []
+    id.do --runes: | rune/int |
+      is-valid := '0' <= rune <= '9' or
+          'a' <= rune <= 'z' or
+          'A' <= rune <= 'Z' or
+          ALLOWED-LOCAL-PACKAGE-CHARS_.contains rune
+      runes.add (is-valid ? rune : '_')
     return string.from-runes runes
 
   build --registries/Registries -> LockFile:
@@ -321,7 +338,7 @@ class LockFileBuilder:
       local-ids.get path --init=:
         // Local packages have no version to distinguish them. Use their
         // basename and add a suffix when it collides with another package ID.
-        id := (fs.split path).last
+        id := to-valid-local-package-id_ (fs.split path).last
         counter := 2
         while used-ids.contains id:
           id = "$id-$counter"
