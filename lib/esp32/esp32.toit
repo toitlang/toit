@@ -2,6 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
+import io
 import system.trace show send-trace-message
 import system.storage  // For toitdoc.
 
@@ -408,3 +409,25 @@ pm-lock-acquire_ resource/ByteArray:
 
 pm-lock-release_ resource/ByteArray:
   #primitive.esp32.pm-lock-release
+
+/**
+Reads the clock of the Wi-Fi access point.
+
+All devices that are connected to the same access point have the same time, with a
+  difference of some microseconds. It can jump when the device connects again.
+
+Calls the $block with the time of the access point, the time of this device, and
+  how long it took to read the first one. All of them are in microseconds. The time
+  of this device is the same one that `i2s.Bus.received` uses.
+The time of the access point is 0 if there is no connection.
+*/
+wifi-time [block] -> any:
+  result := ByteArray 24
+  wifi-time_ result
+  return block.call
+      io.LITTLE-ENDIAN.int64 result 0
+      io.LITTLE-ENDIAN.int64 result 8
+      io.LITTLE-ENDIAN.int64 result 16
+
+wifi-time_ result/ByteArray -> none:
+  #primitive.esp32.wifi-time

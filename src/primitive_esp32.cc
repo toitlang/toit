@@ -49,6 +49,9 @@
 #include <esp_ota_ops.h>
 #include <esp_pm.h>
 #include <esp_timer.h>
+#if defined(CONFIG_TOIT_ENABLE_WIFI) && !defined(CONFIG_IDF_TARGET_ESP32P4)
+#include <esp_wifi.h>
+#endif
 #include <rom/ets_sys.h>
 #include <esp_task_wdt.h>
 
@@ -842,6 +845,28 @@ PRIMITIVE(pm_locks_dump) {
   if (err != ESP_OK) return Primitive::os_error(err, process);
 
   return process->null_object();
+}
+
+PRIMITIVE(wifi_time) {
+#if !defined(CONFIG_TOIT_ENABLE_WIFI) || defined(CONFIG_IDF_TARGET_ESP32P4)
+  FAIL(UNIMPLEMENTED);
+#else
+  ARGS(MutableBlob, result);
+  if (result.length() != 3 * sizeof(int64)) FAIL(INVALID_ARGUMENT);
+  // Other tasks and interrupts can delay the call, so use the fastest one.
+  int64 values[3] = { 0, 0, INT64_MAX };
+  for (int i = 0; i < 5; i++) {
+    int64 before = esp_timer_get_time();
+    int64 wifi = esp_wifi_get_tsf_time(WIFI_IF_STA);
+    int64 duration = esp_timer_get_time() - before;
+    if (duration >= values[2]) continue;
+    values[0] = wifi;
+    values[1] = before + duration / 2;
+    values[2] = duration;
+  }
+  memcpy(result.address(), values, sizeof(values));
+  return process->null_object();
+#endif
 }
 
 } // namespace toit
