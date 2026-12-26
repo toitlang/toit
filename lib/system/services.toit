@@ -340,6 +340,20 @@ class ServiceClient:
     if not id: throw "Client closed"
     return rpc.invoke _pid_ RPC-SERVICES-INVOKE_ [id, index, arguments]
 
+  /**
+  Variant of $(invoke_ index arguments) for calls that take something, for example
+    data from a socket.
+
+  If the call is interrupted by a timeout or a cancelation, calls $if-interrupted
+    with true and the result if there was one, and with false and null if that
+    can't be found out.
+  */
+  invoke_ index/int arguments/any [--if-interrupted] -> any:
+    id := _id_
+    if not id: throw "Client closed"
+    return rpc.invoke _pid_ RPC-SERVICES-INVOKE_ [id, index, arguments]
+        --if-interrupted=if-interrupted
+
   _close-resource_ handle/int -> none:
     // If this client is closed, we've already closed all its resources.
     id := _id_
@@ -496,6 +510,16 @@ class ServiceProvider:
 
   _register-resource_ client/int resource/ServiceResource notifiable/bool -> int:
     handle ::= _new-resource-handle_ notifiable
+    // Remember which request created the resource. If the client doesn't wait for
+    // the reply, then nobody else can close the resource.
+    request := _manager_ ? _manager_.broker_.current-request_ : null
+    if request:
+      owner := _manager_.clients_.get client
+      if owner == null or owner == request.pid:
+        request.add-resource resource
+        resource._request-id_ = request.id
+    // Register the resource last. If one of the steps fails, then the resource isn't
+    // constructed, and nobody could remove it from the map.
     resources ::= _resources_.get client --init=(: {:})
     resources[handle] = resource
     return handle
@@ -551,6 +575,8 @@ abstract class ServiceResource implements rpc.RpcSerializable:
   _provider_/ServiceProvider? := ?
   _client_/int ::= ?
   _handle_/int? := null
+  // The id of the RPC request that created this resource.
+  _request-id_/int? := null
 
   constructor ._provider_ ._client_ --notifiable/bool=false:
     _handle_ = _provider_._register-resource_ _client_ this notifiable
@@ -701,6 +727,16 @@ class TerminationObserver_ implements SystemMessageHandler_:
     rpc.Rpc.instance.peer-terminated message
     if manager: manager.on-message type gid pid message
 
+/** A client that was opened by an RPC request. */
+class OpenedClient_:
+  manager_/ServiceManager_
+  client_/int
+
+  constructor .manager_ .client_:
+
+  close -> none:
+    manager_.close client_
+
 class ServiceManager_ implements SystemMessageHandler_:
   static instance := ServiceManager_
   static uninitialized/bool := true
@@ -713,6 +749,8 @@ class ServiceManager_ implements SystemMessageHandler_:
   providers_/Map ::= {:}            // Map<int, ServiceProvider>
   providers-by-client_/Map ::= {:}  // Map<int, ServiceProvider>
   handlers-by-client_/Map ::= {:}   // Map<int, ServiceHandler>
+  // The ids of the RPC requests that opened the clients.
+  open-requests_/Map ::= {:}        // Map<int, int>
 
   constructor:
     TerminationObserver_.instance.manager = this
@@ -725,15 +763,47 @@ class ServiceManager_ implements SystemMessageHandler_:
       client/int ::= arguments[0]
       check-client-owner_ client pid
       handler/ServiceHandler ::= handlers-by-client_.get client --if-absent=(: throw "HANDLER_NOT_FOUND")
-      handler.handle arguments[1] arguments[2] --gid=gid --client=client
+      result := handler.handle arguments[1] arguments[2] --gid=gid --client=client
+      if not clients_.contains client:
+        // The client was closed in the meantime. That closed its resources, but
+        // not those that the handler created afterwards.
+        request := broker_.current-request_
+        if request.has-resources:
+          request.close-resources
+          throw "Client closed"
+      result
     broker_.register-procedure RPC-SERVICES-CLOSE-RESOURCE_:: | arguments _ pid |
       client/int ::= arguments[0]
       check-client-owner_ client pid
       providers-by-client_.get client --if-present=: | provider/ServiceProvider |
         resource/ServiceResource? := provider._find-resource_ client arguments[1]
         if resource: resource.close
+    broker_.on-late-cancel_ = :: | pid id | close-abandoned-resources_ pid id
     broker_.install
     uninitialized = false
+
+  /**
+  Closes the clients and resources that were created by the RPC request $id from
+    $pid.
+
+  The client gave up on the request while the reply was on its way, so it doesn't
+    know the handles of the resources.
+  */
+  close-abandoned-resources_ pid/int id/int -> none:
+    abandoned := []
+    clients-by-pid_.get pid --if-present=: | clients/Set |
+      clients.do: | client/int |
+        if (open-requests_.get client) == id:
+          abandoned.add (OpenedClient_ this client)
+          continue.do
+        provider/ServiceProvider := providers-by-client_[client]
+        provider._resources_.get client --if-present=: | resources/Map |
+          resources.do: | _ resource/ServiceResource |
+            if resource._request-id_ == id: abandoned.add resource
+    if abandoned.is-empty: return
+    // Closing can block, and we are processing messages here.
+    task --name="Close abandoned resources" --background::
+      abandoned.do: | resource | catch --trace: resource.close
 
   check-client-owner_ client/int pid/int -> none:
     owner/int? := clients_.get client
@@ -772,6 +842,12 @@ class ServiceManager_ implements SystemMessageHandler_:
       _client_.watch pid
 
     client ::= assign-id_ null clients_ pid
+    // Remember which request opened the client. If the other process doesn't get the
+    // id of the client, then it can't close it.
+    request := broker_.current-request_
+    if request:
+      request.add-resource (OpenedClient_ this client)
+      open-requests_[client] = request.id
     clients.add client
     providers-by-client_[client] = provider
     handlers-by-client_[client] = service.handler
@@ -791,6 +867,7 @@ class ServiceManager_ implements SystemMessageHandler_:
     provider/ServiceProvider := providers-by-client_[client]
     providers-by-client_.remove client
     handlers-by-client_.remove client
+    open-requests_.remove client
     // Only unregister the client from the clients set
     // for the pid if we haven't already done so as part
     // of a call to $close-all.
