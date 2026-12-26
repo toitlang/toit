@@ -41,9 +41,12 @@ class Encoder:
       // just continue building without knowing the final size.
       size-counter := BufferSizeCounter_
       buffer_ = size-counter
-      encode_ obj  // Calculate size.
-      buffer := io.Buffer.with-capacity size-counter.size
-      buffer_ = buffer
+      try:
+        encode_ obj  // Calculate size.
+      finally:
+        // Don't keep the counter if the object can't be encoded.
+        buffer_ = null
+      buffer_ = io.Buffer.with-capacity size-counter.size
     encode_ obj
 
   encode_ obj:
@@ -126,10 +129,22 @@ class Encoder:
     buffer_.write-byte 'Z'
 
 class Decoder:
+  static MIN-CONSTANT-ELEMENTS_ ::= 1024
+
   bytes_/ByteArray := ?
   offset_ := 0
 
+  /**
+  The number of list elements that may still be created without reading any
+    bytes for them.
+
+  A typed list of null, true, or false only consists of the element count. A few
+    bytes can thus ask for an arbitrary amount of memory.
+  */
+  constant-elements-left_/int := ?
+
   constructor .bytes_:
+    constant-elements-left_ = max MIN-CONSTANT-ELEMENTS_ bytes_.size
 
   is-done:
     // Skip trailing nops.
@@ -149,7 +164,7 @@ class Decoder:
     return decode-number_ type
 
   decode-string_:
-    size := decode-int_ decode-type_
+    size := decode-size_
     str := bytes_.to-string offset_ offset_ + size
     offset_ += size
     return str
@@ -180,26 +195,29 @@ class Decoder:
   decode-map_:
     map := {:}
 
-    type := 0
+    type/int? := null
     if bytes_[offset_] == '$':
       offset_++
       type = decode-type_
 
-    size := -1
+    size/int? := null
     if bytes_[offset_] == '#':
       offset_++
-      size = decode-int_ decode-type_
+      size = decode-size_
+    else if type:
+      // A type must be followed by a size.
+      throw INVALID-INPUT-ERROR
 
     i := 0
     while true:
-      if size >= 0:
+      if size:
         if i == size: break
       else if bytes_[offset_] == '}':
         offset_++
         break
 
       key := decode-string_
-      t := type > 0 ? type : decode-type_
+      t := type or decode-type_
       map[key] = decode_ t
 
       i++
@@ -209,35 +227,55 @@ class Decoder:
   decode-list_:
     list := []
 
-    type := 0
+    type/int? := null
     if bytes_[offset_] == '$':
       offset_++
       type = decode-type_
 
-    size := -1
+    size/int? := null
     if bytes_[offset_] == '#':
       offset_++
-      size = decode-int_ decode-type_
+      size = decode-size_ --element-type=type
+    else if type:
+      // A type must be followed by a size.
+      throw INVALID-INPUT-ERROR
 
     // Special case for byte arrays.
-    if type == 'U' and size >= 0:
+    if type == 'U':
       offset_ += size
       return bytes_.copy offset_ - size offset_
 
     i := 0
     while true:
-      if size >= 0:
+      if size:
         if i == size: break
       else if bytes_[offset_] == ']':
         offset_++
         break
 
-      t := type > 0 ? type : decode-type_
+      t := type or decode-type_
       list.add (decode_ t)
 
       i++
 
     return list
+
+  /**
+  Decodes the number of bytes of a string, or the number of elements of a
+    collection.
+
+  Checks that the remaining input is big enough. All elements need at least
+    one byte, except for the constants in a list with an $element-type.
+  */
+  decode-size_ --element-type/int?=null -> int:
+    size := decode-int_ decode-type_
+    if size < 0: throw INVALID-INPUT-ERROR
+    if element-type == 'Z' or element-type == 'T' or element-type == 'F':
+      if size > constant-elements-left_: throw INVALID-INPUT-ERROR
+      constant-elements-left_ -= size
+    else if size > bytes_.size - offset_:
+      throw INVALID-INPUT-ERROR
+    return size
 
   decode-type_:
     return bytes_[offset_++]
