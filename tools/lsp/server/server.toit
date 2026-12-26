@@ -35,6 +35,7 @@ import .protocol.message
 import .protocol.server-capabilities
 import .protocol.semantic-tokens
 import .protocol.hover
+import .protocol.reference
 import .protocol-toit
 
 import .compiler
@@ -46,15 +47,67 @@ import .rpc
 import .uri-path-translator as translator
 import .utils
 import .verbose
-import .summary show Class Method Module
+import .workspace-symbols show WorkspaceSymbolFinder
+import .signature show SignatureRenderer
+import .summary show Class Method Module ToplevelRef
 import .toitdoc-markdown show ToitdocMarkdownVisitor
+import .toitdoc-node show Contents
 
 DEFAULT-SETTINGS /Map ::= {:}
+/// The section of the client's configuration that contains the settings of this server.
+SETTINGS-SECTION ::= "toitLanguageServer"
 DEFAULT-TIMEOUT-MS ::= 10_000
 DEFAULT-MAX-CONCURRENT-COMPILERS ::= 4
 DEFAULT-ANALYSIS-DEBOUNCE-MS ::= 250
 DEFAULT-REPRO-DIR ::= "/tmp/lsp_repros"
 CRASH-REPORT-RATE-LIMIT-MS ::= 30_000
+
+/**
+The types of the settings this server knows.
+
+Used to reject values of the wrong type, before they reach the typed getters
+  of the $Settings.
+*/
+SETTINGS-TYPES ::= {
+  "verbose": "bool",
+  "reproDir": "string",
+  "toitPath": "string",
+  "sdkPath": "string",
+  "timeoutMs": "int",
+  "analysisDebounceMs": "int",
+  "maxConcurrentCompilers": "int",
+  "shouldWriteReproOnCrash": "bool",
+  "reportPackageDiagnostics": "bool",
+}
+
+/// The settings that name an executable or a path the server works with.
+PATH-SETTINGS ::= ["toitPath", "sdkPath", "reproDir"]
+
+/**
+Returns a copy of the given $settings without the values the server can't use.
+
+A `null` value is the same as an absent one. A value of the wrong type is
+  dropped, so that the server falls back to the default. In that case the
+  $on-invalid block is called with the key, the value and the expected type.
+Settings the server doesn't know are kept as they are.
+*/
+sanitize-settings settings/Map [on-invalid] -> Map:
+  result := {:}
+  settings.do: | key value |
+    if value == null: continue.do
+    type := SETTINGS-TYPES.get key
+    if type == "int" and value is float and value.abs < 1e15 and value == value.to-int:
+      // Some clients send all numbers as floating-point numbers.
+      value = value.to-int
+    is-valid := true
+    if type == "bool": is-valid = value is bool
+    else if type == "string": is-valid = value is string
+    else if type == "int": is-valid = value is int
+    if is-valid:
+      result[key] = value
+    else:
+      on-invalid.call key value type
+  return result
 
 /**
 The settings for this server.
@@ -64,18 +117,35 @@ This class is a monitor so that the $replace function blocks other method access
 */
 monitor Settings:
   map_ /Map := DEFAULT-SETTINGS
+  /// Whether the settings can be read.
+  is-ready_ /bool := true
 
   get_ key [--if-absent]:
+    // Requests that arrive before the first settings of the client must not
+    // use the default values.
+    await: is-ready_
     return map_.get key --if-absent=if-absent
 
-  // While the new values are fetched, all other requests to the settings are blocked.
-  replace [b] -> none:
-    replacement-map := b.call map_
-    // The client is allowed to return `null` if it doesn't have
-    // any configuration for the settings we requested.
-    if replacement-map: map_ = replacement-map
+  /**
+  Blocks all reads of the settings until they are replaced or $mark-ready
+    is called.
+  */
+  mark-pending -> none: is-ready_ = false
 
-  replace new-map/Map -> none: map_ = new-map
+  mark-ready -> none: is-ready_ = true
+
+  /**
+  Replaces the settings with the result of calling the given block $b.
+
+  All other accesses to the settings are blocked while the block runs. It
+    must thus not wait for the client.
+  */
+  replace [b] -> none:
+    map_ = b.call map_
+
+  replace new-map/Map -> none:
+    map_ = new-map
+    is-ready_ = true
 
   is-verbose -> bool:
     return (get_ "verbose" --if-absent=: false) == true
@@ -121,10 +191,20 @@ class LspServer:
   next-analysis-revision_ := 0
 
   client-supports-configuration_ := false
+  /// Whether the client allows to register for configuration changes.
+  client-supports-configuration-registration_ := false
+  /// Whether verbose output was requested when the server was started.
+  verbose-by-command-line_ /bool ::= is-verbose
   client-supports-completion-range_ := false
 
   /// The settings from the client (or, if not supported, default settings).
   settings_ /Settings := Settings
+  /// The number of settings updates that were started.
+  settings-generation_ := 0
+  /// The generation of the update that provided the current settings.
+  applied-settings-generation_ := 0
+  /// The invalid settings the user was already told about. From key to value.
+  reported-invalid-settings_ /Map ::= {:}
 
   /// Decides when compiler actions run. All compiler work goes through it.
   scheduler_ /CompilerScheduler
@@ -202,6 +282,7 @@ class LspServer:
         "initialize":              (:: initialize (InitializeParams it)),
         "initialized":             (:: initialized),
         "\$/cancelRequest":        (:: cancel     (CancelParams it)),
+        "workspace/didChangeConfiguration": (:: did-change-configuration it),
         "textDocument/didOpen":    (:: did-open   (DidOpenTextDocumentParams   it)),
         "textDocument/didChange":  (:: did-change (DidChangeTextDocumentParams it)),
         "textDocument/didSave":    (:: did-save   (DidSaveTextDocumentParams   it)),
@@ -210,8 +291,11 @@ class LspServer:
         "textDocument/definition": (:: goto-definition (TextDocumentPositionParams it)),
         "textDocument/rename":     (:: rename (RenameParams it)),
         "textDocument/prepareRename": (:: prepare-rename (TextDocumentPositionParams it)),
+        "textDocument/references": (:: references (ReferenceParams it)),
+        "textDocument/documentHighlight": (:: document-highlight (TextDocumentPositionParams it)),
         "textDocument/hover":      (:: hover      (TextDocumentPositionParams  it)),
         "textDocument/documentSymbol": (:: document-symbol (DocumentSymbolParams it)),
+        "workspace/symbol":        (:: workspace-symbol (WorkspaceSymbolParams it)),
         "textDocument/semanticTokens/full": (:: semantic-tokens (SemanticTokensParams it)),
         "textDocument/selectionRange": (:: selection-range it),
         "shutdown":                (:: shutdown),
@@ -255,6 +339,12 @@ class LspServer:
   initialize params/InitializeParams -> InitializationResult:
     capabilities := params.capabilities
     client-supports-configuration_ = capabilities.workspace != null and capabilities.workspace.configuration
+    // The settings are fetched when the client is initialized. Requests that
+    // arrive before that must wait for them.
+    if client-supports-configuration_: settings_.mark-pending
+    client-supports-configuration-registration_ = capabilities.workspace != null
+        and capabilities.workspace.did-change-configuration != null
+        and capabilities.workspace.did-change-configuration.dynamic-registration == true
     client-supports-completion-range_ = capabilities.text-document and
         capabilities.text-document.completion and
         capabilities.text-document.completion.completion-list and
@@ -271,11 +361,14 @@ class LspServer:
             --trigger-characters=[".", "-", "\$"]
         --definition-provider
         --hover-provider
+        --references-provider
+        --document-highlight-provider
         --document-symbol-provider
+        --workspace-symbol-provider
         --text-document-sync= TextDocumentSyncOptions
             --open-close
-            --change=TextDocumentSyncKind.full
-            --save=SaveOptions --no-include-text
+            --change=TextDocumentSyncKind.incremental
+            --save=SaveOptions --include-text
         --semantic-tokens-provider=SemanticTokensOptions
             --legend=SemanticTokensLegend
                 --token-types=Compiler.SEMANTIC-TOKEN-TYPES
@@ -289,16 +382,109 @@ class LspServer:
     return InitializationResult server-capabilities
 
   initialized -> none:
+    // Register before fetching the settings. This way no change is lost, and
+    // the client can still tell us about a fixed configuration if the first
+    // one can't be used.
+    if client-supports-configuration-registration_:
+      // Ask the client to notify us when the settings change.
+      connection_.request "client/registerCapability" {
+        "registrations": [{
+          "id": "toit-did-change-configuration",
+          "method": "workspace/didChangeConfiguration",
+          "registerOptions": {"section": SETTINGS-SECTION},
+        }],
+      }
     // Get the settings, in case the client supports configuration. (Otherwise they are already filled
     //   with default values).
     if client-supports-configuration_:
-      settings_.replace: request-settings
-      // Client configurations can only make the output verbose, but not disable it,
-      //   if it was given by command-line.
-      is-verbose = is-verbose or settings_.is-verbose
-      scheduler_.max-concurrent = settings_.max-concurrent-compilers
-      scheduler_.debounce-ms = settings_.analysis-debounce-ms
-    // TODO(florian): register DidChangeConfigurationNotification.type
+      try:
+        update-settings_ --pushed=null
+      finally:
+        // Use the default values if the client didn't provide any settings.
+        settings_.mark-ready
+
+  /**
+  Handles a change of the client's configuration.
+
+  Clients that support the 'workspace/configuration' request are asked for
+    the new settings. For other clients the settings must be part of the
+    $params.
+  */
+  did-change-configuration params/Map? -> none:
+    update-settings_ --pushed=(params and (params.get "settings"))
+
+  /**
+  Updates the settings.
+
+  The $pushed value is the 'settings' entry of a configuration-change
+    notification, if there was one.
+
+  A configuration without a section for this server resets the settings to
+    their defaults. If the configuration can't be determined (the client
+    replied with an error, or the values are malformed), then the current
+    settings are kept.
+  */
+  update-settings_ --pushed/any -> none:
+    generation := ++settings-generation_
+    pushed-section := pushed is Map ? (pushed.get SETTINGS-SECTION) : null
+    new-settings/Map? := null
+    if client-supports-configuration_:
+      // The settings are not locked while we wait for the client. Otherwise a
+      // slow client would block every request that needs a setting.
+      new-settings = request-settings
+      // Some clients announce the 'workspace/configuration' request, but then
+      // don't answer it properly. Use the settings they sent, if there are any.
+      if not new-settings and pushed-section is Map: new-settings = pushed-section
+    else if pushed-section is Map:
+      new-settings = pushed-section
+    else if pushed is Map and pushed-section == null:
+      // The client doesn't have any settings for this server (anymore).
+      new-settings = {:}
+    if not new-settings: return
+
+    // The client might have answered a later request before this one.
+    if generation < applied-settings-generation_: return
+    applied-settings-generation_ = generation
+
+    invalid := {:}
+    new-settings = sanitize-settings new-settings: | key value type |
+      invalid[key] = "$value"
+      if (reported-invalid-settings_.get key) != "$value":
+        send-show-message --type=2
+            "Ignoring the setting '$SETTINGS-SECTION.$key': expected a value of type '$type', but got '$value'"
+    // Only remember the settings that are still invalid, so that the user is
+    // told again when they break a setting they had fixed.
+    reported-invalid-settings_.clear
+    invalid.do: | key value | reported-invalid-settings_[key] = value
+
+    old-settings/Map := settings_.map_
+    settings_.replace new-settings
+    // These settings decide which executable is run and where the server
+    // reads and writes files. Make it visible when they change, as the
+    // configuration can come from a workspace.
+    PATH-SETTINGS.do: | key/string |
+      old-value := old-settings.get key
+      new-value := new-settings.get key
+      if old-value != new-value:
+        description := new-value ? "changed to '$new-value'" : "reset to its default"
+        connection_.send "window/logMessage" {
+          "type": 3,
+          "message": "The setting '$SETTINGS-SECTION.$key' was $description",
+        }
+    apply-settings_
+
+  /**
+  Applies the settings that aren't read on demand.
+
+  Most settings are read from the $settings_ whenever they are needed. The
+    ones here are cached in other objects.
+  */
+  apply-settings_ -> none:
+    // Client configurations can only make the output verbose, but not disable it,
+    //   if it was given by command-line.
+    is-verbose = verbose-by-command-line_ or settings_.is-verbose
+    scheduler_.max-concurrent = settings_.max-concurrent-compilers
+    scheduler_.debounce-ms = settings_.analysis-debounce-ms
 
   cancel params/CancelParams -> none:
     id := params.id
@@ -375,18 +561,72 @@ class LspServer:
     uri := translator.canonicalize params.text-document.uri
     // No need to validate, since we should have gotten a `did_change` before
     //   any save (if the document was dirty).
-    documents_.did-save --uri=uri
+    // We ask the editor to include the text. It is the only reliable source:
+    // the file on disk can differ from the text the editor has (encoding,
+    // byte-order marks, line-ending conversions, ...), and the changes the
+    // editor sends are relative to its own text.
+    saved-content := params.text
+    opened := documents_.get-opened --uri=uri
+    if not saved-content or not opened or opened.content == saved-content: return
+    // We missed a change. Resynchronize.
+    // As for changes, the next analysis is the first one that sees the
+    // saved content.
+    documents_.did-save --uri=uri --saved-content=saved-content next-analysis-revision_
+    scheduler_.schedule --id="analysis" --arg=uri:: | uris/List |
+      analyze uris
 
   did-change params/DidChangeTextDocumentParams -> none:
     document := params.text-document
     changes  := params.content-changes
     uri := translator.canonicalize document.uri
-    changes.do:
-      assert: it.range == null  // We only support full-file updates for now.
-      // We are calling `analyze` just after updating the document.
-      // The next analysis-revision is thus the one where the new content has been
-      //   taken into account.
-      documents_.did-change --uri=uri it.text next-analysis-revision_
+    // We are calling `analyze` just after updating the document.
+    // The next analysis-revision is thus the one where the new content has been
+    //   taken into account.
+    revision := next-analysis-revision_
+    // The changes build on each other and must be applied in order. The
+    // document is only updated once all of them are applied, so that
+    // concurrent requests never see a state the editor never had.
+    opened := documents_.get-opened --uri=uri
+    content/string? := opened ? opened.content : null
+    // Editors can send thousands of ranged changes in one notification.
+    // They are applied to a buffer, which is much cheaper than building a
+    // new string for each of them. The handler must not yield while it
+    // applies them: the handler of the next notification could otherwise
+    // run in between, and its changes would get lost.
+    buffer/TextChangeBuffer? := null
+    failure := catch:
+      changes.do: | change/TextDocumentContentChangeEvent |
+        range := change.range
+        if not range:
+          // Without range, the text is the full content of the document.
+          content = change.text
+          buffer = null
+        else if content:
+          if not buffer: buffer = TextChangeBuffer content
+          buffer.replace
+              --start-line=range.start.line
+              --start-character=range.start.character
+              --end-line=range.end.line
+              --end-character=range.end.character
+              --new-text=change.text
+      if buffer: content = buffer.to-string
+    if failure:
+      // A malformed change. None of the changes of the notification are
+      // applied, and our copy of the document is now out of sync with the
+      // editor. There is no way to ask the editor for its text, so later
+      // ranged changes are applied to the stale text. The document
+      // resynchronizes at the next change that has the full text, or when it
+      // is saved (see $did-save).
+      message := "Couldn't apply change to $uri: $failure"
+      documents_.report-error message
+      send-log-message message
+      return
+    if not content:
+      // An incremental change to a document that isn't open. There is no
+      // text it could be applied to.
+      if not changes.is-empty: documents_.report-error "Document $uri doesn't exist yet"
+      return
+    documents_.did-change --uri=uri content revision
     // Editors send a change for every keystroke. Let the scheduler decide
     // when to analyze and batch the changed documents into one run.
     scheduler_.schedule --id="analysis" --arg=uri:: | uris/List |
@@ -428,30 +668,12 @@ class LspServer:
     project-uri := documents_.project-uri-for --uri=uri --recompute
     new-name := params.new-name
 
-    // Find all compilation entry points that include this file in their
-    // import graph. This is necessary for cross-file rename: when the
-    // cursor is in a dependency file, we must compile from the importing
-    // ("root") files to discover references in those files.
-    entry-uris := compilation-entry-points-for_ --project-uri=project-uri --target-uri=uri
-
-    // Collect references from all entry points, deduplicating locations
-    // that appear in multiple compilations (e.g., the definition in
-    // a shared dependency file).
-    all-references := []
-    seen := {}
-    scheduler_.run --id="rename":
-      entry-uris.do: | entry-uri |
-        references := compiler_.find-references
-            --project-uri=project-uri
-            --entry-uri=entry-uri
-            uri
-            params.position.line
-            params.position.character
-        references.do: | location/Location |
-          key := "$location.uri:$(location.range.start.line):$(location.range.start.character):$(location.range.end.line):$(location.range.end.character)"
-          if not seen.contains key:
-            seen.add key
-            all-references.add location
+    all-references := scheduler_.run --id="rename":
+      find-references_
+          --project-uri=project-uri
+          --only-editable
+          uri
+          params.position
 
     if all-references.is-empty: return null
     // Group TextEdits by URI.
@@ -460,6 +682,132 @@ class LspServer:
       edits := changes.get location.uri --init=: []
       edits.add (TextEdit --range=location.range --new-text=new-name)
     return WorkspaceEdit --changes=changes
+
+  /**
+  The maximal number of programs that are analyzed when looking for
+    references, in addition to the document the request is for.
+
+  Every program is a full run of the compiler. The declaration of an
+    identifier of the SDK is imported by every program of the project.
+  */
+  static MAX-REFERENCE-ENTRY-POINTS_ ::= 20
+
+  /**
+  Finds all references to the identifier at the given $position of the
+    document with the given $uri.
+
+  If $include-declarations is true, the returned locations include the
+    declaration of the identifier, and the declarations that override it.
+
+  If $only-editable is true, only returns locations the user can edit. See
+    $Compiler.find-references. In this mode all programs that import the
+    declaration are analyzed, as a rename must not miss a location.
+    Otherwise, at most $MAX-REFERENCE-ENTRY-POINTS_ of them are.
+
+  If $only-in-document is true, only looks for references in the document
+    itself. This is significantly faster, as it doesn't need to analyze the
+    programs that import the document.
+
+  Must be called from within the compiler scheduler.
+  */
+  find-references_ -> List/*<Location>*/
+      --project-uri/string?
+      --only-editable/bool
+      --only-in-document/bool=false
+      --include-declarations/bool=true
+      uri/string
+      position/Position:
+    // The coordinates are sent to the compiler, which reads its input line
+    // by line.
+    if position.line is not int or position.character is not int: return []
+
+    // Collect references from all entry points, deduplicating locations
+    // that appear in multiple compilations (e.g., the definition in
+    // a shared dependency file).
+    all-references := []
+    seen := {}
+    declaration-uris := {}
+    first-declaration/Location? := null
+    find-from := : | entry-uri/string cursor-uri/string cursor/Position |
+      compiler_.find-references cursor-uri cursor.line cursor.character
+          --project-uri=project-uri
+          --entry-uri=entry-uri
+          --only-editable=only-editable:
+        | location/Location is-declaration/bool |
+        // The compiler knows which locations are declarations (the target
+        // itself and its overrides). It reports the target first.
+        if is-declaration:
+          declaration-uris.add location.uri
+          if not first-declaration: first-declaration = location
+        range := location.range
+        // Identifiers are never empty. When the cursor isn't on an identifier
+        // the compiler may report an empty range at the cursor position.
+        is-empty := range.start.line == range.end.line and range.start.character == range.end.character
+        is-wanted := not is-empty
+            and (include-declarations or not is-declaration)
+            and (not only-in-document or location.uri == uri)
+        key := "$location.uri:$range.start.line:$range.start.character:$range.end.line:$range.end.character"
+        if is-wanted and not seen.contains key:
+          seen.add key
+          all-references.add location
+
+    // The program that starts at the document contains the declaration of
+    // the identifier, but not necessarily all of its references.
+    find-from.call uri uri position
+    if only-in-document or not first-declaration: return all-references
+
+    // The references can be in any file that (transitively) imports a
+    // declaration, and not just in the files that import the document of the
+    // request: a call in one file must also find the calls in unrelated
+    // files. Analyze the programs ("roots") that cover all these files.
+    entry-uris := compilation-entry-points-for_ --project-uri=project-uri --target-uris=declaration-uris
+    // The compiler only finds the identifier under the cursor if the document
+    // is part of the program.
+    analyzed := documents_.analyzed-documents-for --project-uri=project-uri
+    importers := {}
+    add-transitive-reverse-deps_ --analyzed=analyzed --start-uris=[uri] --result=importers
+    count := 0
+    entry-uris.do: | entry-uri/string |
+      if entry-uri == uri: continue.do
+      // Renames must be complete.
+      if not only-editable and count >= MAX-REFERENCE-ENTRY-POINTS_: continue.do
+      count++
+      if importers.contains entry-uri:
+        find-from.call entry-uri uri position
+      else:
+        // Every root contains the declaration. Search from there.
+        find-from.call entry-uri first-declaration.uri first-declaration.range.start
+    return all-references
+
+  references params/ReferenceParams -> List?/*<Location>*/:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+    position := params.position
+    context := params.context
+    include-declaration := context != null and context.include-declaration
+
+    result := scheduler_.run --id="references":
+      find-references_
+          --project-uri=project-uri
+          --no-only-editable
+          --include-declarations=include-declaration
+          uri
+          position
+    return result.is-empty ? null : result
+
+  document-highlight params/TextDocumentPositionParams -> List?/*<DocumentHighlight>*/:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+    locations := scheduler_.run --id="document-highlight":
+      find-references_
+          --project-uri=project-uri
+          --no-only-editable
+          --only-in-document
+          uri
+          params.position
+    if locations.is-empty: return null
+    return locations.map: | location/Location |
+      DocumentHighlight --range=location.range --kind=DocumentHighlightKind.text
 
   prepare-rename params/TextDocumentPositionParams -> any:
     uri := translator.canonicalize params.text-document.uri
@@ -508,23 +856,24 @@ class LspServer:
 
   /**
   Finds the minimal set of compilation entry points that together cover all
-    files which transitively import $target-uri.
+    files which transitively import one of the $target-uris.
 
-  When the cursor is in a dependency file, the compiler must be invoked from
-    the importing ("root") files to discover call-site references in those
-    files. This method uses $add-transitive-reverse-deps_ to walk the
-    reverse-dependency graph upward from $target-uri to find those roots.
+  When a declaration is in a dependency file, the compiler must be invoked
+    from the importing ("root") files to discover call-site references in
+    those files. This method uses $add-transitive-reverse-deps_ to walk the
+    reverse-dependency graph upward from the $target-uris to find those
+    roots.
 
-  If $target-uri has no reverse dependencies (i.e., it is itself a top-level
-    entry point), the result is a list containing just $target-uri.
+  A target that has no reverse dependencies (i.e., it is itself a top-level
+    entry point) is its own root.
   */
-  compilation-entry-points-for_ --project-uri/string --target-uri/string -> List:
+  compilation-entry-points-for_ --project-uri/string --target-uris/Collection -> List:
     analyzed := documents_.analyzed-documents-for --project-uri=project-uri
 
-    // Collect the transitive closure of files that import the target, walking
+    // Collect the transitive closure of files that import the targets, walking
     // up through reverse dependencies.
     closure := {}
-    add-transitive-reverse-deps_ --analyzed=analyzed --start-uris=[target-uri] --result=closure
+    add-transitive-reverse-deps_ --analyzed=analyzed --start-uris=target-uris --result=closure
 
     // Among the closure, find roots — files not imported by any other file
     // in the closure. These are the minimal compilation entry points.
@@ -541,8 +890,26 @@ class LspServer:
       if not imported.contains closure-uri:
         roots.add closure-uri
 
-    if roots.is-empty: return [ target-uri ]
+    if roots.is-empty: return List.from target-uris
     return roots
+
+  /**
+  Analyzes the document with the given $uri, if it has been edited since
+    its last analysis.
+
+  Editors send requests right after a change, when the analysis of the new
+    content is still pending. The positions in the summary are only valid
+    for the content that was analyzed.
+
+  Must not be called from within a $CompilerScheduler.run action.
+  */
+  ensure-analyzed_ --uri/string --analyzed-documents/AnalyzedDocuments -> none:
+    opened := documents_.get-opened --uri=uri
+    // The content of documents that aren't open is the one on disk.
+    if not opened: return
+    document := analyzed-documents.get --uri=uri
+    if document and document.summary and document.analysis-revision >= opened.revision: return
+    scheduler_.run --id="ensure-analyzed": analyze [uri]
 
   hover params/TextDocumentPositionParams -> Hover?:
     uri := translator.canonicalize params.text-document.uri
@@ -557,6 +924,10 @@ class LspServer:
 
     analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
     element-uri := translator.to-uri definition.path --from-compiler
+    // The compiler computed the definition with the current content. The
+    // summary must be of the same content, as its positions are otherwise
+    // the ones of a different element.
+    ensure-analyzed_ --uri=element-uri --analyzed-documents=analyzed-documents
 
     document := analyzed-documents.get --uri=element-uri
     if not document or not document.summary: return null
@@ -568,35 +939,45 @@ class LspServer:
       element = document.summary.element-at --start=definition.start --end=definition.end
     if not element: return null
 
-    toitdoc := element.toitdoc
-    if not toitdoc and is-constructor_ element:
-      // Undocumented constructors show the documentation of their class.
-      klass := class-of_ element --module=document.summary
-      if klass: toitdoc = klass.toitdoc
-    if not toitdoc: return null
+    if element is Module:
+      // Modules (reached through imports) only show their documentation.
+      return hover-for_ --signature=null --toitdoc=element.toitdoc
 
-    visitor := ToitdocMarkdownVisitor
-    visitor.visit-Contents toitdoc
-    return Hover --contents=visitor.build
+    holder/Class? := element is Class ? null : document.summary.holder-of element
+    renderer := SignatureRenderer:: | ref/ToplevelRef |
+      ref-document := analyzed-documents.get --uri=ref.module-uri
+      (ref-document and ref-document.summary)
+          ? ref-document.summary.toplevel-element-with-id ref.id --if-absent=: null
+          : null
+    signature := renderer.render element --holder=holder
+
+    toitdoc := element.toitdoc
+    if not toitdoc and holder and is-constructor_ element:
+      // Undocumented constructors show the documentation of their class.
+      toitdoc = holder.toitdoc
+    return hover-for_ --signature=signature --toitdoc=toitdoc
+
+  /**
+  Builds the hover response for an element with the given $signature and
+    $toitdoc.
+
+  Returns null if there is nothing to show.
+  */
+  static hover-for_ --signature/string? --toitdoc/Contents? -> Hover?:
+    chunks := []
+    if signature: chunks.add "```toit\n$signature\n```"
+    if toitdoc:
+      visitor := ToitdocMarkdownVisitor
+      visitor.visit-Contents toitdoc
+      documentation := visitor.build
+      if documentation != "": chunks.add documentation
+    if chunks.is-empty: return null
+    return Hover --contents=(chunks.join "\n\n")
 
   static is-constructor_ element/any -> bool:
     if element is not Method: return false
     kind := (element as Method).kind
     return kind == Method.CONSTRUCTOR-KIND or kind == Method.FACTORY-KIND
-
-  /**
-  Returns the class of the $module that declares the given constructor or
-    factory $element.
-
-  Named constructors and factories are in the statics of the class.
-  */
-  static class-of_ element/Method --module/Module -> Class?:
-    module.classes.do: | klass/Class |
-      if klass.constructors.contains element
-          or klass.factories.contains element
-          or klass.statics.contains element:
-        return klass
-    return null
 
   document-symbol params/DocumentSymbolParams -> List/*<DocumentSymbol>*/:
     uri := translator.canonicalize params.text-document.uri
@@ -608,16 +989,54 @@ class LspServer:
         analyze --project-uri=project-uri [uri] next-analysis-revision_++
       document = analyzed-documents.get-existing --uri=uri
       if not document.summary: return []
-    opened-document := documents_.get-opened --uri=uri
-    content/string? := null
-    if opened-document:
-      content = opened-document.content
-    else:
-      path := translator.to-path uri
-      if file.is-file path:
-        content = (file.read-contents path).to-string
+    content := content-for_ --uri=uri
     if not content: return []
     return document.summary.to-lsp-document-symbol content
+
+  /**
+  Returns the current content of the document with the given $uri.
+
+  Uses the content of the editor if the document is open, and reads the file
+    otherwise. Returns null, if the document doesn't exist.
+  */
+  content-for_ --uri/string -> string?:
+    opened-document := documents_.get-opened --uri=uri
+    if opened-document: return opened-document.content
+    path := translator.to-path uri
+    // The file might have been removed, be unreadable, or contain invalid
+    // UTF-8 since it was analyzed.
+    catch:
+      if not file.is-file path: return null
+      return (file.read-contents path).to-string
+    return null
+
+  /**
+  Finds the symbols that match the query of the given $params.
+
+  Only finds symbols in documents that have been analyzed. See
+    $WorkspaceSymbolFinder.
+  */
+  workspace-symbol params/WorkspaceSymbolParams -> List/*<SymbolInformation>*/:
+    // Editors send the request while the user is typing. The positions of a
+    // summary are only valid for the content that was analyzed, so documents
+    // with a pending analysis must be analyzed first.
+    opened-uris := []
+    documents_.do-opened: | opened/OpenedDocument | opened-uris.add opened.uri
+    opened-uris.do: | uri/string |
+      project-uri := documents_.project-uri-for --uri=uri
+      analyzed := documents_.analyzed-documents-for --project-uri=project-uri
+      ensure-analyzed_ --uri=uri --analyzed-documents=analyzed
+    // A document can be in multiple projects. Each document is only searched
+    // once.
+    summaries := {:}
+    documents_.all-project-uris.do: | project-uri/string |
+      analyzed := documents_.analyzed-documents-for --project-uri=project-uri
+      analyzed.summaries.do: | uri/string summary/Module? |
+        if summary: summaries[uri] = summary
+    sdk-uri/string? := null
+    catch: sdk-uri = translator.to-uri sdk-path_
+    return WorkspaceSymbolFinder.find params.query --summaries=summaries --sdk-uri=sdk-uri: | uri/string |
+      content-for_ --uri=uri
 
   semantic-tokens params/SemanticTokensParams -> SemanticTokens:
     uri := translator.canonicalize params.text-document.uri
@@ -856,18 +1275,30 @@ class LspServer:
   send-diagnostics params/PushDiagnosticsParams -> none:
     connection_.send "textDocument/publishDiagnostics" params
 
+  /**
+  Asks the client for the settings of this server.
+
+  Returns an empty map if the client doesn't have any settings for this
+    server.
+  Returns null if the client didn't answer with a configuration.
+  */
   request-settings -> Map?:
-    params := ConfigurationParams --items= [ConfigurationItem --section="toitLanguageServer"]
+    params := ConfigurationParams --items= [ConfigurationItem --section=SETTINGS-SECTION]
     configuration := connection_.request "workspace/configuration" params
-    // If the client doesn't have the the requested section, the content of the
-    // configuration might be `null`.
-    return configuration[0]  // We only requested one configuration, but it still comes in a list.
+    // We only requested one configuration, but it still comes in a list.
+    // An error response is a map.
+    if configuration is not List or configuration.is-empty: return null
+    settings := configuration[0]
+    // If the client doesn't have the requested section, the content of the
+    // configuration is `null`.
+    if settings == null: return {:}
+    return settings is Map ? settings : null
 
   send-log-message msg/string -> none:
     connection_.send "window/logMessage" {"type": 4, "message": msg}
 
-  send-show-message msg -> none:
-    connection_.send "window/showMessage" {"type": 3, "message": msg}
+  send-show-message msg --type/int=3 -> none:
+    connection_.send "window/showMessage" {"type": type, "message": msg}
 
   static repro-counter_ := 0
   compute-repro-path_ -> string:

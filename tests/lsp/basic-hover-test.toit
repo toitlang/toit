@@ -29,25 +29,50 @@ class A:
 main:
   a := A
   /*   ^
-This is a class.
+  ```toit
+  class A:
+    constructor
+  ```
+
+  This is a class.
   */
 
   a.foo
   /*^
-This is a method.
+  ```toit
+  class A:
+    foo
+  ```
+
+  This is a method.
   */
 
   a.field
   /*  ^
-This is a field.
+  ```toit
+  class A:
+    field := ...
+  ```
+
+  This is a field.
   */
 
   b := A.named
   /*     ^
-This is a named constructor.
+  ```toit
+  class A:
+    constructor.named
+  ```
+
+  This is a named constructor.
   */
 
   c := A.undocumented-named
   /*       ^
-This is a class.
+  ```toit
+  class A:
+    constructor.undocumented-named
+  ```
+
+  This is a class.
   */

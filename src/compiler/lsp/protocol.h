@@ -159,7 +159,16 @@ class LspFindReferencesProtocol : public LspProtocolBase {
   // Inherit constructor.
   using LspProtocolBase::LspProtocolBase;
 
-  void emit(const char* path, int start_line, int start_col, int end_line, int end_col);
+  /// Emits a reference.
+  ///
+  /// If [is_declaration] is true, the location is the name of a declaration
+  /// (the target itself, or one that overrides it), and not a use.
+  void emit(const char* path,
+            int start_line,
+            int start_col,
+            int end_line,
+            int end_col,
+            bool is_declaration);
 };
 
 class LspPrepareRenameProtocol : public LspProtocolBase {

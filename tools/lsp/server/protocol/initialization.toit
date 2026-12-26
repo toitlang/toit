@@ -51,8 +51,10 @@ class DynamicRegistrationCapability extends MapWrapper:
 
   /**
   Whether a dynamic registration is supported.
+
+  Clients may omit this property.
   */
-  dynamic-registration -> bool:
+  dynamic-registration -> bool?:
     return lookup_ "dynamicRegistration"
 
 class DidChangeConfigurationCapabilities extends DynamicRegistrationCapability:
