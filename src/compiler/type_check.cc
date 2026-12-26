@@ -476,7 +476,17 @@ class TypeChecker : public ReturningVisitor<Type> {
     bool result = true;
     for (auto sub : subtypes_of(klass)) {
       auto target = queryables_->find(sub)->second.lookup(plain);
-      if (target == null || target == method || target->is_abstract()) continue;
+      if (target == null) continue;
+      if (target->is_abstract()) {
+        // If the class isn't abstract, then it runs an implementation that it inherits
+        // from above the class with the abstract declaration. We don't know its type.
+        if (!sub->is_abstract()) {
+          result = false;
+          break;
+        }
+        continue;
+      }
+      if (target == method) continue;
       auto target_type = target->return_type();
       if (!target_type.is_class() ||
           (target_type.is_nullable() && !return_type.is_nullable()) ||
