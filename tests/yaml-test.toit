@@ -24,6 +24,7 @@ main:
   test-reserved
   test-indented-block
   test-implicit-key
+  test-nested-aliases
 
 test-stringify:
   expect-equals "testing" (yaml.stringify "testing")
@@ -649,3 +650,20 @@ test-implicit-key:
   expect-structural-equals {
     "foo/{bar}": "the '{' and '}' is valid in an implicit key."
   } result
+
+/// The aliases must not be expanded into separate copies.
+test-nested-aliases:
+  levels := 30
+  document := "a0: &a0 [x]\n"
+  levels.repeat: document += "a$(it + 1): &a$(it + 1) [*a$it, *a$it]\n"
+  result := yaml.parse document
+  list := result["a$levels"]
+  levels.repeat:
+    expect-equals 2 list.size
+    expect-identical list[0] list[1]
+    list = list[0]
+  expect-equals ["x"] list
+
+  result = yaml.parse "a: &x {b: c}\nd: *x"
+  expect-structural-equals { "a": { "b": "c" }, "d": { "b": "c" } } result
+  expect-identical result["a"] result["d"]
