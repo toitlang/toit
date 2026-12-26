@@ -1138,6 +1138,9 @@ Not all hardware supports this feature. The ESP32 does not, but the ESP32C3, ESP
 */
 class SynchronizationManager:
   resource_ /ByteArray? := ?
+  // The ESP-IDF accesses the channels when the manager is reset. The reference also
+  // makes sure that unused channels aren't closed by their finalizers before that.
+  channels_/List ::= ?
 
   /**
   Creates a sync manager for the given $channels.
@@ -1148,6 +1151,7 @@ class SynchronizationManager:
   constructor channels/List:
     if channels.size < 2: throw "INVALID_ARGUMENT"
 
+    channels_ = channels.copy
     array := Array_ channels.size:
       channel := channels[it]
       if channel is not Out: throw "INVALID_ARGUMENT"
@@ -1167,8 +1171,11 @@ class SynchronizationManager:
 
   /**
   Resets the sync manager, allowing for another synchronized write.
+
+  None of the channels must be closed.
   */
   reset -> none:
+    if (channels_.any: | channel/Out | channel.resource_ == null): throw "CLOSED"
     rmt-sync-manager-reset_ resource_
 
 /**

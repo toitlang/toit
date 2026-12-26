@@ -520,9 +520,11 @@ test-synchronized-write pin1/int pin2/int:
     expect-equals 1 (in-signals.level 3)
     expect-equals 0 (in-signals.period 3)
 
+  // The manager must not access a closed channel.
+  out2.close
+  expect-throw "CLOSED": synchronizer.reset
   synchronizer.close
   channels1.close
-  out2.close
 
 test-encoder pin1/int pin2/int:
   test-encoder-bytes pin1 pin2
