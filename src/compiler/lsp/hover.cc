@@ -13,6 +13,8 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
+#include <string>
+
 #include "hover.h"
 
 #include "../ir.h"
@@ -62,7 +64,15 @@ void HoverHandler::call_virtual(ir::CallVirtual* node,
   if (type.is_class()) {
     walk_class_hierarchy(type.klass(), classes, [&](ir::Class* current) -> bool {
       for (ir::MethodInstance* method : current->methods()) {
-        if (method->name() == selector && method->resolution_shape().accepts(node->shape())) {
+        if (method->name() != selector) continue;
+        // Signature help shows all overloads, and its calls are still being
+        // written. It thus doesn't matter whether the method accepts the
+        // arguments of the call. Taking the first method with that name
+        // yields the one that is closest to the class of the receiver. The
+        // overloads of the superclasses can then be found from there.
+        // For a hover, such a method would be presented as if it was the
+        // one that is called.
+        if (accepts_unresolved_calls_ || method->resolution_shape().accepts(node->shape())) {
           emit_hover(method, null);
           return true;
         }
@@ -111,6 +121,16 @@ void HoverHandler::call_static(ast::Node* node,
                                List<ir::Node*> candidates,
                                IterableScope* scope,
                                ir::Method* surrounding) {
+  if (accepts_unresolved_calls_ && candidates.length() > 0) {
+    // An instance method that is called without receiver. Like for virtual
+    // calls, signature help needs the method that is closest to the class
+    // of the receiver. The candidates of the class come before the ones of
+    // its superclasses.
+    auto first = candidates.first();
+    if (first != ClassScope::SUPER_CLASS_SEPARATOR && first->is_MethodInstance()) {
+      emit_hover(first, null);
+    }
+  }
   if (resolved1 != null && !resolved1->is_Error()) {
     emit_hover(resolved1, null);
   } else if (resolved2 != null && !resolved2->is_Error()) {
@@ -138,8 +158,13 @@ void HoverHandler::call_primitive(ast::Node* node, Symbol module_name, Symbol pr
 void HoverHandler::field_storing_parameter(ast::Parameter* node,
                                            List<ir::Field*> fields,
                                            bool field_storing_is_allowed) {
-  if (fields.length() == 1) {
-    emit_hover(fields.first(), null);
+  // The resolver passes all fields of the holder.
+  auto name = node->name()->data();
+  for (auto field : fields) {
+    if (field->name() == name) {
+      emit_hover(field, null);
+      break;
+    }
   }
 }
 
@@ -184,6 +209,13 @@ void HoverHandler::emit_hover(ir::Node* node, const char* name) {
     node = node->as_Reference()->target();
   }
 
+  if (node->is_Local()) {
+    // Locals and parameters aren't part of the summaries. Their hover
+    // consists of their declaration, which requires the inferred type.
+    if (deferred_local_ == null) deferred_local_ = node->as_Local();
+    return;
+  }
+
   // We only care about emitting hover coordinates if the node is something 
   // that exists in the Toit summary (Method, Class, Field, Global).
   Source::Range node_range = Source::Range::invalid();
@@ -218,6 +250,80 @@ void HoverHandler::emit_hover(ir::Node* node, const char* name) {
 void HoverHandler::finalize() {
   if (deferred_node_ == null) return;
   emit_hover(deferred_node_, null);
+}
+
+bool HoverHandler::has_declared_type(ir::Local* local) {
+  if (!local->is_Parameter()) return local->has_explicit_type();
+  // Parameters without declared type are created with type 'any' and are
+  // thus indistinguishable from parameters that are declared as 'any'.
+  // Look at the source instead: the range of a parameter covers its name, and
+  // a declared type follows it directly.
+  auto range = local->range();
+  if (!range.is_valid()) return false;
+  auto location = source_manager_->compute_location(range.from());
+  if (location.source == null) return false;
+  auto source = location.source;
+  int from = source->offset_in_source(range.from());
+  int to = source->offset_in_source(range.to());
+  std::string name = local->name().c_str();
+  if (from < 0 || to >= source->size()) return false;
+  auto text = source->text();
+  // The range of a named parameter includes the leading '--'.
+  if (to - from >= 2 && text[from] == '-' && text[from + 1] == '-') from += 2;
+  if (to - from != static_cast<int>(name.size())) return false;
+  if (name.compare(0, name.size(), reinterpret_cast<const char*>(text + from), name.size()) != 0) return false;
+  return text[to] == '/';
+}
+
+void HoverHandler::finalize_local() {
+  auto local = deferred_local_;
+  if (local == null || !local->name().is_valid()) return;
+  // The compiler creates locals without name when it recovers from errors.
+  if (local->name().c_str()[0] == '\0') return;
+
+  std::string declaration = local->name().c_str();
+  if (local->is_block()) {
+    // Only parameters are declared with brackets.
+    if (local->is_Parameter()) declaration = "[" + declaration + "]";
+  } else {
+    auto type = local->type();
+    if (type.is_class() && type.klass()->name().is_valid()) {
+      declaration += "/";
+      declaration += type.klass()->name().c_str();
+      if (type.is_nullable()) declaration += "?";
+    } else if (type.is_none()) {
+      declaration += "/none";
+    } else if (type.is_any() && has_declared_type(local)) {
+      // Only show 'any' if it was written. Otherwise it just means that no
+      // type was inferred.
+      declaration += "/any";
+    }
+  }
+  if (!local->is_Parameter()) {
+    // The compiler marks block locals as final, even if they are declared
+    // with ':='.
+    declaration += (local->is_final() && !local->is_block()) ? " ::= ..." : " := ...";
+  }
+
+  // The payload has the same shape as a reference to a declaration: path,
+  // start and end, followed by the text. Locals don't have a declaration
+  // that the server could look up. Instead, the reference points to the
+  // class of the local's type (if there is one), so that the server can
+  // find the definition of the type.
+  std::string payload = "\n0\n0\n";
+  auto type = local->type();
+  if (!local->is_block() && type.is_class() && type.klass()->range().is_valid()) {
+    auto class_range = type.klass()->range();
+    auto location = source_manager_->compute_location(class_range.from());
+    if (location.source != null) {
+      payload = std::string(location.source->absolute_path()) + "\n" +
+          std::to_string(location.source->offset_in_source(class_range.from())) + "\n" +
+          std::to_string(location.source->offset_in_source(class_range.to())) + "\n";
+    }
+  }
+  payload += declaration;
+  protocol()->hover()->emit_string(payload.c_str());
+  exit(0);
 }
 
 } // namespace toit::compiler

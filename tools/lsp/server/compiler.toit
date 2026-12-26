@@ -21,6 +21,7 @@ import monitor
 import .protocol.completion
 import .protocol.document
 import .protocol.diagnostic
+import .protocol.inlay-hint
 import .file-server
 import .summary show SummaryReader
 import .uri-path-translator as translator
@@ -34,6 +35,59 @@ class HoverDefinition:
   end /int
   text /string?
   constructor --.path --.start --.end --.text=null:
+
+/**
+A call that surrounds a position in a document.
+*/
+class EnclosingCall:
+  static ARGUMENT-POSITIONAL ::= "positional"
+  static ARGUMENT-BLOCK ::= "block"
+  static ARGUMENT-NAMED ::= "named"
+
+  /** The line (0-based) of the name of the function that is called. */
+  target-line / int
+  /** The column (0-based) of the name of the function that is called. */
+  target-column / int
+  /**
+  The kind of the argument at the position.
+  One of $ARGUMENT-POSITIONAL, $ARGUMENT-BLOCK, or $ARGUMENT-NAMED.
+  */
+  argument-kind / string
+  /**
+  The index of the argument among the arguments of the same kind.
+  Not used for named arguments.
+  */
+  argument-index / int
+  /**
+  The name of the argument, if it is a named argument.
+  The name might be incomplete, as the user could still be typing it.
+  */
+  argument-name / string
+  /**
+  The number of positional arguments of the call, including the ones after
+    the position.
+  */
+  positional-count / int
+  /**
+  The number of block arguments of the call, including the ones after
+    the position.
+  */
+  block-count / int
+  /**
+  The names of the named arguments of the call. If the active argument is a
+    named one, then it is not included.
+  */
+  written-names / List
+
+  constructor
+      --.target-line
+      --.target-column
+      --.argument-kind
+      --.argument-index
+      --.argument-name
+      --.positional-count=0
+      --.block-count=0
+      --.written-names=[]:
 
 class AnalysisResult:
   diagnostics / Map/*<uri/string, Diagnostics>*/ ::= ?
@@ -269,12 +323,18 @@ class Compiler:
 
   /**
   Gets all the completion from the compiler and calls the given $block
-    with a prefix, a prefix-range and a list of completions.
+    with a prefix, a prefix-range, a list of completions, and a list of
+    paths.
   If not completions are found, the block is called with the empty string and
     and empty list.
+
+  Completions that refer to a declaration have a $CompletionItemData with
+    the given $response-id. The path-index of the data is an index into the
+    list of paths (in the format of the compiler).
   */
   complete -> none
       --project-uri/string?
+      --response-id/int
       uri/string
       line-number/int
       column-number/int
@@ -287,18 +347,43 @@ class Compiler:
       |reader /io.Reader|
       prefix := reader.read-line
       if not prefix:
-        block.call "" null []
+        block.call "" null [] []
         return
       edit-range := read-range reader
 
       suggestions := []
+      // The files of the declarations. Many completions refer to the same file.
+      paths := []
+      path-indexes := {:}
       while true:
         line := reader.read-line
         if line == null: break
-        kind := int.parse reader.read-line
-        suggestions.add (CompletionItem --label=line --kind=kind)
+        kind-line := reader.read-line
+        definition-path := reader.read-line
+        definition-start-line := reader.read-line
+        definition-end-line := reader.read-line
+        // The compiler might have crashed in the middle of a completion.
+        if not definition-end-line: break
+        // The output can also be cut in the middle of a line. Keep the
+        // completions that are complete.
+        kind := int.parse kind-line --if-error=: break
+        definition-start := int.parse definition-start-line --if-error=: break
+        definition-end := int.parse definition-end-line --if-error=: break
+        item := CompletionItem --label=line --kind=kind
+        if definition-path != "" and definition-start >= 0 and definition-end >= 0:
+          // Remember where the declaration is, so that the signature and the
+          // documentation can be provided when the client asks for them.
+          path-index := path-indexes.get definition-path --init=:
+            paths.add definition-path
+            paths.size - 1
+          item.data = CompletionItemData
+              --response-id=response-id
+              --path-index=path-index
+              --start=definition-start
+              --end=definition-end
+        suggestions.add item
 
-      block.call prefix edit-range suggestions
+      block.call prefix edit-range suggestions paths
       return
     unreachable
 
@@ -333,28 +418,52 @@ class Compiler:
   must be set to the importing file so that the compilation includes both
   files and can find cross-file references. When null, the cursor file
   itself is used as the entry point.
+
+  If $only-editable is true, then only references that the user can edit
+    are returned. That is, there are no results if the identifier is declared
+    in the SDK or in a (non-local) package, and references from such sources
+    are skipped. This is the mode that must be used for renaming.
+
+  Calls the $block with each reference (a $Location) and a boolean that is
+    true if the reference is the name of a declaration: the one of the
+    identifier itself, or of a declaration that overrides it.
   */
-  find-references --project-uri/string? --entry-uri/string?=null uri/string line-number/int column-number/int -> List/*<Location>*/:
+  find-references -> none
+      --project-uri/string?
+      --entry-uri/string?=null
+      --only-editable/bool
+      uri/string
+      line-number/int
+      column-number/int
+      [block]:
     path := translator.to-path uri --to-compiler
     entry-path := entry-uri != null
         ? (translator.to-path entry-uri --to-compiler)
         : path
+    command := only-editable ? "REFERENCES" : "ALL REFERENCES"
     // We don't care if the compiler crashed.
     // Just send the references we got.
     run --project-uri=project-uri
-        --compiler-input="REFERENCES\n$path\n$line-number\n$column-number\n$entry-path\n":
+        --compiler-input="$command\n$path\n$line-number\n$column-number\n$entry-path\n":
       |reader /io.Reader|
-      references := []
-
       while true:
-        line := reader.read-line
-        if line == null: break
+        // A reference consists of the path, the four coordinates of the
+        // range, and the declaration marker.
+        lines := []
+        while lines.size < 6:
+          line := reader.read-line
+          if not line: break
+          lines.add line
+        // At the end of the output there are no lines. With fewer lines than
+        // expected the compiler crashed in the middle of a reference.
+        if lines.size < 6: break
         location := Location
-          --uri= translator.to-uri line --from-compiler
-          --range= read-range reader
-        references.add location
-
-      return references
+          --uri= translator.to-uri lines[0] --from-compiler
+          --range= Range
+              Position (int.parse lines[1]) (int.parse lines[2])
+              Position (int.parse lines[3]) (int.parse lines[4])
+        block.call location (lines[5] == "1")
+      return
     unreachable
 
   prepare-rename --project-uri/string? uri/string line-number/int column-number/int -> Map?:
@@ -406,11 +515,74 @@ class Compiler:
       return results
     unreachable
 
-  hover --project-uri/string? uri/string line-number/int column-number/int -> HoverDefinition?:
+  /**
+  Finds the call that surrounds the given position.
+
+  Returns null if the position isn't in the arguments of a call.
+
+  The compiler finds the call by just parsing the document. The returned
+    information contains the position of the function that is called, which
+    can then be resolved with $hover.
+  */
+  enclosing-call --project-uri/string? uri/string line-number/int column-number/int -> EnclosingCall?:
+    path := translator.to-path uri --to-compiler
+    run --project-uri=project-uri
+        --compiler-input="SIGNATURE HELP\n$path\n$line-number\n$column-number\n":
+      | reader/io.Reader |
+      target-line := reader.read-line
+      if not target-line: return null
+      target-column := reader.read-line
+      argument-kind := reader.read-line
+      argument-index := reader.read-line
+      argument-name := reader.read-line
+      if not target-column or not argument-kind or not argument-index or argument-name == null:
+        return null
+      // The arguments that are already written follow. A call without that
+      // information is treated like one without arguments, which fits every
+      // overload.
+      positional-count := 0
+      block-count := 0
+      written-names := []
+      positional-line := reader.read-line
+      block-line := reader.read-line
+      names-line := reader.read-line
+      if positional-line and block-line and names-line:
+        positional-count = int.parse positional-line
+        block-count = int.parse block-line
+        (int.parse names-line).repeat:
+          name := reader.read-line
+          if name: written-names.add name
+      return EnclosingCall
+          --target-line=int.parse target-line
+          --target-column=int.parse target-column
+          --argument-kind=argument-kind
+          --argument-index=int.parse argument-index
+          --argument-name=argument-name
+          --positional-count=positional-count
+          --block-count=block-count
+          --written-names=written-names
+    return null
+
+  /**
+  Finds the definition of the element at the given position.
+
+  If $is-call-target is true, then the position is the one of a function
+    for which signature help is requested (see $enclosing-call). Such a call
+    is typically incomplete. If it is a call of an instance method, then the
+    compiler doesn't try to resolve it and returns the first method with
+    that name instead: the one of the class of the receiver, or of its
+    closest superclass that has one.
+  */
+  hover -> HoverDefinition?
+      --project-uri/string?
+      --is-call-target/bool=false
+      uri/string
+      line-number/int
+      column-number/int:
     path := translator.to-path uri --to-compiler
 
     input := """
-      HOVER
+      $(is-call-target ? "HOVER CALL TARGET" : "HOVER")
       $path
       $line-number
       $column-number
@@ -483,6 +655,9 @@ class Compiler:
     "interface",
     "parameter",
     "variable",
+    "property",
+    "method",
+    "function",
   ]
   static SEMANTIC-TOKEN-MODIFIERS ::= [
     "definition",
@@ -501,6 +676,40 @@ class Compiler:
       result := List element-count: int.parse reader.read-line
       return result
     unreachable
+
+  /**
+  Computes the inlay hints of the given $uri.
+
+  Returns a list of $InlayHint objects, sorted by position.
+  */
+  inlay-hints --project-uri/string? uri/string -> List:
+    path := translator.to-path uri --to-compiler
+    run --project-uri=project-uri
+        --compiler-input="INLAY HINTS\n$path\n":
+      |reader /io.Reader|
+      count-line := reader.read-line
+      // The compiler doesn't emit anything if it couldn't find the document.
+      if not count-line: return []
+      result := List (int.parse count-line):
+        line := int.parse reader.read-line
+        column := int.parse reader.read-line
+        kind := int.parse reader.read-line
+        label := reader.read-line
+        // A parameter name is followed by its argument. A type directly
+        // follows the name of the variable ('x/int').
+        position := Position line column
+        // Accepting a type hint inserts the type into the source.
+        text-edits := kind == InlayHintKind.type
+            ? [TextEdit --range=(Range position position) --new-text=label]
+            : null
+        InlayHint
+            --position=position
+            --label=label
+            --kind=kind
+            --padding-right=(kind == InlayHintKind.parameter)
+            --text-edits=text-edits
+      return result
+    return []
 
   static read-range reader/io.Reader -> Range:
     from-line-number := int.parse reader.read-line

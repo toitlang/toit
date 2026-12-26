@@ -62,6 +62,29 @@ Source::Range target_range(ir::Node* target);
 /// Returns whether the given target node is defined in the SDK.
 bool is_sdk_target(ir::Node* target, SourceManager* source_manager);
 
+/// Where a name is located in the source text of a range.
+enum class NamePlacement {
+  /// The text of the range isn't the name.
+  NONE,
+  /// The range ends with the name. It may start with syntax that isn't part
+  /// of the name, like the "." of a dot-access, or the "--" of a named
+  /// argument.
+  AT_END,
+  /// The range starts with the name, and continues with syntax that isn't
+  /// part of the name, like the "=" of a setter declaration.
+  AT_START,
+};
+
+/// Finds the given [name] in the source text of the [range].
+///
+/// The ranges of IR nodes aren't always the ranges of their names. Some
+/// include additional syntax, and some cover a different token altogether,
+/// like the 'super' keyword of a super call or the '=' of an assignment.
+/// Renaming replaces the text of the ranges, so the text must be checked.
+NamePlacement find_name_in_range(const Source::Range& range,
+                                 const char* name,
+                                 SourceManager* source_manager);
+
 /// For some operations, the LSP client sends the server a selection for which it
 /// wants information. This selection is given to the compiler which then detects
 /// it during the compilation process.
