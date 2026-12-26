@@ -155,17 +155,23 @@ etc-resolv-client_ -> DnsClient:
       etc-resolv-update-time_ = modification-time
       // Create a new client from resolv.conf.
       resolv-conf := (read-file-content-posix_ RESOLV-CONF_ resolv-conf-stat[ST-SIZE_]).to-string
-      nameservers := []
-      resolv-conf.split "\n": | line |
-        hash := line.index-of "#"
-        if hash >= 0: line = line[..hash]
-        line = line.trim
-        if line.starts-with "nameserver ":
-          server := line[11..].trim
-          if net.IpAddress.is-valid server --accept-ipv4=true --accept-ipv6=false:
-            nameservers.add server
-      current-etc-resolv-client_ = DnsClient nameservers
+      nameservers := parse-resolv-conf_ resolv-conf
+      current-etc-resolv-client_ = nameservers.is-empty ? null : DnsClient nameservers
   return current-etc-resolv-client_ or DEFAULT-CLIENT
+
+/// Returns the IPv4 addresses of the name servers in the given $resolv-conf.
+parse-resolv-conf_ resolv-conf/string -> List:
+  nameservers := []
+  resolv-conf.split "\n": | line/string |
+    hash := line.index-of "#"
+    if hash >= 0: line = line[..hash]
+    // The keyword and the address can be separated by spaces and tabs.
+    line = (line.replace --all "\t" " ").trim
+    if line.starts-with "nameserver ":
+      server := line[11..].trim
+      if net.IpAddress.is-valid server --accept-ipv4=true --accept-ipv6=false:
+        nameservers.add server
+  return nameservers
 
 ST-SIZE_ ::= 7
 ST-MTIME_ ::= 9
