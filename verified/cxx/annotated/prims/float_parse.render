@@ -20,6 +20,24 @@ double strtod(char *start, char **end);
 int isspace(int c);
 //@ requires 0 <= c &*& c <= 255;
 //@ ensures true;
+struct PrimitivePolicy;
+typedef struct PrimitivePolicy PrimitivePolicy;
+typedef int ObjectHeap_AllocationResult;
+PrimitivePolicy *Process_policy(Process *self);
+//@ requires true;
+//@ ensures true;
+bool PrimitivePolicy_is_untrusted(PrimitivePolicy *self);
+//@ requires true;
+//@ ensures true;
+bool Process_should_allow_external_allocation(Process *self, word size);
+//@ requires true;
+//@ ensures true;
+bool Process_sandbox_floor_allows(Process *self, word size);
+//@ requires true;
+//@ ensures true;
+void ObjectHeap_set_last_allocation_result(ObjectHeap *self, ObjectHeap_AllocationResult result);
+//@ requires true;
+//@ ensures true;
 
 @prototypes
 @render src/primitive_core.cc toit::parse_float_buffer
@@ -68,6 +86,9 @@ PRIMITIVE(float_parse)
   bool terminated = is_string(_raw_input) && to == input.length();
   const uint8* bytes = input.address() + from;
   word length = to - from;
+  if (length > 4096 && process->policy()->is_untrusted()) {
+    FAIL(OUT_OF_RANGE);
+  }
   //@ borrow_slice(source, (uint8 *)bytes, length);
   //@ assert [?q]uchars((uint8 *)bytes, length, ?bs);
   //@ open [q]uchars((uint8 *)bytes, length, bs);
@@ -89,6 +110,15 @@ PRIMITIVE(float_parse)
     //@ close blob_hole(objs, H, source);
     //@ close validation_slice(objs, H, source, (uint8 *)bytes, length);
   } else {
+    if (!process->should_allow_external_allocation(length + 1)) {
+      //@ return_slice(source, (uint8 *)bytes);
+      FAIL(ALLOCATION_FAILED);
+    }
+    if (!process->sandbox_floor_allows(length + 1)) {
+      process->object_heap()->set_last_allocation_result(ObjectHeap::ALLOCATION_HIT_LIMIT);
+      //@ return_slice(source, (uint8 *)bytes);
+      FAIL(ALLOCATION_FAILED);
+    }
     uint8* copy = static_cast<uint8*>(malloc(static_cast<size_t>(length) + 1));
     if (copy == null) {
       //@ return_slice(source, (uint8 *)bytes);

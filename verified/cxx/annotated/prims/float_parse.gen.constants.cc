@@ -17,6 +17,7 @@ static_assert((Error::ERROR_SHIFT) == (2), "Error_ERROR_SHIFT");
 static_assert(vf_same<decltype(Error::ERROR_SHIFT), decltype(2)>::value, "type of Error_ERROR_SHIFT");
 static_assert((Error::ERROR_TAG) == (((uword)3)), "Error_ERROR_TAG");
 static_assert(vf_same<decltype(Error::ERROR_TAG), decltype(((uword)3))>::value, "type of Error_ERROR_TAG");
+static_assert((ObjectHeap::ALLOCATION_HIT_LIMIT) == (1), "ObjectHeap_ALLOCATION_HIT_LIMIT");
 static_assert((Program::ALLOCATION_FAILED_INDEX) == (7), "Program_ALLOCATION_FAILED_INDEX");
 static_assert((Program::ERROR_INDEX) == (12), "Program_ERROR_INDEX");
 static_assert((Program::OUT_OF_RANGE_INDEX) == (21), "Program_OUT_OF_RANGE_INDEX");

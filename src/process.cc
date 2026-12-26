@@ -29,6 +29,17 @@
 #ifdef TOIT_ESP32
 #include <esp_heap_caps.h>
 #include <sdkconfig.h>
+#elif defined(TOIT_EC618)
+extern "C" size_t xPortGetFreeHeapSize(void);
+#ifndef CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB
+#define CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB 16
+#endif
+#ifndef CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB
+#define CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB 16
+#endif
+#ifndef CONFIG_TOIT_SANDBOX_START_KB
+#define CONFIG_TOIT_SANDBOX_START_KB 16
+#endif
 #endif
 
 namespace toit {
@@ -324,6 +335,7 @@ String* Process::allocate_string(word length) {
 #endif
     return null;
   }
+  memset(memory, 0, length);
   memory[length] = '\0';  // External strings should be zero-terminated.
   String* result = object_heap()->allocate_external_string(length, memory, true);
   if (result != null) {
@@ -355,7 +367,7 @@ String* Process::allocate_string(const char* content) {
 word Process::sandbox_heap_floor() {
   // Without sandboxes there is no floor: the checks behind it fold away.
   if (!SANDBOX_SUPPORTED) return 0;
-#if defined(TOIT_ESP32)
+#if defined(TOIT_ESP32) || defined(TOIT_EC618)
   return static_cast<word>(CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB) * KB;
 #elif defined(TOIT_EMBEDDED)
   return 0;
@@ -365,7 +377,7 @@ word Process::sandbox_heap_floor() {
 }
 
 word Process::sandbox_growth_headroom() {
-#if defined(TOIT_ESP32)
+#if defined(TOIT_ESP32) || defined(TOIT_EC618)
   return static_cast<word>(CONFIG_TOIT_SANDBOX_GROWTH_HEADROOM_KB) * KB;
 #elif defined(TOIT_EMBEDDED)
   return 0;
@@ -375,7 +387,7 @@ word Process::sandbox_growth_headroom() {
 }
 
 word Process::sandbox_start_bytes() {
-#if defined(TOIT_ESP32)
+#if defined(TOIT_ESP32) || defined(TOIT_EC618)
   return static_cast<word>(CONFIG_TOIT_SANDBOX_START_KB) * KB;
 #elif defined(TOIT_EMBEDDED)
   return 0;
@@ -389,6 +401,8 @@ word Process::system_free_bytes() {
   // The memory the system process and the install-time verifier allocate
   // from (heap pages, malloc).
   return static_cast<word>(heap_caps_get_free_size(MALLOC_CAP_8BIT));
+#elif defined(TOIT_EC618)
+  return static_cast<word>(xPortGetFreeHeapSize());
 #elif defined(TOIT_FREERTOS)
   return 0;
 #else
@@ -536,11 +550,22 @@ bool Process::append_system_message_locked(SystemMessage* system, int reply_to) 
   const word factor = PolicyQuotas::RECEIVER_FACTOR;
   bool room = mailbox_has_room(mailbox_count_, 1, quotas.max_mailbox_messages, factor) &&
       mailbox_has_room(mailbox_bytes_, size, quotas.max_mailbox_bytes, factor);
-  // Quotas of a messaging-restricted sender. They protect every receiver,
-  // including the system process, from being flooded by sandboxed code.
+  // Quotas of a messaging-restricted sender. Enforced against the sender
+  // group's shared outbound MailboxBudget across all receivers (so one
+  // sandbox neither amplifies its quota across 65 receivers nor starves
+  // sibling sandboxes at a shared provider), falling back to the receiver's
+  // restricted counters only for synthetic messages without a sender budget.
   if (room && system->is_restricted()) {
-    room = mailbox_has_room(restricted_count_, 1, system->restricted_max_count(), 1) &&
-        mailbox_has_room(restricted_bytes_, size, system->restricted_max_bytes(), 1);
+    MailboxBudget* budget = system->sender_budget();
+    if (budget != null) {
+      room = mailbox_has_room(budget->count(), 1, system->restricted_max_count(), 1) &&
+          mailbox_has_room(budget->bytes(), size, system->restricted_max_bytes(), 1) &&
+          mailbox_has_room(restricted_count_, 0 + 1, 0, 1) &&
+          mailbox_has_room(restricted_bytes_, size, 0, 1);
+    } else {
+      room = mailbox_has_room(restricted_count_, 1, system->restricted_max_count(), 1) &&
+          mailbox_has_room(restricted_bytes_, size, system->restricted_max_bytes(), 1);
+    }
   }
   // The sandbox heap floor: the memory of a message to or from a sandbox.
   if (room) room = message_floor_allows_locked(system, size);
@@ -601,6 +626,9 @@ bool Process::take_floor_refusal() {
 }
 
 void Process::charge_simulated_message_locked(SystemMessage* system, word size) {
+  if (system->is_restricted()) {
+    if (MailboxBudget* budget = system->sender_budget()) budget->charge_and_retain(size);
+  }
 #ifndef TOIT_FREERTOS
   // Only while the system heap is simulated (-Xsandbox_system_heap).
   if (Flags::sandbox_system_heap > 0 && is_floor_charged(system)) simulated_sandbox_bytes += size;
@@ -608,6 +636,9 @@ void Process::charge_simulated_message_locked(SystemMessage* system, word size) 
 }
 
 void Process::uncharge_simulated_message_locked(SystemMessage* system, word size) {
+  if (system->is_restricted()) {
+    if (MailboxBudget* budget = system->sender_budget()) budget->refund_and_release(size);
+  }
 #ifndef TOIT_FREERTOS
   if (Flags::sandbox_system_heap > 0 && is_floor_charged(system)) simulated_sandbox_bytes -= size;
 #endif

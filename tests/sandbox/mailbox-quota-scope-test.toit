@@ -3,21 +3,15 @@
 // be found in the tests/LICENSE file.
 
 /**
-Characterizes the scope of the mailbox quotas (see "Threats tested" in
-  docs/sandbox-policy.md). This test documents two open design gaps; it
-  asserts the current behavior and must be updated when they are closed.
+Verifies sender-attributed outbound mailbox quotas (`MailboxBudget`):
 
-The per-sender mailbox quota of a sandbox (max_mailbox_messages,
-  max_mailbox_bytes) is enforced per receiver, on the sum of the messages
-  of all messaging-restricted senders in that receiver's mailbox:
-
-1. It isn't a per-sender budget over all receivers: a sandbox fills every
-  receiver it may send to (up to 64 granted providers and the system
-  process) up to the quota. Here sandbox A fills two providers that don't
-  process their messages.
-2. It isn't per sender either: once sandbox A filled a provider's
-  mailbox, sandbox B can't send a single message to that provider until
-  the provider drains its mailbox.
+1. A sandbox's mailbox quota (`max_mailbox_messages`, `max_mailbox_bytes`) is
+   a single outbound budget across ALL receivers (providers and the system
+   process): once sandbox A fills provider 0 with QUOTA messages, its total
+   outbound budget is exhausted and it can send 0 messages to provider 1.
+2. Each sandbox has its own `MailboxBudget`: sandbox A filling its outbound
+   quota at provider 0 does NOT starve sandbox B from sending its own QUOTA
+   messages to provider 0.
 */
 
 import expect show *
@@ -100,12 +94,13 @@ fill pid/int -> int:
   return sent
 
 run-a:
-  // Each receiver takes QUOTA messages from us: the quota is not a budget
-  // over all receivers.
+  // Outbound budget is shared across all receivers: filling the first
+  // provider exhausts our QUOTA, leaving 0 for the second provider.
   counts := provider-pids.map: fill it
-  expect-equals [QUOTA, QUOTA] counts
+  expect-equals [QUOTA, 0] counts
 
 run-b:
-  // Sandbox A's messages take up our quota at the providers.
+  // Sandbox A's queued messages are charged to A's budget, not ours: we still
+  // get our full QUOTA across the providers.
   counts := provider-pids.map: fill it
-  expect-equals [0, 0] counts
+  expect-equals [QUOTA, 0] counts

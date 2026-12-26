@@ -163,10 +163,11 @@ static Object* blit_with_destination(Process* process, Object** __args, MutableB
   }
   if (dest_line_stride == 0 && src_line_stride == 0) FAIL(INVALID_ARGUMENT);
   if (dest_pixel_stride < 0 && operation == ADD_16_LE) FAIL(INVALID_ARGUMENT);
+  const PrimitivePolicy* policy = process->policy();
   bool fits = blit_rows(src.address(), src.length(), src_pixel_stride, src_line_stride,
                         dest->address(), dest->length(), dest_pixel_stride, dest_line_stride,
                         pixels_per_line, lookup, shift, mask, operation,
-                        process->policy()->limits_run_time());
+                        policy->is_untrusted() || policy->limits_run_time());
   if (!fits) FAIL(OUT_OF_RANGE);
   return process->null_object();
 }

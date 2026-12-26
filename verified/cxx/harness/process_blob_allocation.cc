@@ -6,6 +6,7 @@
 #endif
 static void* reserve_bytes(size_t);
 static void release_bytes(void*);
+static void* zero_external_string(void*, int, size_t);
 #define private public
 #define protected public
 #define malloc reserve_bytes
@@ -13,7 +14,9 @@ static void release_bytes(void*);
 #include "process.h"
 #undef malloc
 #undef free
+#define memset zero_external_string
 #include "process.cc"
+#undef memset
 #include "interpreter_v2.cc"
 #undef protected
 #undef private
@@ -26,7 +29,15 @@ static word length, quota, cost, charged;
 static bool string;
 static uint8* memory;
 static bool malloc_fails, header_fails;
-static unsigned internal, external, limits, requests, releases, charges, refunds;
+static unsigned internal, external, limits, requests, releases, charges, refunds, string_clears;
+
+static void* zero_external_string(void* p, int value, size_t n) {
+  CXXV_ASSERT(string && memory != nullptr && p == memory && value == 0 &&
+              n == static_cast<uword>(length) && !string_clears,
+              "clear the admitted external string payload before publishing");
+  ++string_clears;
+  return p;
+}
 
 static void* reserve_bytes(size_t n) {
   CXXV_ASSERT(limits == 1 && cost >= 0 && cost <= quota && !requests &&
@@ -68,7 +79,8 @@ String* ObjectHeap::allocate_internal_string(word n) {
 }
 String* ObjectHeap::allocate_external_string(word n, uint8* p, bool dispose) {
   CXXV_ASSERT(this == process_under_test.object_heap() && string && n == length && p == memory && p[n] == 0 &&
-              charged == n + 1 && dispose && !external, "publish the terminated, charged buffer with disposal enabled");
+              string_clears == 1 && charged == n + 1 && dispose && !external,
+              "publish the terminated, charged buffer with disposal enabled");
   ++external;
   return header_fails ? nullptr : &string_header;
 }

@@ -76,6 +76,7 @@ class SystemServiceManager extends ServiceProvider
 
   waiting_/Map ::= {:}  // Map<uuid, List<DiscoveryResource>>
   waiting-by-pid_/Map ::= {:}  // Map<int, int>
+  output-budgets_/Map ::= {:}  // Map<int, SandboxOutputBudget_>
 
   // Limits for sandboxed (untrusted) processes. Everything they register
   // here lives in the system process, which has no heap limit, so without
@@ -84,6 +85,7 @@ class SystemServiceManager extends ServiceProvider
   static MAX-UNTRUSTED-WAITING ::= 16      // Pending discoveries per process.
   static MAX-UNTRUSTED-STRING-SIZE ::= 128 // Size of a uuid, name or tag.
   static MAX-UNTRUSTED-TAGS ::= 8
+  static MAX-OUTPUT-BUDGET-GROUPS_ ::= 256
 
   /**
   Called with the group id of a sandboxed process; returns its container
@@ -106,7 +108,7 @@ class SystemServiceManager extends ServiceProvider
     super "system/service-discovery" --major=0 --minor=1 --patch=1
     provides ServiceDiscoveryService.SELECTOR --handler=this --id=0
     install
-    (SandboxPrintServiceProvider).install
+    (SandboxPrintServiceProvider this).install
 
   /**
   Whether the sandboxed process group $gid may use the service with the
@@ -213,6 +215,8 @@ class SystemServiceManager extends ServiceProvider
     waiting_.get uuid --if-present=: | resources/List |
       resources.do: | resource/DiscoveryResource |
         if is-visible_ service --untrusted=resource.untrusted --untrusted-providers=resource.untrusted-providers --allowed=resource.allowed:
+          if resource.untrusted:
+            catch: process-grant-send_ resource.pid service.pid
           resource.notify_ (array-of-services_ [service])
 
     // Register the process as a service manager and signal
@@ -331,8 +335,12 @@ class SystemServiceManager extends ServiceProvider
       result[index++] = service.tags
     return result
 
-  watch pid/int target/int -> none:
+  watch pid/int target/any -> none:
+    if target is not int or target < 0: throw "INVALID_ARGUMENT"
     if pid == target: return
+    if is-untrusted_ pid:
+      if not (process-grant-send_ pid (-1 - target)):
+        throw "PERMISSION_DENIED"
     // A watch can arrive after the stop notification has already been handled.
     // Report that terminal state now rather than retaining an unwakeable watch.
     error := catch --unwind=(: it != "INVALID_ARGUMENT"):
@@ -341,6 +349,21 @@ class SystemServiceManager extends ServiceProvider
       process-send_ pid SYSTEM-RPC-NOTIFY-TERMINATED_ target
       return
     (service-managers_.get pid --init=(: {})).add target
+
+  admit-sandbox-output gid/int bytes/int -> bool:
+    budget/SandboxOutputBudget_? := output-budgets_.get gid
+    if not budget:
+      if output-budgets_.size >= MAX-OUTPUT-BUDGET-GROUPS_: return false
+      budget = SandboxOutputBudget_
+      output-budgets_[gid] = budget
+    dropped := budget.admit bytes
+    if dropped < 0: return false
+    if dropped > 0:
+      write-on-stdout_ "[$dropped console messages from sandbox group $gid dropped]" true
+    return true
+
+  on-group-stop gid/int -> none:
+    output-budgets_.remove gid
 
   on-process-stop pid/int -> none:
     service-managers_.remove pid
@@ -374,6 +397,41 @@ class SystemServiceManager extends ServiceProvider
     unreachable  // <-- TODO(kasper): nasty
 
 /**
+Per-container token bucket bounding console output (prints and repeated stack
+  traces) from sandboxed groups so one noisy sandbox cannot starve a UART
+  console or drown other containers' output.
+*/
+class SandboxOutputBudget_:
+  static BURST-BYTES ::= 16 * 1024
+  static REFILL-BYTES-PER-S ::= 4 * 1024
+
+  tokens_/int := BURST-BYTES
+  last-us_/int := Time.monotonic-us
+  dropped_/int := 0
+
+  /**
+  Charges $bytes against the group's console budget.
+  Returns `-1` when dropped (over budget), or the count of previously dropped
+    messages (`>= 0`) when admitted.
+  */
+  admit bytes/int -> int:
+    now := Time.monotonic-us
+    elapsed-us := now - last-us_
+    if elapsed-us > 0:
+      added := (elapsed-us * REFILL-BYTES-PER-S) / 1_000_000
+      if added > 0:
+        tokens_ = min BURST-BYTES (tokens_ + added)
+        last-us_ = now
+    charge := max 1 bytes
+    if tokens_ < charge:
+      dropped_++
+      return -1
+    tokens_ -= charge
+    previously-dropped := dropped_
+    dropped_ = 0
+    return previously-dropped
+
+/**
 A print service in the system process for sandboxed (untrusted) clients.
 
 Sandboxed processes can't write to stdout themselves, so their $print
@@ -382,8 +440,9 @@ Sandboxed processes can't write to stdout themselves, so their $print
 */
 class SandboxPrintServiceProvider extends ServiceProvider implements PrintService ServiceHandler:
   static MAX-MESSAGE-SIZE ::= 4096
+  manager_/SystemServiceManager
 
-  constructor:
+  constructor .manager_:
     super "system/print/sandbox" --major=0 --minor=1 --tags=[TAG-SANDBOX-ONLY]
     provides PrintService.SELECTOR --handler=this
 
@@ -393,17 +452,41 @@ class SandboxPrintServiceProvider extends ServiceProvider implements PrintServic
   handle index/int arguments/any --gid/int --client/int -> any:
     if index == PrintService.PRINT-INDEX:
       if arguments is not string: throw "WRONG_OBJECT_TYPE"
-      return print arguments
+      return print-sandboxed_ arguments --gid=gid
     unreachable
 
-  print message/string -> none:
+  static sanitize-console_ message/string --gid/int -> string:
+    has-ctrl := false
+    for i := 0; i < message.size; i++:
+      b := message.at --raw i
+      if b == '\r' or b == 0x1b:
+        has-ctrl = true
+        break
+    if has-ctrl:
+      cleaned := ByteArray message.size
+      for i := 0; i < message.size; i++:
+        b := message.at --raw i
+        cleaned[i] = (b == '\r' or b == 0x1b) ? '?' : b
+      message = cleaned.to-string
+    // Prevent sandboxes from spoofing VM/system bracketed diagnostics
+    // (such as "[wifi]", "[system]", or drop notices) at column 0.
+    if not message.is-empty and (message.at --raw 0) == '[':
+      message = "[sandbox $gid] $message"
+    return message
+
+  print-sandboxed_ message/string --gid/int -> none:
     if message.size > MAX-MESSAGE-SIZE:
       // Cut at a character boundary. UTF-8 continuation bytes are
       // 0b10xx_xxxx.
       end := MAX-MESSAGE-SIZE
       while end > 0 and (message.at --raw end) & 0xc0 == 0x80: end--
       message = message[..end] + "..."
+    message = sanitize-console_ message --gid=gid
+    if not (manager_.admit-sandbox-output gid (message.size + 1)): return
     write-on-stdout_ message true
+
+  print message/string -> none:
+    print-sandboxed_ message --gid=0
 
 /**
 Checks the services list of a launch policy (see

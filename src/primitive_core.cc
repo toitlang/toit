@@ -1125,6 +1125,9 @@ PRIMITIVE(float_parse) {
   bool terminated = is_string(_raw_input) && to == input.length();
   const uint8* bytes = input.address() + from;
   word length = to - from;
+  if (length > 4096 && process->policy()->is_untrusted()) {
+    FAIL(OUT_OF_RANGE);
+  }
   // strtod skips leading whitespace, but float.parse rejects it.
   if (isspace(bytes[0])) {
     FAIL(ERROR);
@@ -1134,6 +1137,13 @@ PRIMITIVE(float_parse) {
   if (terminated) {
     parsed = parse_float_buffer(bytes, length, &result);
   } else {
+    if (!process->should_allow_external_allocation(length + 1)) {
+      FAIL(ALLOCATION_FAILED);
+    }
+    if (!process->sandbox_floor_allows(length + 1)) {
+      process->object_heap()->set_last_allocation_result(ObjectHeap::ALLOCATION_HIT_LIMIT);
+      FAIL(ALLOCATION_FAILED);
+    }
     uint8* copy = static_cast<uint8*>(malloc(static_cast<size_t>(length) + 1));
     if (copy == null) {
       FAIL(ALLOCATION_FAILED);

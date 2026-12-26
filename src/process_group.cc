@@ -15,6 +15,7 @@
 
 #include "process_group.h"
 
+#include "messaging.h"
 #include "objects_inline.h"
 #include "os.h"
 #include "process.h"
@@ -33,6 +34,10 @@ ProcessGroup::ProcessGroup(int id, Program* program, AlignedMemoryBase* memory, 
     , policy_(policy) {}
 
 ProcessGroup::~ProcessGroup() {
+  if (outbound_budget_ != null) {
+    Locker locker(OS::process_mutex());
+    outbound_budget_->release();
+  }
 #ifndef TOIT_NO_CXX_INTERPRETER
   delete method_entries_;
 #endif
@@ -132,8 +137,21 @@ ProcessGroup* ProcessGroup::create(int id, Program* program, AlignedMemoryBase* 
     }
 #endif
   }
+  MailboxBudget* outbound_budget = null;
+  if (policy->restricts_messaging()) {
+    outbound_budget = _new MailboxBudget();
+    if (outbound_budget == null) {
+#ifndef TOIT_NO_CXX_INTERPRETER
+      delete entries;
+#endif
+      delete v2_methods;
+      PrimitivePolicy::release(policy);
+      return null;
+    }
+  }
   ProcessGroup* result = _new ProcessGroup(id, program, memory, policy);
   if (result == null) {
+    delete outbound_budget;
 #ifndef TOIT_NO_CXX_INTERPRETER
     delete entries;
 #endif
@@ -143,6 +161,7 @@ ProcessGroup* ProcessGroup::create(int id, Program* program, AlignedMemoryBase* 
   }
   result->method_entries_ = entries;
   result->v2_methods_ = v2_methods;
+  result->outbound_budget_ = outbound_budget;
   return result;
 }
 

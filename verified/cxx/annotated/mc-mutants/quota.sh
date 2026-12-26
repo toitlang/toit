@@ -46,6 +46,12 @@ qm_run() {
   spawn cpp_violation "$1" ILP32 32 mailbox_quota_run "$2" "$3" "$4" "$5" --unwind 5
   spawn cpp_violation "$1" ILP32-esp32 32 mailbox_quota_run "$2" "$3" "$4" "$5" --unwind 5 "${ESP32_CONFIG[@]}"
 }
+qm_sender_budget() {
+  spawn cpp_violation "$1" LP64 64 mailbox_sender_budget "$2" "$3" "$4" "$5" --unwind 4 --memory-leak-check
+  spawn cpp_violation "$1" ILP32 32 mailbox_sender_budget "$2" "$3" "$4" "$5" --unwind 4 --memory-leak-check
+  spawn cpp_violation "$1" ILP32-abi 32 mailbox_sender_budget "$2" "$3" "$4" "$5" --unwind 4 --memory-leak-check "${DEVICE_ABI_FLAGS[@]}"
+  spawn cpp_violation "$1" ILP32-esp32 32 mailbox_sender_budget "$2" "$3" "$4" "$5" --unwind 4 --memory-leak-check "${ESP32_CONFIG[@]}"
+}
 qm_blob() {
   spawn cpp_violation "$1" LP64 64 process_blob_allocation "$2" "$3" "$4" "$5" --memory-leak-check
   spawn cpp_violation "$1" ILP32 32 process_blob_allocation "$2" "$3" "$4" "$5" --memory-leak-check
@@ -278,6 +284,29 @@ qm_run mailbox-quota-run-bytes-quota-field process.cc \
   "the mailbox stays within the receiver's quotas and the error replies' allowance" \
   "mailbox_has_room(mailbox_bytes_, size, quotas.max_mailbox_bytes, factor)" \
   "mailbox_has_room(mailbox_bytes_, size, quotas.max_mailbox_messages, factor)"
+
+# ---------------------------------------------------------------------------
+# mailbox-sender-budget (sender-attributed MailboxBudget across receivers +
+# refcounted lifetime after sender ProcessGroup teardown).
+qm_sender_budget mailbox-sender-budget-uncharged messaging.h \
+  "enforce sender outbound budget across all receivers without cross-sender starvation" \
+  "  void charge_and_retain(word size) {
+    refs_++;
+    count_++;
+    bytes_ += size;
+  }" \
+  "  void charge_and_retain(word size) {
+    refs_++;
+  }"
+qm_sender_budget mailbox-sender-budget-unrefunded messaging.h \
+  "refund and release sender budgets as queued messages drain" \
+  "    count_--;
+    bytes_ -= size;" \
+  "    bytes_ -= size;"
+qm_sender_budget mailbox-sender-budget-leak messaging.h \
+  "dereference failure: forgotten memory: dynamic_1_value" \
+  "if (--refs_ == 0) delete this;" \
+  "if (--refs_ < 0) delete this;"
 # A restricted sender admitted one message beyond its quota: the base case.
 qm_run mailbox-quota-run-restricted-room process.cc \
   "the restricted senders' messages stay within the restricted quotas" \
@@ -481,6 +510,10 @@ qm_blob process-blob-allocation-internal-terminator process.cc \
 qm_blob process-blob-allocation-unterminated process.cc \
   "publish the terminated, charged buffer with disposal enabled" \
   "  memory[length] = '\\0';" ""
+# An external string's payload not zero-filled before publishing.
+qm_blob process-blob-allocation-string-unzeroed process.cc \
+  "clear the admitted external string payload before publishing" \
+  "  memset(memory, 0, length);" "  memset(memory, 1, length);"
 # An internal byte array's length rounded up to words.
 qm_blob process-blob-allocation-internal-rounded process.cc \
   "pass the original array length to internal allocation" \

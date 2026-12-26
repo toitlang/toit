@@ -93,11 +93,6 @@ bool MessageDecoder::decode_rpc_reply_id(const uint8* message, int* id) {
   *id = value;
   return true;
 }
-SystemMessage::SystemMessage(int type, int gid, int pid, uint8* data)
-    : type_(type)
-    , gid_(gid)
-    , pid_(pid)
-    , data_(data) {}
 void SystemMessage::free_data_and_externals() { data_ = null; }
 #endif
 

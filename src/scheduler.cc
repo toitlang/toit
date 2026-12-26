@@ -322,6 +322,9 @@ message_err_t Scheduler::send_message_from(Process* sender, int process_id, Syst
     return MESSAGE_PERMISSION_DENIED;
   }
   const PrimitivePolicy* policy = sender->policy();
+  if (policy->restricts_messaging() && message->is_restricted()) {
+    message->set_sender_budget(sender->group()->outbound_budget());
+  }
   if (process_id < 0) {
     message_err_t result = send_system_message(locker, message);
     if (result != MESSAGE_OK) delete message;
@@ -368,6 +371,17 @@ Scheduler::GrantResult Scheduler::grant_send(int pid, int target) {
   Process* process = find_process(locker, pid);
   if (process == null) return GRANT_NO_SUCH_PROCESS;
   ProcessGroup* group = process->group();
+  if (target < 0) {
+    int query_target = -1 - target;
+    if (!group->policy()->restricts_messaging()) return GRANT_OK;
+    if (group->may_send_to(query_target)) return GRANT_OK;
+    Process* target_process = find_process(locker, query_target);
+    if (target_process != null &&
+        (target_process == boot_process_ || target_process->group() == group)) {
+      return GRANT_OK;
+    }
+    return GRANT_NO_SUCH_PROCESS;
+  }
   if (!group->policy()->restricts_messaging()) return GRANT_OK;
   // The system process and the own group are always allowed targets, so
   // they don't take up room in the allowed-target set.
@@ -376,6 +390,15 @@ Scheduler::GrantResult Scheduler::grant_send(int pid, int target) {
       (target_process == boot_process_ || target_process->group() == group)) {
     return GRANT_OK;
   }
+  if (group->grant_send_to(target)) return GRANT_OK;
+  // Reclaim grant slots of terminated processes before failing with QUOTA_EXCEEDED.
+  word kept = 0;
+  for (word i = 0; i < group->grants_count_; i++) {
+    if (find_process(locker, group->grants_[i]) != null) {
+      group->grants_[kept++] = group->grants_[i];
+    }
+  }
+  group->grants_count_ = kept;
   return group->grant_send_to(target) ? GRANT_OK : GRANT_QUOTA_EXCEEDED;
 }
 

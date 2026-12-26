@@ -155,6 +155,12 @@ for alloc_abi in LP64:64 ILP32:32 ILP32-4k:32; do
     $'  String::cast(result)->_raw_set_hash_code(String::NO_HASH_CODE);\n  String::MutableBytes bytes(String::cast(result));' \
     $'  String::MutableBytes bytes(String::cast(result));' \
     "${alloc_x[@]}"
+  # The internal string payload not zero-filled.
+  spawn cpp_violation internal-string-allocation-unzeroed "$alloc_a" "$alloc_b" internal_string_allocation heap.cc \
+    "clear exactly the requested payload bytes" \
+    "  memset(bytes.address(), 0, length);" \
+    "  memset(bytes.address(), 1, length);" \
+    "${alloc_x[@]}"
 
   # boxed-allocation. A large integer stored through a 32-bit value (its
   # upper half lost).

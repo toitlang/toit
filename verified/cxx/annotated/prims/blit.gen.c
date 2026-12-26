@@ -24,13 +24,19 @@ struct PrimitivePolicy { PolicyQuotas quotas_; };
 typedef struct PrimitivePolicy PrimitivePolicy;
 // The process owns a reference to its group's immutable policy.
 /*@
+fixpoint PrimitivePolicy *blit_policy_of(Process *p);
+fixpoint bool blit_is_untrusted(PrimitivePolicy *pol);
 fixpoint int blit_run_time(Process *p);
 fixpoint int blit_cpu_budget(Process *p);
 @*/
 PrimitivePolicy *Process_policy(Process *self);
   //@ requires [?f]process(self, ?prog, ?ids);
-  /*@ ensures [f]process(self, prog, ids) &*& [_]result->quotas_.max_run_time_us |-> blit_run_time(self) &*&
+  /*@ ensures [f]process(self, prog, ids) &*& result == blit_policy_of(self) &*&
+              [_]result->quotas_.max_run_time_us |-> blit_run_time(self) &*&
               [_]result->quotas_.cpu_budget_us |-> blit_cpu_budget(self); @*/
+bool PrimitivePolicy_is_untrusted(PrimitivePolicy *self);
+  //@ requires true;
+  //@ ensures result == blit_is_untrusted(self);
 // C++: src/primitive_policy.h toit::PolicyQuotas::limits_run_time
 bool PolicyQuotas_limits_run_time(PolicyQuotas *self);
 //@ requires [?f]self->max_run_time_us |-> ?run &*& [?g]self->cpu_budget_us |-> ?cpu;
@@ -389,10 +395,11 @@ Object *blit_with_destination(Process *process, Object **__args, MutableBlob *de
   //@ open [_]blob_result(after, H2, STRINGS_OR_BYTE_ARRAYS, sa, sl, sb);
   //@ int counter = create_ghost_cell<int>(0);
   //@ close blit_views(sa, sl, da, dl, (uint8 *)lookup, blit_state(after, H2, process), counter, 0);
-  bool fits = blit_rows(Blob_address(&src), Blob_length(&src), src_pixel_stride, src_line_stride, MutableBlob_address(dest), MutableBlob_length(dest), dest_pixel_stride, dest_line_stride, pixels_per_line, lookup, shift, mask, operation, PrimitivePolicy_limits_run_time(Process_policy(process)));
+  PrimitivePolicy *policy = Process_policy(process);
+  bool fits = blit_rows(Blob_address(&src), Blob_length(&src), src_pixel_stride, src_line_stride, MutableBlob_address(dest), MutableBlob_length(dest), dest_pixel_stride, dest_line_stride, pixels_per_line, lookup, shift, mask, operation, PrimitivePolicy_is_untrusted(policy) || PrimitivePolicy_limits_run_time(policy));
   //@ open blit_views(sa, sl, da, dl, (uint8 *)lookup, blit_state(after, H2, process), counter, _);
   //@ leak ghost_cell<int>(counter, _);
-  //@ assert fits == (!(blit_run_time(process) > 0 || blit_cpu_budget(process) > 0) || blit_visits(sl, src_pixel_stride, src_line_stride, dl, dest_pixel_stride, dest_line_stride, pixels_per_line, operation) <= 4*(sl+dl)+0x10000);
+  //@ assert fits == (!(blit_is_untrusted(blit_policy_of(process)) || blit_run_time(process) > 0 || blit_cpu_budget(process) > 0) || blit_visits(sl, src_pixel_stride, src_line_stride, dl, dest_pixel_stride, dest_line_stride, pixels_per_line, operation) <= 4*(sl+dl)+0x10000);
   if (!fits) {
     return (Object *)((uword)((int)(Program_OUT_OF_RANGE_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }

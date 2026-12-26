@@ -25,6 +25,7 @@
 
 namespace toit {
 
+class MailboxBudget;
 class ProcessGroup;
 
 // The scheduler has a linked list of groups, manipulated under the
@@ -86,6 +87,9 @@ class ProcessGroup : public ProcessGroupList::Element {
   // the scheduler lock held.
   OutOfMemoryReportLimiter* out_of_memory_report_limiter() { return &out_of_memory_report_limiter_; }
 
+  // Sender-attributed outbound mailbox budget for messaging-restricted groups.
+  MailboxBudget* outbound_budget() const { return outbound_budget_; }
+
  private:
   const int id_;
   Program* const program_;
@@ -107,6 +111,7 @@ class ProcessGroup : public ProcessGroupList::Element {
   word grants_count_ = 0;
 
   OutOfMemoryReportLimiter out_of_memory_report_limiter_;
+  MailboxBudget* outbound_budget_ = null;
 
   ProcessGroup(int id, Program* program, AlignedMemoryBase* memory, const PrimitivePolicy* policy);
 

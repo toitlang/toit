@@ -38,6 +38,7 @@ class Container:
   gid_/int ::= ?
   pids_/Set? := null
   resources/Set ::= {}
+  traced_/bool := false
 
   /**
   The policy the container runs with: a policy kind (see
@@ -561,6 +562,7 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
 
   on-container-stop_ container/Container error/int -> none:
     containers-by-id_.remove container.id
+    service-manager_.on-group-stop container.id
     // If we've got an error in an image that run with the run.critical
     // flag, we treat that as a fatal error and terminate the system process.
     if error != 0 and container.critical:
@@ -594,6 +596,13 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     else if type == SYSTEM-TRACE_:
       // Any process can send trace messages; drop malformed ones.
       if arguments is not ByteArray: return
+      if container and container.is-sandboxed:
+        if not container.traced_:
+          // Always print the first trace of a sandboxed container in full.
+          container.traced_ = true
+        else:
+          estimated-bytes := (arguments.size * 4) / 3 + 32
+          if not (service-manager_.admit-sandbox-output gid estimated-bytes): return
       origin-id/uuid.Uuid? ::= trace-find-origin-id arguments
       origin/ContainerImage? ::= origin-id and lookup-image origin-id
       if not (origin and origin.trace arguments):

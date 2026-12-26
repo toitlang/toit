@@ -22,6 +22,24 @@ double strtod(char *start, char **end);
 int isspace(int c);
 //@ requires 0 <= c &*& c <= 255;
 //@ ensures true;
+struct PrimitivePolicy;
+typedef struct PrimitivePolicy PrimitivePolicy;
+typedef int ObjectHeap_AllocationResult;
+PrimitivePolicy *Process_policy(Process *self);
+//@ requires true;
+//@ ensures true;
+bool PrimitivePolicy_is_untrusted(PrimitivePolicy *self);
+//@ requires true;
+//@ ensures true;
+bool Process_should_allow_external_allocation(Process *self, word size);
+//@ requires true;
+//@ ensures true;
+bool Process_sandbox_floor_allows(Process *self, word size);
+//@ requires true;
+//@ ensures true;
+void ObjectHeap_set_last_allocation_result(ObjectHeap *self, ObjectHeap_AllocationResult result);
+//@ requires true;
+//@ ensures true;
 // C++: src/primitive_core.cc toit::parse_float_buffer
 bool parse_float_buffer(uint8 *bytes, word length, double *value);
 //@ requires [?q]uchars((uint8 *)bytes, length, ?bs) &*& [q]u_character((uint8 *)bytes + length, 0) &*& double__(value, _) &*& 0 < length;
@@ -118,6 +136,9 @@ Object *primitive_float_parse(Process *process, Object **__args)
   bool terminated = is_string(_raw_input) && to == Blob_length(&input);
   uint8 *bytes = Blob_address(&input) + from;
   word length = to - from;
+  if (length > 4096 && PrimitivePolicy_is_untrusted(Process_policy(process))) {
+    return (Object *)((uword)((int)(Program_OUT_OF_RANGE_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
+  }
   //@ borrow_slice(source, (uint8 *)bytes, length);
   //@ assert [?q]uchars((uint8 *)bytes, length, ?bs);
   //@ open [q]uchars((uint8 *)bytes, length, bs);
@@ -137,6 +158,15 @@ Object *primitive_float_parse(Process *process, Object **__args)
     //@ close blob_hole(objs, H, source);
     //@ close validation_slice(objs, H, source, (uint8 *)bytes, length);
   } else {
+    if (!Process_should_allow_external_allocation(process, length + 1)) {
+      //@ return_slice(source, (uint8 *)bytes);
+      return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
+    }
+    if (!Process_sandbox_floor_allows(process, length + 1)) {
+      ObjectHeap_set_last_allocation_result(Process_object_heap(process), ObjectHeap_ALLOCATION_HIT_LIMIT);
+      //@ return_slice(source, (uint8 *)bytes);
+      return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
+    }
     uint8 *copy = (uint8 *)malloc((size_t)length + 1);
     if (copy == 0) {
       //@ return_slice(source, (uint8 *)bytes);
