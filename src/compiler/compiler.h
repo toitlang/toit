@@ -135,20 +135,39 @@ class Compiler {
   ///
   /// This mode does not run the program or generates any snapshots. It simply
   /// prints out the found information.
+  ///
+  /// If [accepts_unresolved_calls] is true, a virtual call that doesn't
+  /// resolve yields one of the methods with the same name. Signature help
+  /// uses this to find the overloads of calls that are still being written.
   void lsp_hover(const char* source_path,
                  int line_number,
                  int column_number,
+                 bool accepts_unresolved_calls,
                  const PipelineConfiguration& configuration);
+
+  /// Finds the call that surrounds the given location.
+  ///
+  /// The language server uses this information to show the signature of the
+  /// function that is called.
+  void lsp_signature_help(const char* source_path,
+                          int line_number,
+                          int column_number,
+                          const PipelineConfiguration& configuration);
 
   /// Finds all references for the identifier at the given location.
   ///
   /// @param source_path  The file containing the cursor (LspSelection target).
   /// @param entry_path   The compilation entry point (may differ for cross-file
   ///                     rename when the cursor file is a dependency).
+  ///
+  /// If [only_editable] is true, only reports references that the user can
+  /// edit (and thus rename): targets and references in the SDK or in
+  /// non-path packages are skipped.
   void lsp_references(const char* source_path,
                       const char* entry_path,
                       int line_number,
                       int column_number,
+                      bool only_editable,
                       const PipelineConfiguration& configuration);
 
   /// Checks whether the symbol at the given location can be renamed.
@@ -166,6 +185,11 @@ class Compiler {
                     const PipelineConfiguration& configuration);
 
   /// Emits semantic tokens for the given source_path.
+  void lsp_import_paths(const char* from_path,
+                        const std::vector<const char*>& target_paths,
+                        const PipelineConfiguration& configuration);
+  void lsp_inlay_hints(const char* source_path,
+                       const PipelineConfiguration& configuration);
   void lsp_semantic_tokens(const char* source_path,
                            const PipelineConfiguration& configuration);
 

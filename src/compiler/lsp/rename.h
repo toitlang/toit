@@ -112,7 +112,15 @@ class FindReferencesHandler : public LspSelectionHandler {
 
   void definition(ir::Node* ir_node, Source::Range name_range) override;
 
-  ir::Node* target() const { return target_; }
+  /// Returns the target the cursor is on.
+  ///
+  /// Must only be called after the resolution has finished, as some targets
+  /// aren't fully resolved when the handler is called.
+  ir::Node* target();
+
+  /// Returns the virtual call the cursor is on, or null if it isn't on one.
+  ir::CallVirtual* cursor_call() const { return cursor_call_; }
+
   /// Returns the source range at the cursor position (the usage site).
   ///
   /// This is the range of the identifier the user clicked on, which may
@@ -127,6 +135,11 @@ class FindReferencesHandler : public LspSelectionHandler {
 
   SourceManager* source_manager_;
   ir::Node* target_ = null;
+  ir::CallVirtual* cursor_call_ = null;
+  // The method and the name of the named argument the cursor is on, if the
+  // parameters of the method weren't resolved when the handler was called.
+  ir::Method* named_argument_method_ = null;
+  Symbol named_argument_name_ = Symbol::invalid();
   Source::Range cursor_range_ = Source::Range::invalid();
 };
 
@@ -138,6 +151,16 @@ class FindReferencesHandler : public LspSelectionHandler {
 /// type annotations, field-storing parameters, show/export clauses,
 /// and toitdoc references.
 ///
+/// If [only_editable] is true, then only references that the user can edit
+/// are emitted. In that mode, no references are emitted for targets in the
+/// SDK or in non-path packages, and references from such sources are
+/// skipped. This is the mode that is used for renaming.
+///
+/// If [virtual_targets] is not null, it contains the methods the type checker
+/// resolved virtual calls to. The program must then be type-checked. Without
+/// it, virtual calls are matched by name and shape, and, if that is
+/// ambiguous, by the proximity of the call to the target.
+///
 /// Does not return — calls exit(0) after emitting all references.
 void find_and_emit_all_references(
     ir::Node* target,
@@ -147,7 +170,9 @@ void find_and_emit_all_references(
     LspProtocol* protocol,
     ToitdocRegistry* toitdocs,
     const std::vector<Resolver::ShowExportReference>& show_export_references,
-    const std::vector<Resolver::ClassHierarchyReference>& class_hierarchy_references);
+    const std::vector<Resolver::ClassHierarchyReference>& class_hierarchy_references,
+    const std::vector<std::pair<ir::CallVirtual*, ir::Method*>>* virtual_targets,
+    bool only_editable);
 
 } // namespace toit::compiler
 } // namespace toit

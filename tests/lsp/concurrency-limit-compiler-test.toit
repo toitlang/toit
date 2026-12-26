@@ -36,8 +36,10 @@ run-requests client/LspClient mock-compiler/MockCompiler --limit/int -> none:
   client.send-did-open --uri=uri --text="Ignored content"
 
   // Every completion request now runs a compiler that waits for us.
+  // The second completion refers to a declaration. The output is cut in the
+  // middle of the third one, which is then dropped.
   mock-compiler.set-completion-result --sync
-      "\n0\n0\n0\n0\nfoo\n-1\nbar\n-1\n"
+      "\n0\n0\n0\n0\nfoo\n-1\n\n-1\n-1\nbar\n3\n/non-existing/declaration.toit\n10\n20\nbaz\n3\n\n-1\n-"
 
   // The requests must overlap, so we must not wait for idle in between.
   client.always-wait-for-idle = false

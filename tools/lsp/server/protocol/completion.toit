@@ -78,8 +78,77 @@ class CompletionItem extends MapWrapper:
     map_["label"] = label
     if kind != -1: map_["kind"] = kind
 
+  constructor.from-map json-map/Map: super json-map
+
   set-text-edit edit/TextEdit: map_["textEdit"] = edit
   label -> string: return at_ "label"
+
+  /**
+  The data that is preserved between a completion request and a
+    'completionItem/resolve' request.
+  */
+  data -> CompletionItemData?:
+    return lookup_ "data": CompletionItemData.from-json it
+
+  data= value/CompletionItemData -> none:
+    map_["data"] = value.to-json
+
+  /**
+  A human-readable string with additional information about this item, like
+    type or symbol information.
+  */
+  detail -> string?:
+    return lookup_ "detail"
+
+  detail= value/string -> none:
+    map_["detail"] = value
+
+  /** Sets the documentation of this item. The $markdown is in markdown format. */
+  set-documentation --markdown/string -> none:
+    map_["documentation"] = {
+      "kind": "markdown",
+      "value": markdown,
+    }
+
+/**
+The location of the declaration a $CompletionItem refers to.
+
+The server uses this information to provide the signature and the
+  documentation of the item when the client resolves it.
+
+Completion lists are big, and every item carries its data. The data is
+  thus kept small: it is sent as a list of 4 integers, and the file of the
+  declaration is only an index into a table that the server keeps for the
+  response the item is part of.
+*/
+class CompletionItemData:
+  /** The id of the completion response the item is part of. */
+  response-id / int
+  /** The index of the file of the declaration in the table of the response. */
+  path-index / int
+  /** The offset of the start of the declaration in its file. */
+  start / int
+  /** The offset of the end of the declaration in its file. */
+  end / int
+
+  constructor --.response-id --.path-index --.start --.end:
+
+  /**
+  Parses the given $json data.
+
+  The data comes back from the client and can't be trusted. Returns null if
+    it isn't data that was created with $to-json.
+  */
+  static from-json json/any -> CompletionItemData?:
+    if json is not List or json.size != 4: return null
+    json.do: if it is not int or it < 0: return null
+    return CompletionItemData
+        --response-id=json[0]
+        --path-index=json[1]
+        --start=json[2]
+        --end=json[3]
+
+  to-json -> List: return [response-id, path-index, start, end]
 
 /**
 A collection of $CompletionItem elements.
