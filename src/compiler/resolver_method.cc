@@ -3965,6 +3965,11 @@ ir::Expression* MethodResolver::_assign_index(ast::Binary* node,
         // NOTE: this changes the tree into a DAG for Literal nodes.
         arguments_builder_store.add(argument);
       } else {
+        if (argument->is_block()) {
+          // The argument is needed twice, but blocks can't be stored in the temporary variable.
+          report_error(argument->range(), "Can't use a block as index of a compound assignment");
+          argument = zone_new<ir::Error>(argument->range(), list_of(argument));
+        }
         auto tmp = create_temp(argument);
         arguments_builder_read.add(zone_new<ir::ReferenceLocal>(tmp, 0, argument->range()));
         arguments_builder_store.add(zone_new<ir::ReferenceLocal>(tmp, 0, argument->range()));
