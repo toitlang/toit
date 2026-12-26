@@ -3,6 +3,7 @@
 // found in the lib/LICENSE file.
 
 import io
+import monitor
 import net
 import net.udp
 import net.tcp
@@ -508,6 +509,11 @@ convert-to-socket-address_ address/List offset/int=0 -> net.SocketAddress:
 class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin io.CloseableOutMixin:
   static WRITE-DATA-SIZE-MAX_ /int ::= 2048
 
+  // Makes a read wait until an interrupted one knows whether it has received something.
+  receive-mutex_/monitor.Mutex ::= monitor.Mutex
+  // What an interrupted read has received. The next one returns it.
+  unread_/any := null
+
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
 
@@ -523,7 +529,40 @@ class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin
     return read_
 
   read_ -> ByteArray?:
-    return (client_ as NetworkServiceClientBase).socket-read handle_
+    return receive_ NetworkService.SOCKET-READ-INDEX
+
+  /**
+  Calls the service method with the given $index to receive data.
+
+  The provider might already have taken the data from its socket when a timeout or a
+    cancelation interrupts the call. The next call returns this data then. The
+    socket is closed if the provider doesn't tell in time whether there is any,
+    since a stream with a gap is worse than none.
+  */
+  receive_ index/int -> any:
+    return receive-mutex_.do:
+      handle := handle_
+      result := unread_
+      if result:
+        unread_ = null
+      else:
+        result = client_.invoke_ index handle --if-interrupted=: | is-known/bool late |
+          if is-known: unread_ = late
+          else: abandon_
+      result
+
+  /**
+  Closes this socket without waiting for the provider.
+
+  The provider might not have answered for a while, or the deadline of this task has
+    passed. A different task sends the request to close the socket, and waits for the
+    answer.
+  */
+  abandon_ -> none:
+    handle := close-handle_
+    if not handle: return
+    task --background --name="Close socket"::
+      catch --trace: client_._close-resource_ handle
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
     return try-write_ data from to
@@ -553,7 +592,7 @@ class UdpSocketResourceProxy_ extends SocketResourceProxy_ implements udp.Socket
     super client handle
 
   receive -> udp.Datagram:
-    result ::= (client_ as NetworkServiceClientBase).udp-receive handle_
+    result ::= receive_ NetworkService.UDP-RECEIVE-INDEX
     return udp.Datagram result[0] (convert-to-socket-address_ result 1)
 
   send datagram/udp.Datagram -> none:
@@ -635,6 +674,11 @@ class TcpSocketResourceProxy_ extends SocketResourceProxy_ implements tcp.Socket
     client.socket-set-option handle_ NetworkService.SOCKET-OPTION-TCP-NO-DELAY value
 
 class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.ServerSocket:
+  // Makes an accept wait until an interrupted one knows whether it has got a connection.
+  accept-mutex_/monitor.Mutex ::= monitor.Mutex
+  // The connection that an interrupted accept has got. The next one returns it.
+  unclaimed_/TcpSocketResourceProxy_? := null
+
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
 
@@ -642,10 +686,39 @@ class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.
     client ::= client_ as NetworkServiceClientBase
     return convert-to-socket-address_ (client.socket-local-address handle_)
 
+  /**
+  Accepts a connection.
+
+  The provider might already have accepted one when a timeout or a cancelation
+    interrupts the call. The next call returns this connection then.
+  */
   accept -> tcp.Socket:
     client ::= client_ as NetworkServiceClientBase
-    socket ::= client.tcp-accept handle_
-    return TcpSocketResourceProxy_ client socket
+    return accept-mutex_.do:
+      handle := handle_
+      socket := unclaimed_
+      if socket:
+        unclaimed_ = null
+      else:
+        accepted := client.invoke_ NetworkService.TCP-ACCEPT-INDEX handle --if-interrupted=: | is-known/bool late |
+          if is-known:
+            unclaimed_ = TcpSocketResourceProxy_ client late
+            // Another task might have closed this server in the meantime.
+            if is-closed: close-unclaimed_
+        socket = TcpSocketResourceProxy_ client accepted
+      socket
+
+  close -> none:
+    try:
+      super
+    finally:
+      close-unclaimed_
+
+  close-unclaimed_ -> none:
+    socket := unclaimed_
+    unclaimed_ = null
+    // Often runs after a timeout, when a request to the provider would fail at once.
+    if socket: socket.abandon_
 
 class ProxyingSocketResource_ extends ServiceResource:
   socket/any ::= ?
