@@ -522,7 +522,7 @@ test-synchronized-write pin1/int pin2/int:
 
   // The manager must not access a closed channel.
   out2.close
-  expect-throw "ALREADY_CLOSED": synchronizer.reset
+  expect-throw "CLOSED": synchronizer.reset
   synchronizer.close
   channels1.close
 

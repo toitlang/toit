@@ -1175,7 +1175,7 @@ class SynchronizationManager:
   None of the channels must be closed.
   */
   reset -> none:
-    if (channels_.any: | channel/Out | channel.resource_ == null): throw "ALREADY_CLOSED"
+    if (channels_.any: | channel/Out | channel.resource_ == null): throw "CLOSED"
     rmt-sync-manager-reset_ resource_
 
 /**
