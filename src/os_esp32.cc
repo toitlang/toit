@@ -21,6 +21,7 @@
 #include <esp_chip_info.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_rom_sys.h>
 #include <esp_sleep.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -99,8 +100,8 @@ int OS::toit_heap_caps_flags_for_metadata() {
 }
 
 void panic_put_char(char c) {
-  while (((READ_PERI_REG(UART_STATUS_REG(CONFIG_ESP_CONSOLE_UART_NUM)) >> UART_TXFIFO_CNT_S)&UART_TXFIFO_CNT) >= 126) ;
-  WRITE_PERI_REG(UART_FIFO_REG(CONFIG_ESP_CONSOLE_UART_NUM), c);
+  // The console isn't necessarily a UART. The ROM function writes to the configured one.
+  esp_rom_printf("%c", c);
 }
 
 void panic_put_string(const char* str) {
