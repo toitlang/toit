@@ -178,15 +178,14 @@ Calls the given $block but throws an exception if a timeout of $ms milliseconds
   is exceeded.
 */
 with-timeout --ms/int [block]:
-  return with-timeout --us=ms*1000 block
+  return Task_.current.with-deadline_ (monotonic-deadline_ --ms=ms) block
 
 /**
 Calls the given $block but throws an exception if a timeout of $us microseconds
   is exceeded.
 */
 with-timeout --us/int [block]:
-  deadline := Time.monotonic-us + us
-  return Task_.current.with-deadline_ deadline block
+  return Task_.current.with-deadline_ (monotonic-deadline_ --us=us) block
 
 /**
 Enters and calls the given critical $block.
