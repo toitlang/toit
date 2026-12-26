@@ -30,9 +30,9 @@ Exit Code: 0
 ==================
 // Installing again yields an error.
 ==================
-OK
+Aborted
 [pkg, install, --local, pkg]
-Package 'pkg' installed with prefix 'pkg'.
+Error: Project already has a package with prefix 'pkg'.
 ==================
 // Installing a package where the directory name is not the package name.
 ==================
