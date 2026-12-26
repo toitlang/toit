@@ -450,7 +450,24 @@ class BleReadWriteElement : public BleCallbackResource {
       os_mbuf_free_chain(mbuf_received_);
       mbuf_received_ = null;
     } else {
-      os_mbuf_concat(mbuf_received_, mbuf);
+      // The program hasn't read the previous value yet. Each packet occupies one of the few
+      // receive buffers. Once all of them are in use nothing arrives anymore, not
+      // even the response that the program might be waiting for before it reads this
+      // value. Most packets are much smaller than a buffer, so use the space
+      // that is left in the last one if possible.
+      os_mbuf* last = mbuf_received_;
+      while (os_mbuf* next = SLIST_NEXT(last, om_next)) last = next;
+      int length = 0;
+      for (os_mbuf* current = mbuf; current; current = SLIST_NEXT(current, om_next)) {
+        length += current->om_len;
+      }
+      if (length <= OS_MBUF_TRAILINGSPACE(last)) {
+        // Can't fail, as it doesn't need another buffer.
+        os_mbuf_appendfrom(mbuf_received_, mbuf, 0, length);
+        os_mbuf_free_chain(mbuf);
+      } else {
+        os_mbuf_concat(mbuf_received_, mbuf);
+      }
     }
   }
 
