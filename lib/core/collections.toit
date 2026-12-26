@@ -278,6 +278,14 @@ abstract class List extends CollectionBase:
 
   /** Replaces this[$index..$index+($to-$from)[ with $source[$from..$to[ */
   replace index/int source from/int=0 to/int=source.size -> none:
+    if source is ListSlice_:
+      // Use the underlying list. The positions must be relative to the same list
+      // to find the right direction when a list is copied onto itself.
+      slice := source as ListSlice_
+      if not 0 <= from <= to <= slice.size: throw "OUT_OF_BOUNDS"
+      from += slice.from_
+      to += slice.from_
+      source = slice.list_
     len := to - from
     if index <= from:
       len.repeat:
@@ -306,7 +314,13 @@ abstract class List extends CollectionBase:
   */
   add-all collection/Collection -> none:
     old-size := size
-    resize old-size + collection.size
+    added := collection.size
+    resize old-size + added
+    if collection is List:
+      // Don't use `do`, as the collection could be this list, which has already
+      // been resized.
+      replace old-size collection 0 added
+      return
     index := old-size
     collection.do: this[index++] = it
 
@@ -505,7 +519,8 @@ abstract class List extends CollectionBase:
 
   map_ target/List [block] -> List:
     this-size := size
-    target.resize this-size
+    // Slices can't be resized, but can be mapped in place.
+    if not identical target this: target.resize this-size
     this-size.repeat: target[it] = block.call this[it]
     // It is an error to modify the list (in size) while iterating over it.
     assert: size == this-size
@@ -2248,6 +2263,10 @@ abstract class HashedInsertionOrderedCollection_:
 
   /** Removes all elements of $collection from this instance. */
   remove-all collection/Collection -> none:
+    if identical collection this:
+      // The collection must not be modified while iterating over it.
+      clear
+      return
     collection.do: remove it --if-absent=: null
 
   /**
@@ -3475,7 +3494,11 @@ class Deque extends List implements Collection:
     else:
       if end_ + collection.size > backing_.size:
         backing_.resize (end_ + collection.size)
-      backing_.replace end_ collection
+      if collection is List:
+        backing_.replace end_ collection
+      else:
+        index := end_
+        collection.do: backing_[index++] = it
       end_ += collection.size
 
   /// See $Collection.do.
