@@ -361,7 +361,12 @@ class Task_ implements Task:
     while true:
       process-messages_
       // Check if we got resumed through the message processing.
-      if state_ == STATE-RUNNING: return
+      if state_ == STATE-RUNNING:
+        // The other running tasks have waited longer than this one. Without the
+        // transfer they would never run if this happens every time, for example
+        // because handling the messages takes longer than a short sleep.
+        if not identical this next-running_: task-transfer-to_ next-running_ false
+        return
       // If this task not the only task left, we unlink it from
       // the linked list of running tasks, mark it suspended and
       // transfer to the next running task.

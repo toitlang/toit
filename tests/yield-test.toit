@@ -12,6 +12,8 @@ main:
   test-alone-runs-resumed-task
   test-wait-alone
   test-wait-with-yielding-task
+  test-wait-with-pending-notification
+  test-late-sleep
 
 // Running tasks take turns in the order in which they were started.
 test-round-robin:
@@ -87,4 +89,64 @@ test-wait-with-yielding-task:
   sleep --ms=10
   stop = true
   expect yields > 0
+  yield
+
+monitor Waiter:
+  // Waits for a notification that is already in the mailbox when the wait starts.
+  wait-for-pending-notification -> none:
+    timer := Timer_
+    timer.set-target this
+    timer.arm Time.monotonic-us + 1_000
+    while not task-has-messages_: null
+    evaluated := false
+    await:
+      result := evaluated
+      evaluated = true
+      result
+    timer.close
+
+// A wait lets the other tasks run, even if the wait is over as soon as it has
+// handled the messages. Otherwise a task that sleeps for a shorter time than it
+// takes to handle its messages keeps the others from running.
+test-wait-with-pending-notification:
+  stop := false
+  turns := 0
+  task::
+    while not stop:
+      turns++
+      yield
+  waiter := Waiter
+  // No yield when the monitor method ends.
+  critical-do:
+    3.repeat:
+      before := turns
+      waiter.wait-for-pending-notification
+      expect turns > before
+  stop = true
+  yield
+
+// A sleep whose time is already over lets the other tasks run, too. Otherwise a
+// periodic task that is always late keeps them from running.
+test-late-sleep:
+  stop := false
+  turns := 0
+  task::
+    while not stop:
+      turns++
+      yield
+  [0, -5].do: | ms/int |
+    before := turns
+    sleep --ms=ms
+    expect turns > before
+  // The task can be canceled in the meantime.
+  canceled := false
+  sleeper := task::
+    try:
+      sleep --ms=0
+    finally:
+      canceled = Task.current.is-canceled
+  task:: sleeper.cancel
+  3.repeat: yield
+  expect canceled
+  stop = true
   yield
