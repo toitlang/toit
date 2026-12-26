@@ -70,6 +70,17 @@ monitor Latch:
     value_ = value
     state_ = exception ? STATE-HAS-EXCEPTION_ : STATE-HAS-VALUE_
 
+  /**
+  Variant of $set that never yields.
+
+  It can be used in a cleanup when there isn't any memory left: it doesn't allocate,
+    and it needs less stack.
+  */
+  set-without-yield_ value/any --exception/bool -> none:
+    value_ = value
+    state_ = exception ? STATE-HAS-EXCEPTION_ : STATE-HAS-VALUE_
+    resume_ --state-changed
+
   /** Whether this latch has already a value or an exception set. */
   has-value -> bool:
     return state_ != STATE-UNSET_
