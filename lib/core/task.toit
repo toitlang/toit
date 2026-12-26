@@ -290,11 +290,17 @@ class Task_ implements Task:
 
       // If no services are defined and only background tasks are
       // alive at this point, we terminate the process gracefully.
-      task-count := task-count_ - 1
-      task-background := task-background_
-      if background_: task-background--
-      if task-count == task-background and ServiceManager_.is-empty:
-        __exit__ 0
+      task-count/int := ?
+      task-background/int := ?
+      while true:
+        task-count = task-count_ - 1
+        task-background = task-background_
+        if background_: task-background--
+        if task-count != task-background or not ServiceManager_.is-empty: break
+        if not task-has-messages_: __exit__ 0
+        // The remaining messages could still start new tasks.
+        if not identical this next-running_: task-transfer-to_ next-running_ false
+        evaluate-and-trace_: process-messages_
 
       // We still have tasks left, so we need to update the counts
       // and process messages until some other running task can
@@ -302,7 +308,8 @@ class Task_ implements Task:
       task-count_ = task-count
       task-background_ = task-background
       while identical this previous-running_:
-        __yield__
+        // The system doesn't wake us up for finalizers that are already waiting.
+        if not task-has-messages_: __yield__
         evaluate-and-trace_: process-messages_
 
       // Mark this task as terminated and unlink it from the

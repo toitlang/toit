@@ -87,10 +87,22 @@ pending-rpc-reply_/Array_? := null
 message-processor_/MessageProcessor_ := MessageProcessor_ null
 
 /**
+The number of messages that $process-messages_ handles before it lets the tasks
+  of this process run.
+*/
+MESSAGES-PER-TURN_ ::= 16
+
+/**
 Processes the incoming messages sent to tasks in this process.
 
 If we're already processing messages in another task, there is
   no need to take any action here.
+
+Returns when there are no messages left. If a task is ready to run, already returns
+  after $MESSAGES-PER-TURN_ messages. Otherwise the tasks would never run if other
+  processes send messages faster than this process handles them. They couldn't even
+  close the resource that sends the messages. This also applies to the current task,
+  unless it is waiting.
 */
 process-messages_:
   if is-processing-messages_: return
@@ -104,7 +116,12 @@ process-messages_:
       critical-do --no-respect-deadline:
         MessageProcessor_.invoke-handler SYSTEM-RPC-REPLY_ pending
       pending-rpc-reply_ = null
+    handled := 0
     while task-has-messages_:
+      if handled >= MESSAGES-PER-TURN_:
+        self := Task_.current
+        if self.state_ == Task_.STATE-RUNNING or not identical self self.next-running_: break
+      handled++
       message := task-receive-message_
       // Recorded before anything else that can run out of memory.
       if message is Array_ and message[0] == SYSTEM-RPC-REPLY_:

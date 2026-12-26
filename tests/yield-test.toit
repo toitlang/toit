@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import expect show *
+import system show process-stats STATS-INDEX-GC-COUNT
 
 // Tests `yield` and the waits in monitors, alone and with other tasks.
 
@@ -14,6 +15,8 @@ main:
   test-wait-with-yielding-task
   test-wait-with-pending-notification
   test-late-sleep
+  test-flood
+  test-remaining-messages
 
 // Running tasks take turns in the order in which they were started.
 test-round-robin:
@@ -150,3 +153,96 @@ test-late-sleep:
   expect canceled
   stop = true
   yield
+
+/** Sends the next message whenever it handles one, so there is always one waiting. */
+class FloodHandler implements SystemMessageHandler_:
+  static TYPE ::= 999
+  // Ends the flood if no task gets to stop it.
+  static LIMIT ::= 20_000
+  handled := 0
+  stop := false
+
+  start -> none:
+    set-system-message-handler_ TYPE this
+    handled = 0
+    stop = false
+    send_
+
+  on-message type/int gid/int pid/int message/any -> none:
+    handled++
+    if handled == LIMIT: stop = true
+    if not stop: send_
+
+  send_ -> none:
+    process-send_ Process.current.id TYPE null
+
+// Tasks run, even if there is always another message.
+test-flood:
+  flood := FloodHandler
+  // The current task is the only one that is ready to run.
+  flood.start
+  3.repeat: yield
+  sleep --ms=1
+  flood.stop = true
+  expect flood.handled < FloodHandler.LIMIT
+  yield
+
+  // Other tasks are ready to run, too.
+  flood.start
+  turns := 0
+  task::
+    while not flood.stop:
+      turns++
+      yield
+  10.repeat: yield
+  sleep --ms=1
+  // A task that ends handles messages, too.
+  task:: null
+  10.repeat: yield
+  flood.stop = true
+  expect flood.handled < FloodHandler.LIMIT
+  expect turns >= 20
+  yield
+
+COUNT ::= 100
+
+class CountingHandler implements SystemMessageHandler_:
+  static TYPE ::= 997
+  parent/int
+  handled := 0
+  constructor .parent:
+  on-message type/int gid/int pid/int message/any -> none:
+    if ++handled != COUNT: return
+    // Keeps the process alive.
+    task:: process-send_ parent TYPE COUNT
+
+class ResultHandler implements SystemMessageHandler_:
+  result := null
+  on-message type/int gid/int pid/int message/any -> none: result = message
+
+wait-for-result [block] -> any:
+  handler := ResultHandler
+  set-system-message-handler_ CountingHandler.TYPE handler
+  block.call Process.current.id
+  with-timeout --ms=10_000:
+    while not handler.result: sleep --ms=1
+  return handler.result
+
+// A process handles all its messages before it ends.
+test-remaining-messages:
+  [false, true].do: | with-task/bool |
+    result := wait-for-result: | parent/int |
+      spawn::
+        set-system-message-handler_ CountingHandler.TYPE (CountingHandler parent)
+        if with-task:
+          task --background::
+            while true: yield
+        // Finalizers are handled first. They don't keep the process alive.
+        COUNT.repeat: add-finalizer Object:: null
+        gc-now
+        COUNT.repeat: process-send_ Process.current.id CountingHandler.TYPE null
+    expect-equals COUNT result
+
+gc-now:
+  before := (process-stats)[STATS-INDEX-GC-COUNT]
+  while (process-stats)[STATS-INDEX-GC-COUNT] == before: ByteArray 1000
