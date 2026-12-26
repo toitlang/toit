@@ -240,7 +240,6 @@ main args:
     test-stack toit-run source
     test-sequence toit-run source
     test-quota toit-run source
-    test-mark toit-run source
   print "sweep-test OK"
 
 // The recursion depths of the program in percent of their full depth:

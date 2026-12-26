@@ -31,7 +31,7 @@ uword toit_v2_current_stack(void* p) { return 0; }
 uword toit_v2_allocate_instance(void* p, uword c) { return 0; }
 uword toit_v2_allocate_double(void* p, uint64_t b) { return 0; }
 uword toit_v2_allocate_exception(void* p, uword v, uword k, const uword* w, uword c) { return 0; }
-uword toit_v2_allocate_array(void* p, uword l, uword f) { return 0; }
+void toit_v2_collect(void* p, uword s) {}
 uword toit_v2_grow_stack(void* p, uword n) { return 0; }
 uword toit_v2_try_allocate_large_integer(void* p, int64_t v) { return 0; }
 uword toit_v2_try_allocate_double(void* p, uint64_t b) { return 0; }

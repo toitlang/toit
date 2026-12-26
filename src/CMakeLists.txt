@@ -314,12 +314,6 @@ endif()
 if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
   target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_SWEEP)
 endif()
-# The evacuating collection's glue (hosts, verified/CMakeLists.txt
-# TOIT_SANDBOX_RUST_GC_EVACUATE, which needs the sweep's; verified/gc/
-# EVACUATE.md). PUBLIC for the same reason.
-if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
-  target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_EVACUATE)
-endif()
 # The proved minor collection on top of the proved collector (verified/CMakeLists.txt,
 # TOIT_SANDBOX_RUST_GC_GEN; hosts only; src/sandbox_gc.cc). PUBLIC for the
 # same reason (TwoSpaceHeap's layout).
@@ -344,17 +338,6 @@ if (TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED)
               -P "${CMAKE_CURRENT_SOURCE_DIR}/../toolchains/idf/components/toit/gc_glue_iram.cmake"
       VERBATIM)
   endif()
-endif()
-# The C++ prototypes of the sandbox collectors (src/sandbox_gc.cc: the
-# copying and the in-place collector, TOIT_SANDBOX_GC=copying|inplace, the
-# heap dumps of verified/gc's differential test, TOIT_GC_STATS): hosts
-# only, for measurements and tests; default off, so that a default build
-# has the generational collector's code exactly as the C++ proofs see it
-# (verified/cxx).
-option(TOIT_SANDBOX_GC_PROTOTYPES "Link the C++ prototypes of the sandbox collectors (hosts)" OFF)
-if (TOIT_SANDBOX_GC_PROTOTYPES AND TOIT_SANDBOX_ENABLED AND NOT ${TOIT_IS_EMBEDDED})
-  # PUBLIC for the same reason as TOIT_SANDBOX_RUST_GC above.
-  target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_GC_PROTOTYPES TOIT_SANDBOX_COPYING_HEAP)
 endif()
 if (TOIT_VERIFIED_CORE_ENABLED)
   target_compile_definitions(toit_vm PRIVATE TOIT_VERIFIED_CORE)

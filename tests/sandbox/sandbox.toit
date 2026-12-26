@@ -178,16 +178,20 @@ sandbox-test arguments/any -> none
 run-attack arguments/Map [attack] -> none:
   exception := catch: attack.call arguments
   if exception == null:
-    print "ATTACK SUCCEEDED"
+    catch: print "ATTACK SUCCEEDED"
     exit EXIT-ATTACK-SUCCEEDED
   expected := arguments.get "error"
   matches := expected == null
       or exception == expected
       or (expected is List and expected.contains exception)
   if not matches:
-    print "UNEXPECTED EXCEPTION: $exception (expected $expected)"
+    err := catch: print "UNEXPECTED EXCEPTION: $exception (expected $expected)"
+    if err != null and err != "QUOTA_EXCEEDED": throw err
     exit EXIT-WRONG-ERROR
-  print "attack failed as expected: $exception"
+  // An attack that filled its own outbound mailbox budget cannot send a
+  // diagnostic console RPC while the target is still holding its messages.
+  print-error := catch: print "attack failed as expected: $exception"
+  if print-error != null and print-error != "QUOTA_EXCEEDED": throw print-error
   exit EXIT-ATTACK-FAILED
 
 run-driver --error/any --exit/int --refused/string? --quotas/Map? --trusted/bool --provide-services/bool --services/List --busy-sibling-ms/int? --prepare/Lambda? --during/Lambda? -> none:

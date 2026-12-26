@@ -176,8 +176,3 @@ call FreeList::add_region src/third_party/dartino/object_memory_mark_sweep.cc Ol
 call FreeListRegion::single_free_word_header src/third_party/dartino/object_memory_mark_sweep.cc OldSpace::sweep -- c++gc
 call FreeListRegion::create_at src/third_party/dartino/object_memory.h FreeList::add_region -- c++gc: the C++ old space's free regions (callers above)
 call HeapObject::_set_header src/objects.cc FreeListRegion::create_at -- c++gc: a free region's header (caller above)
-
-# The verify mode's walks over the proved collector's pages.
-call FreeListRegion::single_free_word_header src/sandbox_gc.cc SandboxRustCollector::verify_minor_after -- read: steps over one-word fillers
-call FreeListRegion::single_free_word_header src/sandbox_gc.cc SandboxRustCollector::verify_old_cards -- read: steps over one-word fillers
-call FreeListRegion::single_free_word_header src/sandbox_gc.cc SandboxRustCollector::verify_sweep -- read: steps over one-word fillers

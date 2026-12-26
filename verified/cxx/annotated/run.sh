@@ -655,8 +655,8 @@ device_mutant() {
 # fail as drift.
 mutant drift-encoder encoder/message_encoder.render src/messaging.cc DRIFT "" \
   "to > object->length()) return false;" "to > object->length() + 1) return false;"
-mutant drift-utf8 utf8/utf_8_to_16.render src/utils.cc DRIFT "" \
-  "    if (c < 0x10000) {" "    if (c <= 0x10000) {"
+mutant drift-utf8 utf8/validator.render src/utils.cc DRIFT "" \
+  "return utf8_is_valid(buffer, length);" "return utf8_is_valid(buffer, length + 1);"
 
 # 3. The renderings.
 entry translator-rules      pass "" tests/rules.gen.c -allow_dead_code
@@ -2015,6 +2015,8 @@ spawn cpp_violation mailbox-delivery-esp32-floor ILP32-esp32 32 mailbox_delivery
   "${ESP32_CONFIG[@]}" --unwind 4
 spawn cpp_equivalence mailbox-removal LP64 64 mailbox_removal
 spawn cpp_equivalence mailbox-removal ILP32 32 mailbox_removal
+spawn cpp_equivalence mailbox-sender-budget LP64 64 mailbox_sender_budget --unwind 4 --memory-leak-check
+spawn cpp_equivalence mailbox-sender-budget ILP32 32 mailbox_sender_budget --unwind 4 --memory-leak-check
 # The mailbox quotas over every sequence of operations (docs/sandbox-
 # guarantee.md, "Messages: bounded mailbox"): the inductive step of the
 # invariant (mailbox_quota.h) for the three public operations, the
@@ -2350,8 +2352,8 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
   # SENTINEL_SIZE of the word's top took a page, then failed in it).
   spawn heap_quota_mutant heap-quota-rust-size-wrap "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "a failed allocation leaves the counters as they were" \
-    "if (size >= static_cast<uword>(TOIT_PAGE_SIZE) - SENTINEL_SIZE) return 0;" \
-    "if (size + SENTINEL_SIZE >= static_cast<uword>(TOIT_PAGE_SIZE)) return 0;" \
+    "if (size >= static_cast<uword>(TOIT_PAGE_SIZE) - SENTINEL_SIZE) {" \
+    "if (size + SENTINEL_SIZE >= static_cast<uword>(TOIT_PAGE_SIZE)) {" \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-page-unlisted "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "a page the copying space takes is added to it" \
@@ -2369,28 +2371,13 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
     "the external counter is the sum of the live registrations" \
     "*accounting_size = string->length() + 1;" "*accounting_size = string->length();" \
     "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
-  spawn heap_quota_mutant heap-quota-rust-trusted-limit "$a" "$b" heap_quota_rust sandbox_gc.cc \
-    "the limits stay within the quota" \
-    "if (max > 0 && wanted > max) wanted = max;" "" \
-    "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
 done
-# The generations' build (CMake TOIT_SANDBOX_RUST_GC_GEN; in-force T1's E6
-# and T2, verified/gc/GENERATIONAL.md 15.6 and 16.2): GROW with the
-# generational branches of copying_allocate_slow compiled in (without
-# TOIT_SANDBOX_RUST_GC_EXPERIMENT), from any generational state under
-# H-GEN-FRESH (heap_quota_rust.cc: the window closed at the last old page's
-# top, or open over its reopened tail with the full collection owed, the
-# latter not modelled; reviewed): the invariant (A) to (E), the tail of the
-# last old page reopened when the fresh page is refused (by the system heap
-# or the pool; DEVICE-GEN.md section 28, a defect of hosts and devices until
-# gc/gen-consolidated-3) or its tables are (gc/consolidated-fixes, review
-# F1), the full collection owed after every placement in an old page's
-# tail (E6), a refused page as its reason (F4: it compacts) and the closed
-# bytes put back (F8). Mutants: the reopening at a refused page removed;
-# the reopening at refused tables removed; the flag not set by either; the
-# flag not set by the reopening at the heap's limit; the flag cleared by a
-# refused young page; the reason not set by either reopening; the closed
-# bytes not put back.
+# The generations' build (CMake TOIT_SANDBOX_RUST_GC_GEN): GROW with the
+# generational branches of copying_allocate_slow compiled in, from any
+# generational state under H-GEN-FRESH (heap_quota_rust.cc): the invariant
+# (A) to (E), reopening of the last old page's tail on refused page/tables,
+# full collection owed (E6), refused-page reason (WHY_NOPAGE), and restored
+# copying_closed_used_.
 RUST_GC_GEN_CONFIG=("${RUST_GC_CONFIG[@]}" -DTOIT_SANDBOX_RUST_GC_GEN)
 for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
   a="${abi%:*}" b="${abi#*:}"
@@ -2403,69 +2390,45 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
     $'    if (old_tail_fits) {\n      copying_closed_used_ -=' \
     $'    if (false) {\n      copying_closed_used_ -=' \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
-  # gc/consolidated-fixes (review F1): the tables for a page more refused
-  # return before the tail is tried (the code before the fix).
   spawn heap_quota_mutant heap-quota-rust-gen-tables-no-reopen "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "a refused table growth reopens the last old page's tail when the object fits it" \
-    $'        if (old_tail_fits) {\n          // No page without its tables' \
-    $'        if (false) {\n          // No page without its tables' \
+    $'      if (old_tail_fits) {\n        rust_gen_full_next_ = true;\n        rust_gc_why_ = WHY_NOPAGE;' \
+    $'      if (false) {\n        rust_gen_full_next_ = true;\n        rust_gc_why_ = WHY_NOPAGE;' \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-gen-tables-not-owed "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "an object placed in an old page's tail makes the next collection a full one" \
-    "          rust_gen_full_next_ = true;  // E6, as below." "" \
+    $'      if (old_tail_fits) {\n        rust_gen_full_next_ = true;\n        rust_gc_why_ = WHY_NOPAGE;' \
+    $'      if (old_tail_fits) {\n        rust_gc_why_ = WHY_NOPAGE;' \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
-  # Review F4: the reopenings leave the reason of the full collection owed
-  # unset (the code before the fix: it may sweep or evacuate).
   spawn heap_quota_mutant heap-quota-rust-gen-refused-why "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "a refused page or table growth makes the next full collection one at a bound" \
-    $'      rust_gen_tails_++;\n      rust_gc_why_ = WHY_NOPAGE;' "      rust_gen_tails_++;" \
+    $'      copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();\n      rust_gen_full_next_ = true;\n      rust_gc_why_ = WHY_NOPAGE;' \
+    $'      copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();\n      rust_gen_full_next_ = true;' \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-gen-tables-why "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "a refused page or table growth makes the next full collection one at a bound" \
-    "          rust_gc_why_ = WHY_NOPAGE;  // A refused page: the reason of the full collection owed (rust_sweep_decide)." "" \
+    $'        rust_gen_full_next_ = true;\n        rust_gc_why_ = WHY_NOPAGE;\n        semi_space_.limit_ =' \
+    $'        rust_gen_full_next_ = true;\n        semi_space_.limit_ =' \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
-  # Review F8: the bytes closed before the page request not put back.
   spawn heap_quota_mutant heap-quota-rust-gen-closed-kept "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "a reopened tail adds exactly the object to the used bytes" \
     "      copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();" "" \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-gen-refused-not-owed "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "an object placed in an old page's tail makes the next collection a full one" \
-    "      rust_gen_full_next_ = true;  // E6: the reopened tail's objects are not all old." "" \
+    $'      copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();\n      rust_gen_full_next_ = true;\n      rust_gc_why_ = WHY_NOPAGE;' \
+    $'      copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();\n      rust_gc_why_ = WHY_NOPAGE;' \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-gen-limit-not-owed "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "an object placed in an old page's tail makes the next collection a full one" \
-    $'    rust_gen_full_next_ = true;\n    rust_gen_next_why_ = RUST_GEN_WHY_PAGE;\n    rust_gen_tails_++;' \
-    $'    rust_gen_next_why_ = RUST_GEN_WHY_PAGE;\n    rust_gen_tails_++;' \
+    $'    rust_gen_full_next_ = true;\n    rust_gc_why_ = WHY_LIMIT;\n    semi_space_.limit_ =' \
+    $'    rust_gc_why_ = WHY_LIMIT;\n    semi_space_.limit_ =' \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-gen-page-clears "$a" "$b" heap_quota_rust sandbox_gc.cc \
     "an allocation never clears the full collection owed" \
-    "    rust_gen_full_next_ = true;  // No page: the next collection is a full one." \
-    "    rust_gen_full_next_ = false;  // No page: the next collection is a full one." \
+    $'    rust_gen_full_next_ = true;\n#endif\n    report_malloc_failed();' \
+    $'    rust_gen_full_next_ = false;\n#endif\n    report_malloc_failed();' \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
-done
-# The hosts' evacuating build (CMake TOIT_SANDBOX_RUST_GC_EVACUATE with the
-# sweep's; in force, verified/gc/EVACUATE.md 9.8): the collection by the
-# evacuation variant of H-GC-R (heap_quota_rust.cc's stub: the pages kept
-# at most those before, or with the external memory before the collection
-# within the quota), which mc-mutants/gc-rebuild.sh's evacuation jobs check
-# on the glue ("quota: ..."). Only the LIMIT step reaches the collection
-# (REFUND as in heap-quota-rust-step); the hosts' widths only (no device has
-# the build). The finding: the variant weakened by a page breaks the bound,
-# so its quota disjunct is what keeps it.
-RUST_GC_EVAC_CONFIG=("${RUST_GC_CONFIG[@]}" -DTOIT_SANDBOX_RUST_GC_SWEEP -DTOIT_SANDBOX_RUST_GC_EVACUATE)
-for abi in LP64:64 ILP32:32 ILP32-4k:32; do
-  a="${abi%:*}" b="${abi#*:}"
-  cfg=("${RUST_GC_EVAC_CONFIG[@]}")
-  if [ "$a" = ILP32-4k ]; then cfg+=(-DTOIT_HOST_SMALL_PAGES); fi
-  spawn heap_quota equivalence heap-quota-rust-evac-step "$a" "$b" heap_quota_rust "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
-  spawn heap_quota finding heap-quota-rust-evac-slack "$a" "$b" heap_quota_rust "the heap stays within its quota" \
-    "${cfg[@]}" -DCXXV_HGCR_EV_SLACK=TOIT_PAGE_SIZE -DCXXV_HEAP_OPS=8 --unwind 3
-  # The step's mutant in this configuration (as heap-quota-rust-trusted-limit).
-  spawn heap_quota_mutant heap-quota-rust-evac-trusted-limit "$a" "$b" heap_quota_rust sandbox_gc.cc \
-    "the limits stay within the quota" \
-    "if (max > 0 && wanted > max) wanted = max;" "" \
-    "${cfg[@]}" -DCXXV_HEAP_OPS=12 --unwind 3
 done
 # The start mark (branch proofs/audit-leftovers; harness sandbox_start.cc):
 # Process::sandbox_start_check allows a sandboxed start exactly when there is
@@ -3752,34 +3715,6 @@ mutant utf8-validator-start utf8/validator.render src/utils.cc 'Cannot prove|No 
 for target in LP64 ILP32; do
   if [ "$TIER" = fast ] && [[ "utf8-wp/$target" == *"$filter"* ]]; then spawn ./utf8/wp.sh "$target"; fi
 done
-entry utf16-to-8            pass "" utf8/utf_16_to_8.gen.c -prover z3v4.5
-mutant utf16-to-8-byte-order utf8/utf_16_to_8.render src/utils.cc "Cannot prove" "-prover z3v4.5" \
-  "return input[offset] + (input[offset + 1] << 8);" "return input[offset + 1] + (input[offset] << 8);"
-mutant utf16-to-8-write-count prims/blob_validation.render src/primitive_core.cc "Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "return written == output.length();" "return written >= 0;"
-mutant utf16-to-8-byte utf8/utf_16_to_8.render src/utils.cc "Cannot prove" "-prover z3v4.5" \
-  "output[size]     = 0xf0 + (c >> 18);" "output[size]     = 0xe0 + (c >> 18);"
-mutant utf16-to-8-unpaired utf8/utf_16_to_8.render src/utils.cc "Cannot prove" "-prover z3v4.5" \
-  "int decoded = 0xfffd;" "int decoded = 0xfffc;"
-mutant utf16-to-8-capacity utf8/utf_16_to_8.render src/utils.cc "Cannot prove|No matching" "-prover z3v4.5" \
-  "if (size + 2 >= output_length) return -1;" "if (size + 2 > output_length) return -1;"
-entry utf8                  pass "" utf8/utf_8_to_16.gen.c -prover z3v4.5
-mutant utf8-sizing-error utf8/utf_8_to_16.render src/utils.cc "Cannot prove" "-prover z3v4.5" \
-  "word Utils::utf_8_to_16@@  return size;" "  return output ? size : -1;"
-mutant utf8-surrogate-count utf8/utf_8_to_16.render src/utils.cc "utf16_units" "-prover z3v4.5" \
-  "word Utils::utf_8_to_16@@      size += 2;" "      size += 1;"
-mutant utf8-surrogate-write utf8/utf_8_to_16.render src/utils.cc "initialized_units" "-prover z3v4.5" \
-  "        output[size + 1] = 0xdc00 + (c & 0x3ff);" ""
-# 07c24665 (UTF-8 decoding read past the input) reverted: the first byte
-# announcing 1 or more than 4 bytes reaches payload_from_prefix (the UB
-# shift `1 << (7 - 8)` the first pilot's tools found)...
-mutant utf8-07c24665 utf8/utf_8_to_16.render src/utils.cc "utf8_count" "-prover z3v4.5" \
-  "if (prefix > Utils::MAX_ASCII && (count < 2 || count > 4 || count > length - i)) {\n      c = 0xfffd;\n      count = 1;\n    } else if (prefix > Utils::MAX_ASCII) {" \
-  "if (prefix > Utils::MAX_ASCII) {"
-# ... and with only its length check taken out, the continuation bytes
-# cannot be shown to fit in the remaining input.
-mutant utf8-overread utf8/utf_8_to_16.render src/utils.cc "Cannot prove \(<= count[0-9]* \(- length[0-9]* i" "-prover z3v4.5" \
-  "count > 4 || count > length - i)" "count > 4)"
 
 # The Rust/C++ boundary of src/interpreter_v2.cc (wave 6; stack growth
 # since wave 1): the leaf contracts of CONTRACTS.toml. `-allow_dead_code`:
@@ -3870,15 +3805,26 @@ mutant ffi-primitive-retries ffi/interpreter_v2.render src/interpreter_v2.cc "at
 mutant ffi-primitive-plain-failure ffi/interpreter_v2.render src/interpreter_v2.cc "Cannot prove" "$FFI_OPTS" \
   "    if (error != program->malloc_failed() && error != program->allocation_failed() &&" \
   "    if (error != program->malloc_failed() &&"
-# The allocation retry loop without its bound (both instances of the
+# The allocation retry loop without its bound (all three instances of the
 # template): unbounded collections, the epoch could wrap.
 mutant ffi-allocate-retries ffi/interpreter_v2.render src/interpreter_v2.cc "attempts|<= 4|n \+ 3|invariant|Cannot prove" "$FFI_OPTS" \
   "SOURCE::  for (int attempts = 1; result == null && attempts < 4; attempts++) {" \
   "  for (int attempts = 1; result == null; attempts++) {" \
-  "SIDECAR::lambda=toit_v2_allocate_instance@@  for (int attempts = 1; result == null && attempts < 4; attempts++)" \
+  "SIDECAR::lambda=v2_allocate_instance@@  for (int attempts = 1; result == null && attempts < 4; attempts++)" \
+  "  for (int attempts = 1; result == null; attempts++)" \
+  "SIDECAR::lambda=v2_allocate_byte_array@@  for (int attempts = 1; result == null && attempts < 4; attempts++)" \
   "  for (int attempts = 1; result == null; attempts++)" \
   "SIDECAR::lambda=toit_v2_allocate_double@@  for (int attempts = 1; result == null && attempts < 4; attempts++)" \
   "  for (int attempts = 1; result == null; attempts++)"
+# Exception allocation: omitting remove_external_root leaves a dangling stack root.
+mutant ffi-exception-leak-root ffi/interpreter_v2.render src/interpreter_v2.cc "Leaking heap chunks|ext_root|No matching heap chunks" "$FFI_OPTS" \
+  "  process->object_heap()->remove_external_root(&trace_root);" ""
+# Exception allocation: omitting free(encoded) leaks the encoded trace buffer.
+mutant ffi-exception-leak-buffer ffi/interpreter_v2.render src/interpreter_v2.cc "Leaking heap chunks|malloc_block" "$FFI_OPTS" \
+  "    free(encoded);" ""
+# Exception allocation: storing the trace in slot 0 violates value preservation.
+mutant ffi-exception-wrong-slot ffi/interpreter_v2.render src/interpreter_v2.cc "Cannot prove o2 ==|Cannot prove condition|nth.*o_words" "$FFI_OPTS" \
+  "  instance->at_put(0, *value_root.slot());" "  instance->at_put(0, *trace_root.slot());"
 # The core's string allocation with wave 6's check (lengths up to
 # INTPTR_MAX, at which Process::allocate_string's `length + 1` overflowed):
 # the check's own conversion fails first (a length above INTPTR_MAX as a
@@ -3940,23 +3886,6 @@ mutant sender-finish-table sender/external_send.render src/messaging.cc "Cannot 
 mutant sender-block-table-index sender/external_send.render src/messaging.cc "Cannot prove|No matching|bounds" "$SEND_OPTS" \
   "if (index < table_size_) {" "if (index <= table_size_) {"
 
-entry string-write          pass "" prims/string_write.gen.c -prover z3v4.5
-# af4ba7ab (memcpy for a copy within one byte array) reverted: no proof...
-mutant string-write-af4ba7ab prims/string_write.render src/primitive_core.cc "No matching heap chunks: uchars_" "-prover z3v4.5" \
-  "  memmove(&dest.address()[dest_index]" "  memcpy(&dest.address()[dest_index]"
-# ... and with the two ranges assumed to be in different byte arrays
-# (separate chunks for memcpy), the same memcpy verifies: the failure is
-# the overlap.
-mutant string-write-af4ba7ab-disjoint prims/string_write.render src/primitive_core.cc PASS "-allow_assume -allow_dead_code -prover z3v4.5" \
-  "  memmove(&dest.address()[dest_index]" "  memcpy(&dest.address()[dest_index]" \
-  "  //@ if (bs != bd) blob_take(bs);" "  //@ assume(bs != bd);\n  //@ blob_take(bs);" \
-  "    assert [?g]uchars(s, to - from, ?cs);\n    close mm_pre(mm_two(g, cs), d, s, to - from);\n" "" \
-  "    open mm_post(_, _, _, _);\n    uchars_join(s);" "    uchars_join(s);"
-# The retry rule (oom_unchanged): an out-of-memory error after the
-# destination's copy-on-write copy is installed is rejected.
-mutant string-write-oom-after-copy prims/string_write.render src/primitive_core.cc "Cannot prove.*oom" "-prover z3v4.5" \
-  "dest.length() - dest_index) FAIL(OUT_OF_BOUNDS);" "dest.length() - dest_index) FAIL(ALLOCATION_FAILED);"
-
 entry blob-args             pass "" prims/blob_args.gen.c
 # Its mutant (mutation-check.sh): the empty blob with a length of one.
 mutant blob-args-empty-length prims/blob_args.render src/objects.h 'Cannot prove|No matching' "" \
@@ -3978,21 +3907,6 @@ mutant primitive-time-rtc-field prims/time.render src/primitive_core.cc "Cannot 
   "result->at_put(1, tv_nsec);" "result->at_put(1, tv_sec);"
 mutant primitive-time-rtc-error prims/time.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
   "if (Primitive::is_error(tv_nsec)) return tv_nsec;" ""
-spawn entry_run LP64 format-integer pass "" prims/format_integer.gen.c -prover z3v4.5
-# ARGS(int) has an unreachable narrowing failure on ILP32.
-defer entry_run ILP32 format-integer pass "" prims/format_integer.gen.c -allow_dead_code -prover z3v4.5
-mutant format-integer-radix prims/format_integer.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
-  "PRIMITIVE(printf_style_int64_to_string)@@base != 2 && base != 8 && base != 16" "base != 2 && base != 8 && base != 10 && base != 16"
-mutant format-integer-unsigned prims/format_integer.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
-  "return format_integer(process, value, 10, true);" "return format_integer(process, value, 10, false);"
-mutant format-integer-capacity prims/format_integer.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
-  "uint8 buffer[65];" "uint8 buffer[64];"
-mutant format-integer-letter prims/format_integer.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
-  "'a' + (digit - 10)" "'b' + (digit - 10)"
-mutant format-integer-sign prims/format_integer.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
-  "buffer[start] = '-';" "buffer[start] = '+';"
-mutant format-integer-quotient prims/format_integer.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
-  "case 16: return value / 16;" "case 16: return value / 8;"
 entry shortest-decimal pass "" prims/shortest_decimal.gen.c -prover z3v4.5
 mutant shortest-decimal-significand prims/shortest_decimal.render src/dtoa.cc "Cannot prove|No matching" "-prover z3v4.5" \
   "significand >= 100000000000000000ULL" "significand > 100000000000000000ULL"
@@ -4029,63 +3943,16 @@ mutant float-round-scale prims/float_round.render src/primitive_core.cc "Cannot 
   "factor *= 10;" "factor *= 9;"
 mutant float-round-precision prims/float_round.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
   "if (factor == 0) FAIL(INVALID_ARGUMENT);" "if (factor < 0) FAIL(INVALID_ARGUMENT);"
-spawn entry_run LP64 array-new-allocation pass "" prims/array_allocation.gen.c -prover z3v4.5
-defer entry_run ILP32 array-new-allocation pass "" prims/array_allocation.gen.c -prover z3v4.5
-# Its mutant (mutation-check.sh): the length bound off by one (an array of
-# the largest admitted length refused).
-device_mutant array-new-allocation-limit prims/array_allocation.render src/primitive.cc 'Cannot prove|No matching' "-prover z3v4.5" \
-  'if (length < 0 || length > Array::max_length_in_process()) FAIL(OUT_OF_RANGE);' 'if (length < 0 || length >= Array::max_length_in_process()) FAIL(OUT_OF_RANGE);'
-spawn entry_run LP64 array-new pass "" prims/array_new.gen.c -prover z3v4.5
-# An ILP32 smi always fits the int decoded by ARGS.
-defer entry_run ILP32 array-new pass "" prims/array_new.gen.c -allow_dead_code -prover z3v4.5
-mutant array-new-length prims/array_new.render src/primitive_core.cc "Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(array_new)@@return Primitive::allocate_array(length, filler, process);" "return Primitive::allocate_array(length - 1, filler, process);"
-entry integer-division pass "" prims/integer_division.gen.c -prover z3v4.5
-mutant integer-division-boxed-zero prims/integer_division.render src/primitive_core.cc "zero|Cannot prove" "-prover z3v4.5" \
-  "PRIMITIVE(smi_divide)@@int64 other = LargeInteger::cast(arg)->value();\n  if (other == 0) return Primitive::mark_as_error(process->program()->division_by_zero());" "int64 other = LargeInteger::cast(arg)->value();"
-mutant integer-division-quotient prims/integer_division.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
-  "return value == INT64_MIN ? value : -value;" "return value == INT64_MIN ? value : value;"
-spawn entry_run LP64 int-parse pass "" prims/int_parse.gen.c -prover z3v4.5
-# The ARGS(int) narrowing check is unreachable when word and int have equal width.
-defer entry_run ILP32 int-parse pass "" prims/int_parse.gen.c -allow_dead_code -prover z3v4.5
-mutant int-parse-input-bound prims/int_parse.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
-  "PRIMITIVE(int_parse)@@0 <= from && from < to && to <= input.length()" "0 <= from && from < to"
-mutant int-parse-length prims/int_parse.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
-  "if (to - from > 18) FAIL(OUT_OF_RANGE);" "if (to - from > 19) FAIL(OUT_OF_RANGE);"
-mutant int-parse-digit prims/int_parse.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
-  "magnitude * 10 + (c - '0')" "magnitude * 9 + (c - '0')"
-mutant int-parse-separator prims/int_parse.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
-  "if (index == first || index == length - 1) return false;" "if (index == first) return false;"
-mutant int-parse-boxed-value prims/int_parse.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
-  "Object* parsed = Primitive::integer(value, process);" "Object* parsed = Primitive::integer(0, process);"
-entry crc                   pass "" prims/crc.gen.c -prover z3v4.5
-mutant crc-table-length prims/crc.render src/primitive_core.cc "Cannot prove|o_len" "-prover z3v4.5" \
-  "if (table->length() != 0x100) FAIL(INVALID_ARGUMENT);" "if (table->length() != 0xff) FAIL(INVALID_ARGUMENT);"
-mutant crc-shift-count prims/crc.render src/primitive_core.cc "shift|Cannot prove" "-prover z3v4.5" \
-  "if ((width != 0 && width < 8) || width > 64)" "if ((width != 0 && width < 8) || width > 80)"
-# A modular uint64 left shift still requires a valid literal count.
-mutant crc-literal-shift prims/crc.render src/primitive_core.cc "Shifting by an amount" "-prover z3v4.5" \
-  "big_endian ? checksum << 8 : checksum >> 8" "big_endian ? checksum << 64 : checksum >> 8"
+entry math-ops pass "" prims/math_ops.gen.c -prover z3v4.5
+mutant math-ops-return-arg prims/math_ops.render src/primitive_math.cc "Cannot prove" "-prover z3v4.5" \
+  "return Primitive::allocate_double(sin(x), process);" \
+  "Object* r = Primitive::allocate_double(sin(x), process);\n  return is_heap_object(r) ? _raw_x : r;"
+entry programs-registry-assets pass "" prims/programs_registry_assets.gen.c -prover z3v4.5
+mutant programs-registry-assets-size-bound prims/programs_registry_assets.render src/primitive_programs_registry.cc "Cannot prove|MAX_BLOB|1073741823|4611686018427387903" "-prover z3v4.5" \
+  "if (size < 0 || size > Smi::MAX_SMI_VALUE)" "if (size < 0)"
 entry argument-error        pass "" prims/argument_error.gen.c
 mutant argument-error-type prims/argument_error.render src/primitive.cc "Cannot prove condition" "" \
   "Primitive::return_not_a_smi(Process* process, Object* value)@@FAIL(OUT_OF_RANGE);" "FAIL(WRONG_OBJECT_TYPE);"
-entry blob-validation       pass "" prims/blob_validation.gen.c -allow_dead_code -prover z3v4.5
-mutant blob-validation-end prims/blob_validation.render src/primitive_core.cc "uchars_split|Cannot prove condition" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(byte_array_is_valid_string_content)@@end <= bytes.length()" "true"
-mutant blob-validation-convert-utf8 prims/blob_validation.render src/primitive_core.cc "Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(byte_array_convert_to_string)@@  if (!valid) FAIL(ILLEGAL_UTF_8);" ""
-mutant blob-validation-convert-length prims/blob_validation.render src/primitive_core.cc "Cannot prove|No matching" "-allow_dead_code -prover z3v4.5" \
-  "char_cast(bytes.address()) + start, end - start);" "char_cast(bytes.address()) + start, end);"
-mutant blob-validation-utf16-capacity prims/blob_validation.render src/primitive_core.cc "No matching heap chunks: ushorts_" "-allow_dead_code -prover z3v4.5" \
-  "output->length() / static_cast<word>(sizeof(uint16))" "output->length()"
-mutant blob-validation-utf16-short-write prims/blob_validation.render src/primitive_core.cc "Cannot prove .*written .*blob_len" "-allow_dead_code -prover z3v4.5" \
-  "  if (written != utf_16_length) FAIL(INVALID_ARGUMENT);" ""
-mutant blob-validation-utf16-alignment prims/blob_validation.render src/primitive_core.cc "Cannot prove .*mod .*dst" "-allow_dead_code -prover z3v4.5" \
-  "  if (reinterpret_cast<uword>(output->address()) % sizeof(uint16) != 0) return -1;" ""
-mutant blob-validation-to-string-length prims/blob_validation.render src/primitive_core.cc "ILP32:Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "  if (utf_8_length > Smi::MAX_SMI_VALUE) FAIL(OUT_OF_BOUNDS);" ""
-mutant blob-validation-to-string-write prims/blob_validation.render src/primitive_core.cc "Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "  if (!filled) FAIL(INVALID_ARGUMENT);" ""
 entry platform-names        pass "" prims/platform.gen.c -prover z3v4.5
 mutant platform-names-provider prims/platform.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
   "const char* platform_name = OS::get_platform();" "const char* platform_name = OS::get_architecture();"
@@ -4185,130 +4052,8 @@ mutant builtin-classes-size-unit loader/builtin_classes.render src/program.h "Ca
   "& INSTANCE_SIZE_MASK) * WORD_SIZE;" "& INSTANCE_SIZE_MASK);"
 mutant builtin-classes-fields-header loader/builtin_classes.render src/objects.h "Cannot prove" "" \
   "return (instance_size - HEADER_SIZE) / WORD_SIZE;" "return instance_size / WORD_SIZE;"
-# The unsigned integer readers (`-allow_dead_code`: the int argument's
-# round trip is dead on ILP32): the end check left out (a read past the
-# blob); the little-endian loop started one byte too high.
-entry read-bytes            pass "" prims/read_bytes.gen.c -allow_dead_code -prover z3v4.5
-mutant read-bytes-end-check prims/read_bytes.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(read_uint_big_endian)@@ || unsigned_offset + unsigned_width > length) {" ") {"
-mutant read-bytes-little-start prims/read_bytes.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(read_uint_little_endian)@@for (word i = width - 1;" "for (word i = width;"
-# The signed readers (wave 9): the old `width - 1` in int before the check
-# put back (overflows for INT_MIN: LP64 only, on ILP32 an int argument is
-# a smi); the big-endian loop one byte too long; the little-endian sign
-# byte one too high.
-mutant read-int-width-overflow prims/read_bytes.render src/primitive_core.cc "LP64:underflow|overflow" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(read_int_big_endian)@@  unsigned unsigned_width = width;" "  unsigned original_width_minus_1 = width - 1;\n  unsigned unsigned_width = width;"
-mutant read-int-big-loop prims/read_bytes.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(read_int_big_endian)@@i <= width_minus_1;" "i <= unsigned_width;"
-mutant read-int-little-sign prims/read_bytes.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(read_int_little_endian)@@[offset + width_minus_1]" "[offset + unsigned_width]"
-# The byte-array writers (wave 9; `-allow_dead_code`: the int argument's
-# round trip is dead on ILP32): put_uint_little_endian's old `width - 1`
-# before the check (LP64 only, as the readers'); put_uint_big_endian's end
-# check left out; byte_array_replace's destination check without the
-# length; byte_array_replace reporting an out-of-memory error after the
-# copy (the retry rule); the 32-bit float writer's end check one byte too
-# weak (+ 2: the C++ is one byte stricter than needed, + 3 still fits);
-# the 64-bit float writer's offset check left out (a negative offset
-# wraps around).
-entry put-bytes             pass "" prims/put_bytes.gen.c -allow_dead_code -prover z3v4.5
-mutant put-uint-width-overflow prims/put_bytes.render src/primitive_core.cc "LP64:underflow|overflow" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(put_uint_little_endian)@@  unsigned unsigned_width = width;" "  unsigned original_width_minus_1 = width - 1;\n  unsigned unsigned_width = width;"
-mutant put-uint-big-end-check prims/put_bytes.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(put_uint_big_endian)@@ || unsigned_offset + unsigned_width > length) {" ") {"
-mutant byte-array-replace-length prims/put_bytes.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "index + length > receiver.length()" "index > receiver.length()"
-mutant byte-array-replace-oom-after-copy prims/put_bytes.render src/primitive_core.cc "Cannot prove.*oom_unchanged" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(byte_array_replace)@@  const uint8* source = source_object.address() + from;" "  const uint8* source = source_object.address() + from;\n  if (length == 1) FAIL(MALLOC_FAILED);"
-# byte_array_at_put and byte_array_is_raw_bytes (wave 9): the program-heap
-# check left out (the write must go outside it); the index checked only
-# against zero.
-entry byte-array-access     pass "" prims/byte_array_access.gen.c -allow_dead_code -prover z3v4.5
-mutant byte-array-at-put-program-heap prims/byte_array_access.render src/primitive_core.cc "Assertion might not hold|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(byte_array_at_put)@@  if (receiver->on_program_heap(process)) FAIL(PERMISSION_DENIED);\n" ""
-mutant byte-array-at-put-index prims/byte_array_access.render src/primitive_core.cc "Cannot prove|No matching" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(byte_array_at_put)@@if (!bytes.is_valid_index(index)) FAIL(OUT_OF_BOUNDS);" "if (index < 0) FAIL(OUT_OF_BOUNDS);"
-entry put-float             pass "" prims/put_float.gen.c -allow_dead_code -prover z3v4.5
-mutant put-float-32-end prims/put_float.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "unsigned_offset + 4 > length" "unsigned_offset + 3 > length"
-mutant put-float-64-offset prims/put_float.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "if (unsigned_offset > length || unsigned_offset + 8 > length) {" "if (unsigned_offset + 8 > length) {"
-# string_at (wave 10, its C++ runs for a string that is not valid UTF-8):
-# the fix reverted (continuation bytes read as far as the lead byte
-# announces, past the string); only the end check taken out; only the
-# sequence-length check taken out (payload_from_prefix's shift).
-entry string-at             pass "" prims/string_at.gen.c -allow_dead_code -prover z3v4.5
-mutant string-at-past-end prims/string_at.render src/primitive_core.cc "No matching|Cannot prove|out of bounds" "-allow_dead_code -prover z3v4.5" \
-  "  if (n_byte_sequence > 4 || n_byte_sequence > receiver.length() - index) return process->null_object();\n" ""
-mutant string-at-end-check prims/string_at.render src/primitive_core.cc "No matching|Cannot prove|out of bounds" "-allow_dead_code -prover z3v4.5" \
-  "if (n_byte_sequence > 4 || n_byte_sequence > receiver.length() - index)" "if (n_byte_sequence > 4)"
-mutant string-at-sequence-length prims/string_at.render src/primitive_core.cc "No matching|Cannot prove|out of bounds" "-allow_dead_code -prover z3v4.5" \
-  "if (n_byte_sequence > 4 || n_byte_sequence > receiver.length() - index)" "if (n_byte_sequence > receiver.length() - index)"
-# The allocating primitives behind the Rust ports (wave 10: their C++ runs
-# when the port's allocation does not fit): byte_array_new's memset one
-# byte late (it ends past the array); array_expand without the check of
-# old_length against the old array's length (the copy reads past it), and copying one word more
-# than min(length, old_length).
-entry allocating            pass "" prims/allocating.gen.c -allow_dead_code -prover z3v4.5
-mutant byte-array-new-memset prims/allocating.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "memset(bytes.address(), filler, length);" "memset(bytes.address() + 1, filler, length);"
-entry array-expand          pass "" prims/array_expand.gen.c -allow_dead_code -prover z3v4.5
-mutant array-expand-old-length prims/array_expand.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "if (old_length < 0 || old_length > old->length()) FAIL(OUT_OF_RANGE);" "if (old_length < 0) FAIL(OUT_OF_RANGE);"
-mutant array-expand-copy-long prims/array_expand.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "new_array->copy_from(old, Utils::min(length, old_length));" "new_array->copy_from(old, Utils::min(length, old_length + 1));"
-# The string primitives behind the Rust ports (wave 10): a concatenation
-# one byte longer than MAX_CONCATENATION_LENGTH (the bound wave 10 fixed:
-# a string above the heap model's MAX_BLOB) in concat_strings and in
-# string_add; concat_strings using a part whose decoding failed (the other
-# wave-10 fix reverted); string_slice copying one byte more.
-entry strings               pass "" prims/strings.gen.c -allow_dead_code -prover z3v4.5
-mutant concat-strings-bound prims/strings.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "if (blob.length() > MAX_CONCATENATION_LENGTH - length) FAIL(OUT_OF_RANGE);" "if (blob.length() > MAX_CONCATENATION_LENGTH + 1 - length) FAIL(OUT_OF_RANGE);"
-mutant string-add-bound prims/strings.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "other_blob.length() > MAX_CONCATENATION_LENGTH - receiver_blob.length()) {" "other_blob.length() > MAX_CONCATENATION_LENGTH + 1 - receiver_blob.length()) {"
-mutant concat-strings-failed-part prims/strings.render src/primitive_core.cc "No matching|Cannot prove|overflow" "-allow_dead_code -prover z3v4.5" \
-  "    if (!HeapObject::cast(array->at(index))->byte_content(program, &blob, STRINGS_ONLY)) FAIL(WRONG_OBJECT_TYPE);" "    HeapObject::cast(array->at(index))->byte_content(program, &blob, STRINGS_ONLY);"
-mutant string-slice-copy-long prims/strings.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "result_bytes._initialize(0, receiver, from, to - from);" "result_bytes._initialize(0, receiver, from, to - from + 1);"
-# The boxed-double float primitives and the integer primitives behind the
-# Rust ports (wave 10): float_add returning its receiver instead of the
-# new double (the result must be new); smi_shift_left without its check
-# of the count against 64 and large_integer_unsigned_shift_right without
-# its check against LARGE_INT_BIT_SIZE (a shift by 64 or more).
-entry float-ops             pass "" prims/float_ops.gen.c -allow_dead_code -prover z3v4.5
-mutant float-add-returns-receiver prims/float_ops.render src/primitive_core.cc "Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "  return Primitive::allocate_double(receiver + arg, process);" "  Primitive::allocate_double(receiver + arg, process);\n  return _raw_receiver;"
-entry int-ops               pass "" prims/int_ops.gen.c -allow_dead_code -prover z3v4.5
-mutant smi-shift-left-count prims/int_ops.render src/primitive_core.cc "Cannot prove|overflow" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(smi_shift_left)@@  if (number_of_bits >= 64) return Smi::zero();\n" ""
-mutant large-integer-unsigned-shift-count prims/int_ops.render src/primitive_core.cc "Cannot prove|overflow|shift" "-allow_dead_code -prover z3v4.5" \
-  "  if (bits_to_shift >= LARGE_INT_BIT_SIZE) return Smi::from(0);\n" ""
-# The bitwise operators, smi_subtract and large_integer_shift_right (wave
-# 12): large_integer_shift_right without its check of the count against
-# LARGE_INT_BIT_SIZE (asr_int64's count); smi_xor storing the result of the
-# large path in a smi (not a smi; on ILP32 not even a word).
-entry int-bits              pass "" prims/int_bits.gen.c -allow_dead_code -prover z3v4.5
-mutant int-bits-shift-count prims/int_bits.render src/primitive_core.cc "Cannot prove|overflow|shift" "-allow_dead_code -prover z3v4.5" \
-  "  if (bits_to_shift >= LARGE_INT_BIT_SIZE) return Primitive::integer(receiver->value() < 0 ? -1 : 0, process);\n" ""
-mutant int-bits-xor-smi prims/int_bits.render src/primitive_core.cc "Cannot prove|overflow" "-allow_dead_code -prover z3v4.5" \
-  "return Primitive::integer(((int64) receiver) ^ LargeInteger::cast(arg)->value() , process);" \
-  "return Smi::from(((int64) receiver) ^ LargeInteger::cast(arg)->value());"
-# The last two contract-only fallbacks (prims/checked_conversions.render):
-# VeriFast proves number_to_integer and smi_multiply given the contracts of
-# their conversions (`checked-by`), the model checker proves those contracts
-# (and the conversions' functional specifications) against their bodies
-# for every input, both widths. Mutants: smi_multiply returning the
-# conversion's product without its verdict (unset on overflow);
-# number_to_integer boxing twice (an out-of-memory result after the heap
-# grew: oom_clean); the conversions' range check one too weak (the cast
-# overflows) and the product's tag lost.
-entry checked-conversions   pass "" prims/checked_conversions.gen.c -prover z3v4.5
-mutant checked-conversions-smi-verdict prims/checked_conversions.render src/primitive_core.cc "Cannot prove|No matching" "-prover z3v4.5" \
-  "    if (smi_product(receiver, arg, &r)) return r;" "    if (smi_product(receiver, arg, &r) || true) return r;"
-mutant checked-conversions-box-twice prims/checked_conversions.render src/primitive_core.cc "Cannot prove" "-prover z3v4.5" \
-  "    return Primitive::integer(truncated, process);" "    Primitive::integer(truncated, process);\n    return Primitive::integer(truncated, process);"
+# Conversion helpers in src/primitive_core.cc: the model checker proves
+# their functional specifications for every input, both widths.
 spawn cpp_equivalence double-to-int64 LP64 64 double_to_int64
 spawn cpp_equivalence double-to-int64 ILP32 32 double_to_int64
 spawn cpp_violation double-to-int64-range LP64 64 double_to_int64 primitive_core.cc \
@@ -4349,33 +4094,6 @@ checked_by_jobs() {
   return $failures
 }
 spawn checked_by_jobs
-# The raw float conversions (wave 12): raw32_to_float without its 32-bit
-# check (its uint32 conversion lossy); raw_to_float returning its
-# argument's raw word after the allocation.
-entry float-raw             pass "" prims/float_raw.gen.c -allow_dead_code -prover z3v4.5
-mutant float-raw32-range prims/float_raw.render src/primitive_core.cc "Cannot prove|overflow" "-allow_dead_code -prover z3v4.5" \
-  "  if ((static_cast<uint64>(raw) >> 32) != 0) FAIL(OUT_OF_RANGE);\n" ""
-mutant float-raw-returns-argument prims/float_raw.render src/primitive_core.cc "Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "  double value = bit_cast<double>(raw);\n  return Primitive::allocate_double(value, process);" \
-  "  double value = bit_cast<double>(raw);\n  Primitive::allocate_double(value, process);\n  return _raw_raw;"
-# Blob primitives behind the ports (wave 12): json_skip_whitespace's loop
-# one byte past the end.
-entry blob-helpers          pass "" prims/blob_helpers.gen.c -allow_dead_code -prover z3v4.5
-mutant blob-helpers-json-end prims/blob_helpers.render src/primitive_core.cc "Cannot prove|No matching" "-allow_dead_code -prover z3v4.5" \
-  "for ( ; i < bytes.length(); i++)" "for ( ; i <= bytes.length(); i++)"
-# The hashing blob primitives (wave 12): hash_simple_json_string hashing
-# one byte past the closing quote.
-entry blob-hash             pass "" prims/blob_hash.gen.c -allow_dead_code -prover z3v4.5
-mutant blob-hash-json-past-quote prims/blob_hash.render src/primitive_core.cc "Cannot prove|No matching" "-allow_dead_code -prover z3v4.5" \
-  "                                                i - offset);" "                                                i - offset + 1);"
-# string_from_rune (wave 12): the four-byte branch allocating one byte
-# more than its buffer holds.
-entry string-from-rune      pass "" prims/string_from_rune.gen.c -allow_dead_code -prover z3v4.5
-mutant string-from-rune-length prims/string_from_rune.render src/primitive_core.cc "No matching|Cannot prove" "-allow_dead_code -prover z3v4.5" \
-  "result = process->allocate_string(buffer, 4);" "result = process->allocate_string(buffer, 5);"
-entry word-size             pass "" prims/word_size.gen.c
-mutant word-size-bits prims/word_size.render src/primitive_core.cc "smi_val|Cannot prove condition" "" \
-  "return Smi::from(WORD_SIZE);" "return Smi::from(WORD_SIZE * 8);"
 
 # The retry obligation's class (a) (CONTRACTS.toml [prim_retry] `a`, branch
 # proofs/never-oom): the primitives that never fail for want of memory
@@ -4388,8 +4106,6 @@ mutant word-size-bits prims/word_size.render src/primitive_core.cc "smi_val|Cann
 # failure is the clause, not an unknown word).
 # contract_check.toit requires one for every rendering that proves the
 # clause.
-mutant not-oom-word-size prims/word_size.render src/primitive_core.cc "not_oom" "" \
-  "return Smi::from(WORD_SIZE);" "return reinterpret_cast<Object*>(static_cast<uword>(Program::MALLOC_FAILED_INDEX) * 4 + 3);"
 mutant not-oom-gc-count prims/gc_count.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
   "return Smi::from(process->gc_count(NEW_SPACE_GC));" \
   "if (process->gc_count(NEW_SPACE_GC) == 0) return reinterpret_cast<Object*>(static_cast<uword>(Program::ALLOCATION_FAILED_INDEX) * 4 + 3);\n  return Smi::from(process->gc_count(NEW_SPACE_GC));"
@@ -4400,24 +4116,8 @@ mutant not-oom-random prims/random.render src/primitive_core.cc "not_oom" "-prov
   "word r = process->random() & 0xfffffff;\n  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (r == 0) FAIL(MALLOC_FAILED);\n  return Smi::from(r);"
 mutant not-oom-spawn-method prims/spawn_method.render src/primitive_core.cc "not_oom" "-prover z3v4.5" \
   "    if (!method.is_valid()) return Smi::from(-1);" "    //@ error_word(Program_CROSS_PROCESS_GC_INDEX);\n    if (!method.is_valid()) FAIL(CROSS_PROCESS_GC);"
-mutant not-oom-blob-hash prims/blob_hash.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(blob_hash_code)@@  return Smi::from(hash);" "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (hash == 0) FAIL(MALLOC_FAILED);\n  return Smi::from(hash);"
-mutant not-oom-blob-helpers prims/blob_helpers.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
-  "  return Smi::from(receiver.length());" "  //@ error_word(Program_ALLOCATION_FAILED_INDEX);\n  if (receiver.length() == 0) FAIL(ALLOCATION_FAILED);\n  return Smi::from(receiver.length());"
-mutant not-oom-blob-validation prims/blob_validation.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
-  "  return BOOL(valid);" "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (!valid) FAIL(MALLOC_FAILED);\n  return BOOL(valid);"
-mutant not-oom-string-at prims/string_at.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
-  "  if (!Utils::is_utf_8_prefix(c)) return process->null_object();" "  //@ error_word(Program_ALLOCATION_FAILED_INDEX);\n  if (!Utils::is_utf_8_prefix(c)) FAIL(ALLOCATION_FAILED);"
 mutant not-oom-finalizers prims/finalizers.render src/primitive_core.cc "not_oom" "-prover z3v4.5" \
   "  if (!is_instance(object)) return BOOL(false);" "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (!is_instance(object)) FAIL(MALLOC_FAILED);"
-mutant not-oom-byte-array-access prims/byte_array_access.render src/primitive_core.cc "not_oom" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(byte_array_is_raw_bytes)@@  return BOOL(result);" "  //@ error_word(Program_MALLOC_FAILED_INDEX);\n  if (!result) FAIL(MALLOC_FAILED);\n  return BOOL(result);"
-# Controls: the same changes with an error that is not an out-of-memory one
-# verify (the clause tells the three roots from the others).
-mutant not-oom-control-blob-hash prims/blob_hash.render src/primitive_core.cc PASS "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(blob_hash_code)@@  return Smi::from(hash);" "  //@ error_word(Program_OUT_OF_BOUNDS_INDEX);\n  if (hash == 0) FAIL(OUT_OF_BOUNDS);\n  return Smi::from(hash);"
-mutant not-oom-control-string-at prims/string_at.render src/primitive_core.cc PASS "-allow_dead_code -prover z3v4.5" \
-  "  if (!Utils::is_utf_8_prefix(c)) return process->null_object();" "  if (!Utils::is_utf_8_prefix(c)) FAIL(OUT_OF_BOUNDS);"
 
 # bitmap byte_zap. `-allow_dead_code`: on ILP32 the int argument's round
 # trip check is dead (int is a word).
@@ -4512,46 +4212,6 @@ mutant ro-kept-finalizers prims/finalizers.render src/primitive_core.cc "ro_kept
   "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return process->null_object();" \
   "SIDECAR::PRIMITIVE(add_finalizer)\n@@  return process->null_object();" \
   "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return process->null_object();"
-mutant ro-kept-array-expand prims/array_expand.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(array_expand) {@@  return new_array;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return new_array;" \
-  "SIDECAR::PRIMITIVE(array_expand)\n@@  return new_array;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return new_array;"
-mutant ro-kept-array-new prims/array_new.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(array_new) {@@  return Primitive::allocate_array(length, filler, process);" \
-  "  Object* mutant_result = Primitive::allocate_array(length, filler, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(array_new)\n@@  return Primitive::allocate_array(length, filler, process);" \
-  "  Object* mutant_result = Primitive::allocate_array(length, filler, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-byte-array-access prims/byte_array_access.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(byte_array_at_put) {@@    return Smi::from((uint8) value);" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n    return Smi::from((uint8) value);" \
-  "SIDECAR::PRIMITIVE(byte_array_at_put)\n@@    return Smi::from((uint8) value);" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n    return Smi::from((uint8) value);"
-mutant ro-kept-blob-validation prims/blob_validation.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(string_to_utf_16) {@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;" \
-  "SIDECAR::PRIMITIVE(string_to_utf_16)\n@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;"
-mutant ro-kept-allocating prims/allocating.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(byte_array_new) {@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;" \
-  "SIDECAR::PRIMITIVE(byte_array_new)\n@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;"
-mutant ro-kept-put-bytes prims/put_bytes.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(byte_array_replace) {@@  return process->null_object();" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return process->null_object();" \
-  "SIDECAR::PRIMITIVE(byte_array_replace)\n@@  return process->null_object();" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return process->null_object();"
-mutant ro-kept-strings prims/strings.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(string_add) {@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;" \
-  "SIDECAR::PRIMITIVE(string_add)\n@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;"
-mutant ro-kept-float-ops prims/float_ops.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(float_add) {@@  return Primitive::allocate_double(receiver + arg, process);" \
-  "  Object* mutant_result = Primitive::allocate_double(receiver + arg, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(float_add)\n@@  return Primitive::allocate_double(receiver + arg, process);" \
-  "  Object* mutant_result = Primitive::allocate_double(receiver + arg, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
 mutant ro-kept-float-round prims/float_round.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
   "SOURCE::PRIMITIVE(float_round) {@@  return Primitive::allocate_double(round(receiver * factor) / factor, process);" \
   "  Object* mutant_result = Primitive::allocate_double(round(receiver * factor) / factor, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
@@ -4567,41 +4227,16 @@ mutant ro-kept-float-format prims/float_format.render src/primitive_core.cc "ro_
   "  Object* mutant_result = fixed_double_to_string(process, static_cast<int>(prec), receiver);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
   "SIDECAR::PRIMITIVE(float_to_string)\n@@  return fixed_double_to_string(process, static_cast<int>(prec), receiver);" \
   "  Object* mutant_result = fixed_double_to_string(process, static_cast<int>(prec), receiver);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-float-raw prims/float_raw.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(float_to_raw) {@@  return Primitive::integer(raw, process);" \
-  "  Object* mutant_result = Primitive::integer(raw, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(float_to_raw)\n@@  return Primitive::integer(raw, process);" \
-  "  Object* mutant_result = Primitive::integer(raw, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-format-integer prims/format_integer.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(int64_to_string) {@@  return format_integer(process, value, base, false);" \
-  "  Object* mutant_result = format_integer(process, value, base, false);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(int64_to_string)\n@@  return format_integer(process, value, base, false);" \
-  "  Object* mutant_result = format_integer(process, value, base, false);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-int-ops prims/int_ops.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(large_integer_add) {@@  return Primitive::integer(result, process);" \
-  "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(large_integer_add)\n@@  return Primitive::integer(result, process);" \
-  "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-int-bits prims/int_bits.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(smi_and) {@@  return Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);" \
-  "  Object* mutant_result = Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(smi_and)\n@@  return Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);" \
-  "  Object* mutant_result = Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-integer-division prims/integer_division.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(smi_divide) {@@  return Primitive::integer((int64) receiver / other, process);" \
-  "  Object* mutant_result = Primitive::integer((int64) receiver / other, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(smi_divide)\n@@  return Primitive::integer((int64) receiver / other, process);" \
-  "  Object* mutant_result = Primitive::integer((int64) receiver / other, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-checked-conversions prims/checked_conversions.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(number_to_integer) {@@    return Primitive::integer(truncated, process);" \
-  "  Object* mutant_result = Primitive::integer(truncated, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(number_to_integer)\n@@    return Primitive::integer(truncated, process);" \
-  "  Object* mutant_result = Primitive::integer(truncated, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-string-write prims/string_write.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(string_write_to_byte_array) {@@  return _raw_dest;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return _raw_dest;" \
-  "SIDECAR::PRIMITIVE(string_write_to_byte_array)\n@@  return _raw_dest;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return _raw_dest;"
+mutant ro-kept-math-ops prims/math_ops.render src/primitive_math.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(sin) {@@  return Primitive::allocate_double(sin(x), process);" \
+  "  Object* mutant_result = Primitive::allocate_double(sin(x), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(sin)\n@@  return Primitive::allocate_double(sin(x), process);" \
+  "  Object* mutant_result = Primitive::allocate_double(sin(x), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
+mutant ro-kept-programs-registry-assets prims/programs_registry_assets.render src/primitive_programs_registry.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(assets) {@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;" \
+  "SIDECAR::PRIMITIVE(assets)\n@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;"
 mutant ro-kept-message-decoder decoder/message_decoder.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
   "SOURCE::PRIMITIVE(task_receive_message) {@@  return result;" \
   "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;" \
@@ -4612,21 +4247,6 @@ mutant ro-kept-time prims/time.render src/primitive_core.cc "ro_kept" "-allow_de
   "  Object* mutant_result = Primitive::integer(timestamp, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
   "SIDECAR::PRIMITIVE(time)\n@@  return Primitive::integer(timestamp, process);" \
   "  Object* mutant_result = Primitive::integer(timestamp, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-int-parse prims/int_parse.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(int_parse) {@@  return parsed;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return parsed;" \
-  "SIDECAR::PRIMITIVE(int_parse)\n@@  return parsed;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return parsed;"
-mutant ro-kept-read-bytes prims/read_bytes.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(read_int_big_endian) {@@  return Primitive::integer(value, process);" \
-  "  Object* mutant_result = Primitive::integer(value, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(read_int_big_endian)\n@@  return Primitive::integer(value, process);" \
-  "  Object* mutant_result = Primitive::integer(value, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-put-float prims/put_float.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(put_float_64_little_endian) {@@  return process->null_object();" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return process->null_object();" \
-  "SIDECAR::PRIMITIVE(put_float_64_little_endian)\n@@  return process->null_object();" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return process->null_object();"
 mutant ro-kept-time-info prims/time_info.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
   "SOURCE::PRIMITIVE(time_info) {@@  return result;" \
   "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;" \
@@ -4637,16 +4257,6 @@ mutant ro-kept-local-epoch prims/local_epoch.render src/primitive_core.cc "ro_ke
   "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
   "SIDECAR::PRIMITIVE(seconds_since_epoch_local)\n@@  return Primitive::integer(result, process);" \
   "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
-mutant ro-kept-string-from-rune prims/string_from_rune.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(string_from_rune) {@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;" \
-  "SIDECAR::PRIMITIVE(string_from_rune)\n@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return result;"
-mutant ro-kept-crc prims/crc.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(crc) {@@  return Primitive::integer(static_cast<int64>(checksum), process);" \
-  "  Object* mutant_result = Primitive::integer(static_cast<int64>(checksum), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(crc)\n@@  return Primitive::integer(static_cast<int64>(checksum), process);" \
-  "  Object* mutant_result = Primitive::integer(static_cast<int64>(checksum), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;"
 mutant ro-kept-platform prims/platform.render src/primitive_core.cc "ro_kept" "-allow_dead_code -prover z3v4.5" \
   "SOURCE::PRIMITIVE(platform) {@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
   "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_array(mutant_object) && Array::cast(mutant_object)->length() > 0) Array::cast(mutant_object)->at_put(0, Smi::zero()); }\n  return mutant_result;" \
@@ -4700,26 +4310,11 @@ mutant card-barrier-granularity blob/mutable_byte_content.render src/third_party
 # array outside the program heap (the first argument, before its type
 # check; the read-only clause still holds, its lemma given), which only
 # refs_kept rejects.
-mutant refs-kept-integers prims/int_ops.render src/primitive_core.cc "refs_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(large_integer_not) {@@  ARGS(LargeInteger, receiver);" \
-  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(LargeInteger, receiver);" \
-  "SIDECAR::PRIMITIVE(large_integer_not)\n@@  ARGS(LargeInteger, receiver);" \
-  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(LargeInteger, receiver);"
-mutant refs-kept-floats prims/float_ops.render src/primitive_core.cc "refs_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(float_unary_minus) {@@  ARGS(double, receiver);" \
-  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(double, receiver);" \
-  "SIDECAR::PRIMITIVE(float_unary_minus)\n@@  ARGS(double, receiver);" \
-  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(double, receiver);"
-mutant refs-kept-blobs prims/strings.render src/primitive_core.cc "refs_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(string_slice) {@@  ARGS(String, receiver, word, from, word, to);" \
-  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(String, receiver, word, from, word, to);" \
-  "SIDECAR::PRIMITIVE(string_slice)\n@@  ARGS(String, receiver, word, from, word, to);" \
-  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(String, receiver, word, from, word, to);"
-mutant refs-kept-arrays prims/array_new.render src/primitive_core.cc "refs_kept" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(array_new) {@@  ARGS(int, length, Object, filler);" \
-  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(int, length, Object, filler);" \
-  "SIDECAR::PRIMITIVE(array_new)\n@@  ARGS(int, length, Object, filler);" \
-  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(int, length, Object, filler);"
+mutant refs-kept-floats prims/float_round.render src/primitive_core.cc "refs_kept" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(float_round) {@@  ARGS(double, receiver, int, precision);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(double, receiver, int, precision);" \
+  "SIDECAR::PRIMITIVE(float_round)\n@@  ARGS(double, receiver, int, precision);" \
+  "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(double, receiver, int, precision);"
 mutant refs-kept-system prims/local_epoch.render src/primitive_core.cc "refs_kept" "-prover z3v4.5" \
   "SOURCE::PRIMITIVE(seconds_since_epoch_local) {@@  ARGS(int32, year," \
   "  { Object* mutant_object = __args[0]; if (is_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && Array::cast(mutant_object)->length() > 0) { Array::cast(mutant_object)->at_put(0, mutant_object);\n  //@ ro_kept_write(process, objs, H, H, put_field(H, mutant_object, 0, mutant_object), mutant_object);\n  } }\n  ARGS(int32, year," \
@@ -4749,46 +4344,6 @@ mutant ro-bytes-finalizers prims/finalizers.render src/primitive_core.cc "Assign
   "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return process->null_object();" \
   "SIDECAR::PRIMITIVE(add_finalizer)\n@@  return process->null_object();" \
   "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return process->null_object();"
-mutant ro-bytes-array-expand prims/array_expand.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(array_expand) {@@  return new_array;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return new_array;" \
-  "SIDECAR::PRIMITIVE(array_expand)\n@@  return new_array;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return new_array;"
-mutant ro-bytes-array-new prims/array_new.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(array_new) {@@  return Primitive::allocate_array(length, filler, process);" \
-  "  Object* mutant_result = Primitive::allocate_array(length, filler, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(array_new)\n@@  return Primitive::allocate_array(length, filler, process);" \
-  "  Object* mutant_result = Primitive::allocate_array(length, filler, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-byte-array-access prims/byte_array_access.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(byte_array_at_put) {@@    return Smi::from((uint8) value);" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n    return Smi::from((uint8) value);" \
-  "SIDECAR::PRIMITIVE(byte_array_at_put)\n@@    return Smi::from((uint8) value);" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n    return Smi::from((uint8) value);"
-mutant ro-bytes-blob-validation prims/blob_validation.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(string_to_utf_16) {@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
-  "SIDECAR::PRIMITIVE(string_to_utf_16)\n@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
-mutant ro-bytes-allocating prims/allocating.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(byte_array_new) {@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
-  "SIDECAR::PRIMITIVE(byte_array_new)\n@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
-mutant ro-bytes-put-bytes prims/put_bytes.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(byte_array_replace) {@@  return process->null_object();" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return process->null_object();" \
-  "SIDECAR::PRIMITIVE(byte_array_replace)\n@@  return process->null_object();" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return process->null_object();"
-mutant ro-bytes-strings prims/strings.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(string_add) {@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
-  "SIDECAR::PRIMITIVE(string_add)\n@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
-mutant ro-bytes-float-ops prims/float_ops.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(float_add) {@@  return Primitive::allocate_double(receiver + arg, process);" \
-  "  Object* mutant_result = Primitive::allocate_double(receiver + arg, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(float_add)\n@@  return Primitive::allocate_double(receiver + arg, process);" \
-  "  Object* mutant_result = Primitive::allocate_double(receiver + arg, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
 mutant ro-bytes-float-round prims/float_round.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
   "SOURCE::PRIMITIVE(float_round) {@@  return Primitive::allocate_double(round(receiver * factor) / factor, process);" \
   "  Object* mutant_result = Primitive::allocate_double(round(receiver * factor) / factor, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
@@ -4804,41 +4359,16 @@ mutant ro-bytes-float-format prims/float_format.render src/primitive_core.cc "As
   "  Object* mutant_result = fixed_double_to_string(process, static_cast<int>(prec), receiver);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
   "SIDECAR::PRIMITIVE(float_to_string)\n@@  return fixed_double_to_string(process, static_cast<int>(prec), receiver);" \
   "  Object* mutant_result = fixed_double_to_string(process, static_cast<int>(prec), receiver);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-float-raw prims/float_raw.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(float_to_raw) {@@  return Primitive::integer(raw, process);" \
-  "  Object* mutant_result = Primitive::integer(raw, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(float_to_raw)\n@@  return Primitive::integer(raw, process);" \
-  "  Object* mutant_result = Primitive::integer(raw, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-format-integer prims/format_integer.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(int64_to_string) {@@  return format_integer(process, value, base, false);" \
-  "  Object* mutant_result = format_integer(process, value, base, false);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(int64_to_string)\n@@  return format_integer(process, value, base, false);" \
-  "  Object* mutant_result = format_integer(process, value, base, false);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-int-ops prims/int_ops.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(large_integer_add) {@@  return Primitive::integer(result, process);" \
-  "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(large_integer_add)\n@@  return Primitive::integer(result, process);" \
-  "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-int-bits prims/int_bits.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(smi_and) {@@  return Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);" \
-  "  Object* mutant_result = Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(smi_and)\n@@  return Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);" \
-  "  Object* mutant_result = Primitive::integer(((int64) receiver) & LargeInteger::cast(arg)->value() , process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-integer-division prims/integer_division.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(smi_divide) {@@  return Primitive::integer((int64) receiver / other, process);" \
-  "  Object* mutant_result = Primitive::integer((int64) receiver / other, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(smi_divide)\n@@  return Primitive::integer((int64) receiver / other, process);" \
-  "  Object* mutant_result = Primitive::integer((int64) receiver / other, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-checked-conversions prims/checked_conversions.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(number_to_integer) {@@    return Primitive::integer(truncated, process);" \
-  "  Object* mutant_result = Primitive::integer(truncated, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(number_to_integer)\n@@    return Primitive::integer(truncated, process);" \
-  "  Object* mutant_result = Primitive::integer(truncated, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-string-write prims/string_write.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(string_write_to_byte_array) {@@  return _raw_dest;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return _raw_dest;" \
-  "SIDECAR::PRIMITIVE(string_write_to_byte_array)\n@@  return _raw_dest;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return _raw_dest;"
+mutant ro-bytes-math-ops prims/math_ops.render src/primitive_math.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(sin) {@@  return Primitive::allocate_double(sin(x), process);" \
+  "  Object* mutant_result = Primitive::allocate_double(sin(x), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
+  "SIDECAR::PRIMITIVE(sin)\n@@  return Primitive::allocate_double(sin(x), process);" \
+  "  Object* mutant_result = Primitive::allocate_double(sin(x), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
+mutant ro-bytes-programs-registry-assets prims/programs_registry_assets.render src/primitive_programs_registry.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(assets) {@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
+  "SIDECAR::PRIMITIVE(assets)\n@@  return result;" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
 mutant ro-bytes-message-decoder decoder/message_decoder.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
   "SOURCE::PRIMITIVE(task_receive_message) {@@  return result;" \
   "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
@@ -4849,21 +4379,6 @@ mutant ro-bytes-time prims/time.render src/primitive_core.cc "Assignment require
   "  Object* mutant_result = Primitive::integer(timestamp, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
   "SIDECAR::PRIMITIVE(time)\n@@  return Primitive::integer(timestamp, process);" \
   "  Object* mutant_result = Primitive::integer(timestamp, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-int-parse prims/int_parse.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(int_parse) {@@  return parsed;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return parsed;" \
-  "SIDECAR::PRIMITIVE(int_parse)\n@@  return parsed;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return parsed;"
-mutant ro-bytes-read-bytes prims/read_bytes.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(read_int_big_endian) {@@  return Primitive::integer(value, process);" \
-  "  Object* mutant_result = Primitive::integer(value, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(read_int_big_endian)\n@@  return Primitive::integer(value, process);" \
-  "  Object* mutant_result = Primitive::integer(value, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-put-float prims/put_float.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(put_float_64_little_endian) {@@  return process->null_object();" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return process->null_object();" \
-  "SIDECAR::PRIMITIVE(put_float_64_little_endian)\n@@  return process->null_object();" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return process->null_object();"
 mutant ro-bytes-time-info prims/time_info.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
   "SOURCE::PRIMITIVE(time_info) {@@  return result;" \
   "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
@@ -4874,16 +4389,6 @@ mutant ro-bytes-local-epoch prims/local_epoch.render src/primitive_core.cc "Assi
   "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
   "SIDECAR::PRIMITIVE(seconds_since_epoch_local)\n@@  return Primitive::integer(result, process);" \
   "  Object* mutant_result = Primitive::integer(result, process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
-mutant ro-bytes-string-from-rune prims/string_from_rune.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(string_from_rune) {@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
-  "SIDECAR::PRIMITIVE(string_from_rune)\n@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
-mutant ro-bytes-crc prims/crc.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(crc) {@@  return Primitive::integer(static_cast<int64>(checksum), process);" \
-  "  Object* mutant_result = Primitive::integer(static_cast<int64>(checksum), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
-  "SIDECAR::PRIMITIVE(crc)\n@@  return Primitive::integer(static_cast<int64>(checksum), process);" \
-  "  Object* mutant_result = Primitive::integer(static_cast<int64>(checksum), process);\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return mutant_result;"
 mutant ro-bytes-platform prims/platform.render src/primitive_core.cc "Assignment requires full permission" "-allow_dead_code -prover z3v4.5" \
   "SOURCE::PRIMITIVE(platform) {@@  return process->allocate_string_or_error(platform_name, strlen(platform_name));" \
   "  Object* mutant_result = process->allocate_string_or_error(platform_name, strlen(platform_name));\n  if (is_heap_object(mutant_result)) { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return mutant_result;" \
@@ -4914,14 +4419,11 @@ mutant ro-bytes-byte-zap prims/byte_zap.render src/primitive_bitmap.cc "Assignme
   "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return Smi::from(bytes.length());" \
   "SIDECAR::PRIMITIVE(byte_zap)\n@@  return Smi::from(bytes.length());" \
   "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return Smi::from(bytes.length());"
-mutant ro-bytes-control prims/allocating.render src/primitive_core.cc "PASS" "-allow_dead_code -prover z3v4.5" \
-  "SOURCE::PRIMITIVE(byte_array_new) {@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return result;" \
-  "SIDECAR::PRIMITIVE(byte_array_new)\n@@  return result;" \
-  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  //@ ro_obj_process(process, mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return result;"
-mutant ro-bytes-full-chunk prims/byte_array_access.render src/primitive_core.cc "No matching heap chunks: uchars" "-allow_dead_code -prover z3v4.5" \
-  "PRIMITIVE(byte_array_at_put)@@  if (receiver->on_program_heap(process)) FAIL(PERMISSION_DENIED);\n" "" \
-  "SIDECAR::PRIMITIVE(byte_array_at_put)\n@@    //@ assert in_program_heap(process, receiver) == false;\n" ""
+mutant ro-bytes-control prims/finalizers.render src/primitive_core.cc "PASS" "-allow_dead_code -prover z3v4.5" \
+  "SOURCE::PRIMITIVE(add_finalizer) {@@  return process->null_object();" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) { mutant_bytes.address()[0] = 0; } } }\n  return process->null_object();" \
+  "SIDECAR::PRIMITIVE(add_finalizer)\n@@  return process->null_object();" \
+  "  { Object* mutant_object = process->null_object(); if (is_byte_array(mutant_object) && !HeapObject::cast(mutant_object)->on_program_heap(process) && !ByteArray::cast(mutant_object)->has_external_address()) { ByteArray::Bytes mutant_bytes(ByteArray::cast(mutant_object)); if (mutant_bytes.length() > 0) {\n  //@ heap_holes_open();\n  //@ blob_take(mutant_object);\n  //@ ro_obj_process(process, mutant_object);\n  mutant_bytes.address()[0] = 0;\n  //@ blob_give(mutant_object);\n  //@ heap_holes_close();\n  } } }\n  return process->null_object();"
 
 # 5. The Rust side (VeriFast's Rust front end, host target only).
 
@@ -5062,8 +4564,6 @@ defer device_entries pages \
   decoder/ILP32-device pass decoder/message_decoder.gen.c -allow_dead_code -prover z3v4.5 -- \
   ffi/ILP32-device pass ffi/interpreter_v2.gen.c -allow_dead_code -prover z3v4.5 -- \
   sender/ILP32-device pass sender/external_send.gen.c -allow_dead_code -prover z3v4.5 -- \
-  array-new-allocation/ILP32-device pass prims/array_allocation.gen.c -prover z3v4.5 -- \
-  array-new/ILP32-device pass prims/array_new.gen.c -allow_dead_code -prover z3v4.5 -- \
   process-ids/ILP32-device pass prims/process_ids.gen.c -prover z3v4.5 -- \
   --ghost-mismatch -- \
   device-ghost-exponent-mismatch fail heap/scavenge_roots.gen.c

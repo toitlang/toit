@@ -266,6 +266,7 @@ uword TwoSpaceHeap::rust_gc_table_words(uword) { return nondet_ulong(); }
 // are on (above) and the young space's pages (from the old records and
 // the TOIT_SANDBOX_GC_YOUNG_* knobs: any value).
 bool TwoSpaceHeap::rust_gen_active() const { return gen_active; }
+bool TwoSpaceHeap::rust_gen_minor_allowed() const { return !rust_gen_full_next_ && rust_gen_active(); }
 uword TwoSpaceHeap::rust_gen_young_pages() const { return nondet_ulong(); }
 #endif
 
@@ -279,28 +280,7 @@ uword TwoSpaceHeap::rust_gen_young_pages() const { return nondet_ulong(); }
 GcType TwoSpaceHeap::collect(bool) {
   CXXV_ASSERT(this == &heap_under_test->two_space_heap_ && copying_, "collect the copying heap under test");
   uword kept = nondet_ulong();
-#ifdef TOIT_SANDBOX_RUST_GC_EVACUATE
-  // H-GC-R's evacuation variant (verified/gc/EVACUATE.md 9.8, scope change 5;
-  // in force since 2026-12-19): the hosts' evacuating build (CMake TOIT_SANDBOX_RUST_GC_EVACUATE).
-  // An evacuation adds target pages before the call (SandboxRustCollector::
-  // add_targets), each only while TwoSpaceHeap::rust_evac_room leaves a page:
-  // with a quota M, the heap's pages and external memory plus that page at
-  // most M (the floor only lowers the room); apply_sweep keeps a subset of the
-  // table's pages, the added ones among them (an unused target page is
-  // normally kept as the spare page). So the pages kept are at most the
-  // pages before (no page added) or, with a page added, at most the pages
-  // after the additions, whose sum with the external memory before the
-  // collection's refunds is at most M (gc-rebuild-evac*: "quota: ..."). The
-  // refunds below come after (they only lower the external memory).
-  // THE HYPOTHESIS H-GC-R, EVACUATION VARIANT.
-  CXXV_ASSUME(kept % TOIT_PAGE_SIZE == 0 && static_cast<uword>(TOIT_PAGE_SIZE) <= kept &&
-              (kept <= new_bytes ||
-               (process_heap_->max_heap_size_ > 0 &&
-                static_cast<WideBytes>(kept) + registered <=
-                    static_cast<WideBytes>(process_heap_->max_heap_size_) + CXXV_HGCR_EV_SLACK)));
-#else
   CXXV_ASSUME(kept % TOIT_PAGE_SIZE == 0 && static_cast<uword>(TOIT_PAGE_SIZE) <= kept && kept <= new_bytes);
-#endif
   new_bytes = kept;
   uword refund = nondet_ulong();
   CXXV_ASSUME(refund <= registered && refund <= static_cast<uword>(INTPTR_MAX));
@@ -435,10 +415,8 @@ int main() {
   space_heap.rust_gen_ = nondet_bool();
   gen_active = nondet_bool();
   space_heap.rust_gen_full_next_ = nondet_bool();
-  space_heap.rust_gen_next_why_ = nondet_int();
   space_heap.rust_gen_test_limit_ = nondet_bool();
   space_heap.rust_gen_test_skip_ = nondet_bool();
-  space_heap.rust_gen_tails_ = nondet_ulong();
   const bool gen_closed = space_heap.rust_gen_ && gen_active && space_heap.copying_pages_since_gc_ == 0;
   if (gen_closed) {
     space.limit_ = space.top_;

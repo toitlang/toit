@@ -34,63 +34,6 @@ gc-page-fragmentation branches * reviewed the hosts' OS layer (src/os.cc), not c
 gc-page-update pages reviewed the hosts' page bitmap (src/os.cc), not compiled for the devices
 gc-page-update branches * reviewed the hosts' OS layer (src/os.cc), not compiled for the devices
 gc-page-protection branches * reviewed the hosts' page protection (mmap, sys/mman.h): the harness does not compile for the devices, which have no such layer
-# The sweeping collection's glue (mc-mutants/gc-rebuild.sh, the sweep
-# mode): CMake TOIT_SANDBOX_RUST_GC_SWEEP is hosts only (verified/
-# CMakeLists.txt enables it only when not embedded; no Kconfig), so this
-# code is not compiled for the devices.
-gc-rebuild-sweep pages reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
-gc-rebuild-sweep abi reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
-gc-rebuild-sweep branches * reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
-gc-rebuild-sweep-two pages reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
-gc-rebuild-sweep-two abi reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
-gc-rebuild-sweep-two branches * reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
-gc-rebuild-sweep-three pages reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
-gc-rebuild-sweep-three abi reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
-gc-rebuild-sweep-three branches * reviewed the sweeping collection's glue (TOIT_SANDBOX_RUST_GC_SWEEP, hosts only), not compiled for the devices
-# The evacuating collection's glue (mc-mutants/gc-rebuild.sh, the
-# evacuation mode): CMake TOIT_SANDBOX_RUST_GC_EVACUATE is hosts only (it
-# needs the sweep's option; verified/CMakeLists.txt; no Kconfig), so this
-# code is not compiled for the devices.
-gc-rebuild-evac pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac-target pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac-target abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac-target branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac-two pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac-two abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac-two branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-heap-quota-rust-evac-step abi reviewed the hosts' evacuating build (TOIT_SANDBOX_RUST_GC_EVACUATE), not compiled for the devices; heap-quota-rust-step runs the same code with the approved H-GC-R at ILP32-abi
-# The combined modes' handover (mc-mutants/gen-sweep.sh) and allocation after a
-# sweep (mc-mutants/heap-quota-swept.sh): the sweep, evacuation and generation
-# options together are hosts only (verified/CMakeLists.txt).
-gen-glue-full-sweep pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gen-glue-full-sweep branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-empty pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-empty abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-empty branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-sweep pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-sweep abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-sweep branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-sweep-two pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-sweep-two abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-sweep-two branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP, hosts only), not compiled for the devices
-gc-rebuild-gen-evac pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-gen-evac abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-gen-evac branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-gen-evac-target pages reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-gen-evac-target abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-gen-evac-target branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices
-heap-quota-swept-grow abi reviewed the hosts' sweeping build (TOIT_SANDBOX_RUST_GC_SWEEP), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
-heap-quota-swept-grow branches * reviewed the hosts' sweeping build (TOIT_SANDBOX_RUST_GC_SWEEP), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
-heap-quota-swept-comb-grow abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
-heap-quota-swept-comb-grow branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
-heap-quota-rust-comb-grow abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
-heap-quota-rust-comb-grow branches * reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-grow runs the allocation path at ILP32-abi and ILP32-esp32
-heap-quota-rust-comb-step abi reviewed the combined modes' glue (TOIT_SANDBOX_RUST_GC_GEN with _SWEEP and _EVACUATE, hosts only), not compiled for the devices; heap-quota-rust-step runs the same code with the approved H-GC-R at ILP32-abi
-gc-rebuild-evac-slots pages reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac-slots abi reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
-gc-rebuild-evac-slots branches * reviewed the evacuating collection's glue (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only), not compiled for the devices
 gc-page-reservation branches * reviewed the hosts' page reservation (mmap, sys/mman.h): the harness does not compile for the devices
 image-backing analysis reviewed the hosts' image backing (src/os.cc, mmap, sys/mman.h), not compiled for the devices
 image-backing-debug analysis reviewed the hosts' image backing (src/os.cc, mmap, sys/mman.h), not compiled for the devices
@@ -98,28 +41,6 @@ snapshot-bytecode-slice pages reviewed the hosts' snapshot reader (ImageAllocato
 snapshot-bytecode-slice branches * reviewed the hosts' snapshot reader (src/snapshot.cc, #ifndef TOIT_FREERTOS), not compiled for the devices
 snapshot-image-layout pages reviewed the hosts' snapshot reader (ImageAllocator, src/snapshot.cc under #ifndef TOIT_FREERTOS): not compiled for the devices
 snapshot-image-layout branches * reviewed the hosts' snapshot reader (src/snapshot.cc, #ifndef TOIT_FREERTOS), not compiled for the devices
-# The proved minor collection's glue (mc-mutants/gen.sh, mc-mutants/gen-age.sh): CMake
-# TOIT_SANDBOX_RUST_GC_GEN is hosts only (verified/CMakeLists.txt defines it
-# only when not embedded; no Kconfig), so this code is not compiled for the
-# devices.
-gen-glue-age pages reviewed the minor collection's aging glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-cards pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-fresh pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-full pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-full branches toit::TwoSpaceHeap::rust_gen_after_full reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices (its verify-mode check is #ifndef TOIT_FREERTOS)
-gen-glue-is-old pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-old-reserve pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-old-tables pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-relink pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-reserve pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-running pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-skipped pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-gen-glue-skipped branches toit::TwoSpaceHeap::rust_gen_after_full reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices (its verify-mode check is #ifndef TOIT_FREERTOS)
-gen-glue-young-table pages reviewed the minor collection's glue (TOIT_SANDBOX_RUST_GC_GEN, hosts only), not compiled for the devices
-# The sweep policy with the old pages' tails as waste (mc-mutants/sweep-tails.sh):
-# compiled with the sweep, evacuation and minor collection's options, all
-# hosts only.
-gc-sweep-tails pages reviewed the sweep policy's tails-as-waste knob (TOIT_SANDBOX_RUST_GC_SWEEP, _EVACUATE and _GEN, hosts only), not compiled for the devices
 
 # --- Covered by a device job of another family.
 initial-task-capacity pages covered-by initial-task-capacity-freertos/ILP32 the same harness with TOIT_FREERTOS: 32-bit words, 4 KB pages
@@ -173,66 +94,33 @@ freertos-wait branches Wait::wait_us reviewed a device job (os_freertos.h): the 
 # --- The EC618 (branch audit/device-abi-layout: the branches compared on the
 # ESP32-S3, the ESP32-C6 and the EC618 too; the S3 and C6 add no difference
 # that the ESP32's text and entries do not cover).
-# The EC618 is FreeRTOS without TOIT_ESP32: it has no heap floor (0), no
-# growth headroom (0) and no free-heap count (0). The hosts' -X floor
-# settings are symbolic and include 0 (Flags::sandbox_heap_floor <= 0), where
-# Process::sandbox_heap_room returns -1 before it reads the free heap: the
-# EC618's floor is one of the hosts' cases. (The floor guarantee the ESP32
-# jobs prove does not exist on the EC618: no refusal at all.)
-heap-quota-floor-grow branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): one of the hosts' symbolic floor settings
-heap-quota-floor-grow branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
-heap-quota-floor-grow branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, sandbox_heap_room returns -1 first
-heap-quota-floor-external branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): one of the hosts' symbolic floor settings
-heap-quota-floor-external branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
-heap-quota-floor-external branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, sandbox_heap_room returns -1 first
-heap-quota-floor-node branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): one of the hosts' symbolic floor settings
-heap-quota-floor-node branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
-heap-quota-floor-node branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, sandbox_heap_room returns -1 first
-mailbox-delivery branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the message floor test admits every message, one of the hosts' symbolic settings
-mailbox-delivery branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, the message floor test does not count
-# The families that run in the ESP32 configuration since branch
-# proofs/audit-leftovers: the EC618's floor functions (their EC618 text
-# differs from the ESP32's, so the ILP32-esp32 run does not cover them).
-event-monitor-lifetime branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-event-monitor-lifetime branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-heap-quota-external branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
-heap-quota-external branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-heap-quota-external branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-heap-quota-node branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
-heap-quota-node branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-heap-quota-node branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-heap-quota-grow branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
-heap-quota-grow branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-heap-quota-grow branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-heap-quota-run branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
-heap-quota-run branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-heap-quota-run branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-heap-quota-rust-external branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings; and the EC618 build does not configure TOIT_SANDBOX_RUST_GC
-heap-quota-rust-external branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag symbolic and so 0 among its values): every floor test passes
-heap-quota-rust-external branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-heap-quota-rust-grow branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings; and the EC618 build does not configure TOIT_SANDBOX_RUST_GC
-heap-quota-rust-grow branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag symbolic and so 0 among its values): every floor test passes
-heap-quota-rust-grow branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-heap-quota-rust-gen-grow branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings; and the EC618 build does not configure TOIT_SANDBOX_RUST_GC (nor its generations)
-heap-quota-rust-gen-grow branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag symbolic and so 0 among its values): every floor test passes
-heap-quota-rust-gen-grow branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-mailbox-quota-notice branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-mailbox-quota-notice branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-mailbox-quota-run branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-mailbox-quota-run branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-mailbox-quota-step branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-mailbox-quota-step branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-process-blob-allocation branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
-process-blob-allocation branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-process-blob-allocation branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-sandbox-start branches toit::Process::sandbox_growth_headroom@ec618 reviewed no headroom on the EC618 (0): one of the hosts' symbolic settings
-sandbox-start branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-sandbox-start branches toit::Process::sandbox_start_bytes@ec618 reviewed no start reserve on the EC618 (0), and not read: the floor is 0, the start check allows at once (S1 with floor 0, proved on the hosts)
-sandbox-start branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-scheduler-delivery branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-scheduler-delivery branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
-scheduler-notify branches toit::Process::sandbox_heap_floor@ec618 reviewed no floor on the EC618 (0): the hosts' job covers it (its floor flag 0, or symbolic and so 0 among its values): every floor test passes
-scheduler-notify branches toit::Process::system_free_bytes@ec618 reviewed not read on the EC618: its floor is 0, every floor test returns before it reads
+# The EC618 now shares ESP32's sandbox heap floor, growth headroom, and start
+# reserve (CONFIG_TOIT_SANDBOX_HEAP_FLOOR_KB / GROWTH_HEADROOM_KB / START_KB
+# in toolchains/ec618/ec618_config.h and src/process.cc), so those three
+# functions are identical to and covered by the ILP32-esp32 variants.
+# Process::system_free_bytes calls xPortGetFreeHeapSize() on EC618 instead of
+# heap_caps_get_free_size(MALLOC_CAP_8BIT) on ESP32; both return the 32-bit
+# free system heap in bytes (modeled symbolically by the ILP32-esp32 jobs).
+heap-quota-floor-grow branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+heap-quota-floor-external branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+heap-quota-floor-node branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+mailbox-delivery branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+event-monitor-lifetime branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+heap-quota-external branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+heap-quota-node branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+heap-quota-grow branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+heap-quota-run branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+heap-quota-rust-external branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+heap-quota-rust-grow branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+heap-quota-rust-gen-grow branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+mailbox-quota-notice branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+mailbox-quota-run branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+mailbox-quota-step branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+mailbox-sender-budget branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+process-blob-allocation branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+sandbox-start branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+scheduler-delivery branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
+scheduler-notify branches toit::Process::system_free_bytes@ec618 reviewed calls xPortGetFreeHeapSize() on EC618: same 32-bit free-bytes contract as ESP32 heap_caps_get_free_size (symbolic in ILP32-esp32)
 # ARM has no ALLOW_UNALIGNED_ACCESS (src/top.h, !__arm__): the EC618 marks
 # through the aligned uint32 path, the job gc-mark-all-aligned's.
 gc-mark-all branches toit::GcMetadata::mark_all@ec618 covered-by gc-mark-all-aligned/ILP32 the aligned marking path (CXXV_ALIGNED_MARK) that ARM compiles

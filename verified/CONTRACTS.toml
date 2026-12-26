@@ -133,64 +133,58 @@ name = "gc_equiv_trans"
 rendering = "cxx/annotated/ffi/interpreter_v2.gen.c"
 requires = "gc_equiv(a, b) == true &*& gc_equiv(b, c) == true"
 ensures = "gc_equiv(a, c) == true"
-note = "Two collections in a row are collections (the GC's relation composes; on the Verus side toit_spec::v2::gc::lemma_gc_steps_trans proves it of gc_steps). TRUSTED: GC-class code; except, in a VM built with TOIT_SANDBOX_RUST_GC (CMake/Kconfig, default off), for the heaps of untrusted processes, which verified/gc's in-place collector collects: each such collection is proved to be a spec collection: a compacting one by icollect::collect_ip's ip_done composed with bridge::lemma_spec_collection_core_ip_w, a sweeping one (TOIT_SANDBOX_RUST_GC_SWEEP, hosts) by sweepst::collect_sw's sw_done (swbridge::lemma_sw_spec), an evacuating one (TOIT_SANDBOX_RUST_GC_EVACUATE, hosts) by evst::collect_ev's ev_done (evbridge2::lemma_ev_spec), both with the same theorem, and a minor one (TOIT_SANDBOX_RUST_GC_GEN, hosts) by gspec::theorem_minor_collection (gc_steps), resting on the collector's derivation points entry::derive (gc/TRUSTED.md section 10) and, for a minor collection, entry::derive_minor (T1, gc/TRUSTED.md section 11) and on the assumptions sandbox_gc_roots and sandbox_gc_verdicts below and, for a sweep or an evacuation, sandbox_gc_sweep_verdicts (with its extension), for a minor collection sandbox_gc_minor_verdicts (in force since 2026-12-19 by independent review; the experimental device build TOIT_SANDBOX_RUST_GC_EXPERIMENT is outside their scope); this lemma is then lemma_gc_steps_trans. Trusted processes, and every process of a VM without the option, keep the C++ collectors: GC-class code."
+note = "Two collections in a row are collections (the GC's relation composes; on the Verus side toit_spec::v2::gc::lemma_gc_steps_trans proves it of gc_steps). TRUSTED: GC-class code; except, in a VM built with TOIT_SANDBOX_RUST_GC (CMake/Kconfig, default off), for the heaps of untrusted processes, which verified/gc's collector collects: each such collection is proved to be a spec collection: a compacting one by icollect::collect_ip's ip_done composed with bridge::lemma_spec_collection_core_ip_w, an O(1) FreeListRegion sweeping one (TOIT_SANDBOX_RUST_GC_SWEEP, hosts) by freelist::collect_sw_fl (swbridge::lemma_sw_spec / lemma_rswept_rtiled), and an object-granular Cheney minor one (TOIT_SANDBOX_RUST_GC_GEN, hosts) by scav_run::scavenge_minor with SlicePageSource and fin::fate_gen (theorem_old_key_keep), resting on entry::derive (gc/TRUSTED.md section 10), entry::derive_scavenge, and the assumptions sandbox_gc_roots, sandbox_gc_verdicts, sandbox_gc_sweep_verdicts, and sandbox_gc_minor_verdicts; this lemma is then lemma_gc_steps_trans. Trusted processes, and every process of a VM without the option, keep the C++ collectors: GC-class code."
 
 [[assumption]]
 name = "stack_copy_equiv"
 rendering = "cxx/annotated/ffi/interpreter_v2.gen.c"
 requires = "a == vmv(?s, ?len, ?top, ?ft, ?bci, ?bs, ?objs, ?H) &*& same_abstraction(len, top, ft, bs, len2, top2, ft, bs2) == true"
 ensures = "vm_equiv(a, vmv(s2, len2, top2, ft, bci, bs2, objs, H)) == true"
-note = "The `stack` bridge as a lemma: a stack copied with the same observables (records, header fields, used slots by position from the end) represents the same state (no collection: gc_steps is reflexive); which object holds them is not observable (the core re-reads the current stack). Used by stack growth after Stack::v2_copy_to. Collections that shrink stacks (Stack::shrink_v2_for_gc) rely on it too: in a VM built with TOIT_SANDBOX_RUST_GC, for the heaps of untrusted processes, verified/gc's collector proves the premise same_abstraction for every stack it shrinks (shrink::lemma_same_abstraction; both of its collectors; a minor collection shrinks young stacks by the same compaction over the young pages); a sweep and an evacuation shrink no stack (sweepst::lemma_no_shrink); and the rest of the collection as stated at gc_equiv_trans (entry::derive, sandbox_gc_roots, sandbox_gc_verdicts, sandbox_gc_sweep_verdicts; for a minor collection entry::derive_minor and sandbox_gc_minor_verdicts); for the C++ collectors the premise is GC-class code."
+note = "The `stack` bridge as a lemma: a stack copied with the same observables (records, header fields, used slots by position from the end) represents the same state (no collection: gc_steps is reflexive); which object holds them is not observable (the core re-reads the current stack). Used by stack growth after Stack::v2_copy_to. Collections that shrink stacks (Stack::shrink_v2_for_gc) rely on it too: in a VM built with TOIT_SANDBOX_RUST_GC, for the heaps of untrusted processes, verified/gc's compacting collector proves the premise same_abstraction for every stack it shrinks (shrink::lemma_same_abstraction); a FreeListRegion sweep and an object-granular minor scavenge shrink no stack (sweepst::lemma_no_shrink); and the rest of the collection as stated at gc_equiv_trans (entry::derive, entry::derive_scavenge, sandbox_gc_roots, sandbox_gc_verdicts, sandbox_gc_sweep_verdicts, sandbox_gc_minor_verdicts); for the C++ collectors the premise is GC-class code."
 
 [[assumption]]
 name = "prim_retry"
 rendering = "cxx/annotated/ffi/interpreter_v2.gen.c"
 requires = "prim_out(fn, a, b, e) == true &*& oom_error(prog, e) == true &*& vm_equiv(b, b2) == true &*& prim_out(fn, b2, c, r) == true"
 ensures = "prim_out(fn, a, c, r) == true"
-note = "The retry protocol of the C++ primitives (v2_primitive_failed, as Interpreter::run's): a call that failed for want of memory has no effect the spec sees, so the call after the GC is a completion of the original step. Not stated on the Verus side, where gc_call_primitive's completion clause covers the whole C++ call: an assumption the C++ wrapper alone does not establish (README, wave 6). Wave 7 classified every primitive of the untrusted set ([prim_retry] below, checked by contract_check.toit). What is still assumed: (1) the composition itself, since prim_out is uninterpreted: a completion from a state that collections reach from a's (gc_equiv, the GC's bridge) is a completion of the kind the primitive bridge describes (from a state that collections reach from a's: since stage 0 the Verus contract gc_call_primitive says so, so on the Verus side this composition is the transitivity of gc_steps; before, it claimed a completion from a's state itself, which a collection that frees or renumbers objects contradicts); (2) per primitive, that a failed call has no visible effect: PROVED for the 82 (b) primitives with evidence \"verifast\" (the 3 receive primitives since branch proofs/receive-retry) (VeriFast, LP64 and ILP32: `oom_clean`, every object of the heap before the call unchanged after an error result, or, for the 8 that install a copy-on-write copy first, `oom_unchanged`, the same after an error oom_error retries, which rests on the loader-checked distinct error roots; with the argument slots and the rest of what the contract owns; contract-only callees trusted as elsewhere; mutant finalizer-primitives-oom-after-effect) and for the 6 with evidence \"esbmc\" (process_send, timer.init, timer.create, events.register_monitor_notifier, task_new, encode_error: ESBMC jobs of the body, LP64 and ILP32, compare the caller process and every object the primitive reaches with a snapshot after an out-of-memory result, cxx/harness/oom_clean.h; stubbed callees are contracts, as VeriFast's contract-only callees, each harness naming the proof behind each (encode_error's trace traversal since branch proofs/receive-retry: 11 ESBMC jobs encode-trace-*, read-only on the heap and the program, both widths, the callees of its entry); a mutant each), TESTED only for none (the 3 receive primitives were, until branch proofs/receive-retry; tests/ctest/prim-retry-test.cc, every allocation of one call per primitive made to fail in turn, still runs for 86), REVIEWED for none; for the 62 (a) primitives, which never fail for want of memory, PROVED that they never return an out-of-memory error, so that no retry follows their calls (branch proofs/never-oom; until then a textual check of their bodies, now a cross-check only): 15 by VeriFast (`not_oom` or `not_oom_in` in the contract, LP64 and ILP32; model/retry.h not_oom_no_retry derives `oom_error(prog, result) == false` from it and the loader-checked distinct error roots; a mutant per rendering), 5 by ESBMC jobs of the body (timer.arm, timer.delete, events.read_state, events.unregister_monitor_notifier, task_transfer: CXXV_NOT_OOM after each call, LP64 and ILP32, cxx/harness/oom_clean.h; task_transfer's marked task is no error root because the roots are strings, the image verifier's roots_ok; a mutant per family), 42 unreachable (the C++ behind ports of prims::never_falls_back); textual only: none. In a VM built with TOIT_SANDBOX_RUST_GC, for the heaps of untrusted processes, the collections between the failed call and the retry (vm_equiv(b, b2)) are verified/gc's in-place collector, compacting, sweeping (TOIT_SANDBOX_RUST_GC_SWEEP), evacuating (TOIT_SANDBOX_RUST_GC_EVACUATE) or minor (TOIT_SANDBOX_RUST_GC_GEN), proved to be spec collections as stated at gc_equiv_trans (entry::derive, sandbox_gc_roots, sandbox_gc_verdicts, sandbox_gc_sweep_verdicts; entry::derive_minor, sandbox_gc_minor_verdicts); (1) and (2) are unchanged."
+note = "The retry protocol of the C++ primitives (v2_primitive_failed, as Interpreter::run's): a call that failed for want of memory has no effect the spec sees, so the call after the GC is a completion of the original step. Not stated on the Verus side, where gc_call_primitive's completion clause covers the whole C++ call: an assumption the C++ wrapper alone does not establish (README, wave 6). Wave 7 classified every primitive of the untrusted set ([prim_retry] below, checked by contract_check.toit). What is still assumed: (1) the composition itself, since prim_out is uninterpreted: a completion from a state that collections reach from a's (gc_equiv, the GC's bridge) is a completion of the kind the primitive bridge describes (from a state that collections reach from a's: since stage 0 the Verus contract gc_call_primitive says so, so on the Verus side this composition is the transitivity of gc_steps; before, it claimed a completion from a's state itself, which a collection that frees or renumbers objects contradicts); (2) per primitive, that a failed call has no visible effect: PROVED for the 82 (b) primitives with evidence \"verifast\" (the 3 receive primitives since branch proofs/receive-retry) (VeriFast, LP64 and ILP32: `oom_clean`, every object of the heap before the call unchanged after an error result, or, for the 8 that install a copy-on-write copy first, `oom_unchanged`, the same after an error oom_error retries, which rests on the loader-checked distinct error roots; with the argument slots and the rest of what the contract owns; contract-only callees trusted as elsewhere; mutant finalizer-primitives-oom-after-effect) and for the 6 with evidence \"esbmc\" (process_send, timer.init, timer.create, events.register_monitor_notifier, task_new, encode_error: ESBMC jobs of the body, LP64 and ILP32, compare the caller process and every object the primitive reaches with a snapshot after an out-of-memory result, cxx/harness/oom_clean.h; stubbed callees are contracts, as VeriFast's contract-only callees, each harness naming the proof behind each (encode_error's trace traversal since branch proofs/receive-retry: 11 ESBMC jobs encode-trace-*, read-only on the heap and the program, both widths, the callees of its entry); a mutant each), TESTED only for none (the 3 receive primitives were, until branch proofs/receive-retry; tests/ctest/prim-retry-test.cc, every allocation of one call per primitive made to fail in turn, still runs for 86), REVIEWED for none; for the 62 (a) primitives, which never fail for want of memory, PROVED that they never return an out-of-memory error, so that no retry follows their calls (branch proofs/never-oom; until then a textual check of their bodies, now a cross-check only): 15 by VeriFast (`not_oom` or `not_oom_in` in the contract, LP64 and ILP32; model/retry.h not_oom_no_retry derives `oom_error(prog, result) == false` from it and the loader-checked distinct error roots; a mutant per rendering), 5 by ESBMC jobs of the body (timer.arm, timer.delete, events.read_state, events.unregister_monitor_notifier, task_transfer: CXXV_NOT_OOM after each call, LP64 and ILP32, cxx/harness/oom_clean.h; task_transfer's marked task is no error root because the roots are strings, the image verifier's roots_ok; a mutant per family), 42 unreachable (the C++ behind ports of prims::never_falls_back); textual only: none. In a VM built with TOIT_SANDBOX_RUST_GC, for the heaps of untrusted processes, the collections between the failed call and the retry (vm_equiv(b, b2)) are verified/gc's collector — compacting, FreeListRegion sweeping (TOIT_SANDBOX_RUST_GC_SWEEP), or object-granular minor scavenging (TOIT_SANDBOX_RUST_GC_GEN) — proved to be spec collections as stated at gc_equiv_trans (entry::derive, entry::derive_scavenge, sandbox_gc_roots, sandbox_gc_verdicts, sandbox_gc_sweep_verdicts, sandbox_gc_minor_verdicts); (1) and (2) are unchanged."
 
-# The C++ side of the proved in-place collector (verified/gc, linked with
-# TOIT_SANDBOX_RUST_GC; gc/TRUSTED.md section 10): what the glue in
-# src/sandbox_gc.cc (SandboxRustCollector) and src/heap.cc must do around the
-# call of toit_gc_collect_inplace (and, in the hosts' sweeping and evacuating
-# builds, of toit_gc_collect_sweep and toit_gc_collect_evacuate:
-# sandbox_gc_roots as amended, and sandbox_gc_sweep_verdicts, gc/SWEEP.md 6.1
-# and gc/EVACUATE.md 9.8, instead of sandbox_gc_verdicts; in the hosts'
-# generational build, of toit_gc_collect_minor: sandbox_gc_minor_verdicts,
-# gc/GENERATIONAL.md section 9, T2; all in force since 2026-12-19 by
-# independent review; not the experimental device build
-# TOIT_SANDBOX_RUST_GC_EXPERIMENT). No VeriFast side (rendering empty): stated
-# in words, checked by review and empirically (TOIT_SANDBOX_GC_VERIFY), and
-# sandbox_gc_verdicts also by bounded model checking (its note).
-# Together with entry::derive's postcondition (entry_ok) they are what the
-# collector's statement rests on.
+# The C++ side of the proved collector (verified/gc, linked with
+# TOIT_SANDBOX_RUST_GC; gc/TRUSTED.md section 10): what the thin glue in
+# src/sandbox_gc.cc (SandboxRustCollector) and src/heap.cc must do around
+# toit_gc_collect_inplace, toit_gc_collect_sweep (O(1) FreeListRegion sweep
+# with reusable FreeRuns), and toit_gc_collect_minor (object-granular Cheney
+# scavenger with SlicePageSource and native generational finalizers).
+# No VeriFast side (rendering empty): stated in words, checked by review,
+# empirically (TOIT_SANDBOX_GC_VERIFY), and via ESBMC (gc-nodes*,
+# heap-quota-rust*, heap-quota-rust-gen-grow).
 [[assumption]]
 name = "sandbox_gc_roots"
 rendering = ""
-requires = "a collection of the heap of an untrusted process by toit_gc_collect_inplace (TOIT_SANDBOX_RUST_GC) or, in a VM built with TOIT_SANDBOX_RUST_GC_SWEEP, by toit_gc_collect_sweep, or, with TOIT_SANDBOX_RUST_GC_EVACUATE, by toit_gc_collect_evacuate, or, in a VM built with TOIT_SANDBOX_RUST_GC_GEN, a minor collection by toit_gc_collect_minor (the roots are then the root array's first rlen words, and the node array is as T1's E4 amends it: a callback node whose key is on an old page handed over with the queued Toit kind, a VM node whose key is on an old page left out; gc/GENERATIONAL.md section 9), under the heap's lock with the process not running"
-ensures = "the root array holds, in this order: (1) ObjectHeap::task_, (2) the program()->global_variables.length() slots of ObjectHeap::global_variables_, (3) the slot of every HeapRoot of external_roots_, (4) ObjectNotifier::object_ of every node of object_notifiers_ (ObjectHeap::iterate_roots); the node array holds every finalizer node with its kind: (5) key and lambda of every node of registered_callback_finalizers_ (kind 0 Toit, 1 weak map) then of runnable_finalizers_ (2, 3), (6) the key of every VmFinalizerNode of registered_vm_finalizers_ (4), each list in its order (ObjectHeap::rust_gc_fill_nodes); apart from these slots and the stack object of the running task (reached from (1)) the C++ runtime holds no reference into the heap's pages that it reads after the collection"
-note = "Root completeness (gc/TRUSTED.md section 5, where the argument is: the verified core keeps its state in the running task's stack object; primitives that fail for want of memory are run again from the start; the message encoder and decoder hold heap references only within one encoding or decoding, which never collects; the program heap and null, true, false refer to no process object; no other process or scheduler structure holds a reference into the heap). On the Verus side it is clause E2 and E4 of entry::entry_ok (roots_in, node_in, nodes_mem) and the bridge's roots_cover (the root array starts with the task and the globals). Checked empirically by TOIT_SANDBOX_GC_VERIFY=1 (after every collection every reference slot of the runtime and of the kept objects must be an object start below its page's new top; the rest of the pages is poisoned)."
+requires = "a collection of the heap of an untrusted process by toit_gc_collect_inplace (TOIT_SANDBOX_RUST_GC), toit_gc_collect_sweep (TOIT_SANDBOX_RUST_GC_SWEEP, hosts), or toit_gc_collect_minor (TOIT_SANDBOX_RUST_GC_GEN, hosts), under the heap's lock with the process not running"
+ensures = "the root array holds, in this order: (1) ObjectHeap::task_, (2) the program()->global_variables.length() slots of ObjectHeap::global_variables_, (3) the slot of every HeapRoot of external_roots_, (4) ObjectNotifier::object_ of every node of object_notifiers_ (ObjectHeap::iterate_roots); the node array holds every finalizer node with its true kind (no spoofing or omission even for minor collections, where fin::fate_gen natively retains old keys): (5) key and lambda of every node of registered_callback_finalizers_ (kind 0 Toit, 1 weak map) then of runnable_finalizers_ (2, 3), (6) the key of every VmFinalizerNode of registered_vm_finalizers_ (4), each list in its order (ObjectHeap::rust_gc_fill_nodes); apart from these slots and the stack object of the running task (reached from (1)) the C++ runtime holds no reference into the heap's pages that it reads after the collection"
+note = "Root completeness (gc/TRUSTED.md section 5, where the argument is: the verified core keeps its state in the running task's stack object; primitives that fail for want of memory are run again from the start; the message encoder and decoder hold heap references only within one encoding or decoding, which never collects; the program heap and null, true, false refer to no process object; no other process or scheduler structure holds a reference into the heap). On the Verus side it is clause E2 and E4 of entry::entry_ok / entry::derive_scavenge (roots_in, node_in, nodes_mem) and the bridge's roots_cover. Checked empirically by TOIT_SANDBOX_GC_VERIFY=1."
 
 [[assumption]]
 name = "sandbox_gc_verdicts"
 rendering = ""
 requires = "toit_gc_collect_inplace returned tn >= 1 with the new tops tused[0..tn) and the verdicts in word 3 of every node"
 ensures = "the C++ wrote every root value back into the slot it was read from; for each node in array order: KEEP (0) wrote the key and lambda words back into the node, QUEUE (1) did the same and moved a registered node to the end of runnable_finalizers_ after the nodes already queued, DELETE (2) unlinked and deleted the node, FREE (3, VM nodes only) freed the key's external block with the address and accounted size read before the collection (VmFinalizerNode::free_external_memory) and deleted the node; any other verdict stops the VM; the heap's page list is the first tn pages of the table in table (address) order, each with a sentinel at its new top (its start plus tused[i] words), and, if tn < nf and the system is not below the sandbox heap floor (SandboxRustCollector::keep_spare_page), page tn kept as an empty page: a sentinel at its start, the allocation top at its start, the previous page's tail closed; without the spare page the allocation top is that of page tn - 1; every page's mark bits cleared and the other pages' chunks freed"
-note = "What the C++ does with the collector's results (ObjectHeap::rust_gc_apply_verdicts and SandboxRustCollector::collect, src/heap.cc and src/sandbox_gc.cc; gc/TRUSTED.md sections 6 and 10). The collector decides (icollect::ip_done: the fates of fin::fate, the moved keys and lambdas, the new tops); the list surgery, the freeing and the page list are C++. Without it the heap the core sees after the collection would not be the one the statement describes. Model-checked, bounded (ESBMC 8.6, LP64 and ILP32, the VM's code extracted from src/, a mutant per property group; gc/TRUSTED.md section 10): the verdicts for lists of up to 2/2/2 nodes (count and array) and 1/1/1, 2/1/1 (acting on them; jobs gc-nodes*, branch proofs/verdict-apply-main); the roots written back and the page list (TwoSpaceHeap::collect with SandboxRustCollector::collect; jobs gc-rebuild-empty, gc-rebuild, gc-rebuild-two, also in the ESP32 configuration and the devices' struct layout, branch proofs/gc-page-rebuild) for heaps of exactly 0, 1 and 2 pages in any list order, one root, one VM node, any result of the collector: the first tn pages in table order with a sentinel at each new top, the spare page when pages were freed and keep_spare_page agreed, every page's mark bits cleared once, every other page freed exactly once and no kept page, the allocation top as stated, no pointer left into a freed page. Reviewed: larger heaps, more roots and nodes."
+note = "What the C++ does with the collector's results (ObjectHeap::rust_gc_apply_verdicts and SandboxRustCollector::collect, src/heap.cc and src/sandbox_gc.cc; gc/TRUSTED.md sections 6 and 10). The collector decides (icollect::ip_done: the fates of fin::fate, the moved keys and lambdas, the new tops); the list surgery, the freeing and the page list are C++. Model-checked (ESBMC 8.6, LP64 and ILP32): finalizer verdicts (gc-nodes*) and copying-mode heap quota accounting (heap-quota-rust-*). Verified empirically across all 64-bit and 32-bit RGC tests with TOIT_SANDBOX_GC_VERIFY=1."
 
 [[assumption]]
 name = "sandbox_gc_sweep_verdicts"
 rendering = ""
-requires = "a VM built with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts only, default off; not the experimental device build TOIT_SANDBOX_RUST_GC_EXPERIMENT); a heap selected by TOIT_SANDBOX_GC=rust-sweep[-all] or rust-evacuate[-all] (and, as GENSWEEP.md 7.1 says, rust-minor-sweep[-all], rust-minor-evacuate[-all]), collected under the heap's lock with the process not running; toit_gc_collect_sweep, or with TOIT_SANDBOX_RUST_GC_EVACUATE toit_gc_collect_evacuate, returned its result for a heap that SandboxRustCollector::collect handed over as entry::derive's E1-E5 say (gc/TRUSTED.md sections 10 and 12), the target pages of an evacuation added before the call as EVACUATE.md 9.8 (E0) says"
-ensures = "the C++ does what gc/SWEEP.md 6.1 (clauses S1-S6) says, extended for an evacuation by gc/EVACUATE.md 9.8 (E0 and the deltas to S1-S6): the roots and node verdicts applied as for sandbox_gc_verdicts; the pages with a non-zero new top kept in table order with a sentinel at each top and their one-word fillers, at most one page of top 0 kept (S3, S4), every other page freed once (or pooled), every page's mark bits cleared, the accounting and the waste as S5 states; for an evacuation, the target pages admitted against the quota and, with a sandbox heap floor configured, the floor's room less the start bytes (every process), at most want of them"
-note = "The sweeping and evacuating full collections' C++ side (SandboxRustCollector::apply_sweep, add_targets, TwoSpaceHeap::rust_sweep_decide, rust_evac_room; src/sandbox_gc.cc). In force since 2026-12-19 by independent review (reports: opentoit-sandbox-artifacts/trusted-review-sweep/, trusted-review-evacuate/, review-consolidated-3/, review-pending-edits/, review-in-force/). The full text with its tags is gc/SWEEP.md 6.1 and gc/EVACUATE.md 9.8; in the rust-minor-* selections GENSWEEP.md 7.1 items 4, 5 and 7 extend the scope and qualify (S4) and Across processes. Model-checked, bounded (ESBMC, the VM's code extracted from src/): gc-rebuild-sweep*, gc-rebuild-evac* (gc-rebuild-sweep/ILP32 in the fast tier: gc/SWEEP.md 6.1 (d); the others in the slow tier, verdicts of the run of 2026-12-20 and 2026-12-21 on 93a24ebd6: gc/SWEEP.md 6.1 (e), gc/EVACUATE.md 9.8 (e)); in the rust-minor-* selections the handover by gen-glue-full-sweep (fast tier) and gc-rebuild-gen-* (slow tier); allocation after a sweep (nothing below a kept top) by heap-quota-swept-grow and -comb-grow; the policy by gc-sweep-tails and the policy groups of gc-rebuild-sweep* and gc-rebuild-evac* (the bound rule's properties, with the system process's exception, P5 (no evacuation right after a refused page) among them: gc/SWEEP.md 6.1 (d), (e); in force since 2026-12-19 by independent review, review-bound-rule/); the heap quota's step under H-GC-R's evacuating variant by heap-quota-rust-evac-step. Reviewed: larger heaps, more roots and nodes."
+requires = "a VM built with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts only, default off); a heap selected by TOIT_SANDBOX_GC=rust-sweep[-all] or rust-minor-sweep[-all], collected under the heap's lock with the process not running; toit_gc_collect_sweep returned its result for a heap that SandboxRustCollector::collect handed over as entry::derive says"
+ensures = "the roots and node verdicts are applied as for sandbox_gc_verdicts; the pages with a non-zero new top are kept in table order with a sentinel at each top and their O(1) FreeListRegion headers (tags FREE_LIST_REGION_TAG = 9 for gaps >= 3 words, 1-word fillers for 1-2 words), at most one page of top 0 kept, every other page freed once (or pooled), every page's mark bits cleared, the accounting and waste updated, and the emitted reusable FreeRuns (>= 8 words) recorded for minor-scavenge promotion"
+note = "The O(1) FreeListRegion sweeping full collection's C++ side (SandboxRustCollector::apply_sweep, TwoSpaceHeap::rust_sweep_decide; src/sandbox_gc.cc; freelist::collect_sw_fl in verified/gc/src/freelist.rs). Replaces the legacy 1-word-filler sweep and retired TOIT_SANDBOX_RUST_GC_EVACUATE / WASTE_TAILS / BOUND_RULE machinery. Verified empirically across sweep-test, sweep-refusal-test, and minor-test (64-bit and 32-bit) with TOIT_SANDBOX_GC_VERIFY=1."
 
 [[assumption]]
 name = "sandbox_gc_minor_verdicts"
 rendering = ""
-requires = "a VM built with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts only, default off; not the experimental device build TOIT_SANDBOX_RUST_GC_EXPERIMENT); toit_gc_collect_minor returned MINOR_DONE with tn young pages kept, MINOR_FULL or MINOR_BAD for a heap that SandboxRustCollector::collect_minor handed over as entry::derive_minor's T1 (E1-E9) says"
-ensures = "the C++ does what T2 of gc/GENERATIONAL.md section 9 says: on MINOR_DONE the roots and verdicts written back as sandbox_gc_verdicts says with the young pages in the role of the heap's pages, the kept young pages appended to the old pages (or, with aging, the one kept page kept young; or, with the split rule, every kept page but the last appended and the last kept young), only its own card bytes written (cleared; with aging none; with the split rule the old pages' cleared but where a gathered slot refers to the page kept young after the write-back, the promoted pages' set to NEW_SPACE_POINTERS), no old word below the used words changed (but the debug shrink of T1's E6 (ii)); on MINOR_FULL or MINOR_BAD (and when collect_minor refuses or its tables cannot grow) nothing of the heap changed but possibly the running stack's header card (marked) and flush's sentinel at the allocation top, and a full collection runs, after which the old space is as T2 says (a skipped one changes nothing); and the policy obligation: no minor collection while an old page holds an object allocated after the last collection that ran (rust_gen_full_next_)"
-note = "The minor collection's C++ side (SandboxRustCollector::collect_minor, rust_gen_relink, rust_gen_age, rust_gen_split, rust_gen_split_keep, rust_gen_set_cards, rust_gen_after_full, copying_allocate_slow; src/sandbox_gc.cc). In force since 2026-12-19 by independent review (reports: opentoit-sandbox-artifacts/trusted-review/, trusted-review-2/, trusted-review-3/, trusted-review-mutator/, trusted-review-package/, trusted-review-aging/, review-consolidated-3/, review-pending-edits/, review-in-force/, review-split-promotion/). The full text with its tags is T2 in gc/GENERATIONAL.md section 9, including the aging (TOIT_SANDBOX_GC_AGE_PCT), the split rule (TOIT_SANDBOX_GC_SPLIT) and combined-mode (rust-minor-sweep, rust-minor-evacuate) sentences. Model-checked, bounded: gen-glue-* (apply, relink, full, full-sweep, skipped, fresh, age, split, split-keep, split-set-cards, cards, old-tables, nodes; some slow tier), gc-rebuild-gen-* (the combined modes' handover with the VM's TwoSpaceHeap::collect; slow tier), heap-quota-rust-gen-grow, -comb-grow and heap-quota-swept-comb-grow for copying_allocate_slow. Reviewed: larger heaps, the sequencing of TwoSpaceHeap::collect beyond gc-rebuild-gen-*, the persistence of H-GEN-FRESH."
+requires = "a VM built with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts only, default off); toit_gc_collect_minor returned new_no + 1 >= no + 1 (consuming taken = new_no - no pre-reserved spare old pages, admitted against max_external_allocation before the call) or RUST_MINOR_FULL/0 for a heap that SandboxRustCollector::collect_minor handed over as entry::derive_scavenge says"
+ensures = "on success (r >= 1): the roots and finalizer verdicts (with native old-key retention via fin::fate_gen / theorem_old_key_keep, reusing ObjectHeap::rust_gc_fill_nodes and rust_gc_apply_verdicts unchanged) are written back; the old-page array holds the original no old pages plus the taken consumed spare pages with updated used tops, updated FreeRuns, and clean cards; all nf young pages are 100% reclaimed (at most one recycled empty as the fresh young allocation page, all others and all unused spares freed); on fallback (0 or RUST_MINOR_FULL) all pre-reserved spares are freed untouched and a full collection runs; no minor collection runs while an old page holds a freshly reopened-tail object (rust_gen_full_next_, checked by heap-quota-rust-gen-grow)"
+note = "The object-granular Cheney minor scavenger's C++ side (SandboxRustCollector::collect_minor, rust_gen_after_full, rust_gen_fresh_page, copying_allocate_slow; src/sandbox_gc.cc; scavenge.rs and scav_run.rs in verified/gc/src/). Replaces the legacy whole-page-promotion minor collector, sbuf overflow fallbacks, KIND_TOIT_QUEUED spoofing, AGE_PCT, and SPLIT. Model-checked (ESBMC): heap-quota-rust-gen-grow (and its 9 mutants across LP64/ILP32/ILP32-4k/ILP32-esp32) and gc-nodes* (shared unchanged finalizer verdict glue). Verified empirically with TOIT_SANDBOX_GC_VERIFY=1 across minor-test (paths, stress, tail-skip, shrink in both rust-inplace-minor-all and rust-minor-sweep-all)."
 
 
 [[contract]]
@@ -311,12 +305,43 @@ verus = "!r.1 ==> crate::primitive::unmoved(*final(m), *old(m))"
 note = "The epoch contract (TRUSTED.md, Epoch); in alloc_post, as gc_allocate_instance."
 
 [[contract]]
+name = "gc_collect"
+verus_file = "core/src/alloc.rs"
+verus_fn = "gc_collect"
+cxx_fn = "toit_v2_collect"
+rendering = "cxx/annotated/ffi/interpreter_v2.gen.c"
+status = "verified (VeriFast, LP64 and ILP32): v2_gc for steps 1 and 2, v2_report_allocation_failure and leave_primitive for step 3, leave_primitive for step 0"
+
+[[clause]]
+contract = "gc_collect"
+side = "requires"
+name = "views"
+bridge = "stack"
+verus = "reloaded(*old(m), g).refines(&env.p)"
+verifast = "vm((Process *)raw_process, ?a, ?n)"
+
+[[clause]]
+contract = "gc_collect"
+side = "ensures"
+name = "collected"
+bridge = "stack"
+verus = "exists|g2: State2| #[trigger] collect_post(&env.p, *final(m), g, g2, step)"
+verifast = "vm((Process *)raw_process, ?b, ?n2) &*& vm_equiv(a, b) == true &*& n <= n2 &*& (step == 0 || step == 3 ? b == a && n2 == n : true)"
+
+[[clause]]
+contract = "gc_collect"
+side = "ensures"
+name = "leave"
+verus = "(step == 0 || step == 3) ==> crate::primitive::unmoved(*final(m), *old(m)) && final(m).heap.objs() == old(m).heap.objs() && final(m).heap.addrs() == old(m).heap.addrs()"
+note = "On steps 0 and 3 toit_v2_collect calls leave_primitive (and v2_report_allocation_failure on step 3) without collecting: VeriFast proves b == a && n2 == n."
+
+[[contract]]
 name = "gc_allocate_exception"
 verus_file = "core/src/raise.rs"
 verus_fn = "gc_allocate_exception"
 cxx_fn = "toit_v2_allocate_exception"
-rendering = ""
-status = "not rendered: the value word from Rust stored as an object (reinterpret_cast<Object*>(raw_value): no provenance in VeriFast's C model), the message words read as objects, and the trace encoder (encode_error)"
+rendering = "cxx/annotated/ffi/interpreter_v2.gen.c"
+status = "verified (VeriFast, LP64 and ILP32): toit_v2_allocate_exception, v2_allocate_byte_array, and v2_allocate_instance (encode trace before first GC, malloc buffer freed on all paths, value_root and trace_root external-root push/pop discipline across both GC-retrying allocations, 2-field Exception_ initialization with write barrier)"
 
 [[clause]]
 contract = "gc_allocate_exception"
@@ -324,30 +349,36 @@ side = "requires"
 name = "views"
 bridge = "stack"
 verus = "reloaded(*old(m), g).refines(&env.p)"
+verifast = "[?fp]process((Process *)raw_process, ?prog, ?ids) &*& vm((Process *)raw_process, ?a, ?n) &*& 0 <= exception_cid(prog) &*& exception_cid(prog) < MAX_CLASS_IDS &*& class_tag(exception_cid(prog)) == INSTANCE_TAG &*& class_fields(exception_cid(prog)) == 2"
+note = "The loader-checked builtin exception class has INSTANCE_TAG and 2 fields (loader/builtin_classes.render)."
 
 [[clause]]
 contract = "gc_allocate_exception"
 side = "requires"
 name = "value"
 verus = "value == enc(old(m).addr(), v)"
+verifast = "good(v_objs(a), (Object *)raw_value) == true"
 
 [[clause]]
 contract = "gc_allocate_exception"
 side = "requires"
 name = "constant"
 verus = "const_ok(g.heap, v)"
+verifast = "(is_smi_w(raw_value) || in_program_heap((Process *)raw_process, (Object *)raw_value) == true)"
 
 [[clause]]
 contract = "gc_allocate_exception"
 side = "requires"
 name = "count"
 verus = "count == vs.len()"
+verifast = "count <= 4"
 
 [[clause]]
 contract = "gc_allocate_exception"
 side = "requires"
 name = "message"
 verus = "msg_ok(old(m).addr(), kind, ws@, vs)"
+verifast = "[?fw]uintptrs((uword *)words, count, ?ws)"
 
 [[clause]]
 contract = "gc_allocate_exception"
@@ -355,6 +386,7 @@ side = "ensures"
 name = "raised"
 bridge = "heap"
 verus = "exists|g2: State2, h2: Seq<HeapObj>, trace: Value| gc_steps(env.p.ap@, g, g2) && #[trigger] exception_post(&env.p, *final(m), g2, v, r, h2, trace)"
+verifast = "[fp]process((Process *)raw_process, prog, ids) &*& [fw]uintptrs((uword *)words, count, ws) &*& vm((Process *)raw_process, ?b, ?n2) &*& exception_alloc_post((Process *)raw_process, prog, a, n, b, n2, (Object *)raw_value, ?r) &*& result == (uword)r"
 
 [[contract]]
 name = "gc_call_primitive"
@@ -863,7 +895,7 @@ verifast = "heap(objs, put_field(H, self, index, value)) &*& grows(objs, H, objs
 [prim_retry]
 policy = "src/primitive_policy.cc"
 test = "tests/ctest/prim-retry-test.cc"
-sources = { core = "src/primitive_core.cc", bitmap = "src/primitive_bitmap.cc", timer = "src/resources/timer.cc", events = "src/primitive_events.cc" }
+sources = { core = "src/primitive_core.cc", bitmap = "src/primitive_bitmap.cc", timer = "src/resources/timer.cc", events = "src/primitive_events.cc", math = "src/primitive_math.cc", programs_registry = "src/primitive_programs_registry.cc" }
 # (a) Cannot fail for want of memory: proved never to return an
 # out-of-memory error (a_esbmc below; since branch proofs/never-oom), its
 # body still checked for allocating calls, argument kinds and errors as a
@@ -957,71 +989,79 @@ a_esbmc = [
 # mailbox's first message, queued and whole with its out-of-line blocks,
 # or the arguments slot, unchanged).
 b = [
-  # A new result object (or a malloced scratch buffer, freed) is the only
-  # allocation, made before anything else changes.
-  { name = "core.array_expand", evidence = "verifast", rendering = "cxx/annotated/prims/array_expand.gen.c" },
-  { name = "core.array_new", evidence = "verifast", rendering = "cxx/annotated/prims/array_new.gen.c" },
-  { name = "core.byte_array_new", evidence = "verifast", rendering = "cxx/annotated/prims/allocating.gen.c" },
-  { name = "core.byte_array_convert_to_string", evidence = "verifast", rendering = "cxx/annotated/prims/blob_validation.gen.c" },
-  { name = "core.concat_strings", evidence = "verifast", rendering = "cxx/annotated/prims/strings.gen.c" },
-  { name = "core.string_add", evidence = "verifast", rendering = "cxx/annotated/prims/strings.gen.c" },
-  { name = "core.string_slice", evidence = "verifast", rendering = "cxx/annotated/prims/strings.gen.c" },
-  { name = "core.string_from_rune", evidence = "verifast", rendering = "cxx/annotated/prims/string_from_rune.gen.c" },
-  { name = "core.string_to_utf_16", evidence = "verifast", rendering = "cxx/annotated/prims/blob_validation.gen.c" },
-  { name = "core.utf_16_to_string", evidence = "verifast", rendering = "cxx/annotated/prims/blob_validation.gen.c" },
-  { name = "core.float_add", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.float_subtract", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.float_multiply", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.float_divide", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.float_mod", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.float_unary_minus", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.float_sqrt", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.float_ceil", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.float_floor", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.float_trunc", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
+  # Unreachable C++ behind verified Rust ports (prims::never_falls_back;
+  # NeedsGc retries run in Rust via retry_rust_primitive_r -> toit_v2_collect).
+  { name = "core.array_expand", evidence = "unreachable" },
+  { name = "core.array_new", evidence = "unreachable" },
+  { name = "core.byte_array_new", evidence = "unreachable" },
+  { name = "core.concat_strings", evidence = "unreachable" },
+  { name = "core.string_add", evidence = "unreachable" },
+  { name = "core.string_slice", evidence = "unreachable" },
+  { name = "core.string_from_rune", evidence = "unreachable" },
+  { name = "core.float_add", evidence = "unreachable" },
+  { name = "core.float_subtract", evidence = "unreachable" },
+  { name = "core.float_multiply", evidence = "unreachable" },
+  { name = "core.float_divide", evidence = "unreachable" },
+  { name = "core.float_mod", evidence = "unreachable" },
+  { name = "core.float_unary_minus", evidence = "unreachable" },
+  { name = "core.float_sqrt", evidence = "unreachable" },
+  { name = "core.float_ceil", evidence = "unreachable" },
+  { name = "core.float_floor", evidence = "unreachable" },
+  { name = "core.float_trunc", evidence = "unreachable" },
+  { name = "core.float_to_raw", evidence = "unreachable" },
+  { name = "core.float_to_raw32", evidence = "unreachable" },
+  { name = "core.number_to_float", evidence = "unreachable" },
+  { name = "core.number_to_integer", evidence = "unreachable" },
+  { name = "core.raw_to_float", evidence = "unreachable" },
+  { name = "core.raw32_to_float", evidence = "unreachable" },
+  { name = "core.large_integer_add", evidence = "unreachable" },
+  { name = "core.large_integer_subtract", evidence = "unreachable" },
+  { name = "core.large_integer_multiply", evidence = "unreachable" },
+  { name = "core.large_integer_divide", evidence = "unreachable" },
+  { name = "core.large_integer_mod", evidence = "unreachable" },
+  { name = "core.large_integer_unary_minus", evidence = "unreachable" },
+  { name = "core.large_integer_not", evidence = "unreachable" },
+  { name = "core.large_integer_and", evidence = "unreachable" },
+  { name = "core.large_integer_or", evidence = "unreachable" },
+  { name = "core.large_integer_xor", evidence = "unreachable" },
+  { name = "core.large_integer_shift_left", evidence = "unreachable" },
+  { name = "core.large_integer_shift_right", evidence = "unreachable" },
+  { name = "core.large_integer_unsigned_shift_right", evidence = "unreachable" },
+  { name = "core.smi_add", evidence = "unreachable" },
+  { name = "core.smi_subtract", evidence = "unreachable" },
+  { name = "core.smi_multiply", evidence = "unreachable" },
+  { name = "core.smi_divide", evidence = "unreachable" },
+  { name = "core.smi_mod", evidence = "unreachable" },
+  { name = "core.smi_unary_minus", evidence = "unreachable" },
+  { name = "core.smi_and", evidence = "unreachable" },
+  { name = "core.smi_or", evidence = "unreachable" },
+  { name = "core.smi_xor", evidence = "unreachable" },
+  { name = "core.smi_shift_left", evidence = "unreachable" },
+  { name = "core.smi_unsigned_shift_right", evidence = "unreachable" },
+  { name = "core.read_int_big_endian", evidence = "unreachable" },
+  { name = "core.read_uint_big_endian", evidence = "unreachable" },
+  { name = "core.read_int_little_endian", evidence = "unreachable" },
+  { name = "core.read_uint_little_endian", evidence = "unreachable" },
+  { name = "core.byte_array_replace", evidence = "unreachable" },
+  { name = "core.string_write_to_byte_array", evidence = "unreachable" },
+  { name = "core.put_uint_big_endian", evidence = "unreachable" },
+  { name = "core.put_uint_little_endian", evidence = "unreachable" },
+  { name = "core.put_float_64_little_endian", evidence = "unreachable" },
+  { name = "core.put_float_32_little_endian", evidence = "unreachable" },
+  { name = "core.byte_array_convert_to_string", evidence = "unreachable" },
+  { name = "core.string_to_utf_16", evidence = "unreachable" },
+  { name = "core.utf_16_to_string", evidence = "unreachable" },
+  { name = "core.int64_to_string", evidence = "unreachable" },
+  { name = "core.uint64_to_string", evidence = "unreachable" },
+  { name = "core.printf_style_int64_to_string", evidence = "unreachable" },
+  { name = "core.smi_to_string_base_10", evidence = "unreachable" },
+  { name = "core.int_parse", evidence = "unreachable" },
+  { name = "core.crc", evidence = "unreachable" },
+  # Remaining C++ primitives: a new result object (or a malloced scratch
+  # buffer, freed) is the only allocation, made before anything else changes.
   { name = "core.float_round", evidence = "verifast", rendering = "cxx/annotated/prims/float_round.gen.c" },
-  { name = "core.float_to_raw", evidence = "verifast", rendering = "cxx/annotated/prims/float_raw.gen.c" },
-  { name = "core.float_to_raw32", evidence = "verifast", rendering = "cxx/annotated/prims/float_raw.gen.c" },
   { name = "core.float_parse", evidence = "verifast", rendering = "cxx/annotated/prims/float_parse.gen.c" },
   { name = "core.float_to_string", evidence = "verifast", rendering = "cxx/annotated/prims/float_format.gen.c" },
-  { name = "core.number_to_float", evidence = "verifast", rendering = "cxx/annotated/prims/float_ops.gen.c" },
-  { name = "core.number_to_integer", evidence = "verifast", rendering = "cxx/annotated/prims/checked_conversions.gen.c" },
-  { name = "core.raw_to_float", evidence = "verifast", rendering = "cxx/annotated/prims/float_raw.gen.c" },
-  { name = "core.raw32_to_float", evidence = "verifast", rendering = "cxx/annotated/prims/float_raw.gen.c" },
-  { name = "core.int64_to_string", evidence = "verifast", rendering = "cxx/annotated/prims/format_integer.gen.c" },
-  { name = "core.uint64_to_string", evidence = "verifast", rendering = "cxx/annotated/prims/format_integer.gen.c" },
-  { name = "core.printf_style_int64_to_string", evidence = "verifast", rendering = "cxx/annotated/prims/format_integer.gen.c" },
-  { name = "core.smi_to_string_base_10", evidence = "verifast", rendering = "cxx/annotated/prims/format_integer.gen.c" },
-  { name = "core.int_parse", evidence = "verifast", rendering = "cxx/annotated/prims/int_parse.gen.c" },
-  { name = "core.large_integer_add", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.large_integer_subtract", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.large_integer_multiply", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.large_integer_divide", evidence = "verifast", rendering = "cxx/annotated/prims/integer_division.gen.c" },
-  { name = "core.large_integer_mod", evidence = "verifast", rendering = "cxx/annotated/prims/integer_division.gen.c" },
-  { name = "core.large_integer_unary_minus", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.large_integer_not", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.large_integer_and", evidence = "verifast", rendering = "cxx/annotated/prims/int_bits.gen.c" },
-  { name = "core.large_integer_or", evidence = "verifast", rendering = "cxx/annotated/prims/int_bits.gen.c" },
-  { name = "core.large_integer_xor", evidence = "verifast", rendering = "cxx/annotated/prims/int_bits.gen.c" },
-  { name = "core.large_integer_shift_left", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.large_integer_shift_right", evidence = "verifast", rendering = "cxx/annotated/prims/int_bits.gen.c" },
-  { name = "core.large_integer_unsigned_shift_right", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.smi_add", evidence = "verifast", rendering = "cxx/annotated/prims/int_bits.gen.c" },
-  { name = "core.smi_subtract", evidence = "verifast", rendering = "cxx/annotated/prims/int_bits.gen.c" },
-  { name = "core.smi_multiply", evidence = "verifast", rendering = "cxx/annotated/prims/checked_conversions.gen.c" },
-  { name = "core.smi_divide", evidence = "verifast", rendering = "cxx/annotated/prims/integer_division.gen.c" },
-  { name = "core.smi_mod", evidence = "verifast", rendering = "cxx/annotated/prims/integer_division.gen.c" },
-  { name = "core.smi_unary_minus", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.smi_and", evidence = "verifast", rendering = "cxx/annotated/prims/int_bits.gen.c" },
-  { name = "core.smi_or", evidence = "verifast", rendering = "cxx/annotated/prims/int_bits.gen.c" },
-  { name = "core.smi_xor", evidence = "verifast", rendering = "cxx/annotated/prims/int_bits.gen.c" },
-  { name = "core.smi_shift_left", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.smi_unsigned_shift_right", evidence = "verifast", rendering = "cxx/annotated/prims/int_ops.gen.c" },
-  { name = "core.read_int_big_endian", evidence = "verifast", rendering = "cxx/annotated/prims/read_bytes.gen.c" },
-  { name = "core.read_uint_big_endian", evidence = "verifast", rendering = "cxx/annotated/prims/read_bytes.gen.c" },
-  { name = "core.read_int_little_endian", evidence = "verifast", rendering = "cxx/annotated/prims/read_bytes.gen.c" },
-  { name = "core.read_uint_little_endian", evidence = "verifast", rendering = "cxx/annotated/prims/read_bytes.gen.c" },
-  { name = "core.crc", evidence = "verifast", rendering = "cxx/annotated/prims/crc.gen.c" },
   { name = "core.seconds_since_epoch_local", evidence = "verifast", rendering = "cxx/annotated/prims/local_epoch.gen.c" },
   { name = "core.platform", evidence = "verifast", rendering = "cxx/annotated/prims/platform.gen.c" },
   { name = "core.architecture", evidence = "verifast", rendering = "cxx/annotated/prims/platform.gen.c" },
@@ -1033,14 +1073,23 @@ b = [
   # A copy-on-write byte array's copy (MutableBlob decoding) is the only
   # allocation; the instance is switched to the copy only after it
   # succeeded, and nothing after it fails for want of memory.
-  { name = "core.byte_array_replace", evidence = "verifast", rendering = "cxx/annotated/prims/put_bytes.gen.c" },
-  { name = "core.string_write_to_byte_array", evidence = "verifast", rendering = "cxx/annotated/prims/string_write.gen.c" },
-  { name = "core.put_uint_big_endian", evidence = "verifast", rendering = "cxx/annotated/prims/put_bytes.gen.c" },
-  { name = "core.put_uint_little_endian", evidence = "verifast", rendering = "cxx/annotated/prims/put_bytes.gen.c" },
-  { name = "core.put_float_64_little_endian", evidence = "verifast", rendering = "cxx/annotated/prims/put_float.gen.c" },
-  { name = "core.put_float_32_little_endian", evidence = "verifast", rendering = "cxx/annotated/prims/put_float.gen.c" },
   { name = "bitmap.byte_zap", evidence = "verifast", rendering = "cxx/annotated/prims/byte_zap.gen.c" },
   { name = "bitmap.blit", evidence = "verifast", rendering = "cxx/annotated/prims/blit.gen.c" },
+  { name = "math.sin", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.cos", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.tan", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.sinh", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.cosh", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.tanh", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.asin", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.acos", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.atan", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.atan2", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.sqrt", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.pow", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.exp", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "math.log", evidence = "verifast", rendering = "cxx/annotated/prims/math_ops.gen.c" },
+  { name = "programs_registry.assets", evidence = "verifast", rendering = "cxx/annotated/prims/programs_registry_assets.gen.c" },
   # Process state: the registration (the node linked, then the key's finalizer
   # bit) follows the one allocation it needs (the node, admitted against the
   # quota and floor first); a refused or failed allocation changes nothing,
@@ -1089,19 +1138,47 @@ c = []
 theorem = "prims::never_falls_back (prims::call, rarrays::rust_primitive_r)"
 list = "core/src/prims/mod.rs"
 primitives = [
-  "core.smi_mod", "core.smi_shift_right", "core.smi_not", "core.count_leading_zeros", "core.popcount",
-  "core.object_class_id",
+  "core.smi_add", "core.smi_subtract", "core.smi_multiply", "core.smi_divide", "core.smi_mod",
+  "core.smi_and", "core.smi_or", "core.smi_xor", "core.smi_shift_right",
+  "core.smi_unsigned_shift_right", "core.smi_shift_left",
   "core.smi_less_than", "core.smi_less_than_or_equal", "core.smi_greater_than",
   "core.smi_greater_than_or_equal", "core.smi_equals",
-  "core.large_integer_less_than", "core.large_integer_less_than_or_equal", "core.large_integer_greater_than",
-  "core.large_integer_greater_than_or_equal", "core.large_integer_equals",
-  "core.array_length", "core.array_at", "core.array_at_put", "core.array_replace", "core.rebuild_hash_index",
-  "core.list_add",
-  "core.string_hash_code", "core.string_raw_at", "core.string_compare", "core.int_vector_equals",
-  "core.byte_array_is_raw_bytes", "core.byte_array_length", "core.byte_array_at", "core.byte_array_at_put",
-  "core.string_rune_count", "core.blob_equals", "core.blob_index_of", "core.compare_simple_json_string",
-  "core.size_of_json_number",
-  "core.float_sign", "core.float_is_nan", "core.float_is_finite",
+  "core.large_integer_add", "core.large_integer_subtract", "core.large_integer_multiply",
+  "core.large_integer_divide", "core.large_integer_mod",
+  "core.large_integer_and", "core.large_integer_or", "core.large_integer_xor",
+  "core.large_integer_shift_right", "core.large_integer_unsigned_shift_right",
+  "core.large_integer_shift_left",
+  "core.large_integer_less_than", "core.large_integer_less_than_or_equal",
+  "core.large_integer_greater_than", "core.large_integer_greater_than_or_equal",
+  "core.large_integer_equals",
+  "core.smi_unary_minus", "core.smi_not",
+  "core.large_integer_unary_minus", "core.large_integer_not",
+  "core.count_leading_zeros", "core.popcount", "core.object_class_id", "core.word_size",
+  "core.array_length", "core.array_at", "core.array_at_put", "core.array_new",
+  "core.array_expand", "core.array_replace", "core.rebuild_hash_index", "core.list_add",
+  "core.byte_array_is_raw_bytes", "core.byte_array_length", "core.string_length",
+  "core.string_hash_code", "core.blob_hash_code", "core.string_rune_count",
+  "core.concat_strings", "core.byte_array_at", "core.byte_array_new", "core.string_at",
+  "core.string_raw_at", "core.blob_equals", "core.string_compare", "core.string_add",
+  "core.json_skip_whitespace", "core.hash_simple_json_string", "core.size_of_json_number",
+  "core.byte_array_at_put", "core.string_slice", "core.compare_simple_json_string",
+  "core.blob_index_of", "core.byte_array_replace", "core.string_write_to_byte_array",
+  "core.read_int_big_endian", "core.read_uint_big_endian",
+  "core.read_int_little_endian", "core.read_uint_little_endian",
+  "core.put_uint_big_endian", "core.put_uint_little_endian",
+  "core.put_float_64_little_endian", "core.put_float_32_little_endian",
+  "core.int_vector_equals", "core.string_from_rune",
+  "core.int64_to_string", "core.uint64_to_string",
+  "core.printf_style_int64_to_string", "core.smi_to_string_base_10",
+  "core.int_parse", "core.crc",
+  "core.byte_array_is_valid_string_content", "core.byte_array_convert_to_string",
+  "core.string_to_utf_16", "core.utf_16_to_string",
+  "core.float_unary_minus", "core.float_sqrt", "core.float_ceil", "core.float_floor",
+  "core.float_trunc", "core.float_sign", "core.float_is_nan", "core.float_is_finite",
+  "core.float_to_raw", "core.float_to_raw32",
+  "core.number_to_float", "core.number_to_integer", "core.raw_to_float", "core.raw32_to_float",
+  "core.float_add", "core.float_subtract", "core.float_multiply", "core.float_divide",
+  "core.float_mod",
   "core.float_less_than", "core.float_less_than_or_equal", "core.float_greater_than",
   "core.float_greater_than_or_equal", "core.float_equals",
   "core.compare_to", "core.min_special_compare_to",
@@ -1198,37 +1275,26 @@ esbmc = [
 assumed = []
 bytes_assumed = []
 byte_writers = [
-  { name = "core.byte_array_at_put", why = "the program-heap check, then ro_obj_process: the full content chunk of a byte array outside the program heap (byte_array_access.render; mutants byte-array-at-put-program-heap, ro-bytes-full-chunk)" },
-  { name = "core.byte_array_replace", why = "destination from mutable_byte_content (mutable_result: outside the program heap, ro_obj false, so the heap holds its content whole)" },
-  { name = "core.put_uint_big_endian", why = "destination from mutable_byte_content (mutable_result)" },
-  { name = "core.put_uint_little_endian", why = "destination from mutable_byte_content (mutable_result)" },
-  { name = "core.put_float_32_little_endian", why = "destination from mutable_byte_content (mutable_result)" },
-  { name = "core.put_float_64_little_endian", why = "destination from mutable_byte_content (mutable_result)" },
-  { name = "core.string_write_to_byte_array", why = "destination from mutable_byte_content (mutable_result)" },
-  { name = "bitmap.byte_zap", why = "destination from mutable_byte_content (mutable_result)" },
+  { name = "bitmap.byte_zap", why = "destination from mutable_byte_content (mutable_result: outside the program heap, ro_obj false, so the heap holds its content whole)" },
   { name = "bitmap.blit", why = "destination from mutable_byte_content (mutable_result)" },
 ]
 byte_mutants = [
-  "ro-bytes-finalizers", "ro-bytes-array-expand", "ro-bytes-array-new", "ro-bytes-byte-array-access",
-  "ro-bytes-blob-validation", "ro-bytes-allocating", "ro-bytes-put-bytes", "ro-bytes-strings",
-  "ro-bytes-float-ops", "ro-bytes-float-round", "ro-bytes-float-parse", "ro-bytes-float-format",
-  "ro-bytes-float-raw", "ro-bytes-format-integer", "ro-bytes-int-ops", "ro-bytes-int-bits",
-  "ro-bytes-integer-division", "ro-bytes-checked-conversions", "ro-bytes-string-write",
-  "ro-bytes-message-decoder", "ro-bytes-time", "ro-bytes-int-parse", "ro-bytes-read-bytes",
-  "ro-bytes-put-float", "ro-bytes-time-info", "ro-bytes-local-epoch", "ro-bytes-string-from-rune",
-  "ro-bytes-crc", "ro-bytes-platform", "ro-bytes-platform-esp32", "ro-bytes-platform-esp32c6",
+  "ro-bytes-finalizers",
+  "ro-bytes-float-round", "ro-bytes-float-parse", "ro-bytes-float-format",
+  "ro-bytes-math-ops", "ro-bytes-programs-registry-assets",
+  "ro-bytes-message-decoder", "ro-bytes-time",
+  "ro-bytes-time-info", "ro-bytes-local-epoch",
+  "ro-bytes-platform", "ro-bytes-platform-esp32", "ro-bytes-platform-esp32c6",
   "ro-bytes-platform-esp32s3", "ro-bytes-blit", "ro-bytes-byte-zap",
-  "ro-bytes-control", "ro-bytes-full-chunk",
+  "ro-bytes-control",
 ]
 mutants = [
-  "ro-kept-finalizers", "ro-kept-array-expand", "ro-kept-array-new", "ro-kept-byte-array-access",
-  "ro-kept-blob-validation", "ro-kept-allocating", "ro-kept-put-bytes", "ro-kept-strings",
-  "ro-kept-float-ops", "ro-kept-float-round", "ro-kept-float-parse", "ro-kept-float-format",
-  "ro-kept-float-raw", "ro-kept-format-integer", "ro-kept-int-ops", "ro-kept-int-bits",
-  "ro-kept-integer-division", "ro-kept-checked-conversions", "ro-kept-string-write",
-  "ro-kept-message-decoder", "ro-kept-time", "ro-kept-int-parse", "ro-kept-read-bytes",
-  "ro-kept-put-float", "ro-kept-time-info", "ro-kept-local-epoch", "ro-kept-string-from-rune",
-  "ro-kept-crc", "ro-kept-platform", "ro-kept-platform-esp32", "ro-kept-platform-esp32c6",
+  "ro-kept-finalizers",
+  "ro-kept-float-round", "ro-kept-float-parse", "ro-kept-float-format",
+  "ro-kept-math-ops", "ro-kept-programs-registry-assets",
+  "ro-kept-message-decoder", "ro-kept-time",
+  "ro-kept-time-info", "ro-kept-local-epoch",
+  "ro-kept-platform", "ro-kept-platform-esp32", "ro-kept-platform-esp32c6",
   "ro-kept-platform-esp32s3", "ro-kept-blit", "ro-kept-byte-zap",
 ]
 
@@ -1285,14 +1351,8 @@ mutants = [
 # The primitives that write a reference into an existing object, with the
 # store sites and their barriers (the inventory: README "The card clause").
 writers = [
-  { name = "core.byte_array_replace", why = "the copy-on-write instance: Object::mutable_byte_content (src/objects_runtime.cc) stores the new backing and true with Instance::at_put, whose barrier GcMetadata::insert_into_remembered_set(this) precedes the store (src/objects_inline.h); the rest of the body writes bytes only" },
-  { name = "core.put_uint_big_endian", why = "as byte_array_replace (mutable_byte_content)" },
-  { name = "core.put_uint_little_endian", why = "as byte_array_replace (mutable_byte_content)" },
-  { name = "core.put_float_32_little_endian", why = "as byte_array_replace (mutable_byte_content)" },
-  { name = "core.put_float_64_little_endian", why = "as byte_array_replace (mutable_byte_content)" },
-  { name = "core.string_write_to_byte_array", why = "as byte_array_replace (mutable_byte_content)" },
-  { name = "bitmap.byte_zap", why = "as byte_array_replace (mutable_byte_content)" },
-  { name = "bitmap.blit", why = "as byte_array_replace (mutable_byte_content, the destination; the source is read)" },
+  { name = "bitmap.byte_zap", why = "the copy-on-write instance: Object::mutable_byte_content (src/objects_runtime.cc) stores the new backing and true with Instance::at_put, whose barrier GcMetadata::insert_into_remembered_set(this) precedes the store (src/objects_inline.h); the rest of the body writes bytes only" },
+  { name = "bitmap.blit", why = "as bitmap.byte_zap (mutable_byte_content, the destination; the source is read)" },
   { name = "core.task_transfer", why = "the stacks (src/interpreter_v2.cc): v2_start_task writes the first frames into the target's stack and then marks its card; the switch marks the saved stack's card (the core wrote it); detach_stack stores Smi::zero into the outgoing task (no reference)" },
 ]
 esbmc = [
@@ -1327,12 +1387,9 @@ esbmc = [
 # Not yet proved: none since branch gc/generational-stage-e2.
 open = []
 families = [
-  { name = "copy-on-write writers", renderings = ["blob/mutable_byte_content.gen.c", "prims/put_bytes.gen.c", "prims/put_float.gen.c", "prims/string_write.gen.c", "prims/byte_zap.gen.c", "prims/blit.gen.c"], mutants = ["card-at-put-no-barrier", "card-at-put-wrong-card", "card-barrier-granularity"] },
-  { name = "integers", renderings = ["prims/int_ops.gen.c", "prims/int_bits.gen.c", "prims/integer_division.gen.c", "prims/checked_conversions.gen.c", "prims/format_integer.gen.c", "prims/int_parse.gen.c", "prims/read_bytes.gen.c", "prims/crc.gen.c"], mutants = ["refs-kept-integers"] },
-  { name = "floats", renderings = ["prims/float_ops.gen.c", "prims/float_round.gen.c", "prims/float_raw.gen.c", "prims/float_parse.gen.c", "prims/float_format.gen.c"], mutants = ["refs-kept-floats"] },
-  { name = "strings and byte arrays", renderings = ["prims/strings.gen.c", "prims/blob_validation.gen.c", "prims/string_from_rune.gen.c", "prims/allocating.gen.c", "prims/byte_array_access.gen.c"], mutants = ["refs-kept-blobs"] },
-  { name = "arrays", renderings = ["prims/array_new.gen.c", "prims/array_expand.gen.c"], mutants = ["refs-kept-arrays"] },
-  { name = "system", renderings = ["prims/time.gen.c", "prims/time_info.gen.c", "prims/local_epoch.gen.c", "prims/platform.gen.c", "prims/platform_esp32.gen.c", "prims/platform_esp32c6.gen.c", "prims/platform_esp32s3.gen.c"], mutants = ["refs-kept-system"] },
+  { name = "copy-on-write writers", renderings = ["blob/mutable_byte_content.gen.c", "prims/byte_zap.gen.c", "prims/blit.gen.c"], mutants = ["card-at-put-no-barrier", "card-at-put-wrong-card", "card-barrier-granularity"] },
+  { name = "floats", renderings = ["prims/float_round.gen.c", "prims/float_parse.gen.c", "prims/float_format.gen.c", "prims/math_ops.gen.c"], mutants = ["refs-kept-floats"] },
+  { name = "system", renderings = ["prims/time.gen.c", "prims/time_info.gen.c", "prims/local_epoch.gen.c", "prims/platform.gen.c", "prims/platform_esp32.gen.c", "prims/platform_esp32c6.gen.c", "prims/platform_esp32s3.gen.c", "prims/programs_registry_assets.gen.c"], mutants = ["refs-kept-system"] },
   { name = "finalizers", renderings = ["prims/finalizers.gen.c"], mutants = ["refs-kept-finalizers"] },
   { name = "receive", renderings = ["decoder/message_decoder.gen.c"], why = "the receive primitives (task_receive_message, main_arguments, spawn_arguments, task_has_messages) take no argument: the only existing objects they can name are the program's roots, in the program heap, where the read-only clause (ro_kept, mutant ro-kept-message-decoder) fails first; the decoder writes only the objects it allocates (refs_kept_write with mem false at each store)" },
 ]

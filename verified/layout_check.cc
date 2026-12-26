@@ -107,7 +107,7 @@ uword toit_v2_current_stack(void*) { abort(); }
 uword toit_v2_allocate_instance(void*, uword) { abort(); }
 uword toit_v2_allocate_double(void*, uint64) { abort(); }
 uword toit_v2_allocate_exception(void*, uword, uword, const uword*, uword) { abort(); }
-uword toit_v2_allocate_array(void*, uword, uword) { abort(); }
+void toit_v2_collect(void*, uword) { abort(); }
 uword toit_v2_grow_stack(void*, uword) { abort(); }
 uword toit_v2_try_allocate_large_integer(void*, int64) { abort(); }
 uword toit_v2_try_allocate_double(void*, uint64) { abort(); }

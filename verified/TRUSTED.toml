@@ -50,6 +50,14 @@ justification = "ASSUMED: toit_v2_allocate_instance (may GC): the stack, header,
 
 [[trusted]]
 crate = "core"
+file = "src/alloc.rs"
+item = "gc_collect"
+kind = "external_body"
+count = 1
+justification = "ASSUMED: toit_v2_collect (may GC on steps 1 and 2; VeriFast-proved in cxx/annotated/ffi/interpreter_v2.render, CONTRACTS.toml gc_collect): steps 1 and 2 run v2_gc so the views represent a state g2 that collections reach from g (toit_spec::v2::gc::gc_steps); steps 0 and 3 call leave_primitive (and v2_report_allocation_failure on step 3) without collecting or moving any object."
+
+[[trusted]]
+crate = "core"
 file = "src/ffi.rs"
 item = "Allocator"
 kind = "external_body"
@@ -163,18 +171,18 @@ justification = "repr(C) mirror of toit_v2_program; size and field offsets machi
 [[trusted]]
 crate = "core"
 file = "src/ffi.rs"
-item = "Runtime::allocate_array"
+item = "Runtime::collect"
 kind = "external_body"
 count = 1
-justification = "Wrapper of toit_v2_allocate_array: MAY GC, takes the stack view by &mut and replaces it with a fresh one (GC safety by construction, DESIGN.md)."
+justification = "Wrapper of toit_v2_collect: MAY GC on steps 1 and 2, replacing the stack view with a fresh one (GC safety by construction, DESIGN.md)."
 
 [[trusted]]
 crate = "core"
 file = "src/ffi.rs"
-item = "Runtime::allocate_array"
+item = "Runtime::collect"
 kind = "unsafe"
 count = 1
-justification = "FFI call to toit_v2_allocate_array (src/interpreter_v2.cc); arguments are plain words; contract in DESIGN.md FFI contract."
+justification = "FFI call to toit_v2_collect (src/interpreter_v2.cc); arguments are plain words; contract in CONTRACTS.toml gc_collect."
 
 [[trusted]]
 crate = "core"
@@ -371,10 +379,10 @@ justification = "Macro generating the layout and opcode tables for the layout ch
 [[trusted]]
 crate = "core"
 file = "src/ffi.rs"
-item = "toit_v2_allocate_array"
+item = "toit_v2_collect"
 kind = "plain_rust_item"
 count = 1
-justification = "Rust declaration of a C++ function of src/interpreter_v2.cc (extern block); contract in DESIGN.md FFI contract."
+justification = "Rust declaration of a C++ function of src/interpreter_v2.cc (extern block); contract in CONTRACTS.toml gc_collect."
 
 [[trusted]]
 crate = "core"
@@ -1117,8 +1125,8 @@ crate = "gc"
 file = "src/entry.rs"
 item = "derive"
 kind = "assume_new"
-count = 16
-justification = "The ghost state of derive's postcondition: the contexts' ghost fields (page starts, class bits, null id, mark and line word addresses), the heap description, the root and node values, and the permissions of the pages, the tables, the mark and line words, the node and new-top words (gc/TRUSTED.md section 10)."
+count = 18
+justification = "The ghost state of derive's postcondition: the contexts' ghost fields (page starts, class bits, null id, mark and line word addresses), the heap description, the root and node values, and the permissions of the pages, the tables, the mark and line words, the node, new-top, and optional swept FreeRun output words (gc/TRUSTED.md section 10)."
 
 [[trusted]]
 crate = "gc"
@@ -1126,7 +1134,7 @@ file = "src/entry.rs"
 item = "derive"
 kind = "external_body"
 count = 1
-justification = "TRUSTED derivation point of the in-place collector (gc/TRUSTED.md section 10), the crate's only one: the C++ caller (SandboxRustCollector, src/sandbox_gc.cc; Kconfig/CMake TOIT_SANDBOX_RUST_GC) hands over a heap satisfying entry::entry_ok, which is icollect::collect_ip's precondition: E1 the heap well formed (heap_ok, from_ok, the pages in address order), E2 the roots complete (sandbox_gc_roots), E3 each page's mark and line words (GcMetadata) and exclusive access to everything described for the call, E4 the finalizer nodes complete with their kinds, E5 the new-top table; the contexts' executable fields are the arguments (postcondition). What the C++ does with the results is the assumption sandbox_gc_verdicts (CONTRACTS.toml)."
+justification = "TRUSTED derivation point 1 of 2 (full collections: collect_inplace and collect_sweep; gc/TRUSTED.md section 10): the C++ caller (src/sandbox_gc.cc; Kconfig/CMake TOIT_SANDBOX_RUST_GC) hands over a heap satisfying entry::entry_ok, which is collect_ip's / collect_sw_fl's precondition: E1 the heap well formed (heap_ok, from_ok, the pages in address order), E2 the roots complete (sandbox_gc_roots), E3 each page's mark and line words (GcMetadata) and exclusive access to everything described for the call, E4 the finalizer nodes complete with their kinds, E5 the new-top table, E6 optional FreeRun output buffer; the contexts' executable fields are the arguments (postcondition). What the C++ does with the results is the assumption sandbox_gc_verdicts (CONTRACTS.toml)."
 
 [[trusted]]
 crate = "gc"
@@ -1142,31 +1150,23 @@ file = "src/entry.rs"
 item = "toit_gc_collect_sweep"
 kind = "plain_rust_item"
 count = 1
-justification = "The C entry of the sweeping collection (crate feature sweep, CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts only; in force since 2026-12-19 by independent review: gc/SWEEP.md 6.1, gc/TRUSTED.md section 12; not the experimental device build), outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_sweep, which calls the same derivation point (derive) as collect_inplace."
+justification = "The C entry of the O(1) FreeListRegion sweeping collection (crate feature sweep, CMake TOIT_SANDBOX_RUST_GC_SWEEP, hosts only; gc/TRUSTED.md section 12), outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_sweep, which calls the same derivation point (derive) as collect_inplace and runs freelist::collect_sw_fl."
 
 [[trusted]]
 crate = "gc"
 file = "src/entry.rs"
-item = "derive_minor"
+item = "derive_scavenge"
 kind = "assume_new"
-count = 27
-justification = "In force since 2026-12-19 by independent review (gc/TRUSTED.md section 11; GENERATIONAL.md sections 9 and 15). The ghost state of derive_minor's postcondition: derive's 16 (the young pages' contexts, the minor heap, roots, nodes, their permissions) and the old space's 11 (the three tables' contents, the located old objects, the running stack's id, the permissions of the tables, of every old page word, of every old card byte and of the slot buffer)."
+count = 24
+justification = "The ghost and tracked permissions of derive_scavenge's postcondition (object-granular minor scavenge; gc/TRUSTED.md section 11): young page context (3), read-only tables/pages/old pages/cards/roots/nodes (6), old & spare ghost sequences (5), old/FreeRun/spare table permissions and spare page/card permissions (10)."
 
 [[trusted]]
 crate = "gc"
 file = "src/entry.rs"
-item = "toit_gc_collect_evacuate"
-kind = "plain_rust_item"
-count = 1
-justification = "The C entry of the evacuating collection (crate feature evacuate, which implies sweep; CMake TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only; src/sandbox_gc.cc declares it and calls it, in force since 2026-12-19 by independent review: gc/EVACUATE.md stage E4, gc/TRUSTED.md section 12, and for what the C++ does before and after the call the extension of sandbox_gc_sweep_verdicts, gc/EVACUATE.md 9.8), outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_evacuate, which calls the same derivation point (derive) as collect_inplace; like collect_sweep it passes smin = usize::MAX itself (the entry has no smin parameter), and the two parameters beyond the sweep's, budget and maxocc, are forwarded unchanged (the verified function places no precondition on them)."
-
-[[trusted]]
-crate = "gc"
-file = "src/entry.rs"
-item = "derive_minor"
+item = "derive_scavenge"
 kind = "external_body"
 count = 1
-justification = "TRUSTED derivation point of the minor collection, in force since 2026-12-19 by independent review (gc/TRUSTED.md section 11; T1 of GENERATIONAL.md section 9), the crate's second, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts, default off; not the experimental device build TOIT_SANDBOX_RUST_GC_EXPERIMENT): the C++ caller (SandboxRustCollector::collect_minor, src/sandbox_gc.cc) hands over a heap split into young and old pages satisfying entry::entry_minor_ok, which is gmin::minor_collect's precondition but for octx_ok (layout only: alignment, room, used words, no overflow; checked at run time by gentry::check_octx) and the running stack's card (grun::mark_running): E1-E5 as derive's with mheap_ok and others_rest, room for rcap roots, the young pages' mark and line words (derive's E1-E5 are approved for untrusted heaps only; for trusted heaps they are the named hypothesis H-ROOTS-T: root completeness, well-formedness between collections and exclusivity, not proved); E6 the old pages (tables, located objects, words, tiling, card bytes; no object beyond an old page's used words: collect_minor refuses unless rust_gen_minor_allowed); E7 the remembered-set invariant but for the running stack, and where the running stack is, for untrusted heaps under the named hypothesis H-CARDS-U (its primitive part [prim_cards]) and for trusted heaps also H-CARDS-T (GENERATIONAL.md section 9); E8 the young table (checked at run time); E9 the root and slot buffers. What the C++ does with the results: sandbox_gc_minor_verdicts (T2, verified/CONTRACTS.toml)."
+justification = "TRUSTED derivation point 2 of 2 (object-granular minor scavenge; gc/TRUSTED.md section 11, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN): the C++ caller (src/sandbox_gc.cc) hands over a generational heap split into young pages (ftab[0..nf]), rtiled old pages (otab[0..no]), swept FreeRuns (runs_io), and pre-reserved spare old pages (sp_bases[0..nspares]) satisfying entry::entry_scav_ok, with exclusive access for the call. Replaces whole-page-promotion derive_minor with fewer assume_new items, zero sbuf overflow aborts, native generational finalizers (fin::fate_gen), and 100% young reclamation. What the C++ does with the results is sandbox_gc_minor_verdicts (verified/CONTRACTS.toml)."
 
 [[trusted]]
 crate = "gc"
@@ -1174,7 +1174,7 @@ file = "src/entry.rs"
 item = "toit_gc_collect_minor"
 kind = "plain_rust_item"
 count = 1
-justification = "In force since 2026-12-19 with derive_minor (gc/TRUSTED.md section 11). The C entry of the minor collection, outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_minor."
+justification = "The C entry of the object-granular minor scavenge (crate feature minor, CMake TOIT_SANDBOX_RUST_GC_GEN; gc/TRUSTED.md section 11), outside verus! because Verus does not take no_mangle: forwards its arguments unchanged to the verified entry::collect_minor."
 
 [[trusted]]
 crate = "gc"

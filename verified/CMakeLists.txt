@@ -50,7 +50,14 @@
 set(TOIT_VERIFIED_CORE_DEFAULT OFF)
 set(TOIT_VERIFIED_CORE_RUST_TARGET_DEFAULT "")
 if (NOT ${TOIT_IS_EMBEDDED} AND NOT ${TOIT_IS_CROSS})
-  if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+  if (MINGW)
+    set(TOIT_VERIFIED_CORE_DEFAULT ON)
+    if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+      set(TOIT_VERIFIED_CORE_RUST_TARGET_DEFAULT "x86_64-pc-windows-gnu")
+    else()
+      set(TOIT_VERIFIED_CORE_RUST_TARGET_DEFAULT "i686-pc-windows-gnu")
+    endif()
+  elseif (CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(TOIT_VERIFIED_CORE_DEFAULT ON)
   elseif (CMAKE_SIZEOF_VOID_P EQUAL 4 AND "${CMAKE_SYSTEM_NAME}" STREQUAL "Linux"
           AND "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(x86_64|AMD64|i[3-6]86)$")
@@ -115,14 +122,6 @@ option(TOIT_SANDBOX_RUST_GC "Link the proved in-place collector for sandboxed he
 # its results is the assumption sandbox_gc_sweep_verdicts (SWEEP.md
 # section 6), in force since 2026-12-19; embedded builds ignore the option.
 option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping collection (SWEEP.md 6.1)" OFF)
-# Hosts only, needs TOIT_SANDBOX_RUST_GC_SWEEP, default off: the proved
-# collector's evacuating collection (verified/gc/EVACUATE.md: crate feature
-# `evacuate`, src/sandbox_gc.cc's glue under TOIT_SANDBOX_RUST_GC_EVACUATE),
-# selected per run with TOIT_SANDBOX_GC=rust-evacuate or rust-evacuate-all.
-# What the glue does with its results is an extension of
-# sandbox_gc_sweep_verdicts (EVACUATE.md section 9), in force; embedded
-# builds ignore the option.
-option(TOIT_SANDBOX_RUST_GC_EVACUATE "Hosts: link the proved collector's evacuating collection (EVACUATE.md 9.8)" OFF)
 # The proved generational minor collection on top of TOIT_SANDBOX_RUST_GC (verified/gc/
 # GENERATIONAL.md section 15; stage C: its derivation point is in force
 # since 2026-12-19, verified/gc/TRUSTED.md section 11): hosts only, default off;
@@ -144,7 +143,6 @@ set(TOIT_VERIFIED_CORE_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED OFF CACHE INTERNAL "")
-set(TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_INFER_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_CHECKED_LOOP_ENABLED OFF CACHE INTERNAL "")
 if (NOT TOIT_VERIFIED_CORE)
@@ -172,17 +170,10 @@ if (TOIT_SANDBOX_RUST_GC_SWEEP AND TOIT_SANDBOX_RUST_GC_ENABLED AND NOT ${TOIT_I
 elseif (TOIT_SANDBOX_RUST_GC_SWEEP)
   message(WARNING "TOIT_SANDBOX_RUST_GC_SWEEP needs TOIT_SANDBOX_RUST_GC on a host build; building without the sweeping collection")
 endif()
-if (TOIT_SANDBOX_RUST_GC_EVACUATE AND TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED AND NOT ${TOIT_IS_EMBEDDED})
-  set(TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED ON CACHE INTERNAL "")
-elseif (TOIT_SANDBOX_RUST_GC_EVACUATE)
-  message(WARNING "TOIT_SANDBOX_RUST_GC_EVACUATE needs TOIT_SANDBOX_RUST_GC_SWEEP on a host build; building without the evacuating collection")
-endif()
 if (TOIT_SANDBOX_RUST_GC_EXPERIMENT AND TOIT_SANDBOX_RUST_GC_ENABLED AND ${TOIT_IS_EMBEDDED})
-  # EXPERIMENTAL device measurement build (above): all three, as on hosts.
   set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED ON CACHE INTERNAL "")
   set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED ON CACHE INTERNAL "")
   set(TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED ON CACHE INTERNAL "")
-  set(TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED ON CACHE INTERNAL "")
 endif()
 set(TOIT_VERIFIED_CORE_INFER_ENABLED ${TOIT_VERIFIED_CORE_INFER} CACHE INTERNAL "")
 set(TOIT_VERIFIED_CORE_CHECKED_LOOP_ENABLED ${TOIT_VERIFIED_CORE_CHECKED_LOOP} CACHE INTERNAL "")
@@ -228,9 +219,39 @@ else()
   set(VCORE_FEATURES std)
   set(VCORE_ENV)
   # Hosts link Rust's std (panics of the verifier are caught: ffi.rs).
-  set(VCORE_LINK_LIBRARIES "${CMAKE_DL_LIBS};pthread;m")
+  if (MINGW OR WIN32)
+    set(VCORE_LINK_LIBRARIES "ws2_32;userenv;bcrypt;ntdll;advapi32;pthread;m")
+  else()
+    set(VCORE_LINK_LIBRARIES "${CMAKE_DL_LIBS};pthread;m")
+  endif()
 endif()
-if ("${TOIT_VERIFIED_CORE_RUST_TARGET}" STREQUAL "")
+set(VCORE_OSX_UNIVERSAL FALSE)
+if (APPLE AND "${TOIT_VERIFIED_CORE_RUST_TARGET}" STREQUAL "" AND DEFINED CMAKE_OSX_ARCHITECTURES)
+  list(LENGTH CMAKE_OSX_ARCHITECTURES vcore_osx_arch_count)
+  if (vcore_osx_arch_count GREATER 1)
+    set(VCORE_OSX_UNIVERSAL TRUE)
+    set(VCORE_RUST_TARGETS)
+    foreach(osx_arch ${CMAKE_OSX_ARCHITECTURES})
+      if ("${osx_arch}" STREQUAL "x86_64")
+        list(APPEND VCORE_RUST_TARGETS "x86_64-apple-darwin")
+      elseif ("${osx_arch}" STREQUAL "arm64")
+        list(APPEND VCORE_RUST_TARGETS "aarch64-apple-darwin")
+      else()
+        message(FATAL_ERROR "Unsupported CMAKE_OSX_ARCHITECTURES entry for verified core: '${osx_arch}'")
+      endif()
+    endforeach()
+    set(VCORE_LIB_DIR "${VCORE_TARGET_DIR}/universal-${VCORE_PROFILE}")
+  elseif (vcore_osx_arch_count EQUAL 1)
+    if ("${CMAKE_OSX_ARCHITECTURES}" STREQUAL "x86_64")
+      set(TOIT_VERIFIED_CORE_RUST_TARGET "x86_64-apple-darwin")
+    elseif ("${CMAKE_OSX_ARCHITECTURES}" STREQUAL "arm64")
+      set(TOIT_VERIFIED_CORE_RUST_TARGET "aarch64-apple-darwin")
+    endif()
+  endif()
+endif()
+if (VCORE_OSX_UNIVERSAL)
+  set(VCORE_CARGO_TARGET_ARGS)
+elseif ("${TOIT_VERIFIED_CORE_RUST_TARGET}" STREQUAL "")
   set(VCORE_CARGO_TARGET_ARGS)
   set(VCORE_LIB_DIR "${VCORE_TARGET_DIR}/${VCORE_PROFILE}")
 else()
@@ -257,9 +278,6 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
 endif()
 if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
   list(APPEND VCORE_FEATURES sandbox-gc-sweep)
-endif()
-if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
-  list(APPEND VCORE_FEATURES sandbox-gc-evacuate)
 endif()
 # EXPERIMENTAL device measurement builds only: the proved collector's speed
 # features that hosts take (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES,
@@ -328,23 +346,56 @@ set(VCORE_FEATURES_STAMP "${CMAKE_CURRENT_BINARY_DIR}/vcore-features.txt")
 file(CONFIGURE OUTPUT "${VCORE_FEATURES_STAMP}" CONTENT "features=${VCORE_FEATURES_JOINED}${VCORE_STAMP_EXTRA}\n")
 set(VCORE_FEATURE_ARGS --no-default-features --features "${VCORE_FEATURES_JOINED}")
 
-add_custom_command(
-  OUTPUT "${VCORE_LIB}"
-  COMMAND ${CMAKE_COMMAND} -E env ${VCORE_ENV}
-          "${TOIT_CARGO}" ${TOIT_VERIFIED_CORE_CARGO_TOOLCHAIN} build --profile ${VCORE_PROFILE} --quiet --lib
-          --manifest-path "${VMLIB_DIR}/Cargo.toml"
-          --target-dir "${VCORE_TARGET_DIR}"
-          ${VCORE_CARGO_TARGET_ARGS} ${VCORE_FEATURE_ARGS} ${TOIT_VERIFIED_CORE_CARGO_ARGS} ${VCORE_PROFILE_ARGS}
-  DEPENDS ${VCORE_SOURCES}
-          "${VCORE_DIR}/Cargo.toml" "${VMVERIFY_DIR}/Cargo.toml" "${VMLIB_DIR}/Cargo.toml"
-          "${VMLIB_DIR}/Cargo.lock" "${VMLIB_DIR}/lib.rs" "${VMVERIFY_DIR}/.cargo/config.toml"
-          "${TOIT_VERIFIED_CORE_SOURCE_DIR}/spec/Cargo.toml"
-          "${VCORE_FEATURES_STAMP}"
-  WORKING_DIRECTORY "${VMLIB_DIR}"
-  COMMENT "Building the verified interpreter core and verifier (cargo)"
-  USES_TERMINAL
-  VERBATIM
-)
+if (VCORE_OSX_UNIVERSAL)
+  set(VCORE_SLICE_LIBS)
+  foreach(rust_target ${VCORE_RUST_TARGETS})
+    set(slice_lib "${VCORE_TARGET_DIR}/${rust_target}/${VCORE_PROFILE}/${CMAKE_STATIC_LIBRARY_PREFIX}toit_rust${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    list(APPEND VCORE_SLICE_LIBS "${slice_lib}")
+    add_custom_command(
+      OUTPUT "${slice_lib}"
+      COMMAND ${CMAKE_COMMAND} -E env ${VCORE_ENV}
+              "${TOIT_CARGO}" ${TOIT_VERIFIED_CORE_CARGO_TOOLCHAIN} build --profile ${VCORE_PROFILE} --quiet --lib
+              --manifest-path "${VMLIB_DIR}/Cargo.toml"
+              --target-dir "${VCORE_TARGET_DIR}"
+              --target "${rust_target}" ${VCORE_FEATURE_ARGS} ${TOIT_VERIFIED_CORE_CARGO_ARGS} ${VCORE_PROFILE_ARGS}
+      DEPENDS ${VCORE_SOURCES}
+              "${VCORE_DIR}/Cargo.toml" "${VMVERIFY_DIR}/Cargo.toml" "${VMLIB_DIR}/Cargo.toml"
+              "${VMLIB_DIR}/Cargo.lock" "${VMLIB_DIR}/lib.rs" "${VMVERIFY_DIR}/.cargo/config.toml"
+              "${TOIT_VERIFIED_CORE_SOURCE_DIR}/spec/Cargo.toml"
+              "${VCORE_FEATURES_STAMP}"
+      WORKING_DIRECTORY "${VMLIB_DIR}"
+      COMMENT "Building the verified interpreter core and verifier (cargo ${rust_target})"
+      USES_TERMINAL
+      VERBATIM
+    )
+  endforeach()
+  add_custom_command(
+    OUTPUT "${VCORE_LIB}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${VCORE_LIB_DIR}"
+    COMMAND lipo -create -output "${VCORE_LIB}" ${VCORE_SLICE_LIBS}
+    DEPENDS ${VCORE_SLICE_LIBS}
+    COMMENT "Creating universal macOS verified core static library (lipo)"
+    VERBATIM
+  )
+else()
+  add_custom_command(
+    OUTPUT "${VCORE_LIB}"
+    COMMAND ${CMAKE_COMMAND} -E env ${VCORE_ENV}
+            "${TOIT_CARGO}" ${TOIT_VERIFIED_CORE_CARGO_TOOLCHAIN} build --profile ${VCORE_PROFILE} --quiet --lib
+            --manifest-path "${VMLIB_DIR}/Cargo.toml"
+            --target-dir "${VCORE_TARGET_DIR}"
+            ${VCORE_CARGO_TARGET_ARGS} ${VCORE_FEATURE_ARGS} ${TOIT_VERIFIED_CORE_CARGO_ARGS} ${VCORE_PROFILE_ARGS}
+    DEPENDS ${VCORE_SOURCES}
+            "${VCORE_DIR}/Cargo.toml" "${VMVERIFY_DIR}/Cargo.toml" "${VMLIB_DIR}/Cargo.toml"
+            "${VMLIB_DIR}/Cargo.lock" "${VMLIB_DIR}/lib.rs" "${VMVERIFY_DIR}/.cargo/config.toml"
+            "${TOIT_VERIFIED_CORE_SOURCE_DIR}/spec/Cargo.toml"
+            "${VCORE_FEATURES_STAMP}"
+    WORKING_DIRECTORY "${VMLIB_DIR}"
+    COMMENT "Building the verified interpreter core and verifier (cargo)"
+    USES_TERMINAL
+    VERBATIM
+  )
+endif()
 set(VCORE_LINKED_LIB "${VCORE_LIB}")
 if (${TOIT_IS_EMBEDDED})
   # The firmware links newlib's libm, not compiler_builtins' copy of the C

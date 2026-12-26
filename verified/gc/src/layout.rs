@@ -194,7 +194,7 @@ pub open spec fn raw_words_at(m: Map<(int, int), PointsTo<usize>>, page: *mut us
 
 /// Reads class table entry `i`.
 #[inline(always)]
-fn class_bits(c: &Ctx, i: usize, Tracked(ctp): Tracked<&Map<int, PointsTo<u16>>>) -> (b: u16)
+pub fn class_bits(c: &Ctx, i: usize, Tracked(ctp): Tracked<&Map<int, PointsTo<u16>>>) -> (b: u16)
     requires ctab_ok(*c, *ctp), i < c.ncls,
     ensures b == c.cbs@[i as int],
 {

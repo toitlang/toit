@@ -617,6 +617,108 @@ pub open spec fn node_out(c: Ctx, h0: H, h: H, st: St, main: Set<int>, np: Map<i
     &&& fate(c, h0, h, st, main, nd, np[6 * i + 3].value(), np[6 * i + 1].value(), np[6 * i + 2].value())
 }
 
+/// Whether `v` references an old-generation object (kept alive by a minor GC
+/// without being in from-space). For a full GC, pass `|_| false`.
+pub open spec fn key_is_old(is_old: spec_fn(int) -> bool, v: AVal) -> bool {
+    match v {
+        AVal::Ref(j) => is_old(j),
+        _ => false,
+    }
+}
+
+/// Generational finalizer fate parameterized on liveness (`is_old`):
+/// - When `key_is_old(is_old, nd.key)` holds (old-generation key in a minor
+///   GC), EVERY node kind (`KIND_TOIT`, `KIND_TOIT_QUEUED`, `KIND_WEAK`,
+///   `KIND_WEAK_QUEUED`, `KIND_VM`) natively gets `KEEP` with its unchanged
+///   key address and (for callback nodes) its updated lambda — eliminating
+///   `KIND_TOIT_QUEUED` spoofing and VM-node omission in C++ (`src/heap.cc`).
+/// - Otherwise, falls back to `fate` (young keys and program-heap keys).
+pub open spec fn fate_gen(c: Ctx, h0: H, h: H, st: St, main: Set<int>,
+                          is_old: spec_fn(int) -> bool,
+                          nd: Node, d: usize, kw: usize, lw: usize) -> bool {
+    let kv = nd.key;
+    let lv = nd.lam;
+    if key_is_old(is_old, kv) {
+        if nd.kind == KIND_VM {
+            d == KEEP && val_live(h, st, kv) && kw == enc(st.addr2, kv)
+        } else {
+            d == KEEP && val_live(h, st, kv) && kw == enc(st.addr2, kv)
+                && val_live(h, st, lv) && lw == enc(st.addr2, lv)
+        }
+    } else {
+        fate(c, h0, h, st, main, nd, d, kw, lw)
+    }
+}
+
+pub open spec fn node_out_gen(c: Ctx, h0: H, h: H, st: St, main: Set<int>,
+                              is_old: spec_fn(int) -> bool,
+                              np: Map<int, PointsTo<usize>>, nd: Node, i: int) -> bool {
+    &&& np[6 * i].is_init() && np[6 * i].value() == nd.kind
+    &&& np[6 * i + 1].is_init() && np[6 * i + 2].is_init() && np[6 * i + 3].is_init()
+    &&& fate_gen(c, h0, h, st, main, is_old, nd, np[6 * i + 3].value(), np[6 * i + 1].value(), np[6 * i + 2].value())
+}
+
+/// Full-GC instantiation: with `is_old = |_| false`, `fate_gen` is `fate`.
+pub proof fn lemma_fate_gen_full(c: Ctx, h0: H, h: H, st: St, main: Set<int>,
+                                 nd: Node, d: usize, kw: usize, lw: usize)
+    ensures
+        fate_gen(c, h0, h, st, main, |_j: int| false, nd, d, kw, lw)
+            <==> fate(c, h0, h, st, main, nd, d, kw, lw),
+{}
+
+/// Generational guarantee (replaces `gfin::theorem_old_key_delete` /
+/// `theorem_queued_keep`): any node (Toit, WeakMap, or VM) whose key is an
+/// old object gets `KEEP` natively with unchanged key address and updated
+/// lambda, with no `KIND_TOIT_QUEUED` spoofing.
+pub proof fn theorem_old_key_keep(c: Ctx, h0: H, h: H, st: St, main: Set<int>,
+                                  is_old: spec_fn(int) -> bool,
+                                  nd: Node, d: usize, kw: usize, lw: usize, j: int)
+    requires
+        fate_gen(c, h0, h, st, main, is_old, nd, d, kw, lw),
+        nd.key == AVal::Ref(j), is_old(j),
+        0 <= j < h.objs.len(), h.addr.len() == h.objs.len(), !from(h, j),
+        st.addr2.len() == h.addr.len(), st.addr2[j] == h.addr[j],
+    ensures
+        d == KEEP,
+        kw == h.addr[j],
+        nd.kind != KIND_VM ==> lw == enc(st.addr2, nd.lam),
+{
+    assert(key_is_old(is_old, nd.key));
+    assert(enc(st.addr2, AVal::Ref(j)) == st.addr2[j]);
+}
+
+/// Generational fate frame: stays true as state grows and dead young keys are killed.
+pub proof fn lemma_fate_gen_frame(c: Ctx, h0: H, h: H, st: St, h2: H, st2: St, main: Set<int>,
+                                  is_old: spec_fn(int) -> bool,
+                                  nd: Node, d: usize, kw: usize, lw: usize)
+    requires
+        fate_gen(c, h0, h, st, main, is_old, nd, d, kw, lw),
+        nd.kind != KIND_VM,
+        heap_ok(c, h), heap_ok(c, h2), heap_from(c, h, h2), grows(h, st, st2),
+        h0.objs.len() == h.objs.len(),
+        st.addr2.len() == h.objs.len(), st2.addr2.len() == h.objs.len(),
+        slot_ok(c, h.objs.len() as int, nd.key), slot_ok(c, h.objs.len() as int, nd.lam),
+        forall|x: int| 0 <= x < h.objs.len() && #[trigger] obj(h2, x) != obj(h, x) ==>
+            active(obj(h, x)) && from(h, x) && !copied(st, x) && !is_old(x),
+        forall|x: int| 0 <= x < h0.objs.len() ==> (#[trigger] obj(h0, x)).words.len() >= 1,
+        forall|j: int| #[trigger] main.contains(j) ==> copied(st, j),
+    ensures
+        fate_gen(c, h0, h2, st2, main, is_old, nd, d, kw, lw),
+{
+    if key_is_old(is_old, nd.key) {
+        if let AVal::Ref(j) = nd.key {
+            if from(h, j) { assert(copied(st, j)); assert(copied(st2, j) && st2.addr2[j] == st.addr2[j]); }
+            else { assert(st2.addr2[j] == st.addr2[j]); }
+        }
+        if let AVal::Ref(j) = nd.lam {
+            if from(h, j) { assert(copied(st, j)); assert(copied(st2, j) && st2.addr2[j] == st.addr2[j]); }
+            else { assert(st2.addr2[j] == st.addr2[j]); }
+        }
+    } else {
+        lemma_fate_frame(c, h0, h, st, h2, st2, main, nd, d, kw, lw);
+    }
+}
+
 /// The heap during the finalizer pass: the objects of `h0`, some killed
 /// (and then without their finalizer bit).
 pub open spec fn heap_from(c: Ctx, h0: H, h: H) -> bool {

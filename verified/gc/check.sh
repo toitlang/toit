@@ -310,25 +310,25 @@ if want nopanic; then
     else
       fail "$target: link (sweep)"
     fi
-    # The evacuating collection through its C entry (entry.rs, crate
-    # feature `evacuate`; EVACUATE.md E4): check, trace, sweep with live
-    # words, copy, update, seal. A third build, for the same reason.
-    eelf="$BUILD/nopanic-evacuate-$target.elf"
-    edir="$REPO/build/gc-nopanic-evacuate"
+    # The object-granular minor collection through its C entry (entry.rs, crate
+    # feature `minor`): direct dirty-card forwarding, FreeRun/tail/spare
+    # promotion, weak maps, native generational finalizers, card clearing.
+    mnelf="$BUILD/nopanic-minor-$target.elf"
+    mndir="$REPO/build/gc-nopanic-minor"
     # shellcheck disable=SC2086
-    if (cd "$HERE/nopanic" && CARGO_TARGET_DIR="$edir" cargo build -q -j"$JOBS" --release --target "$target" --features evacuate) \
+    if (cd "$HERE/nopanic" && CARGO_TARGET_DIR="$mndir" cargo build -q -j"$JOBS" --release --target "$target" --features minor) \
         >> "$BUILD/nopanic-$target.log" 2>&1 \
-       && "$gcc" $flags -nostdlib -Os -ffunction-sections -Wl,--gc-sections -Wl,-e,toit_gc_collect_evacuate -Wl,-u,toit_gc_collect_evacuate \
-        -o "$eelf" "$HERE/nopanic/stubs.c" "$edir/$target/release/libtoit_gc_nopanic.a" >> "$BUILD/nopanic-$target.log" 2>&1; then
-      if "$nm" -C "$eelf" | grep -E "$FORBIDDEN"; then
-        fail "$target: panic machinery linked (evacuate)"
+       && "$gcc" $flags -nostdlib -Os -ffunction-sections -Wl,--gc-sections -Wl,-e,toit_gc_collect_minor -Wl,-u,toit_gc_collect_minor \
+        -o "$mnelf" "$HERE/nopanic/stubs.c" "$mndir/$target/release/libtoit_gc_nopanic.a" >> "$BUILD/nopanic-$target.log" 2>&1; then
+      if "$nm" -C "$mnelf" | grep -E "$FORBIDDEN"; then
+        fail "$target: panic machinery linked (minor)"
       else
-        stubs=$("$nm" -S --defined-only "$eelf" | awk '/ toit_gc_page_| toit_gc_panic/ {s += strtonum("0x" $2)} END {print s + 0}')
-        text=$("$size" -A "$eelf" | awk '$1 == ".text" {print $2}')
-        echo "$target: no panic paths; evacuating collection (entry, trace, sweep, copy, update, seal) .text $((text - stubs)) bytes"
+        stubs=$("$nm" -S --defined-only "$mnelf" | awk '/ toit_gc_page_| toit_gc_panic/ {s += strtonum("0x" $2)} END {print s + 0}')
+        text=$("$size" -A "$mnelf" | awk '$1 == ".text" {print $2}')
+        echo "$target: no panic paths; object-granular minor collection .text $((text - stubs)) bytes"
       fi
     else
-      fail "$target: link (evacuate)"
+      fail "$target: link (minor)"
     fi
     melf="$BUILD/nopanic-mark-$target.elf"
     # shellcheck disable=SC2086

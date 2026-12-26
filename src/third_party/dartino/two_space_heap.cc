@@ -23,12 +23,6 @@ TwoSpaceHeap::TwoSpaceHeap(Program* program, ObjectHeap* process_heap, Chunk* ch
 }
 
 TwoSpaceHeap::~TwoSpaceHeap() {
-#ifdef TOIT_SANDBOX_GC_PROTOTYPES
-  if (stats_ != null) {
-    stats_->print(this);
-    delete stats_;
-  }
-#endif
   // This chunk was removed from the semispace during scavenging, so neither
   // space's destructor owns it anymore.
   if (spare_chunk_) ObjectMemory::free_chunk(spare_chunk_);
@@ -36,10 +30,9 @@ TwoSpaceHeap::~TwoSpaceHeap() {
   free(rust_gc_tables_);
 #endif
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
-  rust_gen_print_stats();
-  free(rust_gen_tables_);
   free(rust_gen_old_);
   free(rust_gen_used_);
+  free(rust_gen_runs_);
 #endif
 }
 
@@ -339,10 +332,6 @@ GcType TwoSpaceHeap::collect_new_space(bool try_hard) {
         static_cast<int>(end - start));
   }
 
-#ifdef TOIT_SANDBOX_GC_PROTOTYPES
-  if (stats_ != null) stats_->record_scavenge(to_used, old_space()->used() - old_used);
-#endif
-
   ASSERT(from_used >= to_used);
   // Find out how much garbage was found.
   word progress = (from_used - to_used) - (old_space()->used() - old_used);
@@ -396,15 +385,7 @@ GcType TwoSpaceHeap::collect_old_space(bool force_compact) {
   uword old_used = old_space()->used();
   uword old_external = process_heap_->external_memory();
 
-#ifdef TOIT_SANDBOX_GC_PROTOTYPES
-  uint64 full_start = stats_ != null ? GcStats::instructions() : 0;
-#endif
   bool compacted = perform_garbage_collection(force_compact);
-#ifdef TOIT_SANDBOX_GC_PROTOTYPES
-  if (stats_ != null) {
-    stats_->record_full(compacted, GcStats::instructions() - full_start, old_space()->used(), old_space()->size());
-  }
-#endif
 
   if (Flags::tracegc) {
     uint64 end = OS::get_monotonic_time();

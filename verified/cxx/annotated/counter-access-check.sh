@@ -68,19 +68,13 @@
 #                 TOIT_SANDBOX_RUST_GC_SWEEP, hosts only: src/CMakeLists.txt's
 #                 TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED block; skipped for a root
 #                 without that block);
-#   host-rgc-evac  host-rgc-sweep with the evacuating collection's glue (CMake
-#                 TOIT_SANDBOX_RUST_GC_EVACUATE, hosts only: src/CMakeLists.txt's
-#                 TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED block; skipped for a
-#                 root without that block);
 #   host-rgcgen   host-rgc with the proved minor collection (CMake
 #                 TOIT_SANDBOX_RUST_GC_GEN, hosts only: the definitions of
 #                 the TOIT_SANDBOX_RUST_GC_GEN_ENABLED block too, so the
 #                 rust_gen_* glue; reference configuration host-rgc);
-#   host-rgc-all  host-rgc-evac with the minor collection too (all four
-#                 CMake options, as build/host-all: the code under
-#                 TOIT_SANDBOX_RUST_GC_GEN inside the sweep and evacuation
-#                 glue, apply_sweep's generational block; reference
-#                 configuration host-rgc-evac; skipped with it);
+#   host-rgc-all  host-rgc-sweep with the minor collection too (all three
+#                 CMake options: the code under TOIT_SANDBOX_RUST_GC_GEN
+#                 inside the sweep glue; reference configuration host-rgc-sweep);
 #   esp32         the device configuration (env.sh device_cxx_flags: the
 #                 firmware's defines, so the TOIT_FREERTOS/TOIT_ESP32
 #                 branches);
@@ -149,18 +143,6 @@ rust_gc_sweep_defines() {
   return 0
 }
 
-# The same for the evacuating collection's glue (the
-# `if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)` block, on top of the sweep's;
-# then host-rgc-evac is skipped when the root has no such block).
-rust_gc_evac_defines() {
-  local defs
-  defs=$(awk '/^if \(TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED\)/ { on = 1; next }
-              on && /^endif/ { exit }
-              on && /target_compile_definitions\(toit_vm/ { sub(/.*(PUBLIC|PRIVATE) */, ""); sub(/\).*/, ""); print }' "$1/src/CMakeLists.txt")
-  [ -n "$defs" ] && printf -- '-D%s\n' $defs
-  return 0
-}
-
 # The definitions of the proved minor collection (its `if
 # (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)` block; hosts only), as -D flags, of
 # root $1.
@@ -174,32 +156,27 @@ rust_gc_gen_defines() {
 }
 
 # The compiler flags of the units $3... of root $1 in configuration $2
-# (host, host-rgc, host-rgc-sweep, host-rgc-evac, host-rgc-all, host-rgcgen or a device
+# (host, host-rgc, host-rgc-sweep, host-rgc-all, host-rgcgen or a device
 # target), one line per unit
 # ("UNIT FLAGS", the flags quoted), into $WORK/flags.CONFIG; status 3 when
 # the device configuration is missing.
 unit_flags() {
-  local root="$1" config="$2" unit flags=() extra=() sweep=() evac=()
+  local root="$1" config="$2" unit flags=() extra=() sweep=()
   shift 2
-  if [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-evac ] || [ "$config" = host-rgcgen ] || [ "$config" = host-rgc-all ]; then
+  if [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgcgen ] || [ "$config" = host-rgc-all ]; then
     mapfile -t extra < <(rust_gc_defines "$root") && [ ${#extra[@]} -gt 0 ] || return 1
   fi
-  if [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-evac ] || [ "$config" = host-rgc-all ]; then
+  if [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-all ]; then
     mapfile -t sweep < <(rust_gc_sweep_defines "$root")
     [ ${#sweep[@]} -gt 0 ] || return 3
     extra+=("${sweep[@]}")
-  fi
-  if [ "$config" = host-rgc-evac ] || [ "$config" = host-rgc-all ]; then
-    mapfile -t evac < <(rust_gc_evac_defines "$root")
-    [ ${#evac[@]} -gt 0 ] || return 3
-    extra+=("${evac[@]}")
   fi
   if [ "$config" = host-rgcgen ] || [ "$config" = host-rgc-all ]; then
     local gen=()
     mapfile -t gen < <(rust_gc_gen_defines "$root") && [ ${#gen[@]} -gt 0 ] || return 1
     extra+=("${gen[@]}")
   fi
-  if [ "$config" = host ] || [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgc-evac ] || [ "$config" = host-rgcgen ] || [ "$config" = host-rgc-all ]; then
+  if [ "$config" = host ] || [ "$config" = host-rgc ] || [ "$config" = host-rgc-sweep ] || [ "$config" = host-rgcgen ] || [ "$config" = host-rgc-all ]; then
     vm_cxx_flags "$root"
     flags=("${VM_CXX_FLAGS[@]}" "${extra[@]}" -DTOIT_VERIFICATION_EPOCH=0)
     for unit in "$@"; do
@@ -423,21 +400,11 @@ found_set() {
       scan "$root" host-rgc-sweep "${cunits[@]}" > "$WORK/found.host-rgc-sweep" || return 1
       echo "note: host-rgc-sweep: ${#cunits[@]} of ${#dunits[@]} units parsed"
       sort -u "$WORK/found" "$WORK/found.host-rgc-sweep" -o "$WORK/found"
-      unit_flags "$root" host-rgc-evac "${dunits[@]}"
-      r=$?
-      if [ "$r" = 0 ]; then
-        mapfile -t cunits < <(changed_units "$root" host-rgc-evac host-rgc-sweep "${dunits[@]}")
-        scan "$root" host-rgc-evac "${cunits[@]}" > "$WORK/found.host-rgc-evac" || return 1
-        echo "note: host-rgc-evac: ${#cunits[@]} of ${#dunits[@]} units parsed"
-        sort -u "$WORK/found" "$WORK/found.host-rgc-evac" -o "$WORK/found"
-        unit_flags "$root" host-rgc-all "${dunits[@]}" || return 1
-        mapfile -t cunits < <(changed_units "$root" host-rgc-all host-rgc-evac "${dunits[@]}")
-        scan "$root" host-rgc-all "${cunits[@]}" > "$WORK/found.host-rgc-all" || return 1
-        echo "note: host-rgc-all: ${#cunits[@]} of ${#dunits[@]} units parsed"
-        sort -u "$WORK/found" "$WORK/found.host-rgc-all" -o "$WORK/found"
-      elif [ "$r" != 3 ]; then
-        return 1
-      fi
+      unit_flags "$root" host-rgc-all "${dunits[@]}" || return 1
+      mapfile -t cunits < <(changed_units "$root" host-rgc-all host-rgc-sweep "${dunits[@]}")
+      scan "$root" host-rgc-all "${cunits[@]}" > "$WORK/found.host-rgc-all" || return 1
+      echo "note: host-rgc-all: ${#cunits[@]} of ${#dunits[@]} units parsed"
+      sort -u "$WORK/found" "$WORK/found.host-rgc-all" -o "$WORK/found"
     elif [ "$r" != 3 ]; then
       return 1
     fi

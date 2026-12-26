@@ -2341,3 +2341,364 @@ fn minor_buffer_full_changes_nothing() {
     }
     assert!(done > 100);
 }
+
+// ---------------------------------------------------------------------------
+// T3.1 tests: O(1) FreeListRegion sweep (`freelist::collect_sw_fl`),
+// O(1) biased `PageIndex` (`heap::PageIndex`), and object-granular minor
+// scavenging (`scav_run::scavenge_minor` + `SlicePageSource` + native
+// generational finalizers without KIND_TOIT_QUEUED spoofing).
+
+#[test]
+fn t31_page_index_contiguous_and_scattered() {
+    use toit_gc::heap::{PageDesc, PageIndex, PageLoc, page_shift_of};
+    let sh = page_shift_of(4096);
+    assert_eq!(sh, 12);
+    let mut idx = PageIndex::new(sh);
+    let base = 0x1000_0000usize;
+    let young = [
+        PageDesc { base: base + 0 * 4096, used: 10, cards: 0, mbits: 0, sbits: 0, live: 0 },
+        PageDesc { base: base + 3 * 4096, used: 20, cards: 0, mbits: 0, sbits: 0, live: 0 },
+    ];
+    let old = [
+        PageDesc { base: base + 1 * 4096, used: 50, cards: 0, mbits: 0, sbits: 0, live: 0 },
+        PageDesc { base: base + 2 * 4096, used: 60, cards: 0, mbits: 0, sbits: 0, live: 0 },
+    ];
+    idx.rebuild(&young, young.len(), &old, old.len());
+    assert!(idx.lut_active);
+    assert_eq!(idx.lookup(&young, 2, &old, 2, base + 17), PageLoc::Young(0));
+    assert_eq!(idx.lookup(&young, 2, &old, 2, base + 3 * 4096 + 9), PageLoc::Young(1));
+    assert_eq!(idx.lookup(&young, 2, &old, 2, base + 1 * 4096 + 5), PageLoc::Old(0));
+    assert_eq!(idx.lookup(&young, 2, &old, 2, base + 2 * 4096 + 101), PageLoc::Old(1));
+    assert_eq!(idx.lookup(&young, 2, &old, 2, base + 4 * 4096 + 1), PageLoc::External);
+    assert_eq!(idx.lookup(&young, 2, &old, 2, base + 16), PageLoc::External); // even = smi
+
+    // Scattered > LUT_SLOTS pages apart -> disables LUT and falls back cleanly.
+    let scattered_old = [
+        PageDesc { base: base + 500 * 4096, used: 12, cards: 0, mbits: 0, sbits: 0, live: 0 },
+    ];
+    idx.rebuild(&young, young.len(), &scattered_old, scattered_old.len());
+    assert!(!idx.lut_active);
+    assert_eq!(idx.lookup(&young, 2, &scattered_old, 1, base + 500 * 4096 + 33), PageLoc::Old(0));
+    assert_eq!(idx.lookup(&young, 2, &scattered_old, 1, base + 3 * 4096 + 9), PageLoc::Young(1));
+}
+
+#[test]
+fn t31_freelist_sweep_and_reuse_random() {
+    use toit_gc::freelist::{
+        collect_sw_fl, FreeRun, FREE_REGION_MIN_WORDS, MIN_REUSE_WORDS,
+    };
+    use toit_gc::layout::{ARRAY_TAG, STRING_TAG, INSTANCE_TAG, ODDBALL_TAG, DOUBLE_TAG, BYTE_ARRAY_TAG, LARGE_INTEGER_TAG, STACK_TAG, TASK_TAG};
+    use toit_gc::mark::MCtx;
+
+    let frw: usize = usize::MAX - 45;
+    let mut total_regions = 0usize;
+    let mut total_reusable = 0usize;
+    for seed in 1..150u64 {
+        let mut rng = Rng(seed * 0x517cc1b727220a95 + 11);
+        let pw = [32, 64, 128][rng.below(3)];
+        let n = 10 + rng.below(90);
+        let maxw = 3 + rng.below(pw / 2);
+        let (objs, roots) = random_heap(&mut rng, n, 1, 5, maxw, 10);
+        let mut arena = Arena::new(200, pw);
+        let h = build(&mut arena, objs, 1, roots, 10, &mut rng, false);
+        let nf = h.fpages.len();
+        if nf == 0 { continue; }
+        let mut cb = class_table();
+        let mut ftab = h.fpages.clone();
+        let mut mbits = vec![0u32; nf * (pw / 32)];
+        let mut mtab: Vec<usize> = (0..nf).map(|i| mbits.as_mut_ptr().wrapping_add(i * (pw / 32)) as usize).collect();
+        let mut rootw: Vec<usize> = h.roots.iter().map(|v| enc(&h, v)).collect();
+        let mut tused = vec![0usize; nf];
+        let mut runs = [FreeRun { page: 0, off: 0, len: 0 }; 256];
+        let mut run_cnt: usize = 0;
+
+        let c = Ctx {
+            base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw,
+            ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: h.sw, null: h.addr[0],
+            nullid: Ghost::assume_new(), fused: core::ptr::null_mut(), tail: false,
+            smin: usize::MAX, map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY,
+            fss: Ghost::assume_new(), cbs: Ghost::assume_new(),
+        };
+        let m = MCtx { mtab: mtab.as_mut_ptr(), mbase: mbits.as_mut_ptr(), mss: Ghost::assume_new() };
+        let res = collect_sw_fl(
+            &c, &m, rootw.as_mut_ptr(), rootw.len(),
+            core::ptr::null_mut(), 0, 0, tused.as_mut_ptr(),
+            &mut runs, &mut run_cnt,
+            Ghost::assume_new(), Ghost::assume_new(), Ghost::assume_new(),
+            Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+            Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+        );
+        let (lw, _) = res.expect("collect_sw_fl must succeed");
+        let sum_tops: usize = tused.iter().sum();
+        assert!(lw <= sum_tops);
+        // Verify every recorded FreeRun has a valid FreeListRegion header in memory.
+        for r in &runs[..run_cnt] {
+            assert!(r.page < nf);
+            assert!(r.len >= MIN_REUSE_WORDS);
+            assert!(r.off + r.len <= tused[r.page]);
+            let paddr = ftab[r.page];
+            assert_eq!(arena.read(paddr + r.off * W), frw);
+            assert_eq!(arena.read(paddr + (r.off + 1) * W), r.len * W);
+            assert_eq!(arena.read(paddr + (r.off + 2) * W), 0);
+            total_reusable += 1;
+        }
+        // Walk every swept page with rtiled-style stepping (checking O(1) FreeListRegion jumps!).
+        let fw = usize::MAX - 107;
+        for p in 0..nf {
+            let paddr = ftab[p];
+            let top = tused[p];
+            assert_eq!(arena.read(paddr + top * W), 0);
+            let mut o = 0usize;
+            while o < top {
+                let w0 = arena.read(paddr + o * W);
+                if w0 == fw {
+                    o += 1;
+                } else if w0 == frw {
+                    let bsize = arena.read(paddr + (o + 1) * W);
+                    assert_eq!(bsize % W, 0);
+                    let len = bsize / W;
+                    assert!(len >= FREE_REGION_MIN_WORDS);
+                    assert_eq!(arena.read(paddr + (o + 2) * W), 0);
+                    total_regions += 1;
+                    o += len;
+                } else {
+                    let t = (w0 >> 1) & 15;
+                    let sz = if t == INSTANCE_TAG || t == TASK_TAG || t == ODDBALL_TAG {
+                        let cid = w0 >> 6;
+                        ((cb[cid] >> 5) & 0x7ff) as usize
+                    } else if t == DOUBLE_TAG || t == LARGE_INTEGER_TAG {
+                        1 + VALUE_WORDS
+                    } else if t == ARRAY_TAG {
+                        2 + arena.read(paddr + (o + 1) * W)
+                    } else if t == STRING_TAG {
+                        let slen = arena.read(paddr + (o + 1) * W) >> SHIFT;
+                        if slen == 0xffff { 4 } else { 2 + (slen + 1 + W - 1) / W }
+                    } else if t == BYTE_ARRAY_TAG {
+                        let raw = arena.read(paddr + (o + 1) * W);
+                        if raw > usize::MAX / 2 { 4 } else { 2 + (raw + W - 1) / W }
+                    } else if t == STACK_TAG {
+                        h.sw + arena.read(paddr + (o + 2) * W)
+                    } else {
+                        panic!("unexpected header {:#x} (tag {}) at page {} off {}", w0, t, p, o);
+                    };
+                    assert!(sz >= 1 && o + sz <= top);
+                    o += sz;
+                }
+            }
+            assert_eq!(o, top);
+        }
+    }
+    assert!(total_regions > 50, "expected multi-word FreeListRegions");
+    assert!(total_reusable > 10, "expected reusable FreeRuns >= 8 words");
+}
+
+#[test]
+fn t31_scavenge_minor_object_granular_and_freeruns() {
+    use toit_gc::freelist::{FreeRun, FREE_REGION_MIN_WORDS};
+    use toit_gc::layout::{ARRAY_TAG, STRING_TAG, INSTANCE_TAG, ODDBALL_TAG, DOUBLE_TAG, BYTE_ARRAY_TAG, LARGE_INTEGER_TAG, STACK_TAG, TASK_TAG};
+    use toit_gc::scavenge::{SlicePageSource, find_old_page};
+    use toit_gc::scav_run::{ScavOutcome, scavenge_minor};
+    use toit_gc::fin::{KIND_TOIT, KIND_VM, KEEP, QUEUE, FREE};
+
+    let frw: usize = usize::MAX - 45;
+
+    let mut total_freerun_reuses = 0usize;
+    let mut ran = 0usize;
+    for seed in 1..200u64 {
+        let mut rng = Rng(seed * 0x9e37_79b9_7f4a_7c15 + 33);
+        let pw = 64usize;
+        let n = 16 + rng.below(60);
+        let nold = n / 2;
+        let maxw = 3 + rng.below(20);
+        let (objs, roots) = random_heap(&mut rng, n, 1, 5, maxw, 8);
+        let mut arena = Arena::new(600, pw);
+        let g = build_gen(&mut arena, objs, 1, nold, roots, 8);
+        if g.h.fpages.is_empty() { continue; }
+        let nf = g.h.fpages.len();
+        let orig_no = g.opages.len();
+        let mut cb = class_table();
+        let mut ftab = g.h.fpages.clone();
+
+        // Plant a reusable 16-word FreeListRegion hole at the end of old page 0 (if room).
+        let mut runs = [FreeRun { page: 0, off: 0, len: 0 }; 64];
+        let mut nruns: usize = 0;
+        let mut oused = g.oused.clone();
+        if orig_no > 0 && oused[0] + 16 <= pw - 1 {
+            let paddr = g.opages[0];
+            let hole_off = oused[0];
+            arena.write(paddr + hole_off * W, frw);
+            arena.write(paddr + (hole_off + 1) * W, 16 * W);
+            arena.write(paddr + (hole_off + 2) * W, 0);
+            oused[0] = hole_off + 16;
+            arena.write(paddr + oused[0] * W, 0);
+            runs[0] = FreeRun { page: 0, off: hole_off, len: 16 };
+            nruns = 1;
+        }
+        // Write sentinel 0 at oused[p] for all old pages.
+        for p in 0..orig_no {
+            arena.write(g.opages[p] + oused[p] * W, 0);
+        }
+        let nruns_before = nruns;
+        let run0_len_before = runs[0].len;
+
+        // Allocate spare old pages from the same arena.
+        let nspares = nf * 2 + 2;
+        let mut sp_bases = Vec::with_capacity(nspares);
+        for _ in 0..nspares {
+            sp_bases.push(arena.alloc().expect("spare page"));
+        }
+        let nc = pw / 32;
+        let mut cards = vec![0u8; (orig_no + nspares) * nc];
+        let ocards: Vec<usize> = (0..orig_no).map(|p| cards.as_mut_ptr().wrapping_add(p * nc) as usize).collect();
+        let sp_cards: Vec<usize> = (0..nspares).map(|k| cards.as_mut_ptr().wrapping_add((orig_no + k) * nc) as usize).collect();
+        // Dirty all cards of old objects that refer to young objects.
+        for j in g.h.nprog..g.h.nprog + g.nold {
+            let o = &g.h.objs[j];
+            if (o.lo..o.hi).any(|k| matches!(o.words[k], V::Ref(t) if is_young(&g, t))) {
+                let a = g.h.addr[j] - 1;
+                for (op, &paddr) in g.opages.iter().enumerate() {
+                    if a >= paddr && a < paddr + pw * W {
+                        let oo = (a - paddr) / W;
+                        cards[op * nc + oo / 32] = 1;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let ocap = orig_no + nspares;
+        let mut ob = g.opages.clone();
+        ob.resize(ocap, 0);
+        let mut ou = oused.clone();
+        ou.resize(ocap, 0);
+        let mut oc = ocards.clone();
+        oc.resize(ocap, 0);
+        let orig_snap = ou.clone();
+        let mut cur_no = orig_no;
+        let mut tail_pg = 0usize;
+
+        let mut rootw: Vec<usize> = g.h.roots.iter().map(|v| enc(&g.h, v)).collect();
+        // Add 2 finalizer nodes with old keys (KIND_TOIT & KIND_VM -> both native KEEP, NO spoofing!).
+        let old_key_addr = if g.nold > 0 { g.h.addr[g.h.nprog] } else { g.h.addr[0] };
+        let mut nodes = vec![
+            KIND_TOIT, old_key_addr, g.h.addr[0], 0, 0, 0,
+            KIND_VM,   old_key_addr, 0,           0, 0, 0,
+        ];
+
+        let mut src = SlicePageSource {
+            bases: &sp_bases,
+            cards: &sp_cards,
+            taken: 0,
+            ops: Tracked::assume_new(),
+            cps: Tracked::assume_new(),
+        };
+        let c = Ctx {
+            base: arena.base(), ftab: ftab.as_mut_ptr(), nf, pw,
+            ctab: cb.as_mut_ptr(), ncls: cb.len(), sw: g.h.sw, null: g.h.addr[0],
+            nullid: Ghost::assume_new(), fused: core::ptr::null_mut(), tail: false,
+            smin: usize::MAX, map_cid: CLS_MAP, list_cid: CLS_LIST, tomb_cid: CLS_TOMB, large_cid: CLS_LARGE_ARRAY,
+            fss: Ghost::assume_new(), cbs: Ghost::assume_new(),
+        };
+        let out = scavenge_minor(
+            &c, cards.as_mut_ptr(),
+            rootw.as_mut_ptr(), rootw.len(),
+            nodes.as_mut_ptr(), 1, 2,
+            &mut ob, &mut ou, &mut oc, &mut cur_no,
+            &orig_snap, &mut runs, &mut nruns, &mut tail_pg,
+            &mut src,
+            Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+            Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
+        );
+        assert_eq!(out, ScavOutcome::Done, "seed {}: scavenge_minor failed", seed);
+
+        // 1. All old cards cleared!
+        for p in 0..cur_no {
+            for q in 0..nc {
+                let b = unsafe { *(oc[p] as *const u8).add(q) };
+                assert_eq!(b, 0, "seed {}: card ({},{}) not cleared", seed, p, q);
+            }
+        }
+        // 2. Native generational finalizer verdicts (old keys of both KIND_TOIT & KIND_VM got KEEP!).
+        if g.nold > 0 {
+            assert_eq!(nodes[3], KEEP);
+            assert_eq!(nodes[1], old_key_addr);
+            assert_eq!(nodes[6 + 3], KEEP);
+            assert_eq!(nodes[6 + 1], old_key_addr);
+        }
+        // 3. No root still points into any young page!
+        for &rw in &rootw {
+            if (rw & 1) == 1 {
+                for &yb in &ftab {
+                    assert!(!(rw > yb && rw < yb + pw * W), "seed {}: dangling young root {:#x}", seed, rw);
+                }
+            }
+        }
+        // 4. Every old page 0..cur_no is rtiled and has zero pointers into young pages!
+        let fw = usize::MAX - 107;
+        for p in 0..cur_no {
+            let paddr = ob[p];
+            let top = ou[p];
+            assert!(top <= pw - 1);
+            assert_eq!(arena.read(paddr + top * W), 0);
+            let mut o = 0usize;
+            while o < top {
+                let w0 = arena.read(paddr + o * W);
+                if w0 == fw {
+                    o += 1;
+                } else if w0 == frw {
+                    let len = arena.read(paddr + (o + 1) * W) / W;
+                    assert!(len >= FREE_REGION_MIN_WORDS);
+                    o += len;
+                } else {
+                    let t = (w0 >> 1) & 15;
+                    let (sz, lo, hi) = if t == INSTANCE_TAG || t == TASK_TAG || t == ODDBALL_TAG {
+                        let cid = w0 >> 6;
+                        let s = ((cb[cid] >> 5) & 0x7ff) as usize;
+                        if t == ODDBALL_TAG { (s, s, s) } else { (s, 1, s) }
+                    } else if t == DOUBLE_TAG || t == LARGE_INTEGER_TAG {
+                        let s = 1 + VALUE_WORDS;
+                        (s, s, s)
+                    } else if t == ARRAY_TAG {
+                        let l = arena.read(paddr + (o + 1) * W);
+                        (2 + l, 2, 2 + l)
+                    } else if t == STRING_TAG {
+                        let slen = arena.read(paddr + (o + 1) * W) >> SHIFT;
+                        let s = if slen == 0xffff { 4 } else { 2 + (slen + 1 + W - 1) / W };
+                        (s, s, s)
+                    } else if t == BYTE_ARRAY_TAG {
+                        let raw = arena.read(paddr + (o + 1) * W);
+                        let s = if raw > usize::MAX / 2 { 4 } else { 2 + (raw + W - 1) / W };
+                        (s, s, s)
+                    } else if t == STACK_TAG {
+                        let l = arena.read(paddr + (o + 2) * W);
+                        let tp = arena.read(paddr + (o + 3) * W);
+                        (g.h.sw + l, g.h.sw + tp, g.h.sw + l)
+                    } else {
+                        panic!("seed {}: bad header {:#x} (tag {})", seed, w0, t);
+                    };
+                    for k in lo..hi {
+                        let sw = arena.read(paddr + (o + k) * W);
+                        if (sw & 1) == 1 {
+                            for &yb in &ftab {
+                                assert!(!(sw > yb && sw < yb + pw * W), "seed {}: dangling young ptr in old page {}", seed, p);
+                            }
+                            let op_hit = find_old_page(&ob, cur_no, pw, sw);
+                            if op_hit < cur_no {
+                                assert!(sw > ob[op_hit] && sw < ob[op_hit] + pw * W);
+                            }
+                        }
+                    }
+                    o += sz;
+                }
+            }
+            assert_eq!(o, top);
+        }
+        if nruns_before == 1 && (nruns == 0 || runs[0].len < run0_len_before) {
+            total_freerun_reuses += 1;
+        }
+        ran += 1;
+    }
+    assert!(ran > 100);
+    assert!(total_freerun_reuses > 5, "expected FreeRun reuse across seeds (got {})", total_freerun_reuses);
+    assert!(QUEUE != FREE);
+}

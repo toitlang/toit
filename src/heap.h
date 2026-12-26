@@ -119,42 +119,13 @@ class ObjectHeap {
   void process_registered_vm_finalizers(RootCallback* cb, LivenessOracle* oracle);
 
   void iterate_finalization_roots(RootCallback* cb);
-#if defined(TOIT_SANDBOX_GC_PROTOTYPES) && !defined(TOIT_EMBEDDED)
-  // The heap dumps of the differential test (src/sandbox_gc.cc, TOIT_GC_DUMP):
-  // calls [f] for every finalizer node: list (0 registered callback, 1
-  // runnable, 2 VM), kind (0 Toit, 1 weak map, 4 VM), the node, its key and
-  // lambda.
-  void dump_finalizer_nodes(void* context, void (*f)(void* context, int list, int kind, void* node, Object* key, Object* lambda));
-#endif
 #ifdef TOIT_SANDBOX_RUST_GC
-  // The finalizer nodes for the proved in-place collector (src/sandbox_gc.cc;
-  // verified/gc/TRUSTED.md section 10). The node array has six words per
-  // node: kind (0 Toit, 1 weak map, 2 and 3 the same in the queue, 4 VM),
-  // key, lambda (0 for VM nodes), verdict, two words the collector uses;
-  // the registered callback finalizers, then the queue, then the VM
-  // finalizers, each in list order. [external] gets two words per VM node:
-  // the key's external memory and its accounted size, read before the
-  // collection (a dead key is overwritten by it).
+  // The finalizer nodes for the proved collector (src/sandbox_gc.cc;
+  // verified/gc/src/fin.rs). Used identically by full collections and
+  // object-granular minor collections (native old-key KEEP in fin::fate_gen).
   word rust_gc_node_count(word* callback_nodes);
   void rust_gc_fill_nodes(uword* nodes, uword* external);
-  // After the collection: the verdicts acted on (KEEP: key and lambda
-  // written back; QUEUE: the same and the node moved to the queue; DELETE:
-  // unlinked and deleted; FREE: the external memory freed, then DELETE).
   void rust_gc_apply_verdicts(const uword* nodes, const uword* external);
-#ifdef TOIT_SANDBOX_RUST_GC_GEN
-  // The node array of a minor collection (src/sandbox_gc.cc, SandboxRust-
-  // Collector::collect_minor; verified/gc/src/gfin.rs): as above, but a
-  // callback node whose key is old ([is_old]) gets the queued Toit kind (2:
-  // KEEP whatever its key, gfin::theorem_queued_keep; the C++ keeps the node
-  // in its list) and a VM node whose key is old is left out (the collector
-  // would DELETE it, gfin::theorem_old_key_delete; its key does not move and
-  // it has no lambda). [is_old] must give the same answers in both calls
-  // (the old pages before the collection; a left-out node's key is unchanged).
-  typedef bool (*RustGenIsOld)(void* data, HeapObject* key);
-  word rust_gen_node_count(word* callback_nodes, RustGenIsOld is_old, void* data);
-  void rust_gen_fill_nodes(uword* nodes, uword* external, RustGenIsOld is_old, void* data);
-  void rust_gen_apply_verdicts(const uword* nodes, const uword* external, RustGenIsOld is_old, void* data);
-#endif
 #endif
 
 #ifdef TOIT_ESP32

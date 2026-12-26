@@ -81,12 +81,6 @@ device_pages old-space-retry
 device_pages process-blob-allocation
 device_pages stack-records
 device_pages task-id-exhaustion
-# The split-promotion glue (mc-mutants/gen-split.sh; verified/gc/DENSE.md):
-# compiled into the experimental device build too, so its ILP32 jobs run
-# again with the devices' 4 KB pages.
-device_pages gen-glue-split
-device_pages gen-glue-split-keep
-device_pages gen-glue-split-set-cards
 
 # The families whose code under test or property depends on the devices'
 # ABI (branch audit/device-abi-layout, device-mc-check.sh: the code
@@ -111,6 +105,7 @@ device_abi mailbox-delivery
 device_abi mailbox-quota-notice
 device_abi mailbox-quota-run
 device_abi mailbox-quota-step
+device_abi mailbox-sender-budget
 device_abi prepare-process-v2
 device_abi process-send-body
 device_abi program-heap-native
@@ -142,11 +137,6 @@ device_abi core-entry-checked
 # expected tag computed as a char.
 device_abi encoder-collections
 device_abi encoder-scalar
-# The page half of the collection (mc-mutants/gc-rebuild.sh): the heap's
-# structs hold 64-bit members (device-mc-check.sh: abi); all three families.
-device_abi gc-rebuild
-device_abi gc-rebuild-empty
-device_abi gc-rebuild-two
 
 # The families whose code under test compiles otherwise with the firmware's
 # compile command only in the sandbox heap floor (the Kconfig floor, growth
@@ -160,13 +150,11 @@ device_abi gc-rebuild-two
 # wrapper) have their ILP32-esp32 jobs written out in run.sh.
 device_esp32 event-monitor-lifetime
 device_esp32 gc-process-epoch
-device_esp32 gc-rebuild
-device_esp32 gc-rebuild-empty
-device_esp32 gc-rebuild-two
 device_esp32 mailbox-quota-notice
 device_esp32 mailbox-quota-run
 device_esp32 mailbox-quota-step
 device_esp32 mailbox-removal
+device_esp32 mailbox-sender-budget
 device_esp32 process-blob-allocation
 device_esp32 process-send-body
 device_esp32 scheduler-delivery
@@ -198,10 +186,6 @@ fast_cap scheduler-notify/LP64 8
 fast_cap ipc-byte-array-visit/ILP32 6
 fast_cap scheduler-worker-handoff/LP64 6
 fast_cap scheduler-target-queue/LP64 5
-# The page half's empty heap at LP64 (mc-mutants/gc-rebuild.sh): peak 3.1 GB
-# resident, 4.0 GB virtual; its mutant ran out of memory at 4 GB.
-fast_cap gc-rebuild-empty/LP64 6
-fast_cap gc-rebuild-empty-sentinel/LP64 6
 # The scavenge family's mutants at LP64 (mc-mutants/heap-quota-gc.sh): Bitwuzla
 # ran out of memory at 4 GB after about 60 s CPU (2026-12-09).
 fast_cap heap-quota-gc-spare-lost/LP64 8
@@ -443,17 +427,6 @@ slow task-transfer/ILP32-abi                     3  1800
 # (encode-trace-instance 64 to 69 s, sandbox-start 49 to 69 s).
 slow heap-quota-run/ILP32-esp32                  6  1800
 
-# The proved minor collection's glue (mc-mutants/gen.sh, hosts only): the
-# node array's job takes 191 s of CPU at LP64 (outside the queue, 4 GB, ESBMC
-# 8.6, 2026-12-04), over the fast tier's 150 s; its mutant likewise.
-slow gen-glue-nodes/LP64                          6  1800
-slow gen-glue-nodes/ILP32                         6  1800
-slow gen-glue-nodes-old-kind/LP64                 6  1800
-slow gen-glue-nodes-old-kind/ILP32                6  1800
-# Acting on the verdicts with a registered callback node (CXXV_NC=1):
-# 235 s at LP64 (ESBMC 8.6, 2026-12-09, under load), over the fast tier.
-slow gen-glue-apply/LP64                          6  1800
-
 # The whole-heap collection's finalizer nodes (mc-mutants/gc-nodes.sh): the
 # array's job (lists of up to 2/2/2 nodes) took 301 s at LP64 and acting on
 # the verdicts with 2/1/1 nodes 440 s (ESBMC 8.6, 2026-12-04/08, wall clock
@@ -474,103 +447,3 @@ slow gc-nodes-array-fill/ILP32                    6  1800
 slow gc-nodes-array/LP64                          8  1800
 slow gc-nodes-array-fill/LP64                     8  1800
 slow gc-nodes-array-count/LP64                    8  1800
-
-# The page half of the whole-heap collection (mc-mutants/gc-rebuild.sh), CPU
-# time (ESBMC 8.6, Bitwuzla, 2026-12-09): one page 128 s at ILP32, 144 s in
-# the devices' ABI, 219 s in the ESP32 configuration, about 500 s at LP64
-# (peak 4.5 GB virtual); two pages 366 s at ILP32 (3.5 GB), about 300 to
-# 350 s in the device configurations, 2677 s at LP64 (peak 6.9 GB virtual):
-# the LP64 jobs, the one-page ESP32 job and the two-page family with their
-# mutants are in the slow tier.
-slow gc-rebuild/LP64                               8  3600
-slow gc-rebuild-window/LP64                        6  3600
-slow gc-rebuild/ILP32-esp32                       6  1800
-slow gc-rebuild-two/LP64                          11 10800
-slow gc-rebuild-two-window/LP64                    9 10800
-slow gc-rebuild-two/ILP32                          8  3600
-slow gc-rebuild-two-window/ILP32                   5  3600
-for gc_rebuild_abi in ILP32-esp32 ILP32-abi; do
-  slow "gc-rebuild-two/$gc_rebuild_abi" 8 7200
-done
-slow gc-rebuild-two-window/ILP32-esp32              5  7200
-slow gc-rebuild-two-order/ILP32                     5  3600
-slow gc-rebuild-two-spare/ILP32                     5  3600
-# The sweep mode's families (hosts only, CMake TOIT_SANDBOX_RUST_GC_SWEEP;
-# mc-mutants/gc-rebuild.sh): one page at ILP32 in the fast tier, the rest
-# here (budgets as the compacting families' of the same size, not yet
-# measured: the first slow run sets them).
-# sweep/LP64: peak 7.30 GB virtual of 8 (e5-review, gen-package's slow
-# run, 1076-1229 s): 10 GB for margin. sweep-two/LP64: out of memory at
-# 11 GB twice since the harness grew (e5-review, gen-package 48f0565ef: peak
-# 9.63 GB resident, 10.75 virtual, after 200-520 s; it passed at 8.56 GB
-# before): 16 GB (about 1.5 times the last peak, below sweep-three's 17.1
-# virtual), the timeout doubled as no verdict measured its time since.
-slow gc-rebuild-sweep/LP64                        10  3600
-slow gc-rebuild-sweep-two/LP64                     16 21600
-slow gc-rebuild-sweep-two/ILP32                    8  3600
-slow gc-rebuild-sweep-two-spare/ILP32              7  3600
-# sweep-three/LP64: out of memory at 12 GB after 80 s (gc/sweep-s1
-# 668b0345d, log mc-r3); 24 GB tried (review of EVACUATE.md 9.8).
-slow gc-rebuild-sweep-three/LP64                   24 43200
-slow gc-rebuild-sweep-three/ILP32                  10 10800
-# The evacuation mode's families (hosts only, CMake TOIT_SANDBOX_RUST_GC_EVACUATE;
-# mc-mutants/gc-rebuild.sh): all here. The smallest configuration (one page,
-# no free slot) measured 520-600 s CPU, 2.8 GB (2026-12-10, load 20-66;
-# with the compacting and sweeping paths cut after the policy, CXXV_EVAC_ONLY),
-# its mutants 260-330 s CPU, above 4 GB: beyond the tier rule's 150 s (no
-# smaller configuration found: 4 KB pages 502 s, without pointer and bounds
-# checks 429 s, with tables that never grow 501 s, one partition of the page
-# top 396 s; Boolector and Z3 slower). The others, measured at e4f478b98
-# (2026-12-10/11, load up to 74; caps about 1.5 times the peak resident,
-# timeouts 4 times the CPU time, as the tier rule says): -target/ILP32
-# 1709 s, 4.9 GB; -target/LP64 8294 s, 10.3 GB; -two/ILP32 2034 s, 7.0 GB;
-# -two/LP64 26904 s, 15.9 GB (18.5 virtual).
-slow gc-rebuild-evac/ILP32                         6  2400
-for gc_rebuild_mutant in roots nodes pages admit waste moved policy nopage nopage-forced; do
-  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 5 1800
-done
-# evac/LP64: peak 8.10 GB virtual of 10 (e5-review; 8.09 in gen-package's
-# slow run) before the harness modelled trusted heaps with a floor
-# (consolidated-fixes): 12 GB for margin.
-slow gc-rebuild-evac/LP64                          12 7500
-slow gc-rebuild-evac-target/ILP32                  10 10800
-slow gc-rebuild-evac-target/LP64                   18 36000
-slow gc-rebuild-evac-two/ILP32                     12 10800
-slow gc-rebuild-evac-two/LP64                      26 108000
-# The target pages' mutants (review of 9.8): on the -target configuration
-# (a target page added), budgets as its job's, doubled for run.sh's recheck
-# when the stub's own check is the first violation; the -slots job (one
-# page, two free slots: `want` exceeded) and its mutant as -two/ILP32's
-# (the same table size).
-for gc_rebuild_mutant in sentinel margin trusted-margin; do
-  slow "gc-rebuild-evac-$gc_rebuild_mutant/ILP32" 8 21600
-done
-slow gc-rebuild-evac-external/ILP32                12 21600
-slow gc-rebuild-evac-slots/ILP32                   12 10800
-slow gc-rebuild-evac-slots-want/ILP32              12 10800
-# The combined modes' handover with the VM's collection (mc-mutants/
-# gen-sweep.sh, harness gc_rebuild_gen.cc: gc_rebuild.cc with generations
-# compiled in), measured on integrate/round-4a (2026-12-23, load 10-40):
-# gc-rebuild-gen-empty ILP32 116 s, 3.4 GB virtual, LP64 156 s, 7.5 GB;
-# -sweep ILP32 439 s, 3.9 GB, LP64 1797 s, 8.8 GB; -sweep-two/ILP32 1728 s,
-# 6.5 GB; -evac/ILP32 517 s, 4.5 GB; -evac-target/ILP32 2190 s, 6.9 GB. (Before the extraction took the
-# statistics counter out of the heap object, gen-sweep.sh, they ran out of
-# memory at 16 and 24 GB.) The mutants as their families.
-for gen_sweep_job in gc-rebuild-gen-empty gc-rebuild-gen-empty-first; do
-  slow "$gen_sweep_job/LP64" 12 7200
-  slow "$gen_sweep_job/ILP32" 6 7200
-done
-for gen_sweep_job in gc-rebuild-gen-sweep gc-rebuild-gen-sweep-skip-pays gc-rebuild-gen-sweep-owed \
-                     gc-rebuild-gen-sweep-kept-tn gc-rebuild-gen-sweep-open; do
-  slow "$gen_sweep_job/LP64" 12 7200
-  slow "$gen_sweep_job/ILP32" 6 7200
-done
-for gen_sweep_job in gc-rebuild-gen-sweep-two gc-rebuild-gen-sweep-two-unmoved gc-rebuild-gen-sweep-two-tail; do
-  slow "$gen_sweep_job/ILP32" 8 7200
-done
-for gen_sweep_job in gc-rebuild-gen-evac gc-rebuild-gen-evac-owed; do
-  slow "$gen_sweep_job/ILP32" 6 7200
-done
-for gen_sweep_job in gc-rebuild-gen-evac-target gc-rebuild-gen-evac-target-young; do
-  slow "$gen_sweep_job/ILP32" 9 10800
-done

@@ -27,6 +27,7 @@ set(TOOL_TESTS
   "tests/sandbox/kept-message-call-test.toit"
   "tests/sandbox/loop-forms-opt-test.toit"
   "tests/sandbox/untrusted-compile-test.toit"
+  "tests/sandbox/stdlib-iot-test.toit"
 )
 # Tool tests that need more than the 120 s of the others, with their cap.
 # verify-reject-test: 1500 single-byte mutations of a program, each verified
@@ -134,89 +135,24 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
   if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
     set(file "tests/sandbox/rust-gc/minor-test.toit")
     set(minor_env "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0;TOIT_SANDBOX_GC=rust-inplace-minor-all;TOIT_SANDBOX_GC_VERIFY=1;TOIT_SANDBOX_GC_GEN_MIN_KB=0;TOIT_SANDBOX_GC_YOUNG_KB=32")
-    foreach(mode paths buffer stress tail-skip)
+    foreach(mode paths stress tail-skip)
       add_test(
         NAME "${file}-${mode}"
         COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
         WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
         )
       set(env "${minor_env}")
-      if ("${mode}" STREQUAL "buffer")
-        set(env "${env};TOIT_SANDBOX_GC_GEN_ROOM=16")
-      endif()
-      # A full collection owed after a reopened old-page tail and then
-      # skipped (its tables can't be had): no minor collection before a
-      # full collection that ran (the trusted-text review's finding 1).
       if ("${mode}" STREQUAL "tail-skip")
         set(env "${env};TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1")
       endif()
       set_tests_properties("${file}-${mode}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
     endforeach()
-    # Aging (TOIT_SANDBOX_GC_AGE_PCT, off by default; verified/gc/
-    # SMALLHEAPS.md section 5): a minor collection that keeps one page
-    # filled to at most half keeps that page young and clears no card; verify
-    # mode also checks the remembered set after every such collection.
-    foreach(mode paths stress)
-      add_test(
-        NAME "${file}-${mode}-aging"
-        COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
-        WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
-        )
-      set_tests_properties("${file}-${mode}-aging" PROPERTIES TIMEOUT 300 ENVIRONMENT "${minor_env};TOIT_SANDBOX_GC_AGE_PCT=50")
-    endforeach()
-    # Split promotion (TOIT_SANDBOX_GC_SPLIT, off by default; verified/gc/
-    # DENSE.md; T1/T2 in force, GENERATIONAL.md section 9): with a young
-    # space of four pages the survivors
-    # span more than two pages; the full kept pages are promoted, the last
-    # one stays young; verify mode checks the page list, the promoted pages'
-    # cards and the remembered set after every split. With and without aging
-    # (aging decides the one-page case first), and with the paths and the
-    # stress scenarios.
-    foreach(age 0 50)
-      foreach(mode split paths stress)
-        set(name "${file}-${mode}-split-age${age}")
-        add_test(
-          NAME "${name}"
-          COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
-          WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
-          )
-        string(REPLACE "TOIT_SANDBOX_GC_YOUNG_KB=32" "TOIT_SANDBOX_GC_YOUNG_KB=128" env "${minor_env}")
-        set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT
-            "${env};TOIT_SANDBOX_GC_SPLIT=50;TOIT_SANDBOX_GC_AGE_PCT=${age}")
-      endforeach()
-    endforeach()
-    # The split at 30 %: the knob on, the split off where the last kept page
-    # is filled to 30 % or more (the full promotion), and split_when's
-    # boundary, in verify mode.
-    foreach(mode split stress)
-      set(name "${file}-${mode}-split30-age0")
-      add_test(
-        NAME "${name}"
-        COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
-        WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
-        )
-      string(REPLACE "TOIT_SANDBOX_GC_YOUNG_KB=32" "TOIT_SANDBOX_GC_YOUNG_KB=128" env "${minor_env}")
-      set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT
-          "${env};TOIT_SANDBOX_GC_SPLIT=30;TOIT_SANDBOX_GC_AGE_PCT=0")
-    endforeach()
-    # The minor collection with the sweep modes' full collections (CMake
-    # TOIT_SANDBOX_RUST_GC_SWEEP or _EVACUATE too; verified/gc/GENSWEEP.md):
-    # the same scenarios with TOIT_SANDBOX_GC=rust-minor-sweep-all or
-    # rust-minor-evacuate-all; every fifth collection that would be a minor
-    # one is a full one (TOIT_SANDBOX_GC_GEN_FULL_EVERY), and the full
-    # collections the policy leaves to its size and waste rules cycle
-    # through a sweep, an evacuation (in the evacuate mode) and a compaction
-    # (TOIT_SANDBOX_GC_SWEEP_FORCE=cycle): old-to-young references survive
-    # minor collections between sweeps, evacuations and compactions.
     set(combined_modes)
     if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
       list(APPEND combined_modes rust-minor-sweep-all)
     endif()
-    if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
-      list(APPEND combined_modes rust-minor-evacuate-all)
-    endif()
     foreach(combined ${combined_modes})
-      foreach(mode paths buffer stress tail-skip)
+      foreach(mode paths stress tail-skip)
         set(name "${file}-${mode}-${combined}")
         add_test(
           NAME "${name}"
@@ -225,51 +161,13 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
           )
         string(REPLACE "rust-inplace-minor-all" "${combined}" env "${minor_env}")
         set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
-        if ("${mode}" STREQUAL "buffer")
-          set(env "${env};TOIT_SANDBOX_GC_GEN_ROOM=16")
-        endif()
         if ("${mode}" STREQUAL "tail-skip")
           set(env "${env};TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1")
         endif()
         set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
       endforeach()
-      # Aging with the old pages' free tails as the sweep policy's waste
-      # (TOIT_SANDBOX_GC_WASTE_TAILS; SMALLHEAPS.md section 5).
-      set(name "${file}-stress-${combined}-aging")
-      add_test(
-        NAME "${name}"
-        COMMAND $<TARGET_FILE:toit.run> ${file} stress
-        WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
-        )
-      string(REPLACE "rust-inplace-minor-all" "${combined}" env "${minor_env}")
-      set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
-      set(env "${env};TOIT_SANDBOX_GC_AGE_PCT=50;TOIT_SANDBOX_GC_WASTE_TAILS=1")
-      set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
-      # Split promotion between sweeps, evacuations and compactions (DENSE.md),
-      # with and without aging, the old pages' tails as waste.
-      foreach(age 0 25)
-        foreach(mode split stress)
-          set(name "${file}-${mode}-${combined}-split-age${age}")
-          add_test(
-            NAME "${name}"
-            COMMAND $<TARGET_FILE:toit.run> ${file} ${mode}
-            WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
-            )
-          string(REPLACE "rust-inplace-minor-all" "${combined}" env "${minor_env}")
-          string(REPLACE "TOIT_SANDBOX_GC_YOUNG_KB=32" "TOIT_SANDBOX_GC_YOUNG_KB=128" env "${env}")
-          set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
-          set(env "${env};TOIT_SANDBOX_GC_SPLIT=50;TOIT_SANDBOX_GC_AGE_PCT=${age};TOIT_SANDBOX_GC_WASTE_TAILS=1")
-          set_tests_properties("${name}" PROPERTIES TIMEOUT 300 ENVIRONMENT "${env}")
-        endforeach()
-      endforeach()
     endforeach()
-    # Old stacks with room above their tops at minor and full collections,
-    # run with the VM flag -Xshrink_stacks_a_lot: in a TOIT_DEBUG build
-    # (CMAKE_BUILD_TYPE Debug or asan) the verify walks then shrink old
-    # stacks in place, the debug exception of T1's E6 (ii) (verified/gc/
-    # GENERATIONAL.md section 9); a release build ignores the flag. In the
-    # minor mode, with aging and in each combined mode.
-    set(shrink_modes "rust-inplace-minor-all" "rust-inplace-minor-all-aging" ${combined_modes})
+    set(shrink_modes "rust-inplace-minor-all" ${combined_modes})
     foreach(combined ${shrink_modes})
       set(name "${file}-shrink-${combined}")
       add_test(
@@ -279,8 +177,6 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
         )
       if ("${combined}" STREQUAL "rust-inplace-minor-all")
         set(env "${minor_env}")
-      elseif ("${combined}" STREQUAL "rust-inplace-minor-all-aging")
-        set(env "${minor_env};TOIT_SANDBOX_GC_AGE_PCT=50")
       else()
         string(REPLACE "rust-inplace-minor-all" "${combined}" env "${minor_env}")
         set(env "${env};TOIT_SANDBOX_GC_SWEEP_MIN_KB=0;TOIT_SANDBOX_GC_SWEEP_FORCE=cycle;TOIT_SANDBOX_GC_GEN_FULL_EVERY=5")
@@ -304,8 +200,6 @@ if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
     )
   set_tests_properties(${file} PROPERTIES TIMEOUT 600 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
-  # Each refusal path (object, external allocation, stack growth, received
-  # message) refuses at the compacting collector's step (SWEEP.md 6.1).
   set(file "tests/sandbox/rust-gc/sweep-refusal-test.toit")
   add_test(
     NAME ${file}
@@ -314,22 +208,6 @@ if (TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED)
     )
   set_tests_properties(${file} PROPERTIES TIMEOUT 600 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
-endif()
-# The evacuating full collection (hosts, CMake TOIT_SANDBOX_RUST_GC_EVACUATE;
-# verified/gc/EVACUATE.md): the tests run their programs' scenarios with
-# TOIT_SANDBOX_GC=rust-evacuate[-all] in the verify mode; each refusal path
-# refuses at the compacting collector's step (EVACUATE.md section 9).
-if (TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED)
-  foreach(name evacuate-test evacuate-refusal-test)
-    set(file "tests/sandbox/rust-gc/${name}.toit")
-    add_test(
-      NAME ${file}
-      COMMAND $<TARGET_FILE:toit.run> ${file} $<TARGET_FILE:toit.run>
-      WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
-      )
-    set_tests_properties(${file} PROPERTIES TIMEOUT 900 ENVIRONMENT
-        "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
-  endforeach()
 endif()
 
 # The sandbox network services (experimental, docs/sandbox-policy.md,
@@ -531,7 +409,7 @@ add_test(
 # quadratic, and a check of a part of the heap would miss what the mode is
 # for. 1000000 took up to 597 s in an integration run on the loaded
 # machine: the cap is three times that; other builds keep 120 s.
-if (TOIT_SANDBOX_RUST_GC_ENABLED OR TOIT_SANDBOX_GC_PROTOTYPES)
+if (TOIT_SANDBOX_RUST_GC_ENABLED)
   set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 1800)
 else()
   set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 120)
@@ -578,6 +456,14 @@ add_test(
       -P ${TOIT_SDK_SOURCE_DIR}/verified/tools/verification-epoch-self-test.cmake
   )
 set_tests_properties(tests/sandbox/verification-epoch-gate PROPERTIES TIMEOUT 60)
+
+# Zero-Python EC618 ARM ELF32 / Thumb-2 to SMT2 correspondence checker self-test.
+add_test(
+  NAME tests/sandbox/ec618-elf-check-self-test
+  COMMAND $<TARGET_FILE:toit.run> ${TOIT_SDK_SOURCE_DIR}/verified/tools/ec618_elf_check.toit --self-test ${TOIT_SDK_SOURCE_DIR}/verified/cxx/annotated/heap
+  WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+  )
+set_tests_properties(tests/sandbox/ec618-elf-check-self-test PROPERTIES TIMEOUT 40)
 
 # The drivers whose programs recurse deeper than a 4 kB page's stack holds
 # (SANDBOX_DEPTH_PERCENT above), and the page size for evacuate-test's

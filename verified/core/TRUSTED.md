@@ -62,7 +62,14 @@ has its card marked. Every verified mutator keeps it, for every value of
 copy store the word(s) and then the card byte in one mutation of the heap
 model (`store_marked`, `copy_marked`: the type invariant is checked after
 both), inline allocation because marks only accumulate and the new object
-is young, blob stores because a blob holds no references. Public:
+is young, blob stores because a blob holds no references. Because the write
+barriers mark the containing card unconditionally (never branching on a
+runtime generation boundary), `rs_held` is completely independent of the
+concrete value of `young_base`: any value `0 <= young_base <= objs.len()`
+chosen by the collector at the GC boundary (`entry::derive_scavenge` in
+`verified/gc/src/entry.rs`, where `young_base` equals the count of old-page
+objects at entry to `scav_run::scavenge_minor`) is preserved across all
+subsequent mutator steps until the next collection. Public:
 `view::rs_inv`, `Heap::rs_inv_holds` (no code), `Heap::{young_base,
 running, bias, card_byte}`, `Heap::lemma_card_byte` (the link of
 `card_marked` to the card byte at `card_index(obj) + bias`, wrapping),

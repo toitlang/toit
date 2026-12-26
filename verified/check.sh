@@ -99,7 +99,7 @@ LOGS=""
 # (verified/CMakeLists.txt; each selected per run with TOIT_SANDBOX_GC):
 # sections sandbox32 and sandbox-4k run the sandbox ctests with them.
 RUST_GC_CMAKE_OPTIONS=(-DTOIT_SANDBOX_RUST_GC=ON -DTOIT_SANDBOX_RUST_GC_GEN=ON
-                       -DTOIT_SANDBOX_RUST_GC_SWEEP=ON -DTOIT_SANDBOX_RUST_GC_EVACUATE=ON)
+                       -DTOIT_SANDBOX_RUST_GC_SWEEP=ON)
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -1201,7 +1201,7 @@ sec_rust_gc_all() {
 has_rust_gc_options() {
   local cache="$1/CMakeCache.txt" v
   for v in TOIT_SANDBOX_RUST_GC_ENABLED TOIT_SANDBOX_RUST_GC_GEN_ENABLED \
-           TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED TOIT_SANDBOX_RUST_GC_EVACUATE_ENABLED; do
+           TOIT_SANDBOX_RUST_GC_SWEEP_ENABLED; do
     grep -q "^$v:INTERNAL=ON" "$cache" 2> /dev/null || return 1
   done
 }
@@ -1247,11 +1247,11 @@ sandbox_ctests_modes() {
 # the hosts' 32 kB pages: the word size of the devices, every test. Two
 # collector modes, as on the 64-bit host build with these options: the
 # default (the generational collector) and every proved collector for every
-# process with the verify mode (rust-minor-evacuate-all: the proved minor
-# collection, the sweeping and evacuating full collections and the
+# process with the verify mode (rust-minor-sweep-all: the proved object-granular
+# minor collection, the O(1) FreeListRegion sweeping full collection and the
 # compaction). The rust-gc tests and the other tests that set
 # TOIT_SANDBOX_GC themselves keep theirs. Environment: SANDBOX32_BUILD,
-# SANDBOX32_MODES (default "default rust-minor-evacuate-all"), and those of
+# SANDBOX32_MODES (default "default rust-minor-sweep-all"), and those of
 # sandbox_ctests_modes.
 sec_sandbox32() {
   section "Sandbox ctests on the 32-bit host build with the proved collectors"
@@ -1276,7 +1276,7 @@ sec_sandbox32() {
     return
   fi
   local modes
-  read -r -a modes <<< "${SANDBOX32_MODES:-default rust-minor-evacuate-all}"
+  read -r -a modes <<< "${SANDBOX32_MODES:-default rust-minor-sweep-all}"
   sandbox_ctests_modes "$dir" sandbox32 "" "${modes[@]}"
 }
 
