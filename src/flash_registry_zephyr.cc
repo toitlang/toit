@@ -164,6 +164,15 @@ int FlashRegistry::erase_chunk(word offset, word size) {
   }
   return size;
 }
+void FlashRegistry::invalidate(word offset) {
+  if (!area || !valid_range(offset, sizeof(uint32))) return;
+  k_mutex_lock(&storage_mutex, K_FOREVER);
+  Defer unlock { [&] { k_mutex_unlock(&storage_mutex); } };
+  // This is the second and last time the marker is programmed before the page is
+  // erased. Rewriting the page with the journal would only take longer.
+  static const uint32 zero = 0;
+  flash_area_write(area, offset, &zero, sizeof(zero));
+}
 bool FlashRegistry::erase_flash_registry() {
   return erase_chunk(0, registry_size) == registry_size;
 }

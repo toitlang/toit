@@ -77,7 +77,7 @@ class FlashAllocation {
   word size() const;
 
   // Check if the allocation is valid.
-  bool is_valid() const { return header_.is_valid(false); }
+  bool is_valid() const;
   bool is_valid_embedded() const { return header_.is_valid(true); }
 
   // Commit an allocation by providing it with the correct header. Returns

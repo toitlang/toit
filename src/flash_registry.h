@@ -55,6 +55,13 @@ class FlashRegistry {
   // Flash erasing support.
   static bool is_erased(word offset, word size);
   static int erase_chunk(word offset, word size);
+
+  // Makes the allocation at the offset invalid. Must be called before erasing it: an
+  // erase that is interrupted by a power loss can leave a page that has a valid header,
+  // but damaged contents. Clearing any bit of the header is enough, so an interrupted
+  // call leaves an allocation that is either untouched or invalid.
+  static void invalidate(word offset);
+
   static bool erase_flash_registry();
 
   // Get the size of the allocations area in bytes.
