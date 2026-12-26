@@ -16,10 +16,9 @@ CHUNK-COUNT ::= 130
 
 // Marked as compiler test so we get the toit.run path.
 main args:
-  if args.size == 1:
-    if args[0] == "CHILD-IN": child-in
-    else if args[0] == "CHILD-OUT": child-out
-    else: test args[0]
+  if args[0] == "CHILD-IN": child-in
+  else if args[0] == "CHILD-OUT": child-out
+  else: test args[0]
 
 /** Reads stdin until its end. */
 child-in:
