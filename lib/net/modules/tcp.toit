@@ -76,7 +76,8 @@ class TcpSocket_:
         // on it; the VM reports it again if another GC is needed.
         state.clear-state TOIT-TCP-NEEDS-GC_
         tcp-gc_ state.group
-    if state-bits == 0:
+    if state-bits == 0 or not state_:
+      // Possibly closed from a different task.
       return failure.call "NOT_CONNECTED"
     if (state-bits & error-bits) == 0:
       return state
