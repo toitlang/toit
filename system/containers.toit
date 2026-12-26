@@ -153,6 +153,9 @@ class ContainerImageFlash extends ContainerImage:
   id/uuid.Uuid ::= ?
   flags/int ::= ?
   allocation_/FlashAllocation? := ?
+  // Set while the image is being deleted. It can't be started anymore then. Otherwise a
+  // container that is restarted whenever it stops would run forever, or without its image.
+  is-being-deleted_/bool := false
 
   constructor manager/ContainerManager .allocation_:
     // The id of the allocation is backed by flash, so it is only valid until the
@@ -167,6 +170,8 @@ class ContainerImageFlash extends ContainerImage:
     return LITTLE-ENDIAN.uint32 allocation_.metadata 1
 
   spawn container/Container arguments/any:
+    // The image may have been deleted or replaced after the container was loaded.
+    if is-being-deleted_ or not allocation_: throw "No such container: $id"
     return container-spawn_ allocation_.offset container.id arguments
 
   is-running -> bool:
@@ -186,10 +191,15 @@ class ContainerImageFlash extends ContainerImage:
     manager.on-image-stop-all_ this
 
   delete -> none:
-    stop-all
-    // The image may have been replaced or deleted while we stopped it.
-    if (manager.lookup-image id) == this: manager.unregister-image id
-    free
+    is-being-deleted_ = true
+    try:
+      stop-all
+      // The image may have been replaced or deleted while we stopped it.
+      if (manager.lookup-image id) == this: manager.unregister-image id
+      free
+    finally:
+      // If it couldn't be deleted, then it can still be used.
+      if allocation_: is-being-deleted_ = false
 
   /** Frees the flash. The image must not be running anymore. */
   free -> none:
@@ -276,7 +286,9 @@ abstract class ContainerServiceProvider extends ServiceProvider
   uninstall-image id/uuid.Uuid -> none:
     image/ContainerImage? := lookup-image id
     if not image: return
-    image.delete
+    // This stops the containers of the image. If the client is one of them, then its
+    // requests are canceled, and the image would stay installed.
+    critical-do --no-respect-deadline: image.delete
 
   image-writer-open size/int -> int:
     unreachable  // <-- TODO(kasper): Nasty.

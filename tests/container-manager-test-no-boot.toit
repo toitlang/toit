@@ -5,6 +5,7 @@
 // Tests the bookkeeping of the system's container manager.
 
 import expect show *
+import monitor
 import system
 import uuid
 
@@ -50,6 +51,16 @@ class TestImageFlash extends ContainerImageFlash:
     is-running = false
     (manager.containers-by-id_.values.filter: it.image == this).do: terminate manager it
 
+/** An image whose processes only stop when the test says so. */
+class StoppingImage extends ContainerImageFlash:
+  stopped ::= monitor.Latch
+
+  constructor manager/ContainerManager allocation/FlashAllocation:
+    super manager allocation
+
+  stop-processes_ -> none:
+    stopped.get
+
 terminate manager/ContainerManager container/Container --error/int=0 -> none:
   container.pids_.to-list.do: | pid/int |
     manager.on-message SYSTEM-TERMINATED_ container.id pid error
@@ -71,6 +82,8 @@ main:
   test-reinstall manager
   test-uninstall-several-replaced manager
   test-failure-of-freed-image manager
+  test-uninstall-by-canceled-client manager
+  test-start-while-uninstalling manager
   test-restart-with-replaced manager id
   exit 0  // The installed service providers keep the process alive.
 
@@ -216,6 +229,52 @@ test-failure-of-freed-image manager/ContainerManager:
   terminate manager container --error=1
   expect-equals 1 manager.containers-by-id_.size
   (manager.lookup-image id).delete
+
+/**
+A container can uninstall itself. The system cancels the request when it learns
+  that the container has ended.
+*/
+test-uninstall-by-canceled-client manager/ContainerManager:
+  id := uuid.Uuid.uuid5 "container-manager-test" "canceled-client"
+  registry := manager.image-registry
+  image := TestImageFlash manager (allocate-image registry id --data=1)
+  manager.register-image image
+  image.load.start
+  done := monitor.Latch
+  request := task::
+    try:
+      manager.uninstall-image id
+    finally:
+      critical-do: done.set null
+  // The request waits until the processes have ended.
+  yield
+  expect image.is-running
+  request.cancel
+  done.get
+  expect-null (manager.lookup-image id)
+  expect-equals [] (allocated-data registry id)
+  expect-equals 1 manager.containers-by-id_.size
+
+/** A container can't be started anymore when its image is being uninstalled. */
+test-start-while-uninstalling manager/ContainerManager:
+  id := uuid.Uuid.uuid5 "container-manager-test" "start-while-uninstalling"
+  registry := manager.image-registry
+  image := StoppingImage manager (allocate-image registry id --data=1)
+  manager.register-image image
+  first := image.load
+  second := image.load
+  uninstalled := monitor.Latch
+  task::
+    manager.uninstall-image id
+    uninstalled.set null
+  yield
+  expect-not uninstalled.has-value
+  expect-throw "No such container: $id": first.start
+  image.stopped.set null
+  uninstalled.get
+  expect-throw "No such container: $id": second.start
+  expect-equals [] (allocated-data registry id)
+  expect-equals 1 manager.containers-by-id_.size
 
 /**
 If the device restarts before the old image is freed, then the next start
