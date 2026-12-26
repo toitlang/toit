@@ -1264,6 +1264,173 @@ static void utc_fields(int64 timestamp, TimeFields* fields) {
   fields->is_dst = false;
 }
 
+// The C library of Windows only understands a part of the POSIX syntax for the
+// TZ variable: names must have three letters, and the dates of the changes are
+// ignored in favor of the ones of the USA. That is wrong for most of the world,
+// so the rules given to set_tz are evaluated here.
+class TimezoneRules {
+ public:
+  // Returns false if the string isn't valid, or if it has a daylight-saving
+  // name but no dates, which leaves the dates to the C library.
+  bool parse(const char* str) {
+    const char* p = str;
+    int offset;
+    if (!parse_name(&p) || !parse_time(&p, 24, &offset)) return false;
+    // POSIX offsets are positive west of Greenwich.
+    standard_offset_ = -offset;
+    dst_offset_ = standard_offset_ + 3600;
+    has_dst_ = *p != '\0';
+    if (!has_dst_) return true;
+    if (!parse_name(&p)) return false;
+    if (*p != ',') {
+      if (!parse_time(&p, 24, &offset)) return false;
+      dst_offset_ = -offset;
+    }
+    return parse_change(&p, &start_) && parse_change(&p, &end_) && *p == '\0';
+  }
+
+  // The offset to UTC at the given time in seconds.
+  int offset_at(int64 timestamp, bool* is_dst) const {
+    *is_dst = false;
+    if (!has_dst_) return standard_offset_;
+    TimeFields fields;
+    utc_fields(timestamp + standard_offset_, &fields);
+    int64 start = change_time(start_, fields.year) - standard_offset_;
+    int64 end = change_time(end_, fields.year) - dst_offset_;
+    *is_dst = start < end
+        ? start <= timestamp && timestamp < end
+        : timestamp < end || start <= timestamp;  // Southern hemisphere.
+    return *is_dst ? dst_offset_ : standard_offset_;
+  }
+
+  // Converts a local time, given as if it was UTC, to a timestamp.
+  // Like in 'mktime', 'dst' is negative if it isn't known whether
+  // daylight saving is active.
+  int64 to_timestamp(int64 local, int dst) const {
+    int64 as_standard = local - standard_offset_;
+    int64 as_dst = local - dst_offset_;
+    if (dst >= 0) return dst > 0 ? as_dst : as_standard;
+    // Prefer standard time if the local time exists twice, or not at all.
+    bool standard_is_dst;
+    bool dst_is_dst;
+    offset_at(as_standard, &standard_is_dst);
+    offset_at(as_dst, &dst_is_dst);
+    return standard_is_dst && dst_is_dst ? as_dst : as_standard;
+  }
+
+ private:
+  // The date and local time of a change.
+  struct Change {
+    char kind;  // 'M' for 'month', 'J' for days without February 29th, or 'D'.
+    int month;
+    int week;
+    int day;
+    int time;
+  };
+
+  int standard_offset_;  // In seconds, positive east of Greenwich.
+  int dst_offset_;
+  bool has_dst_;
+  Change start_;
+  Change end_;
+
+  static bool parse_name(const char** p) {
+    const char* start = *p;
+    if (*start == '<') {
+      const char* end = strchr(start, '>');
+      if (end == null) return false;
+      *p = end + 1;
+      return end - start > 3;
+    }
+    while (('a' <= **p && **p <= 'z') || ('A' <= **p && **p <= 'Z')) (*p)++;
+    return *p - start >= 3;
+  }
+
+  static bool parse_number(const char** p, int min, int max, int* result) {
+    if (**p < '0' || **p > '9') return false;
+    int value = 0;
+    while ('0' <= **p && **p <= '9') {
+      value = value * 10 + (**p - '0');
+      if (value > max) return false;
+      (*p)++;
+    }
+    *result = value;
+    return value >= min;
+  }
+
+  // Parses [+|-]hh[:mm[:ss]].
+  static bool parse_time(const char** p, int max_hours, int* result) {
+    int sign = **p == '-' ? -1 : 1;
+    if (**p == '-' || **p == '+') (*p)++;
+    int hours;
+    int minutes = 0;
+    int seconds = 0;
+    if (!parse_number(p, 0, max_hours, &hours)) return false;
+    if (**p == ':') {
+      (*p)++;
+      if (!parse_number(p, 0, 59, &minutes)) return false;
+      if (**p == ':') {
+        (*p)++;
+        if (!parse_number(p, 0, 59, &seconds)) return false;
+      }
+    }
+    *result = sign * (hours * 3600 + minutes * 60 + seconds);
+    return true;
+  }
+
+  // Parses a change with its comma: ',date[/time]'.
+  static bool parse_change(const char** p, Change* change) {
+    if (*(*p)++ != ',') return false;
+    if (**p == 'M') {
+      (*p)++;
+      change->kind = 'M';
+      if (!parse_number(p, 1, 12, &change->month) || *(*p)++ != '.') return false;
+      if (!parse_number(p, 1, 5, &change->week) || *(*p)++ != '.') return false;
+      if (!parse_number(p, 0, 6, &change->day)) return false;
+    } else if (**p == 'J') {
+      (*p)++;
+      change->kind = 'J';
+      if (!parse_number(p, 1, 365, &change->day)) return false;
+    } else {
+      change->kind = 'D';
+      if (!parse_number(p, 0, 365, &change->day)) return false;
+    }
+    change->time = 2 * 3600;
+    if (**p != '/') return true;
+    (*p)++;
+    // Hours outside of a day are an extension that zoneinfo files use.
+    return parse_time(p, 167, &change->time);
+  }
+
+  // The local time of the change, as if it was UTC.
+  static int64 change_time(const Change& change, int64 year) {
+    int64 days;
+    if (change.kind == 'M') {
+      int64 first = days_from_civil(year, change.month, 1);
+      int64 next_month = change.month == 12
+          ? days_from_civil(year + 1, 1, 1)
+          : days_from_civil(year, change.month + 1, 1);
+      days = first + (change.day - weekday_from_days(first) + 7) % 7 + (change.week - 1) * 7;
+      // Week 5 is the last one of the month.
+      if (days >= next_month) days -= 7;
+    } else {
+      days = days_from_civil(year, 1, 1) + change.day;
+      if (change.kind == 'J' && (change.day < 60 || !is_leap_year(year))) days--;
+    }
+    return days * SECONDS_PER_DAY + change.time;
+  }
+};
+
+// Reads the rules from the TZ variable, where set_tz stores them. Returns false
+// if the C library should be used instead.
+static bool current_timezone_rules(TimezoneRules* rules) {
+  char buffer[128];  // The rules of all zones of zoneinfo have less than 50 characters.
+  size_t size;
+  // Copies the value, as another process could change it at the same time.
+  if (getenv_s(&size, buffer, sizeof(buffer), "TZ") != 0 || size == 0) return false;
+  return rules->parse(buffer);
+}
+
 // Converts with the C library's localtime. Returns false if the C library
 // can't convert the timestamp.
 static bool os_localtime(int64 timestamp, struct tm* result) {
@@ -1294,7 +1461,8 @@ static int equivalent_year(int64 year, int first) {
 }
 
 // Computes the local fields of the given timestamp.
-// The C library does this whenever it can. Otherwise (on Windows for times
+// If the TZ variable has complete rules, they are evaluated here. In all other
+// cases the C library does this whenever it can. Otherwise (on Windows for times
 // before 1970 or after the year 3000) the timestamp
 // is moved by whole days into an equivalent year (same leap-year status and
 // weekdays) that the C library handles: 1971-1998 for earlier times,
@@ -1308,6 +1476,17 @@ static int equivalent_year(int64 year, int first) {
 // keeps the results continuous at its limits.
 // Returns false if the timestamp is out of range.
 static bool local_fields(int64 timestamp, TimeFields* fields) {
+  TimezoneRules rules;
+  if (current_timezone_rules(&rules)) {
+    // Avoid overflows. The caller rejects these years anyway.
+    const int64 MAX_TIME = 1LL << 60;
+    if (timestamp < -MAX_TIME || timestamp > MAX_TIME) return false;
+    bool is_dst;
+    int offset = rules.offset_at(timestamp, &is_dst);
+    utc_fields(timestamp + offset, fields);
+    fields->is_dst = is_dst;
+    return true;
+  }
   struct tm tm;
   if (os_localtime(timestamp, &tm)) {
     fields->year = static_cast<int64>(tm.tm_year) + 1900;
@@ -1414,6 +1593,17 @@ PRIMITIVE(seconds_since_epoch_local) {
   } else {
     FAIL(WRONG_OBJECT_TYPE);
   }
+#ifdef TOIT_WINDOWS
+  TimezoneRules rules;
+  if (current_timezone_rules(&rules)) {
+    // Like 'mktime', accept fields that are out of range.
+    int64 full_year = year + floor_div(month, 12);
+    int month_in_year = static_cast<int>(month - floor_div(month, 12) * 12);
+    int64 days = days_from_civil(full_year, month_in_year + 1, 1) + day - 1;
+    int64 local = days * SECONDS_PER_DAY + hour * 3600LL + min * 60LL + sec;
+    return Primitive::integer(rules.to_timestamp(local, decomposed.tm_isdst), process);
+  }
+#endif
   // Some C libraries (ESP-IDF's newlib, macOS) fail for out-of-range years
   // without setting errno. They set the weekday only on success, also when
   // the timestamp itself is -1 (1969-12-31T23:59:59 UTC).
