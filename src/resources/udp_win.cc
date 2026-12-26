@@ -55,6 +55,13 @@ class UdpResourceGroup : public ResourceGroup {
 
 const int READ_BUFFER_SIZE = 1 << 16;
 
+static SOCKET create_udp_socket() {
+  // A child process that inherited the socket would keep the port in use after
+  // we have closed it.
+  return WSASocket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0,
+                   WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+}
+
 class UdpSocketResource : public WindowsResource {
  public:
   TAG(UdpSocketResource);
@@ -204,7 +211,7 @@ PRIMITIVE(create_socket) {
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
-  SOCKET socket = WSASocket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0, WSA_FLAG_OVERLAPPED);
+  SOCKET socket = create_udp_socket();
   if (socket == INVALID_SOCKET) WINDOWS_ERROR;
 
   // Disable WSAECONNRESET when ICMP unreachable is received on connected UDP socket.
@@ -265,7 +272,7 @@ PRIMITIVE(bind) {
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
-  SOCKET socket = WSASocket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0, WSA_FLAG_OVERLAPPED);
+  SOCKET socket = create_udp_socket();
   if (socket == INVALID_SOCKET) WINDOWS_ERROR;
 
   // Disable WSAECONNRESET when ICMP unreachable is received on connected UDP socket.
