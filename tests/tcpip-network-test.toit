@@ -39,6 +39,9 @@ main:
   with-timeout --ms=5000: test-connectivity
   with-timeout --ms=2000: test-busy-connectivity-listener
   test-close-wakes-readers
+  test-concurrent-receivers
+  test-concurrent-accepts
+  test-udp-error-is-reported-once
   print "OK"
 
 test-tcp:
@@ -94,7 +97,7 @@ test-owned-write-after-wakeup:
     payload := ByteArray.external 1024
     done := monitor.Latch
     task:: done.set (client.write-owned payload)
-    while not connection.writer-blocked_: sleep --ms=1
+    while not connection.blocked-write-size_ > 0: sleep --ms=1
     networks.a.stack-do: | stack now effects |
       stack.set-tcp-buffer-limits now effects --bytes=2920
     expect-equals 1024 done.get
@@ -323,9 +326,78 @@ test-close-wakes-readers:
     client.close
     // Closing a listener wakes accept.
     result := monitor.Latch
-    task:: result.set (server.accept == null)
+    task:: result.set (catch: server.accept)
     sleep --ms=20
     server.close
-    expect result.get
+    expect-equals "NOT_CONNECTED" result.get
+  finally:
+    networks.close
+
+/** Two waiting receivers must both wake up when two datagrams arrive together. */
+test-concurrent-receivers:
+  networks := Networks
+  try:
+    receiver := networks.b.udp-open --port=7001
+    sender := networks.a.udp-open
+    sender.connect (net.SocketAddress (net.IpAddress #[10, 0, 0, 2]) 7001)
+    // The first datagram resolves the hardware address.
+    sender.write "first"
+    expect-equals "first" receiver.receive.data.to-string
+    received := []
+    2.repeat: task:: received.add receiver.receive.data.to-string
+    sleep --ms=20
+    // There is no yield between the writes, so both arrive in one pass.
+    sender.write "a"
+    sender.write "b"
+    with-timeout --ms=2000: while received.size < 2: sleep --ms=5
+    expect (received.contains "a")
+    expect (received.contains "b")
+    receiver.close
+    sender.close
+  finally:
+    networks.close
+
+/** Two waiting accepts must both wake up when two connections arrive together. */
+test-concurrent-accepts:
+  networks := Networks
+  try:
+    server := networks.b.tcp-listen 8082
+    accepted := []
+    2.repeat: task:: accepted.add server.accept
+    sleep --ms=20
+    clients := []
+    2.repeat: task:: clients.add (networks.a.tcp-connect "10.0.0.2" 8082)
+    with-timeout --ms=2000: while accepted.size < 2: sleep --ms=5
+    accepted.do: expect-not-null it
+    while clients.size < 2: sleep --ms=5
+    clients.do: it.close
+    accepted.do: it.close
+    server.close
+  finally:
+    networks.close
+
+/** An unreachable port must not disable a connected UDP socket for good. */
+test-udp-error-is-reported-once:
+  networks := Networks
+  try:
+    socket := networks.a.udp-open
+    socket.connect (net.SocketAddress (net.IpAddress #[10, 0, 0, 2]) 7002)
+    socket.write "nobody listens"
+    expect-throw "connection-refused": with-timeout --ms=2000: socket.receive
+    // The peer starts listening. The same socket must work now.
+    peer := networks.b.udp-open --port=7002
+    socket.write "hello"
+    datagram := with-timeout --ms=2000: peer.receive
+    peer.send (udp.Datagram "answer".to-byte-array datagram.address)
+    answer := with-timeout --ms=2000:
+      sleep --ms=20
+      socket.receive
+    expect-equals "answer" answer.data.to-string
+    task::
+      sleep --ms=50
+      peer.send (udp.Datagram "later".to-byte-array datagram.address)
+    expect-equals "later" (with-timeout --ms=2000: socket.receive).data.to-string
+    peer.close
+    socket.close
   finally:
     networks.close

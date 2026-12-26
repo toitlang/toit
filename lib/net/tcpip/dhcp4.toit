@@ -290,7 +290,6 @@ class DhcpClient:
     if not valid-unicast-ipv4-address server: return null
     lease-seconds := message.option-uint32 wire.OPTION-LEASE-TIME
     if not lease-seconds or lease-seconds == 0: return null
-    if lease-seconds > 0x7fff_ffff / 1_000_000: lease-seconds = 0x7fff_ffff / 1_000_000
     mask := message.option-address wire.OPTION-SUBNET-MASK
     prefix := mask ? (prefix-length-of_ mask) : (classful-prefix_ address)
     if not prefix: return null
@@ -300,12 +299,17 @@ class DhcpClient:
     lease-us := lease-seconds * 1_000_000
     renewal := message.option-uint32 wire.OPTION-RENEWAL-TIME
     rebinding := message.option-uint32 wire.OPTION-REBINDING-TIME
-    renewal-us := renewal ? renewal * 1_000_000 : lease-us / 2
-    rebinding-us := rebinding ? rebinding * 1_000_000 : lease-us * 7 / 8
     // Clamp degenerate timers instead of rejecting the lease.
+    // A timer of 0 would renew again as soon as the server has answered.
+    renewal-us := renewal and renewal > 0 ? renewal * 1_000_000 : lease-us / 2
+    rebinding-us := rebinding and rebinding > 0 ? rebinding * 1_000_000 : lease-us * 7 / 8
     if rebinding-us >= lease-us: rebinding-us = lease-us * 7 / 8
     if renewal-us >= rebinding-us: renewal-us = rebinding-us / 2
-    candidate := Ipv4Configuration address prefix
+    // The constructor rejects the network and broadcast addresses of the prefix.
+    // Such an answer must not take down the reactor.
+    candidate/Ipv4Configuration? := null
+    catch: candidate = Ipv4Configuration address prefix
+    if not candidate: return null
     if routers:
       routers.do: | router/ByteArray |
         if gateways.size < MAX-GATEWAYS and candidate.is-on-link-unicast router: gateways.add router
@@ -313,9 +317,7 @@ class DhcpClient:
     if dns:
       dns.do: | server/ByteArray |
         if dns-servers.size < MAX-DNS-SERVERS and valid-unicast-ipv4-address server: dns-servers.add server
-    // The configuration constructor validates address/prefix combinations.
-    catch: return DhcpLease address prefix gateways dns-servers server lease-us renewal-us rebinding-us now-us
-    return null
+    return DhcpLease address prefix gateways dns-servers server lease-us renewal-us rebinding-us now-us
 
   static prefix-length-of_ mask/ByteArray -> int?:
     if mask.size != 4: return null

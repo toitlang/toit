@@ -409,9 +409,15 @@ class Service:
     resource_ = espnow-create_ resource-group_ key-data channel buffer-byte-size queue-size
     state_ = ResourceState_ resource-group_ resource_
 
+  /**
+  Closes this service.
+
+  Tasks that are blocked in $receive or $(send data --address) are woken up.
+  */
   close -> none:
     if not resource_: return
     critical-do:
+      state_.dispose
       espnow-close_ resource_
       resource_ = null
 
@@ -429,12 +435,16 @@ class Service:
 
   The $data must be at most 250 bytes long.
   Waits for the transmission to complete.
+
+  Throws "CLOSED" if this service is closed.
   */
   send data/io.Data --address/Address -> none:
     send-mutex_.do:
+      if not resource_: throw "CLOSED"
       state_.clear-state SEND-DONE-STATE_
       espnow-send_ resource_ address.mac data
       state_.wait-for-state SEND-DONE-STATE_
+      if not resource_: throw "CLOSED"
       succeeded := espnow-send-succeeded_ resource_
       if not succeeded:
         throw "ESP-Now send failed"
@@ -443,9 +453,10 @@ class Service:
   Receives a datagram.
 
   Blocks until a datagram is received.
+  Returns null if this service is closed.
   */
   receive -> Datagram?:
-    while true:
+    while resource_:
       // Always try to read directly. If there is no data available we
       // will wait for the state to change.
       state_.clear-state DATA-AVAILABLE-STATE_
@@ -456,6 +467,7 @@ class Service:
 
       address := Address result[0]
       return Datagram address result[1]
+    return null
 
   /**
   Adds a peer with the given $address, $key, $mode and $rate.
