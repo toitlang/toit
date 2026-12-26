@@ -385,12 +385,12 @@ PRIMITIVE(receive) {
     DWORD error = WSAGetLastError();
     // If the socket received an ICMP unreachable (WSAECONNRESET), treat it as
     // "no data" and re-issue the read request. This matches Linux behavior.
+    // Always ask for the next datagram: the socket is still usable after an error.
+    bool issued = udp_resource->issue_read_request();
     if (error == WSAECONNRESET) {
-      if (!udp_resource->issue_read_request()) WINDOWS_ERROR;
+      if (!issued) WINDOWS_ERROR;
       return Smi::from(-1);
     }
-    // Ask for the next datagram. Otherwise every call would return this error.
-    udp_resource->issue_read_request();
     return windows_error(process, error);
   }
 
