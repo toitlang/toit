@@ -38,6 +38,12 @@ class KQueueEventSource : public EventSource, public Thread {
   int kqueue_fd_;
   int control_read_;
   int control_write_;
+
+  // The number of file descriptors that the thread was told to close, and that
+  // it has closed.
+  uint64_t removals_sent_ = 0;
+  uint64_t removals_done_ = 0;
+  ConditionVariable* removed_;
 };
 
 } // namespace toit

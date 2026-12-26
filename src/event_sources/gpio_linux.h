@@ -30,8 +30,7 @@ class GpioEventSource : public EpollEventSourceBase {
 
  protected:
   void on_register_resource(Locker& locker, Resource* r) override;
-  void on_unregister_resource(Locker& locker, Resource* r) override;
-  void on_removed(int fd) override;
+  void on_removed(Locker& locker, Resource* r) override;
   Resource* find_resource_for_fd(Locker& locker, int fd) override;
   int fd_for_resource(Resource* r) override;
 
@@ -39,7 +38,6 @@ class GpioEventSource : public EpollEventSourceBase {
   static GpioEventSource* instance_;
 
   bool started_ = false;
-  ResourceListFromEventSource unregistered_resources_;
 };
 
 } // namespace toit
