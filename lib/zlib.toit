@@ -1078,6 +1078,8 @@ class InflaterBackend implements Backend_:
               copy-length_ -= copyable
               if pos == output-buffer_.size:
                 return flush-output-buffer_ pos
+              // The next call to the history might time out.
+              output-buffer-position_ = pos
           // Copy from the current output buffer.
           // Replace uses memmove semantics, which means it can't be used to do
           // the DEFLATE semantics of making repeated patterns.
@@ -1111,7 +1113,9 @@ class InflaterBackend implements Backend_:
   // Returns the byte array.
   record_ result/ByteArray -> ByteArray:
     if checksum_: checksum_.add result
-    history_.record result
+    // The result is lost if this fails, so nobody may continue afterwards.
+    catch --unwind=(: error_ = it; true):
+      history_.record result
     return result
 
   flush-output-buffer_ pos/int -> ByteArray:

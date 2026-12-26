@@ -26,6 +26,10 @@ main:
     decoder.out.write #[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
   test-native data (compress zlib.Encoder data)
 
+  // Data with copies that need several pieces of the history.
+  text := ByteArray 20_000: (it * it * 7 / 1000) % 11 + (it % 300 < 200 ? 0 : 'a')
+  test-timeouts-in-history text (compress zlib.Encoder text)
+
 compress encoder/zlib.Coder_ data/ByteArray -> ByteArray:
   task::
     encoder.out.write data
@@ -99,6 +103,41 @@ test-native data/ByteArray compressed/ByteArray:
         decoder.out.close
   with-timeout --ms=10_000:
     expect-throw "INVALID_ARGUMENT": decoder.in.read
+
+class FlakyHistory extends zlib.BufferingHistory_:
+  calls := 0
+  fail-in-record/bool
+
+  constructor --.fail-in-record:
+
+  look-back distance/int [block]:
+    if not fail-in-record and calls++ % 2 == 1: throw DEADLINE-EXCEEDED-ERROR
+    super distance block
+
+  record result/ByteArray:
+    if fail-in-record and calls++ == 3: throw DEADLINE-EXCEEDED-ERROR
+    super result
+
+/** No data may be missing after a timeout, wherever it happens. */
+test-timeouts-in-history data/ByteArray compressed/ByteArray:
+  history := FlakyHistory --no-fail-in-record
+  backend := zlib.InflaterBackend history
+  backend.write compressed
+  backend.close
+  result := #[]
+  while true:
+    chunk := null
+    if (catch --unwind=(: it != DEADLINE-EXCEEDED-ERROR): chunk = backend.read): continue
+    if not chunk: break
+    result += chunk
+  expect history.calls > 100
+  expect-equals data result
+
+  // The result is lost if it can't be recorded. Reading must not continue after it.
+  backend = zlib.InflaterBackend (FlakyHistory --fail-in-record)
+  backend.write compressed
+  3.repeat: backend.read
+  2.repeat: expect-throw DEADLINE-EXCEEDED-ERROR: backend.read
 
 class SlowHistory extends zlib.CopyingHistory_:
   timeouts := 3
