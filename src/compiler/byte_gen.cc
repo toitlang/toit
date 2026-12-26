@@ -406,6 +406,12 @@ void ByteGen::visit_Sequence(Sequence* node) {
 }
 
 void ByteGen::visit_TryFinally(TryFinally* node) {
+  // The value of the body is stored below the try block, since the link
+  // information and the handler use the stack above it.
+  bool needs_body_value = is_for_value() && node->is_defer();
+  int result_slot = emitter_->height();
+  if (needs_body_value) __ load_null();
+
   // Create the try block.
   int block_slot = emitter_->height();
   visit_for_value(node->body());
@@ -419,6 +425,10 @@ void ByteGen::visit_TryFinally(TryFinally* node) {
   // between the block-call and the pushed link information.
   ASSERT(after_body_height == link_height + 1);
   __ invoke_block(1);
+  // When the body is unwound, we also get here, but with an arbitrary smi at the
+  // top of the stack. In that case the stored value isn't used, as the `unwind`
+  // below doesn't fall through.
+  if (needs_body_value) __ store_local(result_slot);
   __ pop(1);
 
   // Unlink, invoke finally block, and continue unwinding.
@@ -444,7 +454,7 @@ void ByteGen::visit_TryFinally(TryFinally* node) {
   __ unwind();
 
   __ pop(1); // Pop the pushed block.
-  if (is_for_value()) __ load_null();
+  if (is_for_value() && !needs_body_value) __ load_null();
 }
 
 void ByteGen::visit_If(If* node) {

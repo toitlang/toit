@@ -2239,11 +2239,13 @@ class MethodLimitChecker : public ir::TraversingVisitor {
     // The try body is a nested block (ir::Code) with its own stack frame.
     node->body()->accept(this);
     // While the finally handler runs, 4 slots remain on the enclosing stack
-    // frame (1 for the try block and 3 for the unwind frame).
-    current_try_slots_ += 4;
+    // frame (1 for the try block and 3 for the unwind frame), plus an optional
+    // result slot for `defer` statements evaluated for value.
+    int try_slots = node->is_defer() ? 5 : 4;
+    current_try_slots_ += try_slots;
     max_slots_ = std::max(max_slots_, current_blocks_ + current_try_slots_);
     node->handler()->accept(this);
-    current_try_slots_ -= 4;
+    current_try_slots_ -= try_slots;
   }
 
  private:
