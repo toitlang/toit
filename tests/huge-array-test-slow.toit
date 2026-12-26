@@ -19,4 +19,4 @@ test-huge:
   sum := 0
   1_000.repeat:
     sum += list[random BIG].size
-  expect-equals 5894 sum
+  expect-equals 5900 sum

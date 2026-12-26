@@ -387,15 +387,37 @@ uint64 Process::random() {
   return random_state0_ + random_state1_;
 }
 
+// The finalizer of splitmix64. Every bit of the input affects all bits of the result, and
+// different inputs give different results.
+static uint64 mix_seed(uint64 x) {
+  x ^= x >> 30;
+  x *= 0xbf58476d1ce4e5b9ull;
+  x ^= x >> 27;
+  x *= 0x94d049bb133111ebull;
+  x ^= x >> 31;
+  return x;
+}
+
 void Process::random_seed(const uint8* buffer, size_t size) {
-  random_state0_ = 0xdefa17;
-  random_state1_ = 0xf00baa;
-  memcpy(&random_state0_, buffer, Utils::min(size, sizeof(random_state0_)));
-  if (size >= sizeof(random_state0_)) {
-    buffer += sizeof(random_state0_);
-    size -= sizeof(random_state0_);
-    memcpy(&random_state1_, buffer, Utils::min(size, sizeof(random_state1_)));
-  }
+  // The generator itself mixes badly: similar states give similar numbers.
+  // Different seeds of the same size up to 16 bytes give different states.
+  uint64 s0 = 0xdefa17 + size;
+  uint64 s1 = 0xf00baa;
+  do {
+    uint64 chunk = 0;
+    size_t chunk_size = Utils::min(size, sizeof(chunk));
+    if (chunk_size != 0) memcpy(&chunk, buffer, chunk_size);
+    buffer += chunk_size;
+    size -= chunk_size;
+    uint64 mixed = mix_seed(s0 ^ chunk);
+    s0 = s1;
+    s1 = mixed;
+  } while (size > 0);
+  s0 = mix_seed(s0 + s1);
+  // The generator only returns zeros if its state is zero.
+  if (s0 == 0 && s1 == 0) s0 = 0xdefa17;
+  random_state0_ = s0;
+  random_state1_ = s1;
   random_seeded_ = true;
 }
 

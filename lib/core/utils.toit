@@ -140,7 +140,9 @@ random start/int end/int:
 
 /**
 Seeds the random number generator with the $seed.
-Currently only the first 16 bytes of the $seed are used.
+
+All bytes of the $seed are used. The same seed always leads to the same numbers, but
+  only for the same version of the SDK.
 */
 set-random-seed seed/io.Data -> none:
   #primitive.core.random-seed:
