@@ -43,9 +43,9 @@ class B:
     call-lambda false::
       field = 42
 
-  constructor.try-finally:
+  constructor.try-finally arg:
     try:
-      field = 42
+      if arg: field = 42
     finally:
 
   constructor.logical-and arg:
@@ -63,7 +63,7 @@ main:
   B.foo
   B.gee
   B.lambda
-  B.try-finally
+  B.try-finally true
   B.logical-and true
   B.logical-or true
   unresolved
