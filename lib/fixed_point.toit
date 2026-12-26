@@ -219,4 +219,7 @@ class FixedPoint implements Comparable:
       (value + rounding) / MULTIPLIERS_[chopped-digits]
 
   hash-code -> int:
-    return value
+    // Numbers are equal independently of their number of decimals.
+    result := value
+    for i := decimals; i > 0 and result % 10 == 0; i--: result /= 10
+    return result

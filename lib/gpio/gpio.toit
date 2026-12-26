@@ -781,13 +781,7 @@ class InvertedPin extends PinBase:
     if up and down: throw "INVALID_ARGUMENT"
     if up and off: throw "INVALID_ARGUMENT"
     if down and off: throw "INVALID_ARGUMENT"
-    if up:
-      down = true
-      up = false
-    if down:
-      up = true
-      down = false
-    original-pin_.set-pull --up=up --down=down --off=off
+    original-pin_.set-pull --up=down --down=up --off=off
 
 /**
 A GPIO chip on Linux.

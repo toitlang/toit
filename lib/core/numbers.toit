@@ -788,7 +788,7 @@ abstract class int extends num:
     size := to - from
     if size == 0: return if-error.call PARSE-ERR_
     size.repeat:
-      char := data[from + it]
+      char := data.byte-at from + it
       if char == '-':
         if it != 0 or size == 1: return if-error.call PARSE-ERR_
         if negative: return if-error.call PARSE-ERR_

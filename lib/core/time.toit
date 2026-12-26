@@ -123,7 +123,7 @@ class Duration implements Comparable:
     has-seen-decimal-point := false
     has-seen-value := false
     for i := str.size - 1; i >= -1; i--:
-      c := i == -1 ? '*' : str[i]
+      c := i == -1 ? '*' : (str.at --raw i)
       if c == ' ': continue
       if '0' <= c <= '9':
         current-number += (c - '0') * current-power
@@ -145,6 +145,9 @@ class Duration implements Comparable:
       if current-power == 1 and i != str.size - 1:
         return if-error.call "MISSING_VALUE"
 
+      if current-unit == -1 and current-number != 0:
+        // There is no unit after the number.
+        return if-error.call "MISSING_UNIT"
       ns += current-number * current-unit
       current-number = 0
       current-power = 1
