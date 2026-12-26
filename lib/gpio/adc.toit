@@ -143,6 +143,7 @@ class Adc:
     return result
 
   get-locked_ samples/int -> float:
+    if not resource_: throw "CLOSED"
     if samples < 1: throw "OUT_OF_BOUNDS"
     if samples <= MAX-SAMPLES-PER-CALL_: return get-chunk_ samples
     // Keep each native request bounded. An asynchronous platform may return
@@ -203,6 +204,7 @@ class Adc:
 
   get-raw-locked_ raw/bool -> int:
     if not raw: throw "INVALID_ARGUMENT"
+    if not resource_: throw "CLOSED"
     completed := false
     try:
       while true:

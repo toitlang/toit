@@ -461,6 +461,7 @@ class Bus:
       --format/int=FORMAT-PHILIPS
       --slots-in/int
       --slots-out/int:
+    if not i2s_: throw "CLOSED"
     if mclk-multiplier:
       if bits-per-sample == 24 and mclk-multiplier % 3 != 0: throw "INVALID_ARGUMENT"
       if mclk-multiplier != 128 and mclk-multiplier != 256 and mclk-multiplier != 384
@@ -615,6 +616,7 @@ class Bus:
     the buffers.
   */
   errors --overrun/bool?=null --underrun/bool?=null -> int:
+    if not i2s_: throw "CLOSED"
     result := 0
     if overrun == null and underrun == null:
       overrun = true

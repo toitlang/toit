@@ -220,10 +220,12 @@ class Port extends Object with io.InMixin implements reader.Reader:
   On macOS the baud rate can be set to arbitrary values.
   */
   baud-rate= new-rate/int:
+    if not uart_: throw "CLOSED"
     uart-set-baud-rate_ uart_ new-rate
 
   /** The current baud rate. */
   baud-rate -> int:
+    if not uart_: throw "CLOSED"
     return uart-get-baud-rate_ uart_
 
   /**
@@ -326,6 +328,7 @@ class Port extends Object with io.InMixin implements reader.Reader:
     time, and the UART hardware has lost data.
   */
   errors -> int:
+    if not uart_: throw "CLOSED"
     return uart-errors_ uart_
 
   /**
@@ -372,30 +375,32 @@ class HostPort extends Port:
   Returns the state of the $flag
   */
   read-control-flag flag/int -> bool:
-    return (uart-get-control-flags_ uart_) & flag != 0
+    return read-control-flags & flag != 0
 
   /**
   Read the value of all the control flags. Each bit in the returned value corresponds to the bit position indicated
   by the CONTROL_ constants.
   */
   read-control-flags -> int:
+    if not uart_: throw "CLOSED"
     return uart-get-control-flags_ uart_
 
   /**
   Sets the $state of a control $flag. $flag must be one of the CONTROL_ constants.
   */
   set-control-flag flag/int state/bool:
-    flags := uart-get-control-flags_ uart_
+    flags := read-control-flags
     if state:
       flags |= flag
     else:
       flags &= ~flag
-    uart-set-control-flags_ uart_ flags
+    set-control-flags flags
 
   /**
   Sets all control $flags to the specified value. Each bit in the $flags corresponds to one of the CONTROL_ constants.
   */
   set-control-flags flags/int:
+    if not uart_: throw "CLOSED"
     uart-set-control-flags_ uart_ flags
 
 class UartWriter extends io.Writer:
