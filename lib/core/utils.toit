@@ -132,11 +132,28 @@ The returned number is the result of a PRNG (pseudo random number generator). Th
 */
 random n/int:
   if n <= 0: return 0
-  return (random.to-float * n / 0x1000_0000).to-int
+  if n <= 0x1000_0000: return (random.to-float * n / 0x1000_0000).to-int
+  // A single call doesn't have enough random bits.
+  while true:
+    value := random-64_ & int.MAX
+    result := value % n
+    // Try again if the value is in the last range and that one is incomplete, as
+    // small results would be more likely otherwise. The addition then overflows.
+    if value - result + (n - 1) >= 0: return result
 
 /** Returns a pseudo-random number from $start to $end - 1. */
 random start/int end/int:
-  return (random end - start) + start
+  n := end - start
+  if n < 0 and start < end:
+    // The size of the range overflowed. It contains at least half of all integers.
+    while true:
+      value := random-64_
+      if start <= value < end: return value
+  return (random n) + start
+
+/** Returns an integer with 64 random bits. */
+random-64_ -> int:
+  return (random << 56) ^ (random << 28) ^ random
 
 /**
 Seeds the random number generator with the $seed.
