@@ -38,7 +38,7 @@ main:
   channel := rmt.Out 18 --resolution=1_000_000
   pulse := rmt.Signals 2
   pulse.set 0 --level=1 --period=50  // In ticks of the specified resolution.
-  pulse.set 1 --level=1 --period=50
+  pulse.set 1 --level=0 --period=50
   channel.write pulse --done-level=0
   channel.close
 ```
@@ -1210,10 +1210,8 @@ uart-10.set 1 --level=1 --period=uart-period
 uart-11 := rmt.Signals 2
 uart-11.set 0 --level=1 --period=uart-period
 uart-11.set 1 --level=1 --period=uart-period
-uart-start := Signals 1
-uart-start.set 0 --level=0 --period=uart-period
 
-encoder := Encoder
+encoder := rmt.Encoder
     --msb=false  // UART is LSB first.
     --start=uart-start
     --between=uart-between

@@ -389,15 +389,14 @@ abstract class Reader implements old-reader.Reader:
 
   # Examples
   ```
-  class MyReader implements Reader:
-    read -> ByteArray?: return "hellø".to-byte-array
+  import io
 
   main:
-    reader := BufferedReader MyReader
-    print
-      reader.read-string 6  // >> Hellø
-    print
-      reader.read-string 5  // >> Error!
+    reader := io.Reader "hellø".to-byte-array
+    print (reader.read-string 6)  // >> hellø
+
+    reader = io.Reader "hellø".to-byte-array
+    reader.read-string 5  // Error! The last byte is in the middle of the 'ø'.
   ```
   */
   read-string n/int -> string:
@@ -514,11 +513,10 @@ abstract class Reader implements old-reader.Reader:
     available bytes otherwise, use the following code:
 
   ```
-  read-exactly-or-drain reader/BufferedReader n/int -> ByteArray?:
-    if can-ensure n: return reader.read-bytes n
-    reader.buffer-all
-    if reader.buffered == 0: return null
-    return reader.read-bytes reader.buffered
+  read-exactly-or-drain reader/io.Reader n/int -> ByteArray?:
+    if reader.try-ensure-buffered n: return reader.read-bytes n
+    if reader.buffered-size == 0: return null
+    return reader.read-bytes reader.buffered-size
   ```
   */
   read-bytes n/int -> ByteArray:
@@ -537,15 +535,14 @@ abstract class Reader implements old-reader.Reader:
 
   # Examples
   ```
-  class MyReader implements Reader:
-    read -> ByteArray?: return "hellø".to-byte-array
+  import io
 
   main:
-    reader := BufferedReader MyReader
-    print
-      reader.peek-string 6  // >> Hellø
-    print
-      reader.peek-string 5  // >> Error!
+    reader := io.Reader "hellø".to-byte-array
+    print (reader.peek-string 6)  // >> hellø
+
+    reader = io.Reader "hellø".to-byte-array
+    reader.peek-string 5  // Error! The last byte is in the middle of the 'ø'.
   ```
   */
   peek-string n/int -> string:

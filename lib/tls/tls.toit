@@ -58,8 +58,8 @@ main:
     print "Server doesn't support session resumption"
     return
 
-  socket := network.tcp-connect "example.com" 443
-  tls-socket := tls.Socket.client socket --server-name="example.com"
+  socket = network.tcp-connect "example.com" 443
+  tls-socket = tls.Socket.client socket --server-name="example.com"
   tls-socket.session-state = session-state
   tls-socket.close
 ```

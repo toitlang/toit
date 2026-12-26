@@ -266,7 +266,7 @@ abstract class num implements Comparable:
   ```
   1 + 1           // => 2
   1.0 + 1.0       // => 2.0
-  1 + 1.1         // => 2.1000000000000000888
+  1 + 1.1         // => 2.1
   int.MAX + 1     // => -9223372036854775808
   int.MIN + (-1)  // => 9223372036854775807
 
@@ -295,7 +295,7 @@ abstract class num implements Comparable:
   ```
   46 - 2          // => 44
   1.0 - 3.0       // => -2.0
-  1 - 1.1         // => -0.10000000000000008882
+  1 - 1.1         // => -0.10000000000000009
   int.MAX - (-1)  // => -9223372036854775808
   int.MIN - 1     // => 9223372036854775807
 
@@ -328,7 +328,7 @@ abstract class num implements Comparable:
   7 * 9         // => 63
   -12 * 3       // => -36
   2.0 * 3.0     // => 6.0
-  2 * 1.1       // => 2.2000000000000001776
+  2 * 1.1       // => 2.2
   -1 * int.MAX  // => -9223372036854775807
   -1 * int.MIN  // => -9223372036854775808
 
@@ -368,7 +368,7 @@ abstract class num implements Comparable:
   ```
   46 / 2    // => 23
   2.0 / 4.0 // => 0.5
-  -1 / 3.0  // => -0.33333333333333331483
+  -1 / 3.0  // => -0.3333333333333333
 
   2 / 0     // Error.
   2.0 / 0   // => float.INFINITY
@@ -407,7 +407,7 @@ abstract class num implements Comparable:
   5 % -3   // => 2
   -5 % -3  // => -2
   6 % 1.5  // => 0.0
-  5.2 % 3  // => 2.2000000000000001776
+  5.2 % 3  // => 2.2
 
   5 % 0    // => Error.
   2.0 % 0  // => float.NAN
@@ -473,7 +473,7 @@ abstract class num implements Comparable:
 
   int.MIN.abs            // => -9223372036854775808
   float.NAN.abs          // => float.NAN
-  (-float.INFINITY).abs  // => float.NAN
+  (-float.INFINITY).abs  // => float.INFINITY
   ```
   */
   abstract abs -> num
@@ -529,9 +529,9 @@ abstract class num implements Comparable:
 
   # Examples
   ```
-  4.sqrt     // => 2
-  25.0.sqrt  // => 5
-  2.sqrt     // => 1.4142135623730951455
+  4.sqrt     // => 2.0
+  25.0.sqrt  // => 5.0
+  2.sqrt     // => 1.4142135623730951
   (-4).sqrt  // => float.NAN
   ```
   */
@@ -885,7 +885,7 @@ abstract class int extends num:
 
   0b1010 ^ 0b0101  // => 15 (0b1111)
   0b1010 ^ 0b1010  // => 0 (0b0000)
-  0b1111 ^ 0b1010  // => 7 (0b0101)
+  0b1111 ^ 0b1010  // => 5 (0b0101)
   ```
   */
   abstract operator ^ other/int -> int
@@ -944,7 +944,7 @@ abstract class int extends num:
   -1 << 2  // => -4
   -1 << 9  // => -512
   -1 << 63 // => -9223372036854775808
-  -1 << 0  // => 0
+  -1 << 0  // => -1
   ```
   */
   abstract operator << number-of-bits/int -> int
@@ -1043,11 +1043,11 @@ abstract class int extends num:
   1.is-power-of-two     // => true
   2.is-power-of-two     // => true
   4.is-power-of-two     // => true
-  1096.is-power-of-two  // => true
+  4096.is-power-of-two  // => true
 
   0.is-power-of-two     // => false
   (-2).is-power-of-two  // => false
-  1.is-power-of-two     // => false
+  3.is-power-of-two     // => false
   14.is-power-of-two    // => false
   ```
   */
@@ -1185,18 +1185,18 @@ abstract class int extends num:
   Counts the number of ones in the binary representation of the integer.
   Returns false if the number is odd, true if the number is even.
   The integer is treated as a 64 bit number.
-    Thus it returns false if called on -1.
+    Thus it returns true if called on -1.
 
   # Examples
   ```
-  (0b101101).parity  // => true
-  (0b101100).parity  // => false
-  (0b101110).parity  // => true
-  (0b101111).parity  // => false
-  (0).parity         // => true
-  (-1).parity        // => true
-  int.MIN.parity     // => false
-  int.MAX.parity     // => false
+  (0b101101).has-even-parity  // => true
+  (0b101100).has-even-parity  // => false
+  (0b101110).has-even-parity  // => true
+  (0b101111).has-even-parity  // => false
+  (0).has-even-parity         // => true
+  (-1).has-even-parity        // => true
+  int.MIN.has-even-parity     // => false
+  int.MAX.has-even-parity     // => false
   ```
   */
   has-even-parity -> bool:
@@ -1206,18 +1206,18 @@ abstract class int extends num:
   Counts the number of ones in the binary representation of the integer.
   Returns true if the number is odd, false if the number is even.
   The integer is treated as a 64 bit number.
-    Thus it returns true if called on -1.
+    Thus it returns false if called on -1.
 
   # Examples
   ```
-  (0b101101).parity  // => false
-  (0b101100).parity  // => true
-  (0b101110).parity  // => false
-  (0b101111).parity  // => true
-  (0).parity         // => false
-  (-1).parity        // => false
-  int.MIN.parity     // => true
-  int.MAX.parity     // => true
+  (0b101101).has-odd-parity  // => false
+  (0b101100).has-odd-parity  // => true
+  (0b101110).has-odd-parity  // => false
+  (0b101111).has-odd-parity  // => true
+  (0).has-odd-parity         // => false
+  (-1).has-odd-parity        // => false
+  int.MIN.has-odd-parity     // => true
+  int.MAX.has-odd-parity     // => true
   ```
   */
   has-odd-parity -> bool:
@@ -1498,11 +1498,11 @@ class float extends num:
   There are multiple representations of not-a-number. For example, the
   following produces another not-a-number representation:
   ```
-  float.from-bits (float.NAN.bits + 1)
+  float.from-bits float.NAN.bits + 1
   ```
   Comparing the above representation with this constant will result in false:
   ```
-  float.NAN == float.from-bits (float.NAN.bits + 1)  // => false
+  float.NAN == (float.from-bits float.NAN.bits + 1)  // => false
   ```
   It is therefore important to use $is-nan to check for not-a-number.
   */
@@ -1535,7 +1535,7 @@ class float extends num:
   ```
   float.parse "2"          // => 2.0
   float.parse "2.0"        // => 2.0
-  float.parse "2.1"        // => 2.1000000000000000888
+  float.parse "2.1"        // => 2.1
   float.parse "007"        // => 7.0
   float.parse "anno 2017"  // Error.
   ```
