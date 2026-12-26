@@ -127,7 +127,8 @@ ir::Program* Resolver::resolve(const std::vector<ast::Unit*>& units,
       // The function should exit, thus aborting the remaining resolutions.
       lsp_->emit_semantic_tokens(module,
                                  entry_module->unit()->absolute_path(),
-                                 source_manager_);
+                                 source_manager_,
+                                 &ir_to_ast_map_);
       UNREACHABLE();
     }
   }

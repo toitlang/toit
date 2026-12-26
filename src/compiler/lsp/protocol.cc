@@ -188,13 +188,19 @@ void LspHoverProtocol::emit_string(const char* content) {
   }
 }
 
-void LspFindReferencesProtocol::emit(const char* path, int start_line, int start_col, int end_line, int end_col) {
-  this->printf("%s\n%d\n%d\n%d\n%d\n",
+void LspFindReferencesProtocol::emit(const char* path,
+                                     int start_line,
+                                     int start_col,
+                                     int end_line,
+                                     int end_col,
+                                     bool is_declaration) {
+  this->printf("%s\n%d\n%d\n%d\n%d\n%d\n",
                path == null ? "" : path,
                start_line,
                start_col,
                end_line,
-               end_col);
+               end_col,
+               is_declaration ? 1 : 0);
 }
 
 void LspPrepareRenameProtocol::emit(const char* path, int start_line, int start_col,
@@ -214,6 +220,26 @@ void LspSelectionRangeProtocol::emit_range_count(int count) {
 
 void LspSelectionRangeProtocol::emit_range(const LspRange& range) {
   write_range(range);
+}
+
+void LspSignatureHelpProtocol::emit(int target_line,
+                                    int target_column,
+                                    const char* argument_kind,
+                                    int argument_index,
+                                    const char* argument_name,
+                                    int positional_count,
+                                    int block_count,
+                                    const std::vector<const char*>& names) {
+  this->printf("%d\n%d\n%s\n%d\n%s\n",
+               target_line,
+               target_column,
+               argument_kind,
+               argument_index,
+               argument_name);
+  // The arguments that are already written. The server uses them to pick
+  // the overload that fits best.
+  this->printf("%d\n%d\n%d\n", positional_count, block_count, static_cast<int>(names.size()));
+  for (auto name : names) this->printf("%s\n", name);
 }
 
 } // namespace toit::compiler

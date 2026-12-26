@@ -15,6 +15,8 @@
 
 #include "../zone.h"
 
+#include <unordered_map>
+
 #include "rename.h"
 #include "../ast.h"
 #include "../ir.h"
@@ -130,11 +132,23 @@ class VirtualCallFilter {
  public:
   static VirtualCallFilter build(ir::Node* target,
                                  ir::Program* program,
-                                 SourceManager* source_manager);
+                                 SourceManager* source_manager,
+                                 bool only_editable);
 
   bool should_include(ir::CallVirtual* node) const;
 
   void set_setter(ir::FieldStub* setter) { setter_ = setter; }
+
+  /// Records the methods that the type checker resolved virtual calls to.
+  ///
+  /// Calls with a resolved target are then included, if (and only if) the
+  /// resolved method is part of the dispatch hierarchy of the target.
+  /// Without resolved targets, or for calls on untyped receivers, the filter
+  /// falls back to heuristics.
+  void set_resolved_targets(const std::vector<std::pair<ir::CallVirtual*, ir::Method*>>& targets) {
+    has_resolved_targets_ = true;
+    for (auto& entry : targets) resolved_targets_[entry.first] = entry.second;
+  }
   bool is_active() const { return method_ != null; }
   ir::Method* method() const { return method_; }
   const Set<ir::Class*>& participating_classes() const {
@@ -155,6 +169,8 @@ class VirtualCallFilter {
   ir::Method* method_;
   ir::FieldStub* setter_;
   Set<ir::Class*> participating_classes_;
+  bool has_resolved_targets_ = false;
+  std::unordered_map<ir::CallVirtual*, ir::Method*> resolved_targets_;
   bool is_ambiguous_;
   std::string target_package_id_;
   Source* target_source_;
@@ -167,11 +183,12 @@ class FindReferencesVisitor : public ir::TraversingVisitor {
  public:
   FindReferencesVisitor(ir::Node* target,
                         Source::Range definition_range,
-                        int target_name_len,
+                        const char* target_name,
                         SourceManager* source_manager,
                         UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast_map,
                         LspProtocol* protocol,
-                        const VirtualCallFilter& virtual_call_filter);
+                        const VirtualCallFilter& virtual_call_filter,
+                        bool only_editable);
 
   void visit_Reference(ir::Reference* node) override;
   void visit_CallStatic(ir::CallStatic* node) override;
@@ -181,21 +198,31 @@ class FindReferencesVisitor : public ir::TraversingVisitor {
   void visit_AssignmentLocal(ir::AssignmentLocal* node) override;
   void visit_AssignmentGlobal(ir::AssignmentGlobal* node) override;
 
-  void emit_range(const Source::Range& range);
+  /// Emits the given [range] as a reference.
+  ///
+  /// If [is_declaration] is true, the range is the name of a declaration
+  /// (like an overriding method), and not a use of the target.
+  void emit_range(const Source::Range& range, bool is_declaration = false);
 
  private:
   void emit_named_argument_reference(ir::Call* node, Symbol param_name);
   void emit_assignment_target(ir::Assignment* node);
+  void emit_class_qualifier(ast::Node* ast_node);
 
   ir::Node* target_;
   ir::Class* target_class_;
   Source::Range definition_range_;
   bool definition_emitted_ = false;
-  int target_name_len_;
+  // The name of the target as it is written at the references. Null, if
+  // the target has no name.
+  const char* target_name_;
   SourceManager* source_manager_;
   UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast_map_;
   LspProtocol* protocol_;
   const VirtualCallFilter& virtual_call_filter_;
+  // Whether references in read-only sources (the SDK and non-path packages)
+  // are skipped.
+  bool only_editable_;
 };
 
 }  // anonymous namespace
@@ -238,6 +265,7 @@ void FindReferencesHandler::call_virtual(ir::CallVirtual* node,
             method->resolution_shape().accepts(node->shape())) {
           target_ = method;
           cursor_range_ = node->range();
+          cursor_call_ = node;
           return true;
         }
       }
@@ -253,6 +281,8 @@ void FindReferencesHandler::call_prefixed(ast::Dot* node,
                                           ir::Node* resolved2,
                                           List<ir::Node*> candidates,
                                           IterableScope* scope) {
+  // A cursor on the prefix of 'prefix.foo' is not on a reference to 'foo'.
+  if (node->receiver()->is_LspSelection()) return;
   call_static(node, resolved1, resolved2, candidates, scope, null);
 }
 
@@ -262,6 +292,12 @@ void FindReferencesHandler::call_class(ast::Dot* node,
                                        ir::Node* resolved2,
                                        List<ir::Node*> candidates,
                                        IterableScope* scope) {
+  // A cursor on the prefix of 'prefix.Class.member' is not on a reference to
+  // the member.
+  if (node->receiver()->is_Dot() &&
+      node->receiver()->as_Dot()->receiver()->is_LspSelection()) {
+    return;
+  }
   // When the LSP cursor is on the name part of a Class.member expression
   // (e.g., "bar" in "Foo.bar"), the resolver sometimes takes the LspSelection
   // fallback path and doesn't resolve the static member. Look up the named
@@ -341,21 +377,35 @@ void FindReferencesHandler::call_static_named(ast::Node* name_node,
     }
   }
 
-  // For cross-module methods the parameter list may not yet be populated
-  // at resolution time.  Fall back to checking the resolution shape which
-  // is always available.
+  // The parameters of methods that haven't been resolved yet (like the ones
+  // of other modules) aren't available at this point. Check the resolution
+  // shape, which is always available, and find the parameter once the
+  // resolution has finished. See [target].
   auto shape = ir_method->resolution_shape();
   for (int i = 0; i < shape.names().length(); i++) {
     if (shape.names()[i] == name) {
-      // We don't have an ir::Parameter node for this cross-module
-      // parameter.  Create a temporary Local that carries the correct
-      // name and the call-site range so that emit_prepare_rename can
-      // produce a valid response.
-      target_ = zone_new<ir::Local>(name, true, false, cursor_range);
+      named_argument_method_ = ir_method;
+      named_argument_name_ = name;
       cursor_range_ = cursor_range;
       return;
     }
   }
+}
+
+ir::Node* FindReferencesHandler::target() {
+  if (named_argument_method_ != null) {
+    // Without the parameter there is no way to find its declaration and its
+    // other uses. There is no target in that case: a rename that only
+    // changes the call site would break the program.
+    for (auto parameter : named_argument_method_->parameters()) {
+      if (parameter->name() == named_argument_name_) {
+        target_ = parameter;
+        break;
+      }
+    }
+    named_argument_method_ = null;
+  }
+  return target_;
 }
 
 void FindReferencesHandler::field_storing_parameter(ast::Parameter* node,
@@ -389,8 +439,18 @@ void FindReferencesHandler::toitdoc_ref(ast::Node* node,
   // resolved target so that rename can proceed. Require exactly one
   // candidate for safety — rename is destructive, so we can't pick from
   // ambiguous overloads.
-  if (candidates.length() != 1) return;
-  target_ = unwrap_reference(candidates[0]);
+  // The getter and the setter of a field are the same target.
+  ir::Node* target = null;
+  for (auto candidate : candidates) {
+    auto* unwrapped = unwrap_reference(candidate);
+    if (unwrapped != null && unwrapped->is_FieldStub()) {
+      unwrapped = unwrapped->as_FieldStub()->field();
+    }
+    if (unwrapped == null || (target != null && unwrapped != target)) return;
+    target = unwrapped;
+  }
+  if (target == null) return;
+  target_ = target;
   cursor_range_ = node->selection_range();
 }
 
@@ -410,7 +470,8 @@ void FindReferencesHandler::handle_show_or_export(ast::Node* node, ResolutionEnt
 
 VirtualCallFilter VirtualCallFilter::build(ir::Node* target,
                                            ir::Program* program,
-                                           SourceManager* source_manager) {
+                                           SourceManager* source_manager,
+                                           bool only_editable) {
   VirtualCallFilter filter;
   filter.source_manager_ = source_manager;
 
@@ -425,7 +486,7 @@ VirtualCallFilter VirtualCallFilter::build(ir::Node* target,
 
   // SDK methods cannot be renamed — their source files are not
   // user-editable. Don't match virtual call sites for them.
-  if (is_sdk_target(target, source_manager)) return filter;
+  if (only_editable && is_sdk_target(target, source_manager)) return filter;
 
   filter.method_ = method;
 
@@ -579,6 +640,18 @@ bool VirtualCallFilter::should_include(ir::CallVirtual* node) const {
   }
   if (!shape_ok) return false;
 
+  if (has_resolved_targets_) {
+    // The type checker knows the static type of most receivers. Its target
+    // is precise: the call refers to our method if the resolved method is
+    // declared in the dispatch hierarchy.
+    auto probe = resolved_targets_.find(node);
+    if (probe != resolved_targets_.end()) {
+      auto* holder = probe->second->holder();
+      return holder != null && participating_classes_.contains(holder);
+    }
+    // The receiver is untyped. Fall through to the heuristics.
+  }
+
   // Name and shape match. If the method is unambiguous across the entire
   // program, every matching virtual call must dispatch to our hierarchy.
   if (!is_ambiguous_) return true;
@@ -606,21 +679,23 @@ bool VirtualCallFilter::should_include(ir::CallVirtual* node) const {
 
 FindReferencesVisitor::FindReferencesVisitor(ir::Node* target,
                                              Source::Range definition_range,
-                                             int target_name_len,
+                                             const char* target_name,
                                              SourceManager* source_manager,
                                              UnorderedMap<ir::Node*, ast::Node*>& ir_to_ast_map,
                                              LspProtocol* protocol,
-                                             const VirtualCallFilter& virtual_call_filter)
+                                             const VirtualCallFilter& virtual_call_filter,
+                                             bool only_editable)
     : target_(target)
     , target_class_(target != null && target->is_Class() ? target->as_Class() : null)
     , definition_range_(definition_range)
-    , target_name_len_(target_name_len)
+    , target_name_(target_name)
     , source_manager_(source_manager)
     , ir_to_ast_map_(ir_to_ast_map)
     , protocol_(protocol)
-    , virtual_call_filter_(virtual_call_filter) {}
+    , virtual_call_filter_(virtual_call_filter)
+    , only_editable_(only_editable) {}
 
-void FindReferencesVisitor::emit_range(const Source::Range& range) {
+void FindReferencesVisitor::emit_range(const Source::Range& range, bool is_declaration) {
   if (!range.is_valid()) return;
   // Skip duplicate emissions for the definition site. The compiler sometimes
   // generates ReferenceLocal nodes at the parameter definition position
@@ -644,32 +719,73 @@ void FindReferencesVisitor::emit_range(const Source::Range& range) {
   // Skip references in read-only packages. Only the entry package (user's
   // own code) and local path packages are editable.
   auto source_package = from.source->package();
-  if (source_package.is_valid() &&
+  if (only_editable_ &&
+      source_package.is_valid() &&
       source_package.id() != Package::ENTRY_PACKAGE_ID &&
       !source_package.is_path_package()) {
     return;
   }
 
+  int start_line = from.line_number - 1;
+  int end_line = to.line_number - 1;
   int start_col = utf16_offset_in_line(from);
   int end_col = utf16_offset_in_line(to);
 
-  // The source range may include prefix syntax that is not part of the
-  // renamable identifier -- e.g., "." for dot-access and `prefix.Class`
-  // references, or ".", "this." and "--." for field-storing parameters.
-  // Adjust the start column so the emitted range covers exactly the name.
-  if (target_name_len_ > 0 &&
-      from.line_number == to.line_number &&
-      (end_col - start_col) > target_name_len_) {
-    start_col = end_col - target_name_len_;
+  // The source range may include syntax that is not part of the renamable
+  // identifier -- e.g., "." for dot-access and `prefix.Class` references,
+  // ".", "this." and "--." for field-storing parameters, or the "=" of a
+  // setter declaration.
+  // Some IR nodes that refer to the target don't have the range of a name
+  // at all: a `super` call has the range of the keyword, and an assignment
+  // the range of its operator. These aren't locations of the name, and a
+  // rename would overwrite unrelated text.
+  // Adjust the columns so the emitted range covers exactly the name, and
+  // skip the ranges that don't contain it.
+  if (target_name_ != null) {
+    int name_len = static_cast<int>(strlen(target_name_));
+    switch (find_name_in_range(range, target_name_, source_manager_)) {
+      case NamePlacement::NONE:
+        return;
+      case NamePlacement::AT_END:
+        start_line = end_line;
+        start_col = end_col - name_len;
+        break;
+      case NamePlacement::AT_START:
+        end_line = start_line;
+        end_col = start_col + name_len;
+        break;
+    }
   }
 
   protocol_->find_references()->emit(from.source->absolute_path(),
-                                     from.line_number - 1, start_col,
-                                     to.line_number - 1, end_col);
+                                     start_line, start_col,
+                                     end_line, end_col,
+                                     is_definition || is_declaration);
+}
+
+void FindReferencesVisitor::emit_class_qualifier(ast::Node* ast_node) {
+  // The node is a reference to a static member of the target class. Emits
+  // the class name of `Class.member` and `prefix.Class.member`.
+  // Inside the class the members are referenced without the class name.
+  if (ast_node == null) return;
+  if (ast_node->is_Call()) ast_node = ast_node->as_Call()->target();
+  if (!ast_node->is_Dot()) return;
+  auto* receiver = ast_node->as_Dot()->receiver();
+  if (!receiver->is_Identifier() && !receiver->is_Dot()) return;
+  // The emitted range is checked to be the name of the class.
+  emit_range(name_range(receiver));
 }
 
 void FindReferencesVisitor::visit_Reference(ir::Reference* node) {
   bool matches = (node->target() == target_);
+
+  if (target_class_ != null && node->is_ReferenceGlobal()) {
+    // A static field of the class: `Class.field`.
+    if (node->as_ReferenceGlobal()->target()->holder() == target_class_) {
+      emit_class_qualifier(ir_to_ast_map_.lookup(node));
+    }
+    return;
+  }
 
   // When renaming a class, match references to the class's unnamed
   // constructors and factories. In the IR, constructor call sites use
@@ -727,8 +843,9 @@ void FindReferencesVisitor::visit_Reference(ir::Reference* node) {
     // The IR range may include prefix syntax (e.g., "--" for named
     // parameters, "." for dot access), whereas the AST selection_range()
     // gives the exact source range of the identifier.
+    // References to static members are mapped to their `Class.member` node.
     if (ast_node != null) {
-      emit_range(ast_node->selection_range());
+      emit_range(name_range(ast_node));
     } else {
       emit_range(node->range());
     }
@@ -757,7 +874,12 @@ void FindReferencesVisitor::visit_AssignmentLocal(ir::AssignmentLocal* node) {
 }
 
 void FindReferencesVisitor::visit_AssignmentGlobal(ir::AssignmentGlobal* node) {
-  if (node->global() == target_) emit_assignment_target(node);
+  if (node->global() == target_) {
+    emit_assignment_target(node);
+  } else if (target_class_ != null && node->global()->holder() == target_class_) {
+    // An assignment to a static field of the class: `Class.field = value`.
+    emit_class_qualifier(ir_to_ast_map_.lookup(node));
+  }
   TraversingVisitor::visit_AssignmentGlobal(node);
 }
 
@@ -914,9 +1036,9 @@ static void emit_override_definitions(
         // For FieldStub overrides, emit the field's own range (the field
         // definition name), not the synthetic getter/setter range.
         if (method->is_FieldStub()) {
-          visitor.emit_range(method->as_FieldStub()->field()->range());
+          visitor.emit_range(method->as_FieldStub()->field()->range(), true);
         } else {
-          visitor.emit_range(method->range());
+          visitor.emit_range(method->range(), true);
         }
       }
     }
@@ -1056,6 +1178,16 @@ static void emit_toitdoc_references(
     if (!ir_toitdoc.is_valid()) return;
     auto ir_refs = ir_toitdoc.refs();
 
+    // A reference like `$Class.member` refers to the member, but its first
+    // part is a reference to the class.
+    auto* target_class = target->is_Class() ? target->as_Class() : null;
+    auto is_member_of_target_class = [&](ir::Node* ref_target) {
+      if (target_class == null) return false;
+      if (ref_target->is_Method()) return ref_target->as_Method()->holder() == target_class;
+      if (ref_target->is_Field()) return ref_target->as_Field()->holder() == target_class;
+      return false;
+    };
+
     // Check if any ref in this toitdoc points to the target.
     bool has_matching_ref = false;
     for (int i = 0; i < ir_refs.length(); i++) {
@@ -1063,7 +1195,7 @@ static void emit_toitdoc_references(
       if (ref_target == null) continue;
       // FieldStub → Field redirect.
       if (ref_target->is_FieldStub()) ref_target = ref_target->as_FieldStub()->field();
-      if (ref_target == target) {
+      if (ref_target == target || is_member_of_target_class(ref_target)) {
         has_matching_ref = true;
         break;
       }
@@ -1094,7 +1226,8 @@ static void emit_toitdoc_references(
       auto* ref_target = ir_refs[i];
       if (ref_target == null) continue;
       if (ref_target->is_FieldStub()) ref_target = ref_target->as_FieldStub()->field();
-      if (ref_target != target) continue;
+      bool is_member = is_member_of_target_class(ref_target);
+      if (ref_target != target && !is_member) continue;
 
       auto* ast_ref_node = ast_refs[i];
       if (!ast_ref_node->is_ToitdocReference()) continue;
@@ -1102,6 +1235,18 @@ static void emit_toitdoc_references(
 
       auto* ref_target_expr = toitdoc_ref->target();
       if (ref_target_expr == null) continue;
+
+      if (is_member) {
+        // The member can also be referenced without the class (inside the
+        // class), or through a subclass. The emitted range is checked to be
+        // the name of the class.
+        if (!ref_target_expr->is_Dot()) continue;
+        auto* receiver = ref_target_expr->as_Dot()->receiver();
+        if (receiver->is_Identifier() || receiver->is_Dot()) {
+          visitor.emit_range(name_range(receiver));
+        }
+        continue;
+      }
 
       // For Dot expressions (e.g., `$Class.method`), emit only the part
       // that corresponds to the rename target.
@@ -1126,7 +1271,9 @@ void find_and_emit_all_references(
     LspProtocol* protocol,
     ToitdocRegistry* toitdocs,
     const std::vector<Resolver::ShowExportReference>& show_export_references,
-    const std::vector<Resolver::ClassHierarchyReference>& class_hierarchy_references) {
+    const std::vector<Resolver::ClassHierarchyReference>& class_hierarchy_references,
+    const std::vector<std::pair<ir::CallVirtual*, ir::Method*>>* virtual_targets,
+    bool only_editable) {
   // When the target is a FieldStub (synthetic getter/setter), redirect to the
   // underlying Field. The user intends to rename the field, which requires
   // renaming all getter calls, setter calls, the field definition, and any
@@ -1136,14 +1283,15 @@ void find_and_emit_all_references(
   }
 
   // Refuse to rename SDK symbols — their source files are not user-editable.
-  if (is_sdk_target(target, source_manager)) exit(0);
+  if (only_editable && is_sdk_target(target, source_manager)) exit(0);
 
-  // Operators cannot be meaningfully renamed.
+  // Operators cannot be meaningfully renamed. Their references are also
+  // not found, as the emitted ranges assume that the target is an identifier.
   if (target->is_Method() && is_operator_name(target->as_Method()->name())) exit(0);
 
   // Refuse to rename symbols defined in non-path packages (e.g., git
   // dependencies). Only the entry package and local path packages are editable.
-  {
+  if (only_editable) {
     Source::Range range = target_range(target);
     if (range.is_valid()) {
       auto* source = source_manager->source_for_position(range.from());
@@ -1158,9 +1306,13 @@ void find_and_emit_all_references(
     }
   }
 
-  // Determine the target's name and its length for range trimming.
+  // Determine the target's name. The emitted ranges are trimmed to it.
   const char* name = target_name(target);
-  int name_len = (name != null) ? static_cast<int>(strlen(name)) : 0;
+  if (target->is_Method() && is_unnamed_constructor_or_factory(target->as_Method())) {
+    // Unnamed constructors and factories are referenced with the name of
+    // their class.
+    name = target->as_Method()->holder()->name().c_str();
+  }
 
   // When the target is a field, bridge to the getter and setter FieldStubs
   // for virtual call matching. Field access like `obj.my-field` compiles to
@@ -1188,12 +1340,15 @@ void find_and_emit_all_references(
   auto filter_target = field_getter != null
       ? static_cast<ir::Node*>(field_getter) : target;
   auto virtual_call_filter = VirtualCallFilter::build(
-      filter_target, program, source_manager);
+      filter_target, program, source_manager, only_editable);
 
   // For field targets, also register the setter so that assignment sites
   // (e.g., `obj.field = value`) are matched by the filter.
   if (field_setter != null) {
     virtual_call_filter.set_setter(field_setter);
+  }
+  if (virtual_targets != null) {
+    virtual_call_filter.set_resolved_targets(*virtual_targets);
   }
 
   Source::Range definition_range = target_range(target);
@@ -1229,8 +1384,8 @@ void find_and_emit_all_references(
   }
 
   FindReferencesVisitor visitor(
-      target, definition_range, name_len, source_manager, ir_to_ast,
-      protocol, virtual_call_filter);
+      target, definition_range, name, source_manager, ir_to_ast,
+      protocol, virtual_call_filter, only_editable);
 
   // Emit the definition's own location.
   visitor.emit_range(definition_range);

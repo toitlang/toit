@@ -39,6 +39,16 @@ class MapWrapper:
   at_ key [when-present]:
     return when-present.call map_[key]
 
+class JsonNull_:
+
+/**
+A value that is sent as JSON `null`.
+
+Entries of maps that are null are not sent at all. This value makes it
+  possible to send an entry with an explicit `null`.
+*/
+JSON-NULL ::= JsonNull_
+
 encode-value_ value:
   encoded := null
   if value is MapWrapper:
@@ -57,9 +67,12 @@ encode-list_ list:
 encode-map_ map:
   result := {:}
   map.do: |key value|
-    encoded := encode-value_ value
-    if encoded != null:
-      result[key] = encoded
+    if value == JSON-NULL:
+      result[key] = null
+    else:
+      encoded := encode-value_ value
+      if encoded != null:
+        result[key] = encoded
   return result
 
 class RpcConnection:

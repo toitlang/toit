@@ -80,10 +80,14 @@ class SignatureHelpOptions extends MapWrapper:
 
   Parameters:
   - $trigger_characters: the characters that trigger signature help automatically.
+  - $retrigger-characters: the characters that update the signature help
+    when it is already shown.
   */
   constructor
-      trigger-characters /List?/*<string>*/ = null:
+      trigger-characters /List?/*<string>*/ = null
+      --retrigger-characters /List?/*<string>*/ = null:
     map_["triggerCharacters"] = trigger-characters
+    map_["retriggerCharacters"] = retrigger-characters
 
 /**
 Code Action options.
