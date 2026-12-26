@@ -1,0 +1,16 @@
+OK
+[pkg, install]
+==================
+OK
+[pkg, install, --local, dep]
+Package 'dep' installed with prefix 'dep'.
+==================
+== package.lock
+prefixes:
+  dep: dep
+packages:
+  dep:
+    path: dep
+==================
+OK
+[pkg, install]
