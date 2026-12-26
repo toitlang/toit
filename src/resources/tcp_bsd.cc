@@ -130,12 +130,19 @@ int bind_socket(int fd, const char* address, int port) {
   if (strlen(address) == 0) {
     addr.sin_addr.s_addr = INADDR_ANY;
   } else {
-    struct hostent* server = gethostbyname(address);
-    if (server == null || server->h_length != sizeof(addr.sin_addr.s_addr)) {
+    // Not 'gethostbyname', since its result is shared by all threads. Other processes
+    // could look up an address at the same time.
+    struct addrinfo hints;
+    bzero(&hints, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* info = null;
+    if (getaddrinfo(address, null, &hints, &info) != 0) {
       errno = EINVAL;
       return -1;
     }
-    bcopy((char*)server->h_addr, (char*)&addr.sin_addr.s_addr, server->h_length);
+    addr.sin_addr = reinterpret_cast<struct sockaddr_in*>(info->ai_addr)->sin_addr;
+    freeaddrinfo(info);
   }
   addr.sin_port = htons(port);
   return bind(fd, reinterpret_cast<struct sockaddr*>(&addr), size);
