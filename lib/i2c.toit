@@ -948,6 +948,7 @@ class Registers extends serial.Registers:
   Deprecated. Use $(Device.registers).
   */
   constructor .device_:
+    super --byte-size=1
 
   constructor.init_ .device_ --byte-size/int --byte-order/io.ByteOrder:
     super --byte-size=byte-size --byte-order=byte-order
