@@ -169,6 +169,10 @@ Typically, users call the $open method on a subclass of the client. This then
 Subclasses implement service-specific methods to provide convenient APIs.
 */
 class ServiceClient:
+  // The least time that a task with a deadline waits for a provider when it closes
+  // a client or a resource.
+  static CLOSE-TIMEOUT_ ::= Duration --s=5
+
   selector/ServiceSelector
   provider-pid_/int?
 
@@ -326,11 +330,10 @@ class ServiceClient:
     _id_ = _name_ = _pid_ = null
     remove-finalizer this
     ServiceResourceProxyManager_.unregister-all id
-    critical-do:
-      // Local resources are already closed. A vanished provider has nothing
-      // left to release, so closing this client remains idempotent.
-      catch --unwind=(: it != "NO_SUCH_PROCESS"):
-        rpc.invoke pid RPC-SERVICES-CLOSE_ id
+    // Local resources are already closed. A vanished provider has nothing
+    // left to release, so closing this client remains idempotent.
+    catch --unwind=(: it != "NO_SUCH_PROCESS"):
+      invoke-close_ pid RPC-SERVICES-CLOSE_ id
 
   stringify -> string:
     return "service:$_name_@$(_major_).$(_minor_).$(_patch_)"
@@ -344,12 +347,36 @@ class ServiceClient:
     // If this client is closed, we've already closed all its resources.
     id := _id_
     if not id: return
-    // TODO(kasper): Should we avoid using the task deadline here
-    // and use our own? If we're timing out and trying to call
-    // close after timing out, it should still work.
-    critical-do:
-      catch --unwind=(: it != "NO_SUCH_PROCESS"):
-        rpc.invoke _pid_ RPC-SERVICES-CLOSE-RESOURCE_ [id, handle]
+    catch --unwind=(: it != "NO_SUCH_PROCESS"):
+      invoke-close_ _pid_ RPC-SERVICES-CLOSE-RESOURCE_ [id, handle]
+
+  /**
+  Asks the provider to close something.
+
+  This often happens in a finally clause after a timeout. The deadline of the task
+    has then already passed, and the provider must be told nevertheless. A task
+    with a deadline doesn't want to wait forever, though, so such a call
+    gets at least $CLOSE-TIMEOUT_.
+
+  Tries again if the provider refuses the request because it has too many of them.
+    Nobody else would do that, and the resource would stay open.
+  */
+  static invoke-close_ pid/int name/int arguments/any -> none:
+    deadline := Task.current.deadline
+    critical-do --no-respect-deadline:
+      if deadline:
+        // Not a duration, since that would overflow if the deadline is very far away.
+        remaining-us := max (deadline - Time.monotonic-us) CLOSE-TIMEOUT_.in-us
+        with-timeout --us=remaining-us: invoke-until-accepted_ pid name arguments
+      else:
+        invoke-until-accepted_ pid name arguments
+
+  static invoke-until-accepted_ pid/int name/int arguments/any -> none:
+    while true:
+      catch --unwind=(: it != broker.RpcBroker.TOO-MANY-REQUESTS-ERROR):
+        rpc.invoke pid name arguments
+        return
+      sleep --ms=50
 
 /**
 A handler for requests from clients.
