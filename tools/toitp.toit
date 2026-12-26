@@ -18,6 +18,7 @@
 // Tools for decoding a snapshot.
 import .snapshot
 import cli
+import host.file
 
 matching name:
   if filter == "": return true
@@ -87,12 +88,17 @@ print-bytecodes program/Program:
   absolute-bci := -1
   if not filter.is-empty: absolute-bci = int.parse filter --if-error=: -1
   if absolute-bci >= 0:
+    first/ToitMethod := program.methods.first
+    last/ToitMethod := program.methods.last
+    if not first.absolute-entry-bci <= absolute-bci <= last.id + last.allocation-size:
+      print "Invalid absolute bci."
+      exit 1
     methods = [program.method-from-absolute-bci absolute-bci]
     suffix = " (only printing methods containing absolute bci $absolute-bci)"
   else:
     methods = program.methods
     methods = methods.filter:
-      (program.method-name-for it.id).contains filter
+      matching (program.method-name-for it.id)
     suffix = qualifier
   print "Bytecodes for methods[$(methods.size)]:$suffix"
   print
@@ -122,10 +128,31 @@ print-sizes snapshot/SnapshotBundle:
 
 filter := ""
 
+/**
+Loads the snapshot of the $invocation.
+Aborts with a message if there isn't any valid snapshot.
+*/
+load-snapshot invocation/cli.Invocation -> SnapshotBundle:
+  ui := invocation.cli.ui
+  path/string := invocation["snapshot"]
+  if not file.is-file path: ui.abort "Snapshot not found: '$path'."
+  content/ByteArray? := null
+  exception := catch: content = file.read-contents path
+  if exception: ui.abort "Failed to read '$path': $exception."
+  if not SnapshotBundle.is-bundle-content content: ui.abort "Not a snapshot: '$path'."
+  exception = catch: return SnapshotBundle path content
+  ui.abort "The snapshot '$path' is damaged ($exception)."
+  unreachable
+
 with-filtered-cli-program invocation/cli.Invocation [block]:
+  ui := invocation.cli.ui
   filter = invocation["filter"] or ""
-  snapshot := SnapshotBundle.from-file invocation["snapshot"]
-  program := snapshot.decode
+  snapshot := load-snapshot invocation
+  if not snapshot.has-source-map:
+    ui.abort "The snapshot '$snapshot.file-name' was compiled with '--strip'. It doesn't have the necessary information."
+  program/Program? := null
+  exception := catch: program = snapshot.decode
+  if exception: ui.abort "The snapshot '$snapshot.file-name' is damaged ($exception)."
   block.call program
 
 is-number-string str/string -> bool:
@@ -172,7 +199,7 @@ build-command -> cli.Command:
             filter-arg := invocation["filter"]
             if filter-arg and is-number-string filter-arg:
               // Ignore the filter argument if it is a number.
-              print-literal program (int.parse filter-arg)
+              print-literal program (int.parse filter-arg --if-error=: -1)
             else:
               print-literals program
   snapshot-command.add literals-command
@@ -316,8 +343,7 @@ build-command -> cli.Command:
             --arguments="foo.snapshot",
       ]
       --run=:: | invocation/cli.Invocation |
-        snapshot := SnapshotBundle.from-file invocation["snapshot"]
-        print-uuid snapshot
+        print-uuid (load-snapshot invocation)
   snapshot-command.add uuid-command
 
   return snapshot-command
@@ -330,7 +356,6 @@ Loads the snapshot provided as the first positional argument and
   the current subcommand iterates over, filtered by the completion prefix.
 */
 complete-filter context/cli.CompletionContext -> List:
-  print-on-stderr_ "COMPLETING"
   seen := context.seen-options
   snapshot-values := seen.get "snapshot"
   if not snapshot-values or snapshot-values.is-empty: return []

@@ -22,7 +22,7 @@ This program reads a snapshot, converts it into an image
 
 import .image
 import .snapshot
-import .firmware show pad
+import .firmware show decode-snapshot-bundle is-snapshot-bundle pad read-file
 
 import .firmware.relocation show RelocatedOutput BinaryRelocatedOutput
 export RelocatedOutput BinaryRelocatedOutput
@@ -97,12 +97,16 @@ snapshot-to-image invocation/cli.Invocation:
     ui.abort "More than one machine flag provided"
 
   snapshot-path/string := invocation[SNAPSHOT-FILE]
-  snapshot-bundle := SnapshotBundle.from-file snapshot-path
+  snapshot-content := read-file snapshot-path --ui=ui
+  if not is-snapshot-bundle snapshot-content: ui.abort "Not a snapshot: '$snapshot-path'."
+  snapshot-bundle := decode-snapshot-bundle snapshot-content --path=snapshot-path --ui=ui
+  if not snapshot-bundle.has-source-map:
+    ui.abort "Cannot convert '$snapshot-path', because it was compiled with '--strip'."
   snapshot-uuid ::= snapshot-bundle.uuid
   program := snapshot-bundle.decode
   system-uuid ::= sdk-version-uuid --sdk-version=snapshot-bundle.sdk-version
   assets-path := invocation[ASSETS-OPTION]
-  assets := assets-path ? file.read-contents assets-path : null
+  assets := assets-path ? (read-file assets-path --ui=ui) : null
   id := image-id --snapshot-uuid=snapshot-uuid --assets=assets
 
   output := { "id": id.stringify }
