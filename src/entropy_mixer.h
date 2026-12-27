@@ -74,15 +74,21 @@ class EntropyMixer {
   bool get_entropy(uint8* data, size_t size) {
     ASSERT(mutex_ != null);
     Locker locker(mutex_);
-    int result = mbedtls_entropy_func(&context_, data, size);
-    if (result != 0) {
-      // If MbedTLS runs out of memory it leaves an unusable context behind, and
-      // the next use would crash. Start again. The hardware sources are always
-      // polled before the entropy is used.
-      mbedtls_entropy_free(&context_);
-      mbedtls_entropy_init(&context_);
+    while (size > 0) {
+      size_t chunk = Utils::min(size, static_cast<size_t>(MBEDTLS_ENTROPY_BLOCK_SIZE));
+      int result = mbedtls_entropy_func(&context_, data, chunk);
+      if (result != 0) {
+        // If MbedTLS runs out of memory it leaves an unusable context behind, and
+        // the next use would crash. Start again. The hardware sources are always
+        // polled before the entropy is used.
+        mbedtls_entropy_free(&context_);
+        mbedtls_entropy_init(&context_);
+        return false;
+      }
+      data += chunk;
+      size -= chunk;
     }
-    return result == 0;
+    return true;
   }
 
   static EntropyMixer* instance() { return &instance_; }
