@@ -28,6 +28,7 @@
 #include "../event_sources/ble_esp32.h"
 
 #include <esp_bt.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <nimble/nimble_port.h>
 #include <nimble/nimble_port_freertos.h>
@@ -45,6 +46,18 @@ namespace toit {
 
 const int kInvalidBle = -1;
 const int kInvalidHandle = UINT16_MAX;
+
+// The Bluetooth controllers and NimBLE don't check many of their small allocations. If one of
+// them fails while an adapter is opened, then the chip crashes. So don't even start if there
+// is too little memory.
+// Measured on an ESP32: `nimble_port_init` takes 37 KB, the stack of the NimBLE thread comes on
+// top, and with fragmented memory it still crashed with 41 KB. The controllers of the other
+// chips need about 20 KB more.
+#ifdef CONFIG_IDF_TARGET_ESP32
+const size_t kMinimumFreeMemory = 44 * KB;
+#else
+const size_t kMinimumFreeMemory = 60 * KB;
+#endif
 
 // Only allow one instance of BLE running.
 static ResourcePool<int, kInvalidBle> ble_pool(
@@ -1216,6 +1229,9 @@ class BleAdapterResource : public BleResource, public Thread {
   /// Starts the controller and the NimBLE thread.
   /// If this fails the adapter must be deleted.
   esp_err_t start() {
+    size_t free_memory = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (free_memory < kMinimumFreeMemory) return ESP_ERR_NO_MEM;
+
     // It is important to call nimble_port_init before starting the nimble
     // background thread that uses structures initialize by the init function.
     esp_err_t err = nimble_port_init();
