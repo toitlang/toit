@@ -428,6 +428,7 @@ class Bus:
   mutex_/Mutex ::= Mutex
   devices_ := {:}
   frequency_/int
+  closing_/bool := false
 
   /**
   Deprecated. Use $(constructor --sda --scl --pull-up) instead.
@@ -511,13 +512,15 @@ class Bus:
 
   perform-controller-operation_ [start] [finish]:
     return mutex_.do:
-      if not resource_: throw "CLOSED"
+      if not resource_ or closing_: throw "CLOSED"
       result := null
       finished := false
       try:
         state_.clear-state CONTROLLER-DONE-STATE_
         start.call
         state_.wait-for-state CONTROLLER-DONE-STATE_
+        // When the bus is closed, the wait ends without a result.
+        if closing_: throw "CLOSED"
         result = finish.call
         finished = true
       finally:
@@ -580,8 +583,16 @@ class Bus:
   Closes this I2C bus.
 
   Releases the resources associated with this bus.
+
+  Aborts an operation that is running in another task. It then throws "CLOSED".
   */
   close -> none:
+    if not resource_: return
+    // An operation on a bus that is stuck never ends. Wake the task that waits for it.
+    // It aborts the operation and releases the mutex.
+    closing_ = true
+    critical-do --no-respect-deadline:
+      if state_: state_.dispose
     // Taking the mutex would throw in a canceled task, or when another task uses the
     // peripheral and the deadline has expired. Nobody would close it then.
     critical-close-do_: close-locked_
@@ -630,7 +641,7 @@ class Bus:
     limit := (1 << address-bit-size) - 1
     if not 0 <= i2c-address <= limit: throw "INVALID_ARGUMENT"
     return mutex_.do:
-      if not resource_: throw "CLOSED"
+      if not resource_ or closing_: throw "CLOSED"
       key := device-key_ i2c-address address-bit-size
       if devices_.contains key: throw "Device already connected"
       device := Device.init_ this i2c-address address-bit-size frequency (timeout-us or 0) disable-ack-check key
