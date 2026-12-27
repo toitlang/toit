@@ -98,6 +98,12 @@ PRIMITIVE(info) {
 PRIMITIVE(erase) {
   PRIVILEGED;
   ARGS(word, offset, word, size);
+  if (offset < 0 || size <= 0 ||
+      !Utils::is_aligned(offset, FLASH_PAGE_SIZE) ||
+      offset >= FlashRegistry::allocations_size() ||
+      size > FlashRegistry::allocations_size() - offset) {
+    return Smi::from(0);
+  }
   if (FlashRegistry::allocation(offset) != null) FlashRegistry::invalidate(offset);
   return Smi::from(FlashRegistry::erase_chunk(offset, size));
 }

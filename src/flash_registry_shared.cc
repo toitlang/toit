@@ -65,6 +65,7 @@ void FlashRegistry::invalidate(word offset) {
   uint8 zeros[FLASH_SEGMENT_SIZE] = { 0, };
   // It doesn't matter if this fails, since the page is erased next.
   write_chunk(zeros, offset, sizeof(zeros));
+  flush();
 }
 #endif
 
