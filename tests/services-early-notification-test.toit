@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import expect show *
+import monitor
 import system.services
 
 /**
@@ -19,12 +20,23 @@ class Client extends services.ServiceClient:
   constructor: super SELECTOR
   open-resource count/int -> int: return invoke_ 0 count
   open-chatty-resource -> int: return invoke_ 1 null
+  open-counting-resource -> int: return invoke_ 2 null
 
 class Proxy extends services.ServiceResourceProxy:
   notifications/List ::= []
 
   constructor client/Client handle/int: super client handle
   on-notified_ notification/any -> none: notifications.add notification
+
+/** Other messages are handled whenever this proxy handles a notification. */
+class ChannelProxy extends services.ServiceResourceProxy:
+  channel/monitor.Channel ::= monitor.Channel 10
+
+  constructor client/Client handle/int: super client handle
+  on-notified_ notification/any -> none:
+    channel.send notification
+    // Give the later notifications time to arrive while the early ones are delivered.
+    if notification == 0: sleep --ms=2
 
 class Resource extends services.ServiceResource:
   constructor provider/services.ServiceProvider client/int:
@@ -48,6 +60,11 @@ class Provider extends services.ServiceProvider implements services.ServiceHandl
           resource.notify_ 499
           sleep (Duration --us=50)
       return handle
+    if index == 2:
+      // Some notifications are sent before the reply, and the others right after it.
+      3.repeat: resource.notify_ it
+      task --background:: 5.repeat: resource.notify_ it + 3
+      return handle
     count.repeat: resource.notify_ it
     return handle
 
@@ -56,6 +73,7 @@ main:
   test:: run-first-client
   test:: run-clients
   test:: run-closed-proxies
+  test:: run-order
 
 test clients/Lambda:
   provider := Provider
@@ -112,3 +130,13 @@ run-closed-proxies:
   Proxy client client.open-chatty-resource
   client.close
   expect early.is-empty
+
+/** New notifications don't overtake the early ones. */
+run-order:
+  client := (Client).open as Client
+  50.repeat:
+    proxy := ChannelProxy client client.open-counting-resource
+    received := List 8: proxy.channel.receive
+    expect-list-equals [0, 1, 2, 3, 4, 5, 6, 7] received
+    proxy.close
+  client.close

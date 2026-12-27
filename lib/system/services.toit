@@ -595,6 +595,9 @@ abstract class ServiceResource implements rpc.RpcSerializable:
 abstract class ServiceResourceProxy:
   client_/ServiceClient ::= ?
   _handle_/int? := ?
+  // The notifications that must be delivered before new ones. Only set while the
+  // constructor delivers the early ones.
+  _early-notifications_/List? := null
 
   constructor .client_ ._handle_:
     add-finalizer this:: close
@@ -666,8 +669,18 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
       match := client == notification.client and handle == notification.handle
       if match: early.add notification
       not match
-    early.do: | notification/EarlyNotification_ |
-      notify_ proxy notification.pid notification.message
+    if early.is-empty: return
+    // The handler can give up control, for example when it sends to a channel. The
+    // notifications that arrive in the meantime are appended to the list. Otherwise
+    // they would overtake the ones that are still in it.
+    proxy._early-notifications_ = early
+    try:
+      for i := 0; i < early.size and not proxy.is-closed; i++:
+        notification/EarlyNotification_ := early[i]
+        early[i] = null
+        notify_ proxy notification.pid notification.message
+    finally:
+      proxy._early-notifications_ = null
 
   unregister client/int handle/int -> none:
     proxies := proxies_.get client
@@ -699,7 +712,10 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
     proxies ::= proxies_.get client
     proxy ::= proxies and proxies.get handle
     if proxy:
-      notify_ proxy pid message[2]
+      if early := proxy._early-notifications_:
+        early.add (EarlyNotification_ pid client handle message[2])
+      else:
+        notify_ proxy pid message[2]
       return
     keep-early-notification_ pid message
 
