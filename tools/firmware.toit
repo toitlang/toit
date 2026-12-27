@@ -721,7 +721,7 @@ create-source-archive path/string --ui/cli.Ui -> ByteArray:
   compiler := compiler-path_ sdk-lib
   entry := fs.to-slash (fs.to-absolute path)
   // The SDK is the folder that has the 'lib/toit' folder.
-  sdk-path := fs.dirname (fs.dirname (fs.to-absolute sdk-lib))
+  sdk-path := fs.to-slash (fs.dirname (fs.dirname (fs.to-absolute sdk-lib)))
   protocol := FileServerProtocol.local compiler sdk-path Documents
   analyzer := lsp.Compiler compiler 30_000 --protocol=protocol
   entry-uri := translator.to-uri entry
@@ -752,20 +752,21 @@ The paths would tell anyone who gets the envelope how that machine is
   moved to a folder that is named after the folder of its project, and each
   package cache to a folder of its own, so the stack traces of the program
   show paths like '/my-app/src/main.toit'.
+
+If the program isn't in a project, then the $project-root is the root of the
+  file system.
 */
 relocate-source-archive_ archive/ByteArray --project-root/string -> ByteArray:
-  entries := []  // Of [name, content] pairs.
-  (tar.Reader (io.Reader archive)).do: | header/tar.Header content/ByteArray |
-    entries.add [header.name, content]
+  entries := read-source-archive_ archive
   is-file := : | name/string | name.starts-with "/" and not name.starts-with "/<"
 
   cache-paths := []
   sdk-path/string? := null
   entries.do: | entry/List |
     if entry[0] == "/<package-cache-paths>":
-      cache-paths = (entry[1].to-string.split "\n").filter: it != ""
+      cache-paths = ((fs.to-slash entry[1].to-string).split "\n").filter: it != ""
     else if entry[0] == "/<sdk-path>":
-      sdk-path = entry[1].to-string.trim --right "/"
+      sdk-path = (fs.to-slash entry[1].to-string).trim --right "/"
   // The archive doesn't have the files of the SDK, but its metadata has the
   // folders of the SDK that the compiler looked at.
   is-sdk := : | path/string | sdk-path != null and sdk-path != "" and (is-below_ path sdk-path)
@@ -774,19 +775,19 @@ relocate-source-archive_ archive/ByteArray --project-root/string -> ByteArray:
   // The files of the program are in the folder that has the project and all
   // the files that aren't in a package cache.
   directories := []
-  if project-root != "/": directories.add (project-root.trim --right "/")
+  if not is-root_ project-root: directories.add (project-root.trim --right "/")
   entries.do: | entry/List |
     name/string := entry[0]
     if (is-file.call name) and not (cache-paths.any: is-below_ name it):
       directories.add (posix.dirname name)
   root := common-directory_ directories
   base := posix.basename root
-  if base == "": base = "program"
+  if is-root_ root: base = "program"
 
   moves := []  // Of [from, to] pairs, the most specific first.
   cache-paths.size.repeat: | i/int | moves.add [cache-paths[i], "/.package-caches/$i"]
   moves.add [root, "/$base"]
-  relocate := : | path/string | relocate-path_ path moves
+  relocate := : | path/string | relocate-path_ (fs.to-slash path) moves
 
   result := entries.map: | entry/List |
     name/string := entry[0]
@@ -803,10 +804,10 @@ relocate-source-archive_ archive/ByteArray --project-root/string -> ByteArray:
       meta := json.decode content
       files := {:}
       meta["files"].do: | path/string value |
-        if not is-sdk.call path: files[relocate.call path] = value
+        if not is-sdk.call (fs.to-slash path): files[relocate.call path] = value
       directories-meta := {:}
       meta["directories"].do: | path/string value |
-        if not is-sdk.call path: directories-meta[relocate.call path] = value
+        if not is-sdk.call (fs.to-slash path): directories-meta[relocate.call path] = value
       [name, json.encode { "files": files, "directories": directories-meta }]
     else if name == "/<compiler-flags>":
       flags := content.to-string.split "\n"
@@ -825,6 +826,26 @@ relocate-source-archive_ archive/ByteArray --project-root/string -> ByteArray:
   result.do: | entry/List | writer.add entry[0] entry[1]
   writer.close
   return buffer.bytes
+
+/**
+Reads the source $archive and returns a list of [name, content] pairs.
+
+On Windows, some of the names can have backslashes, for example the ones of
+  the files in the package cache. They are replaced with slashes.
+*/
+read-source-archive_ archive/ByteArray -> List:
+  entries := []
+  (tar.Reader (io.Reader archive)).do: | header/tar.Header content/ByteArray |
+    entries.add [fs.to-slash header.name, content]
+  return entries
+
+/**
+Whether the $path is the root of the file system, like '/', or '/C:' and
+  '/C:/' on Windows.
+*/
+is-root_ path/string -> bool:
+  path = path.trim --right "/"
+  return path == "" or (path.size == 3 and path.ends-with ":")
 
 is-below_ path/string directory/string -> bool:
   return path == directory or path.starts-with "$directory/"
@@ -866,9 +887,7 @@ The archive only has the files that the program uses, but the lock files can
   the archive has files in its source folder.
 */
 prune-lock-files_ archive/ByteArray -> ByteArray:
-  entries := []  // Of [name, content] pairs.
-  (tar.Reader (io.Reader archive)).do: | header/tar.Header content/ByteArray |
-    entries.add [header.name, content]
+  entries := read-source-archive_ archive
   files := entries.filter: | entry/List | entry[0].starts-with "/" and not entry[0].starts-with "/<"
   file-names := files.map: | entry/List | entry[0]
   changed := false

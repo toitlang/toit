@@ -88,6 +88,7 @@ test-paths test/EnvelopeTest:
   [test.envelope, "$test.tmp-dir/stripped.envelope"].do: | path/string |
     content := (file.read-contents path).to-string-non-throwing
     expect-not (content.contains test.tmp-dir)
+    expect-not (content.contains (fs.to-slash test.tmp-dir))
     expect-not (content.contains sdk)
   expect ((file.read-contents test.envelope).to-string-non-throwing.contains "/my-app/src/main.toit")
 
