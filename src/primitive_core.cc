@@ -2590,6 +2590,7 @@ PRIMITIVE(encode_error) {
   interpreter->load_stack();
   word size = first.size();
   if (first.has_overflow()) FAIL(OUT_OF_BOUNDS);
+  ASSERT(size <= ByteArray::max_internal_size_in_process());
   ByteArray* result = process->allocate_byte_array(size);
   if (result == null) FAIL(ALLOCATION_FAILED);
   uint8* address = ByteArray::Bytes(result).address();
@@ -2601,7 +2602,7 @@ PRIMITIVE(encode_error) {
     bool success = ProgramOrientedEncoder(process->program(), &buffer)
         .encode_error(type, message, process->task()->stack());
     interpreter->load_stack();
-    if (!success) FATAL("error changed while it was encoded");
+    if (!success || buffer.size() != size) FATAL("error changed while it was encoded");
   }
   return result;
 }

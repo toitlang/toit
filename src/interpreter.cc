@@ -176,8 +176,9 @@ Object** Interpreter::push_error(Object** sp, Object* type, const char* message)
   // Stack: Type, Instance, ...
 
   // Compute the size of the trace first, so that we only need memory for the trace itself.
-  uint8 short_error[ProgramOrientedEncoder::SHORT_ERROR_SIZE];
-  UnownedBuffer first(short_error, sizeof(short_error), ProgramOrientedEncoder::MAX_ERROR_SIZE);
+  // Use a zero-length counting buffer rather than a stack buffer here so we don't pin
+  // extra C stack space across the gc() / heap_summary_report() calls below.
+  UnownedBuffer first(null, 0, ProgramOrientedEncoder::MAX_ERROR_SIZE);
   store_stack(sp);
   ProgramOrientedEncoder(process->program(), &first)
       .encode_error(STACK_AT(0), message, process->task()->stack());
@@ -185,6 +186,7 @@ Object** Interpreter::push_error(Object** sp, Object* type, const char* message)
   word size = first.size();
 
   if (!first.has_overflow()) {
+    ASSERT(size <= ByteArray::max_internal_size_in_process());
     ByteArray* trace = process->allocate_byte_array(size);
     for (int attempts = 1; trace == null && attempts < 4; attempts++) {
       sp = gc(sp, false, attempts, false, "'pushing error'", Smi::value(class_id));
@@ -197,16 +199,12 @@ Object** Interpreter::push_error(Object** sp, Object* type, const char* message)
       return push_out_of_memory_error(sp);
     }
     uint8* address = ByteArray::Bytes(trace).address();
-    if (first.is_complete()) {
-      memcpy(address, short_error, size);
-    } else {
-      UnownedBuffer buffer(address, size);
-      store_stack(sp);
-      bool success = ProgramOrientedEncoder(process->program(), &buffer)
-          .encode_error(STACK_AT(0), message, process->task()->stack());
-      sp = load_stack();
-      if (!success) FATAL("error changed while it was encoded");
-    }
+    UnownedBuffer buffer(address, size);
+    store_stack(sp);
+    bool success = ProgramOrientedEncoder(process->program(), &buffer)
+        .encode_error(STACK_AT(0), message, process->task()->stack());
+    sp = load_stack();
+    if (!success || buffer.size() != size) FATAL("error changed while it was encoded");
     PUSH(trace);
   } else {
     STACK_AT_PUT(0, process->program()->out_of_bounds());

@@ -63,6 +63,7 @@ longest-run trace/ByteArray -> int:
   return result
 
 contains trace/ByteArray needle/ByteArray -> bool:
-  (trace.size - needle.size).repeat:
+  if needle.size > trace.size: return false
+  (trace.size - needle.size + 1).repeat:
     if trace[it .. it + needle.size] == needle: return true
   return false

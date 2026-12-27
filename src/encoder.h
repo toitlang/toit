@@ -108,11 +108,15 @@ class UnownedBuffer : public Buffer {
   UnownedBuffer(uint8* buffer, word length) : UnownedBuffer(buffer, length, length) {}
   /// The buffer overflows if the size is greater than max.
   UnownedBuffer(uint8* buffer, word length, word max)
-      : buffer_(buffer), length_(length), max_(max), pos_(0) {}
+      : buffer_(buffer), length_(length), max_(max), pos_(0) {
+    ASSERT(length >= 0);
+    ASSERT(max >= length);
+    ASSERT(length == 0 || buffer != null);
+  }
 
   virtual void put_byte(uint8 c) {
     if (pos_ < length_) buffer_[pos_] = c;
-    pos_++;
+    if (pos_ <= max_) pos_++;
   }
 
   virtual bool has_overflow() { return pos_ > max_; }
