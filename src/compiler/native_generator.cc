@@ -193,6 +193,7 @@ class NativeGenerator : private NativeCodeWriter {
   void find_blocks(MethodInfo* info);
   void find_nested_blocks(MethodInfo* info);
   void find_inlined_calls(MethodInfo* info);
+  static int stack_use(const MethodInfo& info);
   void find_float_temporaries(MethodInfo* info);
   void find_successors(MethodInfo* info);
   bool branches_after_comparison(uint8* next) const;
@@ -370,7 +371,25 @@ int NativeGenerator::pruned_branch_target(int target) {
   return pruned_branch_targets_.at(target);
 }
 
+// Methods with inlined calls check that there is enough stack for one of those
+// calls, like the call itself would have done: a frame and the height of an
+// accessor or a leaf. Growing the stack can fail, and inlining must not move that
+// failure from one of the first calls of a method to a later one that isn't
+// inlined, like when a task is only half linked into the list of running tasks.
+static const int INLINED_MAX_HEIGHT = 4;  // The heights in methods are multiples of this.
+static const int INLINED_STACK_USE = Interpreter::FRAME_SIZE + INLINED_MAX_HEIGHT;
+
+// The stack that the code of a method checks for when it starts.
+int NativeGenerator::stack_use(const MethodInfo& info) {
+  return info.method.max_height() + (info.has_inlined_calls ? INLINED_STACK_USE : 0) + 1;
+}
+
 void NativeGenerator::update_program() {
+  // The garbage collector must not shrink a stack below what the running
+  // method has checked for. Native code can need more than the bytecodes.
+  int max_stack_use = program_->global_max_stack_height();
+  for (auto& info : methods_) max_stack_use = Utils::max(max_stack_use, stack_use(info));
+  program_->set_global_max_stack_height(max_stack_use);
   // Dispatching goes through the generated table, so all the program needs
   // is what it takes to find the entry points.
   int32* entry_points = unvoid_cast<int32*>(malloc(Program::ENTRY_POINTS_COUNT * sizeof(int32)));
@@ -1374,14 +1393,6 @@ void NativeGenerator::emit_block_entry(Method method, bool is_dead) {
   });
 }
 
-// Methods with inlined calls check that there is enough stack for one of those
-// calls, like the call itself would have done: a frame and the height of an
-// accessor or a leaf. Growing the stack can fail, and inlining must not move that
-// failure from one of the first calls of a method to a later one that isn't
-// inlined, like when a task is only half linked into the list of running tasks.
-static const int INLINED_MAX_HEIGHT = 4;  // The heights in methods are multiples of this.
-static const int INLINED_STACK_USE = Interpreter::FRAME_SIZE + INLINED_MAX_HEIGHT;
-
 // Emitting methods and blocks.
 
 void NativeGenerator::emit_method(const MethodInfo& info) {
@@ -1404,7 +1415,7 @@ void NativeGenerator::emit_method(const MethodInfo& info) {
     });
   }
   function(method_label(id), [&] {
-    if_unlikely(cat("NativeRuntime::needs_stack_check(c, sp, ", (method.max_height() + (info.has_inlined_calls ? INLINED_STACK_USE : 0) + 1), ")"), [&] {
+    if_unlikely(cat("NativeRuntime::needs_stack_check(c, sp, ", stack_use(info), ")"), [&] {
       spill();
       tail_call("NativeRuntime::stack_overflow", "x", pruned_id(id), "t");
     });
