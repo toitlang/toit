@@ -72,9 +72,9 @@ they are in the `PATH`:
   (`idf_tools.py install riscv32-esp-elf`). Set `TOIT_NATIVE_LINKER` to use a
   specific `riscv32-esp-elf-g++`.
 
-Host envelopes only need `clang++`. The ones for other architectures also need
-`lld` and the sysroot that they were built with, and the firmware tool tells you
-where to get that.
+Host envelopes only need `clang++`, and 32-bit ARM needs version 20 or later of
+it. The envelopes for other architectures also need `lld` and the sysroot that
+they were built with, and the firmware tool tells you where to get that.
 
 ## Programs and their sources
 
