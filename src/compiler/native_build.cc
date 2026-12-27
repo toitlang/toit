@@ -181,8 +181,7 @@ bool NativeBuild::add_program(SnapshotBundle bundle, bool is_system) {
   uint8 id[UUID_SIZE];
   if (!bundle.uuid(id)) return false;
   ProgramImage image = bundle.snapshot().read_image(id);
-  auto relocation_bits = ImageInputStream::build_relocation_bits(image);
-  ImageInputStream input(image, relocation_bits);
+  ImageInputStream input(image);
   // The image has big holes, because it is laid out in pages.
   std::vector<word> words;
   std::vector<int32> ranges;
@@ -211,7 +210,6 @@ bool NativeBuild::add_program(SnapshotBundle bundle, bool is_system) {
     ranges.push_back(skipped);
     ranges.push_back(read);
   }
-  delete relocation_bits;
 
   FILE* file = fopen(code_path_.c_str(), "ab");
   if (file == null) {

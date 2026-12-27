@@ -260,14 +260,10 @@ class RelocationBits;
 // Abstraction to stream over a Toit image for relocation.
 class ImageInputStream {
  public:
-  // Builds the relocation_bits.
-  // The relocation bits indicate for each word in the heap (given as [address], [size])
-  //   whether the word at that location is a pointer that needs to be adjusted.
-  // The returned table must be deleted with `delete`.
-  static RelocationBits* build_relocation_bits(const ProgramImage& image);
-
-  ImageInputStream(const ProgramImage& image,
-                   RelocationBits* relocation_bits);
+  explicit ImageInputStream(const ProgramImage& image);
+  ~ImageInputStream();
+  ImageInputStream(const ImageInputStream&) = delete;
+  ImageInputStream& operator=(const ImageInputStream&) = delete;
 
   int words_to_read();
   int read(word* buffer);
@@ -277,6 +273,8 @@ class ImageInputStream {
 
  private:
   ProgramImage image_;
+  // Indicates for each word in the heap whether it is a pointer that needs to
+  // be adjusted.
   RelocationBits* relocation_bits;
   word* current;
   int index;

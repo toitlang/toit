@@ -42,8 +42,7 @@ static SnapshotBundle compile(const char* input_path) {
 }
 
 static ProgramImage anchored_to_relocatable(ProgramImage anchored) {
-  auto relocation_bits = ImageInputStream::build_relocation_bits(anchored);
-  ImageInputStream input(anchored, relocation_bits);
+  ImageInputStream input(anchored);
 
   std::vector<char> relocatable_bytes;
   while (!input.eos()) {
