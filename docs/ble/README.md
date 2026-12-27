@@ -88,7 +88,8 @@ An application written against the `ble` package (`Adapter`, `Central`,
 (`system/extensions/esp32/ble.toit`), and `Adapter` uses that provider.
 `examples/ble/heart_rate.toit` runs this
 way unchanged; `tests/ble-hardware/compat.sh` is the check. The built-in
-provider does not pair and lets two centrals connect at once; a deployment
+provider does not pair. It lets two centrals connect at once, or connects to
+two peripherals at once, but not both roles together; a deployment
 that wants pairing, bonds or other limits installs its own provider
 container (`examples/ble/service/gatt-provider.toit` is the one to
 start from), which takes precedence by service priority.
@@ -123,7 +124,8 @@ the `service.pairing.Support` mixin with its `pairing-io-capability`,
 `confirm-pairing` and `require-authentication` hooks (fresh pairing, linked
 only into providers that mix it in), `mixed-role-sessions` (one central and one peripheral
 client at once, on controllers with extended advertising, not the original
-ESP32), and `peripheral-session-limit` (several centrals).
+ESP32), `peripheral-session-limit` (several centrals) and
+`central-session-limit` (connections to several peripherals).
 
 Advanced bond storage, bond administration and custom protocol owners still use
 private implementation APIs, including `create-security-owner_`. Their fixtures

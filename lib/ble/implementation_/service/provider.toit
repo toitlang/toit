@@ -44,6 +44,14 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
   flush-idle-controller_ -> none:
 
   /**
+  Waits while a cached idle controller closes on its own.
+
+  A session that starts at that moment would be refused otherwise, although no
+    other session exists.
+  */
+  wait-idle-controller-closed_ -> none:
+
+  /**
   Registers the BLE service at $priority (see
     $services.ServiceProvider.PRIORITY-NORMAL and the other levels).
 
@@ -179,6 +187,7 @@ abstract class Provider extends services.ServiceProvider implements services.Ser
       if index == api.OPEN-SCAN and arguments is not List: throw "INVALID_ARGUMENT"
       if index == api.CONNECT and arguments is not List: throw "INVALID_ARGUMENT"
       if index == api.OPEN-ADVERTISING and arguments is not List: throw "INVALID_ARGUMENT"
+      wait-idle-controller-closed_
       if opening_: throw "GATT_SERVICE_BUSY"
       // Admission: scanning and broadcasting own the controller alone. Central
       // and peripheral sessions share it up to their limits, and with each

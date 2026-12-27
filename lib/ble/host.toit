@@ -25,6 +25,10 @@ $Adapter, $Central, $Peripheral and the remote and local attribute classes
   connected; pairing policy belongs to the provider, so the `--bonding`
   and `--secure-connections` flags are advisory; `bonded-peers` lists what
   the provider chooses to list (none by default).
+
+$Central stays connected to as many peripherals at once as the provider
+  allows (two on the built-in provider). It connects to one at a time: a
+  second call waits for the first one, which counts for its timeout.
 */
 
 /**
