@@ -1305,6 +1305,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_BEGIN_WITH_WIDE(IS_CLASS, encoded);
     int class_index = encoded >> 1;
     bool is_nullable = (encoded & 1) != 0;
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     int result = top.remove_typecheck_class(program, class_index, is_nullable);
     stack->pop();
@@ -1314,6 +1315,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_BEGIN_WITH_WIDE(IS_INTERFACE, encoded);
     int interface_selector_index = encoded >> 1;
     bool is_nullable = (encoded & 1) != 0;
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     int result = top.remove_typecheck_interface(program, interface_selector_index, is_nullable);
     stack->pop();
@@ -1323,6 +1325,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_BEGIN_WITH_WIDE(AS_CLASS, encoded);
     int class_index = encoded >> 1;
     bool is_nullable = (encoded & 1) != 0;
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     int result = top.remove_typecheck_class(program, class_index, is_nullable);
     if (!propagator->handle_typecheck_result(scope, bcp, true, result)) return scope;
@@ -1331,6 +1334,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_BEGIN_WITH_WIDE(AS_INTERFACE, encoded);
     int interface_selector_index = encoded >> 1;
     bool is_nullable = (encoded & 1) != 0;
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     int result = top.remove_typecheck_interface(program, interface_selector_index, is_nullable);
     if (!propagator->handle_typecheck_result(scope, bcp, true, result)) return scope;
@@ -1342,6 +1346,9 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     bool is_nullable = false;
     int class_index = encoded & 0x1F;
     TypeSet local = stack->local(stack_offset);
+    stack->push(local);
+    propagator->add_input(bcp, stack, 1);
+    stack->pop();
     int result = local.remove_typecheck_class(program, class_index, is_nullable);
     if (!propagator->handle_typecheck_result(scope, bcp, true, result)) return scope;
   OPCODE_END();

@@ -96,8 +96,9 @@ class NativeGenerator : private NativeCodeWriter {
     // Float operations that can overwrite an operand instead of allocating.
     // The value is the index of the operand on the stack.
     std::map<uint8*, int> reused_floats;
-    bool has_inlined_leaf;
-    // Code in loops is hot. The whole method is hot if it is small or recursive.
+    bool has_inlined_calls;
+    // Code in loops is hot. The whole method is hot if it's recursive or if a
+    // loop calls it.
     bool is_hot;
     bool has_loops;
   };
@@ -196,7 +197,7 @@ class NativeGenerator : private NativeCodeWriter {
   void find_successors(MethodInfo* info);
   bool branches_after_comparison(uint8* next) const;
   void find_hot_code(MethodInfo* info);
-  void find_hot_blocks();
+  void find_hot_methods();
   bool is_hot_code(const MethodInfo& info, uint8* bcp) const;
   const char* attributes(const MethodInfo& info, uint8* bcp) const;
   void emit_declarations();
@@ -280,6 +281,7 @@ class NativeGenerator : private NativeCodeWriter {
   bool emit_direct_calls(uint8* bcp, uint8* next, int stack_offset, int selector_offset);
   bool find_targets(uint8* bcp, int stack_offset, int selector_offset, std::set<int>* targets, bool* can_be_null) const;
   bool is_leaf(Method method) const;
+  bool find_call_targets(uint8* bcp, std::set<int>* targets, bool* can_be_null) const;
   int leaf_target(uint8* bcp) const;
   bool emit_inlined_leaf(const MethodInfo& info, uint8* bcp);
   void emit_virtual(uint8* bcp, uint8* next, int stack_offset, int selector_offset);
@@ -293,10 +295,14 @@ class NativeGenerator : private NativeCodeWriter {
   std::vector<Collection> collections_at(uint8* bcp, int stack_offset) const;
   void emit_at(uint8* bcp, uint8* next);
   void emit_at_put(uint8* bcp, uint8* next);
-  void emit_size(uint8* bcp, uint8* next, int selector);
+  void emit_size(uint8* bcp, uint8* next);
+  void emit_operation(uint8* bcp, uint8* next, Opcode opcode);
   void emit_fast_result(uint8* next, const std::string& result);
   void emit_branch(uint8* target, const std::string& condition, bool is_back, uint8* entry);
-  void emit_typecheck(uint8* bcp, Opcode opcode, bool is_as, int encoded, int length);
+  bool has_method(int class_id, int selector_offset) const;
+  std::string typecheck_condition(uint8* bcp, const std::string& value, bool is_interface, int encoded) const;
+  void emit_is(uint8* bcp, bool is_interface, int encoded);
+  void emit_as(uint8* bcp, uint8* next, int stack_offset, bool is_interface, int encoded);
   void emit_tail_frame_move(int height, int outer_arity, int call_arity);
 };
 
@@ -319,7 +325,7 @@ NativeGenerator::NativeGenerator(Program* program, TypeDatabase* types, std::vec
     find_blocks(&info);
     find_hot_code(&info);
   }
-  find_hot_blocks();
+  find_hot_methods();
   for (auto& info : methods_) {
     find_inlined_calls(&info);
     find_nested_blocks(&info);
@@ -506,6 +512,13 @@ bool NativeGenerator::stays_in_block(uint8* bcp) const {
   }
 }
 
+// Rows in the dispatch table overlap, so we have to check the selector.
+bool NativeGenerator::has_method(int class_id, int selector_offset) const {
+  int index = class_id + selector_offset;
+  int entry = index < program_->dispatch_table.length() ? program_->dispatch_table[index] : -1;
+  return entry >= 0 && Method(program_->bytecodes, entry).selector_offset() == selector_offset;
+}
+
 // Returns the field if all methods the types say we can get to at
 // this virtual getter or setter access the same field. Returns -1 otherwise.
 int NativeGenerator::accessor_field(uint8* bcp, bool* can_be_null) const {
@@ -519,15 +532,13 @@ int NativeGenerator::accessor_field(uint8* bcp, bool* can_be_null) const {
   TypeSet::Iterator it(input[0], TypeSet::words_per_type(program_));
   while (it.has_next()) {
     int id = it.next();
-    int index = id + selector_offset;
-    int entry = index < program_->dispatch_table.length() ? program_->dispatch_table[index] : -1;
-    bool found = entry >= 0 && method_ids_.count(entry) != 0 &&
-        Method(program_->bytecodes, entry).selector_offset() == selector_offset;
-    if (!found) {
+    if (!has_method(id, selector_offset)) {
       if (id != null_id) return -1;
       *can_be_null = true;
       continue;
     }
+    int entry = program_->dispatch_table[id + selector_offset];
+    if (method_ids_.count(entry) == 0) return -1;
     Method target(program_->bytecodes, entry);
     if (!target.is_field_accessor()) return -1;
     int field = is_getter ? getter_field(target) : setter_field(target);
@@ -595,6 +606,13 @@ bool NativeGenerator::is_dead_continuation(uint8* bcp, uint8* next) const {
     default:
       return false;
   }
+}
+
+// The number of operands of the operations that have a bytecode of their own.
+static int operation_arity(Opcode opcode) {
+  ASSERT(opcode >= INVOKE_EQ && opcode <= INVOKE_SIZE);
+  if (opcode == INVOKE_SIZE) return 1;
+  return opcode == INVOKE_AT_PUT ? 3 : 2;
 }
 
 static bool is_call(Opcode opcode) {
@@ -999,47 +1017,71 @@ void NativeGenerator::find_inlined_calls(MethodInfo* info) {
       }
     }
     int leaf = leaf_target(bcp);
-    if (leaf >= 0) {
-      info->inlined_calls[bcp] = { -1, false, leaf };
-      info->has_inlined_leaf = true;
-    }
+    if (leaf >= 0) info->inlined_calls[bcp] = { -1, false, leaf };
   }
+  info->has_inlined_calls = !info->inlined_calls.empty();
 }
 
-// The bodies of 'repeat' and 'do' are blocks, but they are as hot as any loop.
-// The last block loaded before a call is the one that is passed to it.
-void NativeGenerator::find_hot_blocks() {
+// What loops call is hot too, and the types tell us what that is. This also
+// goes for the bodies of 'repeat' and 'do'. They are blocks that are passed to
+// methods with loops, so they count as loops themselves. The last block loaded
+// before a call is the one that is passed to it.
+//
+// We only go one call away from the loops. Going all the way adds four times as
+// much code, but the code that dominates is almost always this close.
+void NativeGenerator::find_hot_methods() {
   if (Flags::native_all_cold) return;
-  std::map<int, const MethodInfo*> by_id;
-  for (auto& info : methods_) by_id[method_id(info.method)] = &info;
-  std::vector<int> hot;
+  // Calls that can get to more methods than this say little about each of them.
+  static const unsigned MAX_TARGETS = 4;
+  std::map<int, MethodInfo*> by_id;
+  std::vector<MethodInfo*> pending;
   for (auto& info : methods_) {
+    by_id[method_id(info.method)] = &info;
+    pending.push_back(&info);
+  }
+  auto mark_hot = [&](int id) {
+    auto probe = by_id.find(id);
+    if (probe == by_id.end() || probe->second->is_hot) return;
+    probe->second->is_hot = true;
+    pending.push_back(probe->second);
+  };
+  std::set<int> callees;
+  bool has_added_callees = false;
+  while (!pending.empty()) {
+    MethodInfo* info = pending.back();
+    pending.pop_back();
     int block = -1;
-    uint8* bcp = info.method.entry();
-    while (bcp < info.end) {
+    uint8* bcp = info->method.entry();
+    while (bcp < info->end) {
       Opcode opcode = static_cast<Opcode>(*bcp);
       if (opcode >= ILLEGAL_END) break;
+      uint8* next = bcp + opcode_length[opcode];
       if (opcode == LOAD_METHOD) {
         block = Utils::read_unaligned_uint32(bcp + 1);
-      } else if (block >= 0 && is_call(opcode)) {
+      } else if (is_call(opcode)) {
         std::set<int> targets;
         bool can_be_null = false;
-        if (opcode == INVOKE_STATIC) {
-          targets.insert(program_->dispatch_table[Utils::read_unaligned_uint16(bcp + 1)]);
-        } else if (opcode == INVOKE_VIRTUAL) {
-          find_targets(bcp, bcp[1], Utils::read_unaligned_uint16(bcp + 2), &targets, &can_be_null);
-        }
-        for (int target : targets) {
-          auto probe = by_id.find(target);
-          if (probe != by_id.end() && probe->second->has_loops) hot.push_back(block);
+        find_call_targets(bcp, &targets, &can_be_null);
+        bool is_hot = is_hot_code(*info, bcp);
+        bool has_loops = std::any_of(targets.begin(), targets.end(), [&](int id) {
+          auto probe = by_id.find(id);
+          return probe != by_id.end() && probe->second->has_loops;
+        });
+        if (is_hot || has_loops) mark_hot(block);
+        // Calls that never return throw, so they aren't what takes the time.
+        if (is_hot && targets.size() <= MAX_TARGETS && !types_->does_not_return(bci(next))) {
+          callees.insert(targets.begin(), targets.end());
         }
         block = -1;
       }
-      bcp += opcode_length[opcode];
+      bcp = next;
     }
-  }
-  for (auto& info : methods_) {
-    if (std::find(hot.begin(), hot.end(), method_id(info.method)) != hot.end()) info.is_hot = true;
+    if (pending.empty() && !has_added_callees) {
+      // Now we know all the loops. The blocks in what they call are hot too, so
+      // this adds more work, but not more callees.
+      has_added_callees = true;
+      for (int id : std::set<int>(callees)) mark_hot(id);
+    }
   }
 }
 
@@ -1285,8 +1327,11 @@ void NativeGenerator::emit_block_entry(Method method, bool is_dead) {
   });
 }
 
-// The most stack an inlined leaf can use. It has the room for a frame and
-// each of its opcodes pushes at most one value.
+// The most stack an inlined call can use. It has the room for a frame and
+// each of its opcodes pushes at most one value. We also reserve this for the
+// accessors that don't need it, because growing the stack can fail. Inlining
+// must not move that failure from one of the first calls of a method to a later
+// one, like when a task is only half linked into the list of running tasks.
 static const int INLINED_STACK_USE = 8;
 
 // Emitting methods and blocks.
@@ -1311,7 +1356,7 @@ void NativeGenerator::emit_method(const MethodInfo& info) {
     });
   }
   function(method_label(id), [&] {
-    if_unlikely(cat("NativeRuntime::needs_stack_check(c, sp, ", (method.max_height() + (info.has_inlined_leaf ? INLINED_STACK_USE : 0) + 1), ")"), [&] {
+    if_unlikely(cat("NativeRuntime::needs_stack_check(c, sp, ", (method.max_height() + (info.has_inlined_calls ? INLINED_STACK_USE : 0) + 1), ")"), [&] {
       spill();
       tail_call("NativeRuntime::stack_overflow", "x", pruned_id(id), "t");
     });
@@ -1403,27 +1448,30 @@ void NativeGenerator::emit_virtual(uint8* bcp, uint8* next, int stack_offset, in
 }
 
 // Finds the methods the receivers of a virtual call can get to. Returns false
-// if there are receivers other than null that don't have the method.
+// if there can be receivers other than null that don't have the method.
 bool NativeGenerator::find_targets(uint8* bcp, int stack_offset, int selector_offset,
                                    std::set<int>* targets, bool* can_be_null) const {
   std::vector<TypeSet> input = types_->input(bci(bcp));
   if (static_cast<int>(input.size()) != stack_offset + 1 || input[0].is_block()) return false;
   int null_id = Smi::value(program_->null_class_id());
+  bool all_found = true;
   TypeSet::Iterator it(input[0], TypeSet::words_per_type(program_));
   while (it.has_next()) {
     int id = it.next();
-    int index = id + selector_offset;
-    int entry = index < program_->dispatch_table.length() ? program_->dispatch_table[index] : -1;
-    if (entry >= 0 && method_ids_.count(entry) != 0 &&
-        Method(program_->bytecodes, entry).selector_offset() == selector_offset) {
-      targets->insert(entry);
+    if (has_method(id, selector_offset)) {
+      int entry = program_->dispatch_table[id + selector_offset];
+      if (method_ids_.count(entry) != 0) {
+        targets->insert(entry);
+      } else {
+        all_found = false;
+      }
     } else if (id == null_id) {
       *can_be_null = true;
     } else {
-      return false;
+      all_found = false;
     }
   }
-  return true;
+  return all_found;
 }
 
 // The types often leave us with a single method that can be called, even if
@@ -1498,31 +1546,39 @@ bool NativeGenerator::is_leaf(Method method) const {
   return false;
 }
 
+// Finds the methods a call can get to. Returns false if we don't know that it
+// always gets to one of them.
+bool NativeGenerator::find_call_targets(uint8* bcp, std::set<int>* targets, bool* can_be_null) const {
+  Opcode opcode = static_cast<Opcode>(*bcp);
+  switch (opcode) {
+    case INVOKE_STATIC:
+    case INVOKE_STATIC_TAIL:
+      targets->insert(program_->dispatch_table[Utils::read_unaligned_uint16(bcp + 1)]);
+      return true;
+    case INVOKE_VIRTUAL:
+      return find_targets(bcp, bcp[1], Utils::read_unaligned_uint16(bcp + 2), targets, can_be_null);
+    case INVOKE_VIRTUAL_WIDE:
+      return find_targets(bcp, Utils::read_unaligned_uint16(bcp + 1), Utils::read_unaligned_uint16(bcp + 3), targets, can_be_null);
+    case INVOKE_VIRTUAL_GET:
+      return find_targets(bcp, 0, Utils::read_unaligned_uint16(bcp + 1), targets, can_be_null);
+    case INVOKE_VIRTUAL_SET:
+      return find_targets(bcp, 1, Utils::read_unaligned_uint16(bcp + 1), targets, can_be_null);
+    default:
+      if (opcode < INVOKE_EQ || opcode > INVOKE_SIZE) return false;
+      return find_targets(bcp, operation_arity(opcode) - 1, program_->invoke_bytecode_offset(opcode), targets, can_be_null);
+  }
+}
+
 // Returns the method to inline at a call or -1.
 int NativeGenerator::leaf_target(uint8* bcp) const {
-  int entry = -1;
+  Opcode opcode = static_cast<Opcode>(*bcp);
+  if (opcode != INVOKE_STATIC && opcode != INVOKE_VIRTUAL &&
+      opcode != INVOKE_VIRTUAL_GET && opcode != INVOKE_VIRTUAL_SET) return -1;
   std::set<int> targets;
   bool can_be_null = false;
-  bool found = true;
-  switch (static_cast<Opcode>(*bcp)) {
-    case INVOKE_STATIC:
-      entry = program_->dispatch_table[Utils::read_unaligned_uint16(bcp + 1)];
-      break;
-    case INVOKE_VIRTUAL:
-      found = find_targets(bcp, bcp[1], Utils::read_unaligned_uint16(bcp + 2), &targets, &can_be_null);
-      break;
-    case INVOKE_VIRTUAL_GET:
-      found = find_targets(bcp, 0, Utils::read_unaligned_uint16(bcp + 1), &targets, &can_be_null);
-      break;
-    case INVOKE_VIRTUAL_SET:
-      found = find_targets(bcp, 1, Utils::read_unaligned_uint16(bcp + 1), &targets, &can_be_null);
-      break;
-    default:
-      return -1;
-  }
-  if (!found || can_be_null || targets.size() > 1) return -1;
-  if (targets.size() == 1) entry = *targets.begin();
-  if (entry < 0 || method_ids_.count(entry) == 0) return -1;
+  if (!find_call_targets(bcp, &targets, &can_be_null) || can_be_null || targets.size() != 1) return -1;
+  int entry = *targets.begin();
+  if (method_ids_.count(entry) == 0) return -1;
   return is_leaf(Method(program_->bytecodes, entry)) ? entry : -1;
 }
 
@@ -1556,6 +1612,49 @@ bool NativeGenerator::emit_inlined_leaf(const MethodInfo& info, uint8* bcp) {
 std::string NativeGenerator::class_id_expression(const std::string& receiver, bool can_be_smi) const {
   if (can_be_smi) return "native_class_id(" + receiver + ", SMI_ID)";
   return "native_heap_class_id(" + receiver + ")";
+}
+
+// Does an operation that has a bytecode of its own in the general way. The
+// runtime knows how to do them on the built-in classes, before it looks for a
+// method. If the receiver can't be any of those, like for the operators that
+// programs define, this is a call like any other, and we often know its target.
+//
+// Comparing with == never calls a method if an operand is null or if they are
+// the same object. The code that gets here must have ruled that out.
+void NativeGenerator::emit_operation(uint8* bcp, uint8* next, Opcode opcode) {
+  const char* helper = "binary";
+  int stack_offset = 1;
+  word y = opcode;
+  int selector_offset = program_->invoke_bytecode_offset(opcode);
+  std::vector<Smi*> built_in = {
+    program_->smi_class_id(), program_->large_integer_class_id(), program_->double_class_id()
+  };
+  if (opcode == INVOKE_AT || opcode == INVOKE_AT_PUT || opcode == INVOKE_SIZE) {
+    // These are the classes in Interpreter::fast_at and Interpreter::fast_size.
+    built_in = {
+      program_->list_class_id(), program_->array_class_id(), program_->large_array_class_id(),
+      program_->byte_array_class_id(), program_->byte_array_slice_class_id(), program_->byte_array_cow_class_id()
+    };
+    y = 0;
+    if (opcode == INVOKE_AT) {
+      helper = "at";
+    } else if (opcode == INVOKE_AT_PUT) {
+      helper = "at_put";
+      stack_offset = 2;
+    } else {
+      helper = "size";
+      stack_offset = 0;
+      y = selector_offset;
+    }
+  }
+  std::vector<TypeSet> input = types_->input(bci(bcp));
+  bool can_be_built_in = static_cast<int>(input.size()) != stack_offset + 1 || input[0].is_block() ||
+      std::any_of(built_in.begin(), built_in.end(), [&](Smi* id) { return input[0].contains(Smi::value(id)); });
+  if (can_be_built_in) {
+    emit_runtime_next(helper, next, y);
+  } else {
+    emit_virtual(bcp, next, stack_offset, selector_offset);
+  }
 }
 
 void NativeGenerator::emit_arithmetic(uint8* bcp, uint8* next, Opcode opcode, const char* helper, const char* float_op) {
@@ -1599,7 +1698,7 @@ void NativeGenerator::emit_arithmetic(uint8* bcp, uint8* next, Opcode opcode, co
     });
   }
   flush_stack();
-  emit_runtime_next("binary", next, opcode);
+  emit_operation(bcp, next, opcode);
 }
 
 // The values that are tracked instead of being on the stack.
@@ -1790,7 +1889,7 @@ void NativeGenerator::emit_relational(uint8* bcp, uint8* next, Opcode opcode, co
       emit_fast_result(next, "result");
     });
   }
-  emit_runtime_next("binary", next, opcode);
+  emit_operation(bcp, next, opcode);
 }
 
 // Finishes the fast path of a comparison that can also take a slow path. The
@@ -1854,7 +1953,7 @@ void NativeGenerator::emit_at(uint8* bcp, uint8* next) {
   for (auto& collection : collections_at(bcp, 1)) {
     emit_result_if(cat(collection.guard, "native_", collection.name, "_at(c, STACK_AT(1), STACK_AT(0), &result)"), 2, next);
   }
-  emit_runtime_next("at", next, 0);
+  emit_operation(bcp, next, INVOKE_AT);
 }
 
 void NativeGenerator::emit_at_put(uint8* bcp, uint8* next) {
@@ -1870,10 +1969,10 @@ void NativeGenerator::emit_at_put(uint8* bcp, uint8* next) {
       emit_goto(next);
     });
   }
-  emit_runtime_next("at_put", next, 0);
+  emit_operation(bcp, next, INVOKE_AT_PUT);
 }
 
-void NativeGenerator::emit_size(uint8* bcp, uint8* next, int selector) {
+void NativeGenerator::emit_size(uint8* bcp, uint8* next) {
   for (auto& collection : collections_at(bcp, 0)) {
     if (strcmp(collection.name, "string") == 0) {
       emit_result_if(cat(collection.guard, "native_string_size(STACK_AT(0), &result)"), 1, next);
@@ -1886,7 +1985,7 @@ void NativeGenerator::emit_size(uint8* bcp, uint8* next, int selector) {
       emit_goto(next);
     });
   }
-  emit_runtime_next("size", next, selector);
+  emit_operation(bcp, next, INVOKE_SIZE);
 }
 
 void NativeGenerator::emit_branch(uint8* target, const std::string& condition, bool is_back, uint8* entry) {
@@ -1990,38 +2089,76 @@ void NativeGenerator::emit_store_field(const char* instance, int field, bool nee
   line(cat(store, instance, ", ", field, ", value);"));
 }
 
-void NativeGenerator::emit_typecheck(uint8* bcp, Opcode opcode, bool is_as, int encoded, int length) {
+// Returns a condition for whether the value passes a type check. The types tell
+// us which classes the value can have, and we only have to tell those apart.
+// Often that means comparing with null, or knowing the answer already.
+std::string NativeGenerator::typecheck_condition(uint8* bcp, const std::string& value, bool is_interface, int encoded) const {
   bool is_nullable = (encoded & 1) != 0;
   int index = encoded >> 1;
-  bool is_interface = opcode == IS_INTERFACE || opcode == IS_INTERFACE_WIDE ||
-      opcode == AS_INTERFACE || opcode == AS_INTERFACE_WIDE;
-  auto check = [&](const char* target) {
-    if (is_interface) {
-      int offset = program_->interface_check_offsets[index];
-      line(cat(target, "NativeRuntime::is_interface(c, value, ", offset, ");"));
-    } else {
-      int start = program_->class_check_ids[2 * index];
-      int end = program_->class_check_ids[2 * index + 1];
-      line("unsigned id = native_class_id(value, SMI_ID);");
-      line(cat(target, start, " <= id && id < ", end, ";"));
-    }
+  int null_id = Smi::value(program_->null_class_id());
+  int smi_id = Smi::value(program_->smi_class_id());
+  auto passes = [&](int id) {
+    if (is_nullable && id == null_id) return true;
+    if (is_interface) return has_method(id, program_->interface_check_offsets[index]);
+    return program_->class_check_ids[2 * index] <= id && id < program_->class_check_ids[2 * index + 1];
   };
-  scope([&] {
-    line("Object* value = STACK_AT(0);");
-    if (is_nullable) {
-      line("bool result = value == c->null_object;");
-      if_("!result", [&] { check("result = "); });
-    } else {
-      check("bool result = ");
-    }
-    if (is_as) {
-      if_unlikely("!result", [&] {
-        emit_runtime_next("as_failure", bcp + length, bci(bcp + length));
-      });
-    } else {
-      stack_at_put(0, boolean("result"));
-    }
-  });
+
+  std::vector<TypeSet> input = types_->input(bci(bcp));
+  bool is_known = input.size() == 1 && !input[0].is_block();
+  // These are sorted.
+  std::vector<int> passing;
+  std::vector<int> failing;
+  for (int id = 0; id < program_->class_bits.length(); id++) {
+    if (is_known && !input[0].contains(id)) continue;
+    (passes(id) ? passing : failing).push_back(id);
+  }
+  if (failing.empty()) return "true";
+  if (passing.empty()) return "false";
+
+  auto is_only = [](const std::vector<int>& ids, int id) { return ids.size() == 1 && ids[0] == id; };
+  std::string is_null = value + " == c->null_object";
+  if (is_only(passing, null_id)) return is_null;
+  if (is_only(failing, null_id)) return value + " != c->null_object";
+  if (is_only(passing, smi_id)) return "native_is_smi(" + value + ")";
+  if (is_only(failing, smi_id)) return "!native_is_smi(" + value + ")";
+
+  auto passing_is_range = [&] {
+    return std::none_of(failing.begin(), failing.end(), [&](int id) { return passing.front() < id && id < passing.back(); });
+  };
+  std::string null_check;
+  auto null_probe = std::find(passing.begin(), passing.end(), null_id);
+  if (null_probe != passing.end() && !passing_is_range()) {
+    passing.erase(null_probe);
+    null_check = is_null + " || ";
+  }
+  if (!passing_is_range()) {
+    ASSERT(is_interface);
+    return cat(null_check, "NativeRuntime::is_interface(c, ", value, ", ", program_->interface_check_offsets[index], ")");
+  }
+  int first = passing.front();
+  int last = passing.back();
+  bool can_be_smi = !is_known || input[0].contains(smi_id);
+  std::string id = class_id_expression(value, can_be_smi);
+  if (first == last) return cat(null_check, id, " == ", first);
+  if (failing.front() > last) return cat(null_check, id, " <= ", last);
+  if (failing.back() < first) return cat(null_check, id, " >= ", first);
+  return cat(null_check, "native_is_between(", id, ", ", first, ", ", last, ")");
+}
+
+void NativeGenerator::emit_is(uint8* bcp, bool is_interface, int encoded) {
+  stack_at_put(0, boolean(typecheck_condition(bcp, stack_at(0), is_interface, encoded)));
+}
+
+void NativeGenerator::emit_as(uint8* bcp, uint8* next, int stack_offset, bool is_interface, int encoded) {
+  std::string condition = typecheck_condition(bcp, stack_at(stack_offset), is_interface, encoded);
+  if (condition != "true") {
+    if_unlikely("!(" + condition + ")", [&] {
+      // The failure consumes the value.
+      if (static_cast<Opcode>(*bcp) == AS_LOCAL) push(stack_at(stack_offset));
+      emit_runtime_next("as_failure", next, bci(next));
+    });
+  }
+  emit_goto(next);
 }
 
 void NativeGenerator::emit_tail_frame_move(int height, int outer_arity, int call_arity) {
@@ -2249,38 +2386,24 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
       break;
     case IS_CLASS:
     case IS_CLASS_WIDE:
-      emit_typecheck(bcp, opcode, false, arg(IS_CLASS_WIDE), length);
+      emit_is(bcp, false, arg(IS_CLASS_WIDE));
       break;
     case IS_INTERFACE:
     case IS_INTERFACE_WIDE:
-      emit_typecheck(bcp, opcode, false, arg(IS_INTERFACE_WIDE), length);
+      emit_is(bcp, true, arg(IS_INTERFACE_WIDE));
       break;
     case AS_CLASS:
     case AS_CLASS_WIDE:
-      emit_typecheck(bcp, opcode, true, arg(AS_CLASS_WIDE), length);
-      emit_goto(next);
+      emit_as(bcp, next, 0, false, arg(AS_CLASS_WIDE));
       break;
     case AS_INTERFACE:
     case AS_INTERFACE_WIDE:
-      emit_typecheck(bcp, opcode, true, arg(AS_INTERFACE_WIDE), length);
-      emit_goto(next);
+      emit_as(bcp, next, 0, true, arg(AS_INTERFACE_WIDE));
       break;
-    case AS_LOCAL: {
-      int local = byte1 >> 5;
-      int index = byte1 & 0x1f;
-      int start = program_->class_check_ids[2 * index];
-      int end = program_->class_check_ids[2 * index + 1];
-      scope([&] {
-        line(cat("Object* value = STACK_AT(", local, ");"));
-        line("unsigned id = native_class_id(value, SMI_ID);");
-        if_unlikely(cat("id < ", start, " || id >= ", end), [&] {
-          push("value");
-          emit_runtime_next("as_failure", next, bci(next));
-        });
-      });
-      emit_goto(next);
+    case AS_LOCAL:
+      // The class index has no room for a bit that says if null is allowed.
+      emit_as(bcp, next, byte1 >> 5, false, (byte1 & 0x1f) << 1);
       break;
-    }
     case INVOKE_STATIC:
       if (emit_inlined_leaf(info, bcp)) break;
       emit_call(program_->dispatch_table[wide1], next);
@@ -2296,7 +2419,7 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
       scope([&] {
         line(cat("Object** block = NativeRuntime::from_block(c, STACK_AT(", (byte1 - 1), "));"));
         line("NativeFn target = NATIVE_FN(*block);");
-      tail_call("target", address_of(label(next)), byte1, "t");
+        tail_call("target", address_of(label(next)), byte1, "t");
       });
       break;
     case INVOKE_LAMBDA_TAIL:
@@ -2346,7 +2469,7 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
             emit_fast_result(next, "equals == 1");
           });
         });
-        emit_runtime_next("binary", next, opcode);
+        emit_operation(bcp, next, opcode);
       } else {
         emit_runtime_next("binary", next, opcode);
       }
@@ -2385,7 +2508,7 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
       emit_at_put(bcp, next);
       break;
     case INVOKE_SIZE:
-      emit_size(bcp, next, wide1);
+      emit_size(bcp, next);
       break;
     case BRANCH:
       emit_goto(bcp + wide1);
@@ -2412,14 +2535,13 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
       emit_branch(bcp - wide1, condition, true, entry);
       break;
     }
-    case PRIMITIVE:
-    {
+    case PRIMITIVE: {
       int index = Utils::read_unaligned_uint16(bcp + 2);
       word y = (static_cast<word>(index) << 16) | (byte1 << 8) | module_infos[byte1][index].arity;
       spill();
       tail_call("NativeRuntime::primitive", address_of(label(next)), y, "NATIVE_OBJECT(&" + primitive_name(byte1, index) + ")");
-    }
       break;
+    }
     case THROW:
       emit_runtime("throw_exception", "nullptr", 0);
       break;
