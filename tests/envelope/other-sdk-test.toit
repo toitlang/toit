@@ -11,6 +11,7 @@ It has other bytecodes and primitives, and would crash or do arbitrary things.
 import expect show *
 import host.file
 import host.pipe
+import io show LITTLE-ENDIAN
 import system
 
 import .other-sdk-source as source
@@ -62,7 +63,10 @@ main args:
     // For example, because the other SDK lays out programs differently.
     // Every word of relocation bits is followed by one word per bit.
     bits := test.word-size * 8
-    file.write-contents --path=image (ByteArray 4 * 4096 / bits * (bits + 1))
+    no-version := ByteArray 4 * 4096 / bits * (bits + 1)
+    // The size in pages, at offset 30 of the header. The first word has relocation bits.
+    LITTLE-ENDIAN.put-uint16 no-version (test.word-size + 30) 4
+    file.write-contents --path=image no-version
     output = boot test {source.ACTION: "install", source.IMAGE: image}
     expect (output.contains "error: Container was built with an unknown SDK")
     expect (output.contains "images: 1")
