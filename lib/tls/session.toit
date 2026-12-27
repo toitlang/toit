@@ -138,6 +138,9 @@ class Session:
   bytes-before-next-record-header_ := 0
   outgoing-partial-header_ := #[]
   closed-for-write_ := false
+  // Several tasks may write at the same time, but the parts of a record must
+  // reach the transport together and in order.
+  write-mutex_/monitor.Mutex ::= monitor.Mutex
   outgoing-sequence-numbers-used_ := 0
   incoming-sequence-numbers-used_ := 0
 
@@ -237,34 +240,35 @@ class Session:
     else if symmetric-session_ or tls-group_:
       throw "TLS_ALREADY_HANDSHAKEN"
 
-    handshake-in-progress_ = monitor.Latch
-
     if session-state:
+      handshake-in-progress_ = monitor.Latch
       try:
         result := (ToitHandshake_ this).handshake
         set-up-symmetric-session_ result
         // Connected.
         return
       finally: | is-exception exception |
-        // If the task that is doing the handshake gets canceled,
-        // we have to be careful and clean up anyway.
-        critical-do:
-          if is-exception:
-            // The stream is in an unknown state. As for the full handshake,
-            // the session can't be used anymore.
-            symmetric-session_ = null
-            reader_ = null
-          value := is-exception ? exception.value : null
-          handshake-in-progress_.set value --exception=is-exception
-          handshake-in-progress_ = null
+        if is-exception:
+          // The stream is in an unknown state. As for the full handshake,
+          // the session can't be used anymore.
+          symmetric-session_ = null
+          reader_ = null
+        value := is-exception ? exception.value : null
+        latch := handshake-in-progress_
+        handshake-in-progress_ = null
+        latch.set-without-yield_ value --exception=is-exception
 
     tls-group := is-server ? tls-group-server_ : tls-group-client_
 
+    group := null
     token := null
     token-state/monitor.ResourceState_? := null
     tls-state/monitor.ResourceState_? := null
+    // Nothing may throw between this line and the 'try'. Otherwise other tasks would
+    // wait for a handshake that never ends.
+    handshake-in-progress_ = monitor.Latch
     try:
-      group := tls-group.use
+      group = tls-group.use
 
       // We allow the VM to prevent too many concurrent
       // handshakes because they are very memory intensive.
@@ -280,52 +284,62 @@ class Session:
       token-state = null
       if not reader_: throw "ALREADY_CLOSED"
 
-      // TODO(kasper): It would be great to be able to set
-      // the field after the successful handshake, but a
-      // good chunk of methods use the field indirectly as
-      // part of completing the handshake.
-      tls_ = tls-create_ group server-name_
-      tls-state = monitor.ResourceState_ group tls_
+      tls := tls-create_ group server-name_
+      // Set $tls_ right away so a concurrent $close clears it cleanly rather than
+      // racing with a local handle in 'finally'.
+      tls_ = tls
+      tls-state = monitor.ResourceState_ group tls
       handshake-state_ = tls-state
       handshake_ tls-state --session-state=session-state
 
+      // Without a symmetric session we need the resources until $close is called.
+      // Adding the finalizer allocates. If that failed during the cleanup below, then
+      // the tasks that wait for the handshake would never be notified.
+      if not symmetric-session_: add-finalizer this:: close
+
     finally: | is-exception exception |
-      // If the task that is doing the handshake gets canceled,
-      // we have to be careful and clean up anyway.
-      critical-do:
-        handshake-state_ = null
-        if token-state: token-state.dispose
-        if tls-state: tls-state.dispose
-        if is-exception: reader_ = null
+      // There might not be any memory left. If the token isn't released, then no
+      // task of any process can do a handshake anymore. The steps are in an order,
+      // so that those that need the least stack and memory come first. None of
+      // them yields, so a cancelation can't interrupt them.
+      handshake-state_ = null
+      if is-exception:
+        symmetric-session_ = null
+        reader_ = null
 
-        // Release the handshake token if we managed to create it. The token
-        // is a resource of the TLS group, so this must happen before the
-        // group can be torn down by the last 'unuse' below.
-        if token: tls-token-release_ token
+      // Release the handshake token if we managed to create it. The token
+      // is a resource of the TLS group, so this must happen before the
+      // group can be torn down by the last 'unuse' below.
+      if token: tls-token-release_ token
 
-        if is-exception or symmetric-session_ != null:
-          // We do not need the resources any more. Either
-          // because we're running in Toit mode using a
-          // symmetric session or because we failed to do
-          // the handshake.
-          // If the session was closed during the handshake, then $close
-          // has already closed the TLS resource.
-          if tls_:
-            tls-close_ tls_
-            tls_ = null
-          tls-group.unuse
-        else:
-          // Delay the closing of the TLS group and resource
-          // until $close is called.
-          tls-group_ = tls-group
-          add-finalizer this:: close
+      if is-exception or symmetric-session_ != null:
+        // We do not need the resources any more. Either
+        // because we're running in Toit mode using a
+        // symmetric session or because we failed to do
+        // the handshake.
+        // If the session was closed during the handshake, then $close
+        // has already closed the TLS resource.
+        if tls_:
+          tls-close_ tls_
+          tls_ = null
+        if group: tls-group.unuse
+      else:
+        // Delay the closing of the TLS group and resource
+        // until $close is called.
+        tls-group_ = tls-group
 
-        // Mark the handshake as no longer in progress and
-        // send back any exception to whoever may be waiting
-        // for the handshake to complete.
-        handshake-in-progress_.set (is-exception ? exception : null)
-            --exception=is-exception
-        handshake-in-progress_ = null
+      // Mark the handshake as no longer in progress and
+      // send back any exception to whoever may be waiting
+      // for the handshake to complete.
+      latch := handshake-in-progress_
+      handshake-in-progress_ = null
+      latch.set-without-yield_ (is-exception ? exception : null)
+          --exception=is-exception
+
+      // If this runs out of memory, then the finalizers of the states do it.
+      critical-do --no-respect-deadline:
+        if token-state: catch: token-state.dispose
+        if tls-state: catch: tls-state.dispose
 
   handshake_ tls-state/monitor.ResourceState_ --session-state/ByteArray?=null -> none:
     root-certificates.do: | root-certificate |
@@ -420,10 +434,24 @@ class Session:
 
   write data/io.Data from/int=0 to/int=data.byte-size:
     ensure-handshaken_
-    if symmetric-session_: return symmetric-session_.write data from to
-    if not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
+    return write-mutex_.do: write-locked_ data from to
+
+  write-locked_ data/io.Data from/int to/int -> int:
+    // Another task might have closed the session in the meantime.
+    if not symmetric-session_ and not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
+    try:
+      if symmetric-session_: return symmetric-session_.write data from to
+      return write-mbedtls_ data from to
+    finally: | is-exception _ |
+      // A part of a record might be lost. Everything that is sent after it would
+      // be garbage for the peer, so another write must not succeed.
+      // The error of the write is more important than one of the close.
+      if is-exception: critical-do --no-respect-deadline: catch: close
+
+  write-mbedtls_ data/io.Data from/int to/int -> int:
     sent := 0
     while true:
+      if not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
       if from == to:
         flush-outgoing_
         return sent
@@ -453,26 +481,29 @@ class Session:
   Consider using $close instead of this method.
   */
   close-write:
-    if not tls_: return
-    if closed-for-write_: return
-    while true:
-      result := tls-close-write_ tls_
-      if result is int and result < 0: tls-error_ tls_ -result
-      if result != TOIT-TLS-WANT-WRITE_: break
-      // The outgoing buffer is full; drain it and queue the alert again.
+    write-mutex_.do:
+      if not tls_: return
+      if closed-for-write_: return
+      while true:
+        if not tls_: return
+        result := tls-close-write_ tls_
+        if result is int and result < 0: tls-error_ tls_ -result
+        if result != TOIT-TLS-WANT-WRITE_: break
+        // The outgoing buffer is full; drain it and queue the alert again.
+        flush-outgoing_
+      if not tls_: return
       flush-outgoing_
-    flush-outgoing_
-    closed-for-write_ = true
+      closed-for-write_ = true
 
   /**
   Closes the TLS session and releases any resources associated with it.
   */
   close -> none:
+    if tls_:
+      tls-close_ tls_
+      tls_ = null
     // Some of the steps would throw in a canceled task.
     critical-do:
-      if tls_:
-        tls-close_ tls_
-        tls_ = null
       // If another task is doing the handshake, it might be waiting for a
       // notification that doesn't come anymore. It does the rest of the cleanup.
       if handshake-state_: handshake-state_.dispose
@@ -484,17 +515,21 @@ class Session:
         reader_.clear
         reader_.close
         reader_ = null
-      if writer_:
-        writer_.close
-        writer_ = null
       symmetric-session_ = null
+      if writer_:
+        writer := writer_
+        writer_ = null
+        // Fails if the peer has reset the connection. There is nothing left to shut
+        // down then, and the caller must still be able to close the connection.
+        catch: writer.close
 
   ensure-handshaken_:
     // TODO(kasper): It is a bit unfortunate that the $tls_ field
     // is set while we're doing the handshaking. Because of that
     // we have to check that $handshake-in-progress_ is null
     // before we can conclude that we're already handshaken.
-    if symmetric-session_ or (tls_ and not handshake-in-progress_): return
+    // The same is true for $symmetric-session_ when a session is resumed.
+    if not handshake-in-progress_ and (symmetric-session_ or tls_): return
     handshake
 
   // This takes any data that the MbedTLS callback has deposited in the
@@ -1146,17 +1181,16 @@ class TlsGroup_:
   constructor .is-server_:
 
   use -> ByteArray:
+    if not handle_: handle_ = tls-init_ is-server_
     users_++
-    if handle_: return handle_
-    return handle_ = tls-init_ is-server_
+    return handle_
 
   unuse -> none:
+    assert: users_ > 0
     users_--
     if users_ == 0:
       handle := handle_
       handle_ = null
-      // The handle is null if $use failed in tls-init_. The error from that
-      // failure must not be replaced by a failing deinit of a null handle.
       if handle: tls-deinit_ handle
 
 /**
