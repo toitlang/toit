@@ -20,6 +20,7 @@ import fs
 import host.directory
 import host.file
 import io
+import system
 import tar
 
 import ..lsp.server.compiler as lsp
@@ -67,6 +68,8 @@ create-source-archive path/string --ui/cli.Ui -> ByteArray:
 /**
 Unpacks the source $archive below the $root directory, and returns its
   entry path and its package cache paths, relative to the $root.
+
+Throws if one of the paths isn't below the $root.
 */
 unpack-source-archive archive/ByteArray --root/string -> Map:
   entry/string? := null
@@ -78,12 +81,19 @@ unpack-source-archive archive/ByteArray --root/string -> Map:
       entry = (json.decode content)[0]
     else if name == "/<package-cache-paths>":
       cache-paths = (content.to-string.split "\n").filter: it != ""
-    else if name.starts-with "/" and not name.starts-with "/<" and not name.contains "/../":
+    else if name.starts-with "/" and not name.starts-with "/<":
+      check-archive-path_ name
       path := "$root$name"
       directory.mkdir --recursive (fs.dirname path)
       file.write-contents content --path=path
   if not entry: throw "Source archive without an entry"
+  check-archive-path_ entry
+  cache-paths.do: check-archive-path_ it
   return { "entry": entry, "package-cache-paths": cache-paths }
+
+check-archive-path_ path/string -> none:
+  segments := (system.platform == system.PLATFORM-WINDOWS ? (path.replace --all "\\" "/") : path).split "/"
+  if not path.starts-with "/" or segments.contains "..": throw "Invalid path in source archive: $path"
 
 /**
 Compiles the program in the source $archive to a snapshot with the compiler

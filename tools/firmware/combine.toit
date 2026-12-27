@@ -133,8 +133,11 @@ compile-system-program sources/Map
   // Packages with the same URL and version are the same, so all programs
   // can use all the package caches.
   cache-paths := []
-  sources.do: | name/string archive/ByteArray |
-    root := "$tmp-dir/sources/$name"
+  // The names of the containers come from the envelope, so they must not be
+  // used in paths.
+  index := 0
+  sources.do --values: | archive/ByteArray |
+    root := "$tmp-dir/sources/$(index++)"
     unpacked := unpack-source-archive archive --root=root
     // The sources are shown with the paths they had when they were installed.
     arguments.add-all ["--combine-root", root, "--combine", "$root$unpacked["entry"]"]

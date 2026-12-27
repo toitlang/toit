@@ -183,6 +183,11 @@ all its containers must have their sources, and containers that aren't in
 the firmware can't be installed. The recipe names the library with the
 bytecode loop and the stub that replaces it.
 
+Envelopes can come from anywhere, so extracting native firmware must not run
+code from them. The firmware tool therefore rejects recipes with arguments that
+it doesn't know (`tools/firmware/native_recipe.toit`). A build that needs a new
+argument has to add it there.
+
 The native code of each program registers itself with the runtime, which
 matches it with the image of the program by the uuid of its snapshot. A
 container that is compiled to native code on its own is in the firmware with

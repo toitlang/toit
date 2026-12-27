@@ -26,6 +26,7 @@ import tar
 import zlib
 
 import .combine
+import .native-recipe
 import .sdk
 import .sources
 
@@ -70,7 +71,7 @@ build-native-esp32-firmware envelope/Envelope plan/ContainerPlan -> NativeEsp32F
   check-native-support recipe --envelope=envelope --chip=chip --ui=ui
   // Find the tools before doing any of the work.
   cxx := find-riscv-compiler_ --ui=ui
-  linker := find-riscv-linker_ recipe["linker"] --ui=ui
+  linker := find-riscv-linker_ NATIVE-LINKER --ui=ui
   if not esptool:
     ui.abort "Native firmware needs esptool. Install it, or set ESPTOOL_PATH."
 
@@ -145,7 +146,7 @@ The code is the code of firmware, which has the images of the programs
 */
 compile-native-code_ envelope/Envelope plan/ContainerPlan --compiler/List --tmp-dir/string --ui/cli.Ui -> List:
   objects := []
-  system := compile-to-object_ SYSTEM-CONTAINER-NAME envelope --compiler=compiler --tmp-dir=tmp-dir --ui=ui:
+  system := compile-to-object_ SYSTEM-CONTAINER-NAME envelope --file-name="system" --compiler=compiler --tmp-dir=tmp-dir --ui=ui:
     | arguments/List |
       // The system program mostly waits for things, so on its own it only
       // has to be small.
@@ -153,10 +154,14 @@ compile-native-code_ envelope/Envelope plan/ContainerPlan --compiler/List --tmp-
       compile-system-program plan.combined --envelope=envelope --tmp-dir=tmp-dir --ui=ui arguments
   objects.add system
 
+  // The names of the containers come from the envelope, so they must not be
+  // used in paths.
+  index := 0
   plan.separate.do: | name/string archive/ByteArray |
-    object := compile-to-object_ name envelope --compiler=compiler --tmp-dir=tmp-dir --ui=ui:
+    file-name := "container-$(index++)"
+    object := compile-to-object_ name envelope --file-name=file-name --compiler=compiler --tmp-dir=tmp-dir --ui=ui:
       | arguments/List |
-        root := "$tmp-dir/separate/$name"
+        root := "$tmp-dir/separate/$file-name"
         unpacked := unpack-source-archive archive --root=root
         // The sources are shown with the paths they had when they were installed.
         run-compiler ["-O2", "--source-root", root] + arguments + ["$root$unpacked["entry"]"]
@@ -169,15 +174,20 @@ compile-native-code_ envelope/Envelope plan/ContainerPlan --compiler/List --tmp-
 
 /**
 Compiles the container with the given $name to an object file, and returns
-  its path.
+  its path. The files that this creates in the $tmp-dir have the given $file-name.
 
 Calls the $generate block with the compiler arguments that generate the C++
   code and the snapshot of the container.
 */
-compile-to-object_ name/string envelope/Envelope --compiler/List --tmp-dir/string --ui/cli.Ui [generate] -> string:
-  source := "$tmp-dir/$(name).cc"
-  snapshot := "$tmp-dir/$(name).snapshot"
-  object := "$tmp-dir/$(name).o"
+compile-to-object_ name/string envelope/Envelope -> string
+    --file-name/string
+    --compiler/List
+    --tmp-dir/string
+    --ui/cli.Ui
+    [generate]:
+  source := "$tmp-dir/$(file-name).cc"
+  snapshot := "$tmp-dir/$(file-name).snapshot"
+  object := "$tmp-dir/$(file-name).o"
   generate.call ["--native-firmware", snapshot, "-o", source]
   envelope.entries[name] = read-compiled-snapshot snapshot --envelope=envelope --ui=ui
   run-tool_ compiler + ["-c", source, "-o", object] --ui=ui
@@ -322,6 +332,9 @@ check-native-support recipe/Map --envelope/Envelope --chip/string? --ui/cli.Ui -
       ui.abort "The native support isn't for this host envelope."
   else if recipe["chip"] != chip:
     ui.abort "The native support is for $recipe["chip"], but the envelope is for $chip."
+  // The envelope can come from anywhere, and must not run code on this machine.
+  check-native-recipe recipe --is-host=envelope.is-host: | message/string |
+    ui.abort "The native support of the envelope isn't valid: $message."
 
 // The toitlang/sysroots release that host envelopes for other architectures
 // are built with. See TOITLANG_SYSROOTS in the Makefile.
