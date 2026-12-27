@@ -239,54 +239,10 @@ jobs:
     if: needs.build-and-upload.outputs.run-aur-flow == 'true'
 
     steps:
-      # This shouldn't be necessary, but the archlinux-package-action
-      # doesn't work without it.
       - uses: actions/checkout@v7
 
-      - name: Ssh
-        env:
-          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-        run: |
-          echo "$AUR_SSH_KEY" > ${{ github.workspace }}/aur_ssh_key
-          chmod 600 ${{ github.workspace }}/aur_ssh_key
-
-          mkdir -p $HOME/.ssh
-          echo "Host aur.archlinux.org" >> $HOME/.ssh/config
-          echo "  IdentityFile ${{ github.workspace }}/aur_ssh_key" >> $HOME/.ssh/config
-          echo "  User aur" >> $HOME/.ssh/config
-
-          ssh-keyscan -H aur.archlinux.org > $HOME/.ssh/known_hosts
-
-      - name: Fetch AUR package
-        run: |
-          git clone ssh://aur@aur.archlinux.org/toit.git
-
-      - name: Configure git
-        run: |
-          cd toit
-          git config user.email "leon@toit.io"
-          git config user.name "Leon Gungadin Mogensen"
-
-      - name: Update AUR package
-        shell: bash
-        run: |
-          cd toit
-          sed -i "s/_pkgver=.*/_pkgver=\"${{ needs.build-and-upload.outputs.version }}\"/g" PKGBUILD
-          sed -i "s/pkgrel=.*/pkgrel=1/g" PKGBUILD
-
-      - name: Update pkgsums and .SRCINFO for toit
-        uses: toitlang/archlinux-package-action@main
+      - uses: ./actions/update-aur
         with:
-          path: toit
-          flags: ''
-          namcap: false
-          updpkgsums: true
-          srcinfo: true
-
-      - name: Upload toit
-        run: |
-          cd toit
-          cat PKGBUILD
-          cat .SRCINFO
-          git commit -am "Update to version ${{ needs.build-and-upload.outputs.version }}"
-          git push origin master
+          package: toit
+          version: ${{ needs.build-and-upload.outputs.version }}
+          ssh-key: ${{ secrets.AUR_SSH_KEY }}
