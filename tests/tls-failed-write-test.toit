@@ -12,6 +12,7 @@ import io show BIG-ENDIAN
 import monitor
 import net
 import net.tcp
+import net.x509 as net
 import tls
 import tls.session as tls-session
 
@@ -38,34 +39,67 @@ network := net.open
 
 main:
   with-timeout --ms=30_000:
-    server := network.tcp-listen 0
-    done := monitor.Latch
-    task::
-      socket := server.accept
-      handshake socket
-      // Don't read anything, so that the client can't write everything.
-      done.get
-      socket.close
-    socket := tls.Socket.client (network.tcp-connect "localhost" server.local-address.port)
-        --server-name="localhost"
-        --skip-certificate-validation
-    socket.handshake
-    expect-equals tls.SESSION-MODE-MBED-TLS socket.session-mode
-
-    // This task waits until the first write has failed.
-    waiting-error := monitor.Latch
-    task::
-      sleep --ms=100
-      waiting-error.set (catch: socket.out.write "waiting")
-    expect-throw DEADLINE-EXCEEDED-ERROR:
-      with-timeout --ms=500: socket.out.write (ByteArray 20_000_000)
-    expect-not-null waiting-error.get
-    expect-not-null (catch: socket.out.write "later")
-
-    done.set true
-    socket.close
-    server.close
+    test-mbedtls
+    test-toit
   network.close
+
+test-mbedtls:
+  server := network.tcp-listen 0
+  done := monitor.Latch
+  task::
+    socket := server.accept
+    handshake socket
+    // Don't read anything, so that the client can't write everything.
+    done.get
+    socket.close
+  socket := tls.Socket.client (network.tcp-connect "localhost" server.local-address.port)
+      --server-name="localhost"
+      --skip-certificate-validation
+  socket.handshake
+  expect-equals tls.SESSION-MODE-MBED-TLS socket.session-mode
+
+  // This task waits until the first write has failed.
+  waiting-error := monitor.Latch
+  task::
+    sleep --ms=100
+    waiting-error.set (catch: socket.out.write "waiting")
+  expect-throw DEADLINE-EXCEEDED-ERROR:
+    with-timeout --ms=500: socket.out.write (ByteArray 20_000_000)
+  expect-not-null waiting-error.get
+  expect-not-null (catch: socket.out.write "later")
+
+  done.set true
+  socket.close
+  server.close
+
+test-toit:
+  certificate := tls.Certificate (net.Certificate.parse (base64.decode SERVER-CERTIFICATE)) SERVER-KEY
+  server := network.tcp-listen 0
+  done := monitor.Latch
+  task::
+    session := tls.Socket.server server.accept --certificate=certificate
+    session.handshake
+    // Don't read anything, so that the client can't write everything.
+    done.get
+    session.close
+  socket := tls.Socket.client (network.tcp-connect "localhost" server.local-address.port)
+      --server-name="localhost"
+      --skip-certificate-validation
+  socket.handshake
+  expect-equals tls.SESSION-MODE-TOIT socket.session-mode
+
+  waiting-error := monitor.Latch
+  task::
+    sleep --ms=100
+    waiting-error.set (catch: socket.out.write "waiting")
+  expect-throw DEADLINE-EXCEEDED-ERROR:
+    with-timeout --ms=500: socket.out.write (ByteArray 20_000_000)
+  expect-not-null waiting-error.get
+  expect-not-null (catch: socket.out.write "later")
+
+  done.set true
+  socket.close
+  server.close
 
 /**
 Does the server side of a full TLS 1.2 handshake (RFC 5246, section 7.3) with

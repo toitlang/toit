@@ -409,19 +409,20 @@ class Session:
 
   write-locked_ data/io.Data from/int to/int -> int:
     // Another task might have closed the session in the meantime.
-    if symmetric-session_: return symmetric-session_.write data from to
-    if not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
+    if not symmetric-session_ and not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
     try:
+      if symmetric-session_: return symmetric-session_.write data from to
       return write-mbedtls_ data from to
     finally: | is-exception _ |
       // A part of a record might be lost. Everything that is sent after it would
       // be garbage for the peer, so another write must not succeed.
       // The error of the write is more important than one of the close.
-      if is-exception: critical-do: catch: close
+      if is-exception: critical-do --no-respect-deadline: catch: close
 
   write-mbedtls_ data/io.Data from/int to/int -> int:
     sent := 0
     while true:
+      if not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
       if from == to:
         flush-outgoing_
         return sent
@@ -451,16 +452,19 @@ class Session:
   Consider using $close instead of this method.
   */
   close-write:
-    if not tls_: return
-    if closed-for-write_: return
-    while true:
-      result := tls-close-write_ tls_
-      if result is int and result < 0: tls-error_ tls_ -result
-      if result != TOIT-TLS-WANT-WRITE_: break
-      // The outgoing buffer is full; drain it and queue the alert again.
+    write-mutex_.do:
+      if not tls_: return
+      if closed-for-write_: return
+      while true:
+        if not tls_: return
+        result := tls-close-write_ tls_
+        if result is int and result < 0: tls-error_ tls_ -result
+        if result != TOIT-TLS-WANT-WRITE_: break
+        // The outgoing buffer is full; drain it and queue the alert again.
+        flush-outgoing_
+      if not tls_: return
       flush-outgoing_
-    flush-outgoing_
-    closed-for-write_ = true
+      closed-for-write_ = true
 
   /**
   Closes the TLS session and releases any resources associated with it.
