@@ -30,9 +30,15 @@
 #include <esp_bt.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <nimble/nimble_port.h>
 #include <nimble/nimble_port_freertos.h>
 #include <soc/soc_caps.h>
+#include <os/queue.h>
+extern "C" {  // The header itself does not have it. Must come before "ble_hs.h".
+#include <host/ble_hs_stop.h>
+}
 #include <host/ble_hs.h>
 #undef min
 #undef max
@@ -1245,7 +1251,10 @@ class BleAdapterResource : public BleResource, public Thread {
 #endif
       return err;
     }
+    // Everything that is needed for stopping is allocated here. See `stop`.
+    ble_npl_event_init(&stop_event_, on_stop_event, this);
     if (!spawn(CONFIG_NIMBLE_TASK_STACK_SIZE)) {
+      ble_npl_event_deinit(&stop_event_);
       nimble_port_deinit();
       return ESP_ERR_NO_MEM;
     }
@@ -1263,11 +1272,11 @@ class BleAdapterResource : public BleResource, public Thread {
     group()->token_resource_map.compact();
 
     if (running_) {
-      // The `nimble_port_stop` will potentially post an event on the
-      // toit-thread. However, contrary to all other callbacks, it will
-      // wait for that callback to finish. This means, that we are not allowed
-      // to hold the BLE lock when calling this function.
-      FATAL_IF_NOT_ESP_OK(nimble_port_stop());
+      // Stopping will potentially post an event on the toit-thread. However,
+      // contrary to all other callbacks, it will wait for that callback to
+      // finish. This means, that we are not allowed to hold the BLE lock when
+      // calling this function.
+      stop();
 
       // We still aren't allowed to take the lock, since the BLE thread needs to be
       // able to dispatch its last events.
@@ -1278,7 +1287,10 @@ class BleAdapterResource : public BleResource, public Thread {
       BleServiceResource::dispose_gatt_svcs(nimble_services_);
     }
 
-    if (running_) nimble_port_deinit();
+    if (running_) {
+      ble_npl_event_deinit(&stop_event_);
+      nimble_port_deinit();
+    }
 
     ble_pool.put(id_);
 
@@ -1414,7 +1426,12 @@ class BleAdapterResource : public BleResource, public Thread {
 
  protected:
   void entry() override {
-    nimble_port_run();
+    // The same as `nimble_port_run`, but with our own event for stopping.
+    ble_npl_event* event;
+    do {
+      event = ble_npl_eventq_get(nimble_port_get_dflt_eventq(), BLE_NPL_TIME_FOREVER);
+      if (event) ble_npl_event_run(event);
+    } while (event != &stop_event_);
   }
 
  private:
@@ -1439,8 +1456,31 @@ class BleAdapterResource : public BleResource, public Thread {
   bool started_ = false;
   /// Whether NimBLE has been initialized and its thread is running.
   bool running_ = false;
+  // Used by `stop`.
+  StaticSemaphore_t stopped_storage_;
+  SemaphoreHandle_t stopped_ = xSemaphoreCreateBinaryStatic(&stopped_storage_);
+  ble_hs_stop_listener stop_listener_{};
+  ble_npl_event stop_event_{};
 
   static BleAdapterResource* instance_;
+
+  static void on_host_stopped(int status, void* arg) {
+    xSemaphoreGive(static_cast<BleAdapterResource*>(arg)->stopped_);
+  }
+
+  static void on_stop_event(ble_npl_event* event) {
+    xSemaphoreGive(static_cast<BleAdapterResource*>(ble_npl_event_get_arg(event))->stopped_);
+  }
+
+  /// Stops the host and then the loop of the NimBLE thread.
+  /// Does the same as `nimble_port_stop`, but doesn't need any memory. That function
+  /// creates a semaphore, doesn't notice if that fails, and then crashes.
+  void stop() {
+    FATAL_IF_NOT_ESP_OK(ble_hs_stop(&stop_listener_, on_host_stopped, this));
+    xSemaphoreTake(stopped_, portMAX_DELAY);
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &stop_event_);
+    xSemaphoreTake(stopped_, portMAX_DELAY);
+  }
 
   void delete_if_able() {
     if (state_ == CLOSED && central_manager_ == null && peripheral_manager_ == null) {
