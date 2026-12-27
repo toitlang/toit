@@ -49,6 +49,7 @@ import .firmware.zephyr as firmware-zephyr
 import .firmware.nrf-cli as firmware-nrf-cli
 import .firmware.nrf-flash as firmware-nrf-flash
 import .firmware.image-details as image-details
+import .firmware.native-recipe
 import .image
 import .lsp.server.compiler as lsp
 import .lsp.server.documents show Documents
@@ -952,8 +953,11 @@ compile-system-with-programs_ sources/Map --tmp-dir/string --ui/cli.Ui output-ar
     ui.abort "The SDK doesn't have the sources of the system program ($system-source)."
   arguments := [compiler-path_ sdk-lib, "-O2"]
   cache-paths := []
-  sources.do: | name/string archive/ByteArray |
-    root := "$tmp-dir/sources/$name"
+  // The names of the containers come from the envelope, so they must not be
+  // used in paths.
+  index := 0
+  sources.do --values: | archive/ByteArray |
+    root := "$tmp-dir/sources/$(index++)"
     unpacked := unpack-source-archive_ archive --root=root
     // The sources are shown with the paths they had when they were installed.
     arguments.add-all ["--combine-root", root, "--combine", "$root$unpacked["entry"]"]
@@ -1001,7 +1005,7 @@ build-native-firmware_ envelope/Envelope sources/Map
       --name="esp-clang"
       --install="Install it with 'idf_tools.py install esp-clang' from ESP-IDF"
       --ui=ui
-  linker := find-native-tool_ "TOIT_NATIVE_LINKER" "riscv32-esp-elf/*/riscv32-esp-elf/bin/$recipe["linker"]"
+  linker := find-native-tool_ "TOIT_NATIVE_LINKER" "riscv32-esp-elf/*/riscv32-esp-elf/bin/$NATIVE-LINKER"
       --name="the RISC-V toolchain of ESP-IDF"
       --install="Install the tools of ESP-IDF"
       --ui=ui
@@ -1031,12 +1035,15 @@ build-native-firmware_ envelope/Envelope sources/Map
     // The other containers are compiled to native code on their own. Their
     // snapshots replace the ones in the envelope, because their images have
     // the headers of the methods instead of the bytecodes.
+    // The names come from the envelope, so they must not be used in paths.
+    index := 0
     separate.do: | name/string archive/ByteArray |
-      root := "$tmp-dir/separate/$name"
+      id := "container-$(index++)"
+      root := "$tmp-dir/separate/$id"
       unpacked := unpack-source-archive_ archive --root=root
-      container-cc := "$tmp-dir/$(name).cc"
-      container-o := "$tmp-dir/$(name).o"
-      container-snapshot := "$tmp-dir/$(name).snapshot"
+      container-cc := "$tmp-dir/$(id).cc"
+      container-o := "$tmp-dir/$(id).o"
+      container-snapshot := "$tmp-dir/$(id).snapshot"
       arguments := [
         compiler-path_ find-sdk-lib_, "-O2",
         // The sources are shown with the paths they had when they were installed.
@@ -1173,6 +1180,9 @@ check-native-support_ recipe/Map --envelope/Envelope --ui/cli.Ui -> none:
     ui.abort "The native support has version $recipe["version"], but $NATIVE-SUPPORT-VERSION is supported."
   if recipe["sdk-version"] != envelope.sdk-version:
     ui.abort "The native support is for $recipe["sdk-version"], but the envelope is for $envelope.sdk-version."
+  // The envelope can come from anywhere, and must not run code on this machine.
+  check-native-recipe recipe: | message/string |
+    ui.abort "The native support of the envelope isn't valid: $message."
   chip := (Esp32Binary envelope.entries[AR-ENTRY-ESP32-FIRMWARE-BIN]).chip-name
   if recipe["chip"] != chip:
     ui.abort "The native support is for $recipe["chip"], but the envelope is for $chip."
@@ -1223,6 +1233,8 @@ native-support-remove invocation/cli.Invocation -> none:
 /**
 Unpacks the source $archive below the $root directory, and returns its
   entry path and its package cache paths, relative to the $root.
+
+Throws if one of the paths isn't below the $root.
 */
 unpack-source-archive_ archive/ByteArray --root/string -> Map:
   entry/string? := null
@@ -1234,12 +1246,19 @@ unpack-source-archive_ archive/ByteArray --root/string -> Map:
       entry = (json.decode content)[0]
     else if name == "/<package-cache-paths>":
       cache-paths = (content.to-string.split "\n").filter: it != ""
-    else if name.starts-with "/" and not name.starts-with "/<" and not name.contains "/../":
+    else if name.starts-with "/" and not name.starts-with "/<":
+      check-archive-path_ name
       path := "$root$name"
       directory.mkdir --recursive (fs.dirname path)
       file.write-contents content --path=path
   if not entry: throw "Source archive without an entry"
+  check-archive-path_ entry
+  cache-paths.do: check-archive-path_ it
   return { "entry": entry, "package-cache-paths": cache-paths }
+
+check-archive-path_ path/string -> none:
+  segments := (platform == system.PLATFORM-WINDOWS ? (path.replace --all "\\" "/") : path).split "/"
+  if not path.starts-with "/" or segments.contains "..": throw "Invalid path in source archive: $path"
 
 /**
 Combines the containers of the $envelope that have their sources with the
