@@ -28,5 +28,12 @@
 
 namespace toit {
 
+// The result of the primitives that the platform doesn't have. It is marked
+// as an error, but there is no object behind it. The runtime calls the lookup
+// failure of the program for it, like the bytecode loop does if it doesn't
+// find the primitive. See native_module_stubs.cc.
+inline Object* missing_primitive() {
+  return reinterpret_cast<Object*>(Object::MARKED_TAG);
+}
 
 }  // namespace toit

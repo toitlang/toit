@@ -13,18 +13,18 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
+#include "native.h"
 #include "primitive.h"
-#include "objects_inline.h"
-#include "process.h"
 
 namespace toit {
 
 // Generated native code calls the primitives it uses directly. This is the
 // last library on the link line, so these are only used for the primitives
-// that the platform doesn't have. Calling them fails when the program runs.
-#define PRIMITIVE_STUB(name, arity)                                                    \
-  __attribute__((weak)) Object* p_##name(Process* process, Object** __args) {          \
-    return Primitive::mark_as_error(process->program()->unimplemented());              \
+// that the platform doesn't have. Calling them throws PRIMITIVE_LOOKUP_FAILED,
+// which is how libraries find out what the platform supports.
+#define PRIMITIVE_STUB(name, arity)                                \
+  __attribute__((weak)) Object* p_##name(Process*, Object**) {     \
+    return missing_primitive();                                    \
   }
 #define MODULE_STUB(name, entries) namespace name##_module { entries(PRIMITIVE_STUB) }
 MODULES(MODULE_STUB)

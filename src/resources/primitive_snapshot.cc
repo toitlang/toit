@@ -41,9 +41,13 @@ PRIMITIVE(launch) {
     size = size_encoder.size();
   }
 
-  // Native executables can only run the programs that are compiled into them.
   ProgramImage image = Interpreter::spawn_image(program_id.address(), bytes.address(), bytes.length());
-  if (!image.is_valid()) FAIL(UNSUPPORTED);
+  if (!image.is_valid()) {
+    // Without the bytecode loop, only the programs that are compiled into the
+    // executable can run. Otherwise, the snapshot is malformed.
+    if (!Interpreter::has_bytecodes()) FAIL(UNSUPPORTED);
+    FAIL(INVALID_ARGUMENT);
+  }
 
   uint8* buffer = null;
   { HeapTagScope scope(ITERATE_CUSTOM_TAGS + EXTERNAL_BYTE_ARRAY_MALLOC_TAG);

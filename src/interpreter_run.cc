@@ -285,12 +285,16 @@ inline bool intrinsic_ushr(Object* a, Object* b, Smi** result) {
   return true;
 }
 
+bool Interpreter::has_bytecodes() {
+  return true;
+}
+
 // Bytecodes start where the code of the method starts.
 Object* Interpreter::start_address(uint8* bcp) {
   return reinterpret_cast<Object*>(bcp);
 }
 
-#ifndef TOIT_FREERTOS
+#ifndef TOIT_EMBEDDED
 ProgramImage Interpreter::spawn_image(const uint8* id, const uint8* snapshot, word length) {
   return Snapshot(snapshot, length).read_image(id);
 }

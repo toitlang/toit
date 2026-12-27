@@ -21,6 +21,7 @@ ARGUMENTS = ["foo", "bar", "gee"]
 # These look at how they are run, or print timings. The first two
 # behave the same way in executables that have bytecodes.
 EXPECTED_DIFFERENCES = {
+  "tests/message-encoding-size-test.toit",
   "tests/program-name-test.toit",
   "tests/program-path-test.toit",
   "tests/rpc-test.toit",
