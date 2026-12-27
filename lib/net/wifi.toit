@@ -10,6 +10,31 @@ CONFIG-PASSWORD  /string ::= "wifi.password"
 
 /** Enables IPv6 autoconfiguration on the Toit TCP/IP provider. */
 CONFIG-IPV6      /string ::= "wifi.ipv6"
+
+/**
+The size in bytes of the largest UDP datagram that sockets receive.
+
+Only used by the Toit TCP/IP provider, which drops larger datagrams. The default is
+  1472, the largest size that fits into a single packet. The maximum is 8144.
+*/
+CONFIG-UDP-MAX-DATAGRAM-SIZE /string ::= "wifi.udp.max-datagram-size"
+/**
+The number of received UDP datagrams that can wait in each socket.
+
+Only used by the Toit TCP/IP provider, which drops datagrams when a socket already has
+  that many. The default is 4. The datagrams must also fit into
+  $CONFIG-UDP-MAX-BYTES.
+*/
+CONFIG-UDP-MAX-DATAGRAMS /string ::= "wifi.udp.max-datagrams"
+/**
+The number of bytes that received UDP datagrams can use while they wait in a socket.
+
+Only used by the Toit TCP/IP provider. The default is 4096, or
+  $CONFIG-UDP-MAX-DATAGRAM-SIZE if that is more. Every socket can use that
+  much of the memory of the system process.
+*/
+CONFIG-UDP-MAX-BYTES /string ::= "wifi.udp.max-bytes"
+
 CONFIG-BROADCAST /string ::= "wifi.broadcast"
 CONFIG-CHANNEL   /string ::= "wifi.channel"
 

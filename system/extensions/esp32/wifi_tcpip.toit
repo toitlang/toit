@@ -6,7 +6,7 @@ import encoding.tison
 import log
 import net
 import net.wifi as wifi
-import net.tcpip show Stack Effects RawWifiLink StackNetwork InterfaceConfig DhcpServerConfig TcpPolicy
+import net.tcpip show Stack Effects RawWifiLink StackNetwork InterfaceConfig DhcpServerConfig TcpPolicy UdpReceivePolicy
 import net.tcpip.network show TcpSocket_
 import system
 import system.assets
@@ -101,7 +101,9 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProviderBase:
         --no-power-save  // Keep the frame receive path responsive.
     network/WifiStackNetwork_? := null
     try:
-      network = configuration.ap ? (WifiStackNetwork_.ap radio memory_) : (WifiStackNetwork_.sta radio memory_)
+      network = configuration.ap
+          ? (WifiStackNetwork_.ap radio memory_ --udp-policy=configuration.udp-policy)
+          : (WifiStackNetwork_.sta radio memory_ --udp-policy=configuration.udp-policy)
       memory_.attach network
       if configuration.ipv6: network.enable-ipv6
       if configuration.ap:
@@ -185,6 +187,9 @@ class WifiConfiguration_:
   ipv6/bool
   channel/int
   broadcast/bool
+  udp-policy/UdpReceivePolicy
+  /** Whether the configuration has any UDP limits. */
+  has-udp-limits/bool
 
   constructor config/Map --.ap:
     name := config.get wifi.CONFIG-SSID
@@ -197,12 +202,34 @@ class WifiConfiguration_:
     channel = ap ? (config.get wifi.CONFIG-CHANNEL --if-absent=: 1) : 0
     if ap and not 1 <= channel <= 13: throw "wifi channel must be between 1 and 13"
     broadcast = ap ? (config.get wifi.CONFIG-BROADCAST --if-absent=: true) : true
+    udp-policy = parse-udp-policy_ config
+    has-udp-limits = config.contains wifi.CONFIG-UDP-MAX-DATAGRAM-SIZE
+        or config.contains wifi.CONFIG-UDP-MAX-DATAGRAMS
+        or config.contains wifi.CONFIG-UDP-MAX-BYTES
+
+  static parse-udp-policy_ config/Map -> UdpReceivePolicy:
+    defaults := UdpReceivePolicy
+    size := config.get wifi.CONFIG-UDP-MAX-DATAGRAM-SIZE --if-absent=: defaults.max-datagram-size
+    // The fragments of larger datagrams would be dropped.
+    if not 0 < size <= UdpReceivePolicy.MAX-REASSEMBLED-SIZE:
+      throw "wifi udp datagram size must be between 1 and $UdpReceivePolicy.MAX-REASSEMBLED-SIZE"
+    datagrams := config.get wifi.CONFIG-UDP-MAX-DATAGRAMS --if-absent=: defaults.max-datagrams
+    if datagrams <= 0: throw "wifi udp datagram count must be positive"
+    bytes := config.get wifi.CONFIG-UDP-MAX-BYTES --if-absent=: max defaults.max-bytes size
+    if bytes < size: throw "wifi udp bytes must not be less than the datagram size"
+    return UdpReceivePolicy --max-datagram-size=size --max-datagrams=datagrams --max-bytes=bytes
 
   check-compatible requested/WifiConfiguration_ -> none:
     if ssid != requested.ssid or password != requested.password:
       if ap: throw "wifi already established with different credentials"
       throw "wifi already connected with different credentials"
     if requested.ipv6 and not ipv6: throw "wifi already open without IPv6"
+    if requested.has-udp-limits:
+      wanted := requested.udp-policy
+      if wanted.max-datagram-size > udp-policy.max-datagram-size
+          or wanted.max-datagrams > udp-policy.max-datagrams
+          or wanted.max-bytes > udp-policy.max-bytes:
+        throw "wifi already open with smaller UDP limits"
     if channel != requested.channel: throw "wifi already established on channel $channel"
     if broadcast != requested.broadcast:
       no := requested.broadcast ? "no " : ""
@@ -295,12 +322,15 @@ class WifiStackNetwork_ extends StackNetwork:
   radio/RawWifiLink
   memory_/WifiMemory_
 
-  constructor.sta .radio .memory_:
-    super.unconfigured "wifi:sta" radio radio.mac --mtu=radio.mtu --tcp-policy=(TcpPolicy --transfer-reads)
+  constructor.sta .radio .memory_ --udp-policy/UdpReceivePolicy:
+    super.unconfigured "wifi:sta" radio radio.mac --mtu=radio.mtu
+        --tcp-policy=(TcpPolicy --transfer-reads)
+        --udp-policy=udp-policy
 
-  constructor.ap .radio .memory_:
+  constructor.ap .radio .memory_ --udp-policy/UdpReceivePolicy:
     super "wifi:ap" radio (InterfaceConfig radio.mac RawWifiServiceProvider.AP-ADDRESS_ --mtu=radio.mtu)
         --tcp-policy=(TcpPolicy --transfer-reads)
+        --udp-policy=udp-policy
 
   apply-budget budget/WifiBudget_ -> none:
     reactor_.command --if-open: | stack/Stack now/int effects/Effects |
