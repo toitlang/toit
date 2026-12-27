@@ -136,6 +136,9 @@ class Session:
   bytes-before-next-record-header_ := 0
   outgoing-partial-header_ := #[]
   closed-for-write_ := false
+  // Several tasks may write at the same time, but the parts of a record must
+  // reach the transport together and in order.
+  write-mutex_/monitor.Mutex ::= monitor.Mutex
   outgoing-sequence-numbers-used_ := 0
   incoming-sequence-numbers-used_ := 0
 
@@ -403,10 +406,24 @@ class Session:
 
   write data/io.Data from/int=0 to/int=data.byte-size:
     ensure-handshaken_
-    if symmetric-session_: return symmetric-session_.write data from to
-    if not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
+    return write-mutex_.do: write-locked_ data from to
+
+  write-locked_ data/io.Data from/int to/int -> int:
+    // Another task might have closed the session in the meantime.
+    if not symmetric-session_ and not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
+    try:
+      if symmetric-session_: return symmetric-session_.write data from to
+      return write-mbedtls_ data from to
+    finally: | is-exception _ |
+      // A part of a record might be lost. Everything that is sent after it would
+      // be garbage for the peer, so another write must not succeed.
+      // The error of the write is more important than one of the close.
+      if is-exception: critical-do --no-respect-deadline: catch: close
+
+  write-mbedtls_ data/io.Data from/int to/int -> int:
     sent := 0
     while true:
+      if not tls_: throw "TLS_SOCKET_NOT_CONNECTED"
       if from == to:
         flush-outgoing_
         return sent
@@ -436,16 +453,19 @@ class Session:
   Consider using $close instead of this method.
   */
   close-write:
-    if not tls_: return
-    if closed-for-write_: return
-    while true:
-      result := tls-close-write_ tls_
-      if result is int and result < 0: tls-error_ tls_ -result
-      if result != TOIT-TLS-WANT-WRITE_: break
-      // The outgoing buffer is full; drain it and queue the alert again.
+    write-mutex_.do:
+      if not tls_: return
+      if closed-for-write_: return
+      while true:
+        if not tls_: return
+        result := tls-close-write_ tls_
+        if result is int and result < 0: tls-error_ tls_ -result
+        if result != TOIT-TLS-WANT-WRITE_: break
+        // The outgoing buffer is full; drain it and queue the alert again.
+        flush-outgoing_
+      if not tls_: return
       flush-outgoing_
-    flush-outgoing_
-    closed-for-write_ = true
+      closed-for-write_ = true
 
   /**
   Closes the TLS session and releases any resources associated with it.
@@ -472,7 +492,8 @@ class Session:
     // is set while we're doing the handshaking. Because of that
     // we have to check that $handshake-in-progress_ is null
     // before we can conclude that we're already handshaken.
-    if symmetric-session_ or (tls_ and not handshake-in-progress_): return
+    // The same is true for $symmetric-session_ when a session is resumed.
+    if not handshake-in-progress_ and (symmetric-session_ or tls_): return
     handshake
 
   // This takes any data that the MbedTLS callback has deposited in the
