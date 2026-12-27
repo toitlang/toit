@@ -434,6 +434,8 @@ compile-or-analyze-or-run --command/string invocation/cli.Invocation:
   else:
     native-flag := ""
     if command == "compile":
+      if invocation["native"] and invocation["native-source"]:
+        ui.abort "Cannot use --native and --native-source at the same time"
       if invocation["native-source"]: native-flag = "--native-source"
       else if invocation["native"]: native-flag = "--native"
     if native-flag != "":
