@@ -47,6 +47,7 @@ static void print_usage(int exit_code) {
   printf("  [--native]                               // Compile the executable to native code.\n");
   printf("  [--native-source]                        // Write the program as C++ instead of an executable.\n");
   printf("  [--native-firmware <snapshot>]           // Write the C++ program for firmware, and its snapshot.\n");
+  printf("  [--native-cold]                          // Optimize all of the native code for size.\n");
   printf("  [--combine <path>]...                    // Combine a program with the system program.\n");
   printf("  [--combine-root <dir>]                   // The folder the next combined program was unpacked to.\n");
   printf("  [--source-root <dir>]                    // The folder the program was unpacked to.\n");
@@ -312,6 +313,11 @@ int main(int argc, char **argv) {
       native_boot = true;
       Flags::native_all_cold = true;
       processed_args++;
+    } else if (strcmp(argv[processed_args], "--native-cold") == 0) {
+      // Used by the firmware tool for system programs without other programs
+      // combined with them.
+      Flags::native_all_cold = true;
+      processed_args++;
     } else if (strcmp(argv[processed_args], "--native-source") == 0) {
       native = true;
       native_source = true;
@@ -326,6 +332,7 @@ int main(int argc, char **argv) {
       native = true;
       native_source = true;
       native_firmware_snapshot = argv[processed_args++];
+      Flags::native_firmware = true;
     } else if (strcmp(argv[processed_args], "--strip") == 0) {
       should_strip = true;
       processed_args++;

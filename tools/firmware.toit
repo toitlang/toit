@@ -1159,11 +1159,15 @@ generate-native-code_ envelope/Envelope sources/Map
   entries := envelope.entries
   system-cc := "$tmp-dir/system.cc"
   system-snapshot := "$tmp-dir/system.snapshot"
+  output-arguments := ["--native-firmware", system-snapshot, "-o", system-cc]
+  // The system program mostly waits for things, so on its own it only has to
+  // be small.
+  if sources.is-empty: output-arguments.add "--native-cold"
   compile-system-with-programs_ sources
       --system-source=(system-source-path_ --kind=envelope.kind)
       --tmp-dir=tmp-dir
       --ui=ui
-      ["--native-firmware", system-snapshot, "-o", system-cc]
+      output-arguments
   entries[SYSTEM-CONTAINER-NAME] = read-compiled-snapshot_ system-snapshot --envelope=envelope --ui=ui
   result := [system-cc]
 
