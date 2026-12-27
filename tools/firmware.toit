@@ -25,14 +25,11 @@ import encoding.json
 import encoding.hex
 import encoding.ubjson
 import encoding.tison
-import encoding.yaml
 
 import system.assets
 
 import ar
 import cli
-import fs
-import fs.xdg
 import host.directory
 import host.file
 import host.os
@@ -40,22 +37,18 @@ import host.pipe
 import partition-table show *
 import semver
 import tar
-import zlib
 
 import ..system.extensions.host.run-image-boot-sh
 import .ec618.slot-reloc show SlotRelocTable
+import .firmware.combine as firmware-combine
 import .firmware.ec618 as firmware-ec618
+import .firmware.native as firmware-native
+import .firmware.sources as firmware-sources
 import .firmware.zephyr as firmware-zephyr
 import .firmware.nrf-cli as firmware-nrf-cli
 import .firmware.nrf-flash as firmware-nrf-flash
 import .firmware.image-details as image-details
 import .image
-import .lsp.server.compiler as lsp
-import .lsp.server.documents show Documents
-import .lsp.server.file-server show FileServerProtocol
-import .lsp.server.project-uri show compute-project-uri
-import .lsp.server.repro show write-repro
-import .lsp.server.uri-path-translator as translator
 import .snapshot
 import .snapshot-to-image
 
@@ -120,7 +113,7 @@ AR-ENTRY-EC618-RELOC ::= "\$ec618-reloc.bin"
 // name must stay <=16 chars, like the other entries.)
 AR-ENTRY-EC618-VM-DATA ::= "\$ec618-data.bin"
 
-SYSTEM-CONTAINER-NAME ::= "system"
+SYSTEM-CONTAINER-NAME ::= firmware-combine.SYSTEM-CONTAINER-NAME
 
 OPTION-ENVELOPE     ::= "envelope"
 OPTION-OUTPUT       ::= "output"
@@ -136,10 +129,6 @@ PROPERTY-CONTAINER-FLAGS ::= "\$container-flags"
 // from container names to source archives. They can be combined with the
 // system program when the firmware is extracted (see 'extract --combine').
 AR-ENTRY-CONTAINER-SOURCES ::= "\$sources"
-// The native support, which has what it takes to link native firmware.
-// Envelopes with it support extracting native firmware. It is a gzipped
-// tar file.
-AR-ENTRY-NATIVE-SUPPORT ::= "\$native-support"
 
 IMAGE-FLAG-RUN-BOOT     ::= 1 << 0
 IMAGE-FLAG-RUN-CRITICAL ::= 1 << 1
@@ -572,8 +561,8 @@ container-install invocation/cli.Invocation -> none:
     if not file.is-file image-path: ui.abort "Program source not found: $image-path"
     // The snapshot is compiled from the archive, so its source map has the
     // paths of the archive instead of the paths on this machine.
-    archive := create-source-archive image-path --ui=ui
-    image-data = compile-snapshot-from-archive_ archive --ui=ui
+    archive := firmware-sources.create-source-archive image-path --ui=ui
+    image-data = firmware-sources.compile-snapshot-from-archive archive --ui=ui
     if not invocation["strip"]: source = archive
   else:
     if invocation["strip"]:
@@ -705,590 +694,62 @@ build-entries-json entries/Map --word-size/int -> Map:
   }
 
 /**
-Creates a source archive for the program at the given $path.
-
-The archive has the sources of the program and of the packages it uses,
-  but not the sources of the SDK, so the program can be compiled again when
-  the firmware is extracted.
+The options that decide how containers run. See $firmware-combine.ContainerPlan.
 */
-create-source-archive path/string --ui/cli.Ui -> ByteArray:
-  sdk-lib := find-sdk-lib_
-  compiler := compiler-path_ sdk-lib
-  entry := fs.to-slash (fs.to-absolute path)
-  // The SDK is the folder that has the 'lib/toit' folder.
-  sdk-path := fs.dirname (fs.dirname (fs.to-absolute sdk-lib))
-  protocol := FileServerProtocol.local compiler sdk-path Documents
-  analyzer := lsp.Compiler compiler 30_000 --protocol=protocol
-  entry-uri := translator.to-uri entry
-  project-uri := compute-project-uri --uri=entry-uri
-  result := analyzer.analyze [entry-uri] --project-uri=project-uri
-  if not result: ui.abort "Analyzing $path failed."
-  if not result.diagnostics-without-position.is-empty:
-    ui.abort "Analyzing $path failed: $(result.diagnostics-without-position.join "\n")"
-  buffer := io.Buffer
-  write-repro
-      --writer=buffer
-      --compiler-flags=(analyzer.build-run-flags --project-uri=project-uri)
-      --compiler-input=(json.stringify [entry])
-      --info="toit/archive"
-      --protocol=protocol
-      --cwd-path=(fs.to-slash directory.cwd)
-      --include-sdk=false
-  project-root := fs.to-slash (translator.to-path project-uri)
-  return relocate-source-archive_ (prune-lock-files_ buffer.bytes) --project-root=project-root
+container-plan-options_ -> List:
+  return [
+    cli.Flag "combine"
+        --help="Combine the containers that have their sources with the system program, so they share code."
+        --default=false,
+    cli.Flag "native"
+        --help="Compile the system program and the containers that have their sources to native code. The envelope must have native support."
+        --default=false,
+    cli.Flag "interpreter"
+        --help="Keep the bytecode interpreter in native firmware, so it can run the containers that don't have their sources and install new ones. With --no-interpreter, all containers must have their sources."
+        --default=true,
+  ]
+
+plan-containers_ invocation/cli.Invocation envelope/Envelope -> firmware-combine.ContainerPlan:
+  return firmware-combine.ContainerPlan envelope
+      --combine=invocation["combine"]
+      --native=invocation["native"]
+      --interpreter=invocation["interpreter"]
+      --ui=invocation.cli.ui
+
+/** Checks that envelopes that can't combine or compile containers aren't asked to. */
+check-container-plan-options_ invocation/cli.Invocation envelope/Envelope -> none:
+  if envelope.kind == Envelope.KIND-ESP32 or envelope.kind == Envelope.KIND-HOST: return
+  if invocation["combine"] or invocation["native"] or not invocation["interpreter"]:
+    invocation.cli.ui.abort "Only ESP32 and host envelopes support combining containers and native firmware."
 
 /**
-Moves the files in the source $archive away from the absolute paths they had
-  on the machine that installed the program.
+Compiles the containers of the ESP32 $envelope in the way that the options of
+  the $invocation ask for.
 
-The paths would tell anyone who gets the envelope how that machine is
-  organized, including the name of the user. The files of the program are
-  moved to a folder that is named after the folder of its project, and each
-  package cache to a folder of its own, so the stack traces of the program
-  show paths like '/my-app/src/main.toit'.
+The envelope gets the plan, and the system program and the firmware are
+  replaced if necessary, but only in memory.
 */
-relocate-source-archive_ archive/ByteArray --project-root/string -> ByteArray:
-  entries := []  // Of [name, content] pairs.
-  (tar.Reader (io.Reader archive)).do: | header/tar.Header content/ByteArray |
-    entries.add [header.name, content]
-  is-file := : | name/string | name.starts-with "/" and not name.starts-with "/<"
-
-  cache-paths := []
-  sdk-path/string? := null
-  entries.do: | entry/List |
-    if entry[0] == "/<package-cache-paths>":
-      cache-paths = (entry[1].to-string.split "\n").filter: it != ""
-    else if entry[0] == "/<sdk-path>":
-      sdk-path = entry[1].to-string.trim --right "/"
-  // The archive doesn't have the files of the SDK, but its metadata has the
-  // folders of the SDK that the compiler looked at.
-  is-sdk := : | path/string | sdk-path != null and sdk-path != "" and (is-below_ path sdk-path)
-  cache-paths = cache-paths.map: | path/string | path.trim --right "/"
-
-  // The files of the program are in the folder that has the project and all
-  // the files that aren't in a package cache.
-  directories := []
-  if project-root != "/": directories.add (project-root.trim --right "/")
-  entries.do: | entry/List |
-    name/string := entry[0]
-    if (is-file.call name) and not (cache-paths.any: is-below_ name it):
-      directories.add (fs.dirname name)
-  root := common-directory_ directories
-  base := fs.basename root
-  if base == "": base = "program"
-
-  moves := []  // Of [from, to] pairs, the most specific first.
-  cache-paths.size.repeat: | i/int | moves.add [cache-paths[i], "/.package-caches/$i"]
-  moves.add [root, "/$base"]
-  relocate := : | path/string | relocate-path_ path moves
-
-  result := entries.map: | entry/List |
-    name/string := entry[0]
-    content/ByteArray := entry[1]
-    if is-file.call name:
-      [relocate.call name, content]
-    else if name == "/<compiler-input>":
-      inputs := (json.decode content).map: relocate.call it
-      [name, json.encode inputs]
-    else if name == "/<package-cache-paths>":
-      relocated := cache-paths.map: relocate.call it
-      [name, (relocated.join "\n").to-byte-array]
-    else if name == "/<meta>":
-      meta := json.decode content
-      files := {:}
-      meta["files"].do: | path/string value |
-        if not is-sdk.call path: files[relocate.call path] = value
-      directories-meta := {:}
-      meta["directories"].do: | path/string value |
-        if not is-sdk.call path: directories-meta[relocate.call path] = value
-      [name, json.encode { "files": files, "directories": directories-meta }]
-    else if name == "/<compiler-flags>":
-      flags := content.to-string.split "\n"
-      flags = flags.map: | flag/string | flag.starts-with "/" ? relocate.call flag : flag
-      [name, (flags.join "\n").to-byte-array]
-    else if name == "/<cwd>":
-      [name, "/$base".to-byte-array]
-    else if name == "/<sdk-path>":
-      // The sources of the SDK aren't in the archive.
-      [name, "/.sdk/".to-byte-array]
-    else:
-      [name, content]
-
-  buffer := io.Buffer
-  writer := tar.Writer buffer
-  result.do: | entry/List | writer.add entry[0] entry[1]
-  writer.close
-  return buffer.bytes
-
-is-below_ path/string directory/string -> bool:
-  return path == directory or path.starts-with "$directory/"
-
-/**
-Returns the $path moved by the first of the $moves, a list of [from, to]
-  pairs, that it is below, or the $path itself if there is none.
-*/
-relocate-path_ path/string moves/List -> string:
-  moves.do: | move/List |
-    from/string := move[0]
-    if from == "/":
-      return "$move[1]$path"
-    if is-below_ path from:
-      return "$move[1]$path[from.size..]"
-  return path
-
-/** Returns the deepest directory that has all the $directories. */
-common-directory_ directories/List -> string:
-  if directories.is-empty: return "/"
-  common/List := directories[0].split "/"
-  directories.do: | directory/string |
-    segments := directory.split "/"
-    length := 0
-    while length < common.size and length < segments.size and common[length] == segments[length]:
-      length++
-    common = common[..length]
-  result := common.join "/"
-  return result == "" ? "/" : result
-
-/**
-Removes the packages that the program doesn't use from the lock files in the
-  source $archive.
-
-The archive only has the files that the program uses, but the lock files can
-  have more packages, for example when the program shares the lock file of
-  a project with other programs. The compiler reports packages that it can't
-  find, even if they aren't used, so they are removed. A package is used if
-  the archive has files in its source folder.
-*/
-prune-lock-files_ archive/ByteArray -> ByteArray:
-  entries := []  // Of [name, content] pairs.
-  (tar.Reader (io.Reader archive)).do: | header/tar.Header content/ByteArray |
-    entries.add [header.name, content]
-  files := entries.filter: | entry/List | entry[0].starts-with "/" and not entry[0].starts-with "/<"
-  file-names := files.map: | entry/List | entry[0]
-  changed := false
-  entries.do: | entry/List |
-    name/string := entry[0]
-    if not name.ends-with "/package.lock": continue.do
-    pruned := prune-lock-file_ entry[1] --lock-dir=(fs.dirname name) --file-names=file-names
-    if pruned:
-      entry[1] = pruned
-      changed = true
-  if not changed: return archive
-  buffer := io.Buffer
-  writer := tar.Writer buffer
-  entries.do: | entry/List | writer.add entry[0] entry[1]
-  writer.close
-  return buffer.bytes
-
-/**
-Returns the $lock file without the packages that don't have files in the
-  given $file-names, or null if it doesn't change.
-*/
-prune-lock-file_ lock/ByteArray --lock-dir/string --file-names/List -> ByteArray?:
-  decoded := yaml.decode lock
-  if decoded is not Map: return null
-  packages := decoded.get "packages"
-  if packages is not Map: return null
-  has-files := : | prefix/string | file-names.any: | name/string | name.starts-with prefix
-  used := {}
-  packages.do: | id/string entry |
-    if entry is not Map: continue.do
-    if path := entry.get "path":
-      if has-files.call "$(fs.clean "$lock-dir/$path/src")/": used.add id
-    else if (entry.contains "url") and (entry.contains "version"):
-      folder := "/$entry["url"]/$entry["version"]/src/"
-      found := file-names.any: | name/string | name.contains folder
-      if found: used.add id
-  if used.size == packages.size: return null
-  keep-prefixes := : | prefixes |
-    result := {:}
-    if prefixes is Map:
-      prefixes.do: | prefix target |
-        if used.contains target: result[prefix] = target
-    result
-  result := {:}
-  decoded.do: | key value |
-    if key == "packages":
-      kept := {:}
-      packages.do: | id/string entry |
-        if not used.contains id: continue.do
-        if entry is Map and entry.contains "prefixes":
-          entry = entry.copy
-          entry["prefixes"] = keep-prefixes.call entry["prefixes"]
-        kept[id] = entry
-      result[key] = kept
-    else if key == "prefixes":
-      result[key] = keep-prefixes.call value
-    else:
-      result[key] = value
-  return yaml.encode result
-
-/**
-Compiles the system program of the $envelope with the programs in the
-  given $sources combined with it, and returns the snapshot.
-
-The $sources map container names to source archives. They are unpacked
-  into a directory of their own, so they don't clash, and their package
-  caches are moved along with them.
-*/
-compile-system-with-programs sources/Map --envelope/Envelope --ui/cli.Ui -> ByteArray:
-  tmp-dir := directory.mkdtemp "/tmp/toit-firmware-programs-"
-  try:
-    output := "$tmp-dir/system.snapshot"
-    compile-system-with-programs_ sources
-        --system-source=(system-source-path_ --kind=envelope.kind)
-        --tmp-dir=tmp-dir
+compile-esp32-containers_ invocation/cli.Invocation envelope/Envelope -> none:
+  ui := invocation.cli.ui
+  entries := envelope.entries
+  plan := plan-containers_ invocation envelope
+  envelope.plan = plan
+  if not plan.replaces-system-program: return
+  firmware-combine.check-system-program envelope --ui=ui
+  if plan.is-native:
+    esptool/List? := null
+    catch: esptool = find-esptool_
+    firmware := firmware-native.build-native-esp32-firmware envelope plan
+        --chip=envelope.esp32-chip-name
+        --esptool=esptool
         --ui=ui
-        ["-w", output]
-    return read-compiled-snapshot_ output --envelope=envelope --ui=ui
-  finally:
-    directory.rmdir --recursive tmp-dir
-
-/**
-Compiles the system program with the programs in the given $sources
-  combined with it, using the given $output-arguments, like '-w <path>'.
-*/
-compile-system-with-programs_ sources/Map
-    --system-source/string=system-source-path_
-    --tmp-dir/string
-    --ui/cli.Ui
-    output-arguments/List -> none:
-  sdk-lib := find-sdk-lib_
-  if not file.is-file system-source:
-    ui.abort "The SDK doesn't have the sources of the system program ($system-source)."
-  arguments := [compiler-path_ sdk-lib, "-O2"]
-  cache-paths := []
-  sources.do: | name/string archive/ByteArray |
-    root := "$tmp-dir/sources/$name"
-    unpacked := unpack-source-archive_ archive --root=root
-    // The sources are shown with the paths they had when they were installed.
-    arguments.add-all ["--combine-root", root, "--combine", "$root$unpacked["entry"]"]
-    unpacked["package-cache-paths"].do: cache-paths.add "$root$it"
-  arguments.add-all output-arguments
-  arguments.add system-source
-  // Packages with the same URL and version are the same, so all programs
-  // can use all the package caches.
-  environment := cache-paths.is-empty
-      ? null
-      : { "TOIT_PACKAGE_CACHE_PATHS": cache-paths.join (platform == system.PLATFORM-WINDOWS ? ";" : ":") }
-  exit-code := pipe.run-program --environment=environment arguments
-  if exit-code != 0: ui.abort "Compiling the system program failed."
-
-read-compiled-snapshot_ path/string --envelope/Envelope --ui/cli.Ui -> ByteArray:
-  snapshot := file.read-contents path
-  bundle := SnapshotBundle SYSTEM-CONTAINER-NAME snapshot
-  if bundle.sdk-version != envelope.sdk-version:
-    ui.abort "The SDK is $bundle.sdk-version, but the envelope is for $envelope.sdk-version."
-  return snapshot
-
-/**
-Builds native firmware for the $envelope, with the programs in the given
-  $sources combined with the system program and compiled to native code.
-
-The generated code is linked with the native support of the envelope, and the
-  firmware, its ELF file, and the system program in the envelope are
-  replaced. The firmware has the bytecode interpreter, unless $interpreter
-  is false. The envelope isn't changed on disk.
-*/
-build-native-firmware_ envelope/Envelope sources/Map
-    --separate/Map
-    --interpreter/bool
-    --ui/cli.Ui -> none:
-  entries := envelope.entries
-  if envelope.kind != Envelope.KIND-ESP32:
-    ui.abort "Only ESP32 envelopes support native firmware."
-  support := entries.get AR-ENTRY-NATIVE-SUPPORT
-  if not support:
-    ui.abort "The envelope doesn't have native support. Build it with 'ESP32_NATIVE_SUPPORT=1'."
-  recipe := native-support-recipe_ support
-  check-native-support_ recipe --envelope=envelope --ui=ui
-  // Find the tools before doing any of the work.
-  cxx := find-native-tool_ "TOIT_NATIVE_CXX" "esp-clang/*/esp-clang/bin/clang++"
-      --name="esp-clang"
-      --install="Install it with 'idf_tools.py install esp-clang' from ESP-IDF"
-      --ui=ui
-  linker := find-native-tool_ "TOIT_NATIVE_LINKER" "riscv32-esp-elf/*/riscv32-esp-elf/bin/$recipe["linker"]"
-      --name="the RISC-V toolchain of ESP-IDF"
-      --install="Install the tools of ESP-IDF"
-      --ui=ui
-  esptool/List? := null
-  catch: esptool = find-esptool_
-  if not esptool:
-    ui.abort "Native firmware needs esptool. Install it, or set ESPTOOL_PATH."
-
-  tmp-dir := directory.mkdtemp "/tmp/toit-firmware-native-"
-  try:
-    support-dir := "$tmp-dir/native-support"
-    directory.mkdir support-dir
-    unpack-native-support_ support --directory=support-dir
-
-    elf := "$tmp-dir/firmware.elf"
-    bin := "$tmp-dir/firmware.bin"
-    sources-cc := generate-native-code_ envelope sources --separate=separate --tmp-dir=tmp-dir --ui=ui
-    objects := sources-cc.map: | cc/string |
-      object := "$(cc).o"
-      run-native-tool_ [cxx] + recipe["compile"] + ["-c", cc, "-o", object] --ui=ui
-      object
-
-    link := native-link-arguments_ recipe objects
-        --interpreter=interpreter
-        --support-dir=support-dir
-        --output=elf
-    // The link command is long, so it is passed in a response file.
-    response := "$tmp-dir/link.rsp"
-    file.write-contents --path=response
-        (link.map: quote-response-argument_ it).join "\n"
-    run-native-tool_ [linker, "@$response"] --ui=ui
-
-    elf2image := recipe["elf2image"].map: | argument/string |
-      substitute_ argument { "{elf}": elf, "{output}": bin }
-    run-native-tool_ esptool + elf2image --ui=ui
-
-    entries[AR-ENTRY-ESP32-FIRMWARE-BIN] = file.read-contents bin
-    entries[AR-ENTRY-ESP32-FIRMWARE-ELF] = file.read-contents elf
-  finally:
-    directory.rmdir --recursive tmp-dir
-
-/**
-Builds the native 'run-image' executable of the firmware of the host
-  $envelope, with the programs in the given $sources combined with the system
-  program, and the programs in $separate compiled to native code on their own.
-
-The system program and the separate containers get the snapshots of their
-  native code in the envelope (in memory). Their images are in the startup
-  images, like the images of other containers, and the executable runs the
-  system image from there.
-
-The generated code is compiled with clang++ for the target of the native
-  support, or with the compiler that TOIT_NATIVE_CXX gives. Native support
-  for another architecture links with the sysroot that TOIT_SYSROOT gives.
-*/
-build-native-host-firmware_ envelope/Envelope sources/Map
-    --separate/Map
-    --interpreter/bool
-    --ui/cli.Ui -> ByteArray:
-  entries := envelope.entries
-  support := entries.get AR-ENTRY-NATIVE-SUPPORT
-  if not support:
-    ui.abort "The envelope doesn't have native support."
-  recipe := native-support-recipe_ support
-  check-native-support_ recipe --envelope=envelope --ui=ui
-  cxx := os.env.get "TOIT_NATIVE_CXX" or "clang++"
-  target-flags := recipe["target-flags"].copy
-  link-flags := []
-  if sysroot-name := recipe.get "sysroot":
-    sysroot := os.env.get "TOIT_SYSROOT"
-    if not sysroot:
-      ui.abort """
-          Native firmware for $recipe["target"] needs the sysroot it was built with.
-          Download $((recipe.get "sysroot-url") or sysroot-name), unpack it, and set TOIT_SYSROOT to its folder."""
-    target-flags.add "--sysroot=$sysroot"
-    link-flags.add "-fuse-ld=lld"
-
-  tmp-dir := directory.mkdtemp "/tmp/toit-firmware-native-"
-  try:
-    support-dir := "$tmp-dir/native-support"
-    directory.mkdir support-dir
-    unpack-native-support_ support --directory=support-dir
-
-    sources-cc := generate-native-code_ envelope sources --separate=separate --tmp-dir=tmp-dir --ui=ui
-    objects := sources-cc.map: | cc/string |
-      object := "$(cc).o"
-      run-native-tool_ [cxx] + target-flags + recipe["compile"] + ["-O2", "-c", cc, "-o", object] --ui=ui
-      object
-
-    executable := "$tmp-dir/run-image"
-    link := native-link-arguments_ recipe objects
-        --interpreter=interpreter
-        --support-dir=support-dir
-        --output=executable
-    run-native-tool_ [cxx] + target-flags + link-flags + ["-o", executable] + link --ui=ui
-    return file.read-contents executable
-  finally:
-    directory.rmdir --recursive tmp-dir
-
-/**
-Writes the C++ code of the system program of the $envelope with the programs
-  in the given $sources combined with it, and of the programs in $separate,
-  which are compiled on their own. Returns the paths of the C++ files.
-
-The code is the code of firmware, which has the images of the programs
-  elsewhere. Their snapshots replace the ones in the envelope, because their
-  images have the headers of the methods instead of the bytecodes.
-*/
-generate-native-code_ envelope/Envelope sources/Map
-    --separate/Map
-    --tmp-dir/string
-    --ui/cli.Ui -> List:
-  entries := envelope.entries
-  system-cc := "$tmp-dir/system.cc"
-  system-snapshot := "$tmp-dir/system.snapshot"
-  output-arguments := ["--native-firmware", system-snapshot, "-o", system-cc]
-  // The system program mostly waits for things, so on its own it only has to
-  // be small.
-  if sources.is-empty: output-arguments.add "--native-cold"
-  compile-system-with-programs_ sources
-      --system-source=(system-source-path_ --kind=envelope.kind)
-      --tmp-dir=tmp-dir
-      --ui=ui
-      output-arguments
-  entries[SYSTEM-CONTAINER-NAME] = read-compiled-snapshot_ system-snapshot --envelope=envelope --ui=ui
-  result := [system-cc]
-
-  separate.do: | name/string archive/ByteArray |
-    root := "$tmp-dir/separate/$name"
-    unpacked := unpack-source-archive_ archive --root=root
-    container-cc := "$tmp-dir/$(name).cc"
-    container-snapshot := "$tmp-dir/$(name).snapshot"
-    arguments := [
-      compiler-path_ find-sdk-lib_, "-O2",
-      // The sources are shown with the paths they had when they were installed.
-      "--source-root", root,
-      "--native-firmware", container-snapshot, "-o", container-cc,
-      "$root$unpacked["entry"]",
-    ]
-    cache-paths := unpacked["package-cache-paths"].map: "$root$it"
-    environment := cache-paths.is-empty
-        ? null
-        : { "TOIT_PACKAGE_CACHE_PATHS": cache-paths.join (platform == system.PLATFORM-WINDOWS ? ";" : ":") }
-    exit-code := pipe.run-program --environment=environment arguments
-    if exit-code != 0: ui.abort "Compiling container '$name' to native code failed."
-    result.add container-cc
-    entries[name] = read-compiled-snapshot_ container-snapshot --envelope=envelope --ui=ui
-    save-snapshot-for-decoding_ entries[name] --ui=ui
-  return result
-
-/**
-Returns the arguments of the link command in the $recipe of native support
-  that is unpacked in $support-dir, with the given $objects of the generated
-  code. The firmware is linked with the bytecode loop, unless $interpreter is
-  false, and then with the stub that replaces it.
-*/
-native-link-arguments_ recipe/Map objects/List
-    --interpreter/bool
-    --support-dir/string
-    --output/string -> List:
-  bytecodes := recipe["bytecodes"]
-  link := []
-  recipe["link"].do: | argument/string |
-    if not interpreter and argument == bytecodes["library"]: argument = bytecodes["stub"]
-    if argument == "{native}":
-      link.add-all objects
-    else:
-      link.add (substitute_ argument { "{support}": support-dir, "{output}": output })
-  return link
-
-// Quotes an argument for a GCC response file, where a backslash escapes
-// the next character, also in quotes.
-quote-response-argument_ argument/string -> string:
-  escaped := (argument.replace --all "\\" "\\\\").replace --all "'" "\\'"
-  return "'$escaped'"
-
-substitute_ argument/string replacements/Map -> string:
-  replacements.do: | from/string to/string |
-    argument = argument.replace --all from to
-  return argument
-
-run-native-tool_ arguments/List --ui/cli.Ui -> none:
-  exit-code := pipe.run-program arguments
-  if exit-code != 0: ui.abort "Building native firmware failed: $(arguments[0])"
-
-/**
-Finds a tool for building native firmware.
-
-The tool is given by the environment variable $variable, or it is found
-  in the ESP-IDF tools, using the $pattern, which can have one '*' for a
-  version. The newest version is used. If it isn't found, the message tells
-  how to $install the tool with the given $name.
-*/
-find-native-tool_ variable/string pattern/string --name/string --install/string --ui/cli.Ui -> string:
-  if path := os.env.get variable: return path
-  tools := os.env.get "IDF_TOOLS_PATH"
-  if not tools:
-    home := os.env.get "HOME"
-    tools = home ? "$home/.espressif" : null
-  if tools:
-    star := pattern.index-of "*"
-    base := "$tools/tools/$pattern[..star]"
-    rest := pattern[star + 1..]
-    if file.is-directory base:
-      versions := []
-      stream := directory.DirectoryStream base
-      try:
-        while version := stream.next:
-          if file.is-file "$base$version$rest": versions.add version
-      finally:
-        stream.close
-      if not versions.is-empty:
-        versions.sort --in-place
-        return "$base$versions.last$rest"
-  ui.abort "Native firmware needs $name. $install, or set $variable."
-  unreachable
-
-/**
-Unpacks the native $support into the given $directory, and returns its recipe.
-*/
-unpack-native-support_ support/ByteArray --directory/string -> Map:
-  if not is-gzip_ support:
-    tar.extract --reader=(io.Reader support) --directory=directory
-    return json.decode (file.read-contents "$directory/recipe.json")
-  decoder := zlib.GzipDecoder
-  writer := task::
-    try:
-      decoder.out.write support
-    finally:
-      decoder.out.close
-  try:
-    tar.extract --reader=decoder.in --directory=directory
-  finally:
-    decoder.in.close
-    writer.cancel
-  return json.decode (file.read-contents "$directory/recipe.json")
-
-/**
-Returns the recipe of the native $support without unpacking the rest.
-*/
-native-support-recipe_ support/ByteArray -> Map:
-  if not is-gzip_ support:
-    (tar.Reader (io.Reader support)).do: | header/tar.Header content/ByteArray |
-      if header.name == "recipe.json": return json.decode content
-    throw "Native support without a recipe"
-  decoder := zlib.GzipDecoder
-  // The recipe is the first file, so the reader stops before the writer has
-  // written everything, and the writer must not wait for it forever.
-  writer := task::
-    try:
-      decoder.out.write support
-    finally:
-      decoder.out.close
-  try:
-    reader := tar.Reader decoder.in
-    reader.do: | header/tar.Header content/ByteArray |
-      if header.name == "recipe.json": return json.decode content
-  finally:
-    decoder.in.close
-    writer.cancel
-  throw "Native support without a recipe"
-
-NATIVE-SUPPORT-VERSION ::= 2
-
-// The native support of ESP32 envelopes is gzipped, and the native support of
-// host envelopes is a plain tar.
-is-gzip_ bytes/ByteArray -> bool:
-  return bytes.size >= 2 and bytes[0] == 0x1f and bytes[1] == 0x8b
-
-check-native-support_ recipe/Map --envelope/Envelope --ui/cli.Ui -> none:
-  if recipe["version"] != NATIVE-SUPPORT-VERSION:
-    ui.abort "The native support has version $recipe["version"], but $NATIVE-SUPPORT-VERSION is supported."
-  if recipe["sdk-version"] != envelope.sdk-version:
-    ui.abort "The native support is for $recipe["sdk-version"], but the envelope is for $envelope.sdk-version."
-  if envelope.kind == Envelope.KIND-HOST:
-    if (recipe.get "kind") != Envelope.KIND-STRING-HOST or recipe["word-size"] != envelope.word-size:
-      ui.abort "The native support isn't for this host envelope."
-    return
-  chip := (Esp32Binary envelope.entries[AR-ENTRY-ESP32-FIRMWARE-BIN]).chip-name
-  if recipe["chip"] != chip:
-    ui.abort "The native support is for $recipe["chip"], but the envelope is for $chip."
+    entries[AR-ENTRY-ESP32-FIRMWARE-BIN] = firmware.bin
+    entries[AR-ENTRY-ESP32-FIRMWARE-ELF] = firmware.elf
+  else:
+    entries[SYSTEM-CONTAINER-NAME] =
+        firmware-combine.compile-system-with-programs plan.combined --envelope=envelope --ui=ui
+  plan.combined.do --keys: entries.remove it
+  firmware-combine.save-snapshot-for-decoding entries[SYSTEM-CONTAINER-NAME] --ui=ui
 
 native-support-cmd -> cli.Command:
   cmd := cli.Command "native-support"
@@ -1299,8 +760,8 @@ native-support-cmd -> cli.Command:
           installed programs and the system program are compiled to native code
           (see 'extract --native').
 
-        ESP32-C3 and ESP32-C6 envelopes get native support from
-          'make esp32c3 ESP32_NATIVE_SUPPORT=1' (or esp32c6).
+        ESP32-C3 and ESP32-C6 envelopes get native support when they are built
+          with 'make esp32c3 ESP32_NATIVE_SUPPORT=1' (or esp32c6).
           Host envelopes get it from the native folder of the SDK they were built
           with (lib/toit/native), with --directory and --target, or with --arch for
           envelopes with more than one architecture, like the one for macOS.
@@ -1352,7 +813,7 @@ native-support-add invocation/cli.Invocation -> none:
         ui.abort "Native support for a host envelope needs either a target (--target) or architectures (--arch)."
       target-flags := target ? ["--target=$target"] : []
       archs.do: target-flags.add-all ["-arch", it]
-      support = pack-host-native-support_ native-directory
+      support = firmware-native.pack-host-native-support native-directory
           --target=(target or (archs.join "+"))
           --target-flags=target-flags
           --sysroot=invocation["sysroot"]
@@ -1362,256 +823,15 @@ native-support-add invocation/cli.Invocation -> none:
       if envelope.kind != Envelope.KIND-ESP32:
         ui.abort "Host envelopes get native support from the native folder of an SDK (--directory)."
       support = read-file path --ui=ui
-    check-native-support_ (native-support-recipe_ support) --envelope=envelope --ui=ui
-    envelope.entries[AR-ENTRY-NATIVE-SUPPORT] = support
-
-// The toitlang/sysroots release that host envelopes for other architectures
-// are built with. See TOITLANG_SYSROOTS in the Makefile.
-SYSROOTS-URL_ ::= "https://github.com/toitlang/sysroots/releases/download/v1.6.0"
-
-/**
-Packs the native support of a host envelope from the $native-directory of the
-  SDK that built it.
-
-The native support has the libraries of the native runtime and a recipe with
-  the flags from the SDK's native.flags. Its firmware is linked with the
-  main function of 'run-image' instead of the one of native executables, and
-  with the bytecode loop instead of the stub, so it can also run containers
-  that aren't native code.
-*/
-pack-host-native-support_ native-directory/string
-    --target/string
-    --target-flags/List
-    --sysroot/string?
-    --envelope/Envelope
-    --ui/cli.Ui -> ByteArray:
-  flags-path := "$native-directory/native.flags"
-  if not file.is-file flags-path: ui.abort "Not the native folder of an SDK: $native-directory"
-  lines := (file.read-contents flags-path).to-string.split "\n"
-  split := : | line/string | (line.split " ").filter: it != ""
-  compile := split.call lines[0]
-  link := split.call lines[1]
-  // The system program of the firmware is generated when it is extracted.
-  link = link.filter: it != "@SDK@/system.o" and it != "@SDK@/system.cc"
-  link = link.map: it.replace --all "@SDK@" "{support}"
-  entry := "{support}/lib/libtoit_native_entry.a"
-  stub := "{support}/lib/libtoit_no_bytecodes.a"
-  library := "{support}/lib/libtoit_native_bytecodes.a"
-  if not link.contains entry or not link.contains stub:
-    ui.abort "The native folder of the SDK is too old for native firmware: $native-directory"
-  link = link.map: | argument/string |
-    if argument == entry: "{support}/lib/libtoit_native_run_image.a"
-    else if argument == stub: library
-    else: argument
-  recipe := {
-    "version": NATIVE-SUPPORT-VERSION,
-    "sdk-version": envelope.sdk-version,
-    "kind": Envelope.KIND-STRING-HOST,
-    "word-size": envelope.word-size,
-    "target": target,
-    "target-flags": target-flags,
-    "compile": compile,
-    "link": ["{native}"] + link,
-    "bytecodes": { "library": library, "stub": stub },
-  }
-  if sysroot:
-    recipe["sysroot"] = sysroot
-    recipe["sysroot-url"] = "$SYSROOTS-URL_/sysroot-$(sysroot).tar.gz"
-
-  // A plain tar. The envelope is compressed as a whole when it is published.
-  buffer := io.Buffer
-  writer := tar.Writer buffer
-  // The recipe comes first, so it can be read without the rest.
-  writer.add "recipe.json" (json.encode recipe)
-  lib-directory := "$native-directory/lib"
-  names := []
-  stream := directory.DirectoryStream lib-directory
-  try:
-    while name := stream.next:
-      if name.ends-with ".a": names.add name
-  finally:
-    stream.close
-  names.sort --in-place
-  names.do: | name/string |
-    writer.add "lib/$name" (file.read-contents "$lib-directory/$name")
-  writer.close
-  return buffer.bytes
+    firmware-native.check-native-support (firmware-native.read-native-support-recipe support)
+        --envelope=envelope
+        --chip=(envelope.is-host ? null : envelope.esp32-chip-name)
+        --ui=ui
+    envelope.entries[firmware-native.AR-ENTRY-NATIVE-SUPPORT] = support
 
 native-support-remove invocation/cli.Invocation -> none:
   update-envelope invocation: | envelope/Envelope |
-    envelope.entries.remove AR-ENTRY-NATIVE-SUPPORT
-
-/**
-Unpacks the source $archive below the $root directory, and returns its
-  entry path and its package cache paths, relative to the $root.
-*/
-unpack-source-archive_ archive/ByteArray --root/string -> Map:
-  entry/string? := null
-  cache-paths/List := []
-  reader := tar.Reader (io.Reader archive)
-  reader.do: | header/tar.Header content/ByteArray |
-    name := header.name
-    if name == "/<compiler-input>":
-      entry = (json.decode content)[0]
-    else if name == "/<package-cache-paths>":
-      cache-paths = (content.to-string.split "\n").filter: it != ""
-    else if name.starts-with "/" and not name.starts-with "/<" and not name.contains "/../":
-      path := "$root$name"
-      directory.mkdir --recursive (fs.dirname path)
-      file.write-contents content --path=path
-  if not entry: throw "Source archive without an entry"
-  return { "entry": entry, "package-cache-paths": cache-paths }
-
-/**
-Combines the containers of the $envelope that have their sources with the
-  system program, if $combine is true. They run from the system program
-  instead of their own snapshots. With $native, the system program and the
-  combined containers are compiled to native code. Native firmware keeps
-  the bytecode interpreter, so it can run the other containers, unless
-  $interpreter is false. The envelope isn't changed on disk.
-*/
-combine-containers_ envelope/Envelope --combine/bool --native/bool --interpreter/bool --ui/cli.Ui -> none:
-  if not interpreter and not native:
-    ui.abort "Only native firmware can leave out the interpreter. Use --native too."
-  if not combine and not native: return
-  entries := envelope.entries
-  sources := envelope.container-sources
-  combined := combine ? sources : {:}
-  // With --native, the containers that have their sources, but aren't
-  // combined, are compiled to native code on their own.
-  separate := {:}
-  if native:
-    sources.do: | name/string archive/ByteArray |
-      if not combined.contains name: separate[name] = archive
-  if not interpreter:
-    entries.do --keys: | name/string |
-      if is-container-name name and name != SYSTEM-CONTAINER-NAME and not sources.contains name:
-        ui.abort "Firmware without the interpreter can only run containers that are compiled to native code, but '$name' has no sources."
-  if combine and combined.is-empty:
-    ui.emit --warning "There are no containers with sources to combine."
-    if not native: return
-  check-system-program_ envelope --ui=ui
-  // The containers that run native code or from the system program keep the
-  // ids they have when they run from their snapshots.
-  sources.do --keys: | name/string |
-    if not combined.contains name and not separate.contains name: continue.do
-    id := image-id
-        --snapshot-uuid=(SnapshotBundle name entries[name]).uuid
-        --assets=entries.get "+$name"
-    if combined.contains name:
-      envelope.combined-containers[name] = id
-      entries.remove name
-    else:
-      envelope.native-containers[name] = id
-  if native:
-    build-native-firmware_ envelope combined --separate=separate --interpreter=interpreter --ui=ui
-  else:
-    entries[SYSTEM-CONTAINER-NAME] = compile-system-with-programs combined --envelope=envelope --ui=ui
-  save-snapshot-for-decoding_ entries[SYSTEM-CONTAINER-NAME] --ui=ui
-
-/**
-Checks that the system program of the $envelope is the one in the SDK.
-
-Combining containers and compiling to native code compile the system program
-  of the SDK again, so they would replace other system programs. The
-  envelope's system program is compiled with 'toit compile --snapshot -O2',
-  so compiling the one in the SDK the same way gives the same snapshot.
-*/
-check-system-program_ envelope/Envelope --ui/cli.Ui -> none:
-  system := envelope.entries.get SYSTEM-CONTAINER-NAME
-  if not system or not is-snapshot-bundle system:
-    ui.abort "The envelope has no system program to compile again."
-  tmp-dir := directory.mkdtemp "/tmp/toit-firmware-system-"
-  try:
-    output := "$tmp-dir/system.snapshot"
-    exit-code := pipe.run-program [
-      toit-path_ find-sdk-lib_, "compile", "--snapshot", "-O2", "-o", output, system-source-path_,
-    ]
-    if exit-code != 0: ui.abort "Compiling the system program of the SDK failed."
-    expected := (SnapshotBundle SYSTEM-CONTAINER-NAME (file.read-contents output)).uuid
-    if (SnapshotBundle SYSTEM-CONTAINER-NAME system).uuid != expected:
-      ui.abort "The envelope has a system program of its own. Only envelopes with the system program of the SDK can combine containers or be compiled to native code."
-  finally:
-    directory.rmdir --recursive tmp-dir
-
-/**
-Saves the $snapshot where 'toit decode' looks for snapshots, so it can decode
-  the stack traces of the programs in it. Combined containers run in the
-  system program, which is compiled when the firmware is extracted, so this
-  is the only place where its snapshot exists.
-*/
-save-snapshot-for-decoding_ snapshot/ByteArray --ui/cli.Ui -> none:
-  state-home := xdg.state-home
-  if not state-home: return
-  dir := fs.join state-home "toit" "snapshots"
-  path := fs.join dir "$((SnapshotBundle SYSTEM-CONTAINER-NAME snapshot).uuid).snapshot"
-  exception := catch:
-    directory.mkdir --recursive dir
-    file.write-contents snapshot --path=path
-  if exception:
-    ui.emit --warning "Couldn't save the snapshot of the system program for decoding ($exception)."
-  else:
-    ui.emit --verbose "Saved the snapshot of the system program for decoding: $path"
-
-/**
-Compiles the program in the source $archive to a snapshot with the compiler
-  of the SDK, and returns it.
-
-The snapshot is the one 'toit compile --snapshot -O2' makes. Containers in
-  firmware stay in flash, so they are optimized for size and speed. Their ids
-  are the ids of the images of these snapshots, so installing the same
-  program compiled the same way, for example with 'jag container install
-  -O2', finds the image in the firmware. The id doesn't depend on where the
-  sources are, and with '--source-root', the source map has the paths in the
-  archive and the SDK instead of the paths on this machine.
-*/
-compile-snapshot-from-archive_ archive/ByteArray --ui/cli.Ui -> ByteArray:
-  tmp-dir := directory.mkdtemp "/tmp/toit-firmware-snapshot-"
-  try:
-    root := "$tmp-dir/sources"
-    unpacked := unpack-source-archive_ archive --root=root
-    output := "$tmp-dir/program.snapshot"
-    // The same compilation as 'toit compile --snapshot -O2'. The source map
-    // has the paths in the archive.
-    arguments := [
-      compiler-path_ find-sdk-lib_, "-O2",
-      "--source-root", root,
-      "-w", output,
-      "$root$unpacked["entry"]",
-    ]
-    cache-paths := unpacked["package-cache-paths"].map: "$root$it"
-    environment := cache-paths.is-empty
-        ? null
-        : { "TOIT_PACKAGE_CACHE_PATHS": cache-paths.join (platform == system.PLATFORM-WINDOWS ? ";" : ":") }
-    exit-code := pipe.run-program --environment=environment arguments
-    if exit-code != 0: ui.abort "Compiling $unpacked["entry"] failed."
-    return file.read-contents output
-  finally:
-    directory.rmdir --recursive tmp-dir
-
-// The source of the system program of the SDK for envelopes of the given
-// $kind. Host envelopes run it with the 'run-image' executable.
-system-source-path_ --kind/int=Envelope.KIND-ESP32 -> string:
-  if kind == Envelope.KIND-HOST:
-    return "$find-sdk-lib_/system-sources/system/extensions/host/run-image.toit"
-  return "$find-sdk-lib_/system-sources/system/extensions/esp32/boot.toit"
-
-toit-path_ sdk-lib/string -> string:
-  return "$sdk-lib/../../bin/toit$(platform == system.PLATFORM-WINDOWS ? ".exe" : "")"
-
-compiler-path_ sdk-lib/string -> string:
-  return "$sdk-lib/bin/toit.compile$(platform == system.PLATFORM-WINDOWS ? ".exe" : "")"
-
-// Finds the 'lib/toit' folder of the SDK. The executable is supposed to live
-// in 'bin', so it is next to it.
-find-sdk-lib_ -> string:
-  if sdk-lib := os.env.get "TOIT_SDK_LIB":
-    return sdk-lib
-  bin-name := system.program-path
-  if platform == system.PLATFORM-WINDOWS: bin-name = bin-name.replace --all "\\" "/"
-  list := bin-name.split "/"
-  dir := list[..list.size - 1].join "/"
-  return "$dir/../lib/toit"
+    envelope.entries.remove firmware-native.AR-ENTRY-NATIVE-SUPPORT
 
 property-cmd -> cli.Command:
   cmd := cli.Command "property"
@@ -1785,16 +1005,7 @@ extract-cmd -> cli.Command:
             --help="Replace the content of a partition or add a custom partition to the flashed image."
             --split-commas
             --multi,
-        cli.Flag "combine"
-            --help="Combine the containers that have their sources with the system program, so they share code."
-            --default=false,
-        cli.Flag "native"
-            --help="Compile the system program and the containers that have their sources to native code. The envelope must have native support."
-            --default=false,
-        cli.Flag "interpreter"
-            --help="Keep the bytecode interpreter in native firmware, so it can run the containers that don't have their sources and install new ones. With --no-interpreter, all containers must have their sources."
-            --default=true,
-      ]
+      ] + container-plan-options_
       --run=:: extract it
 
 extract invocation/cli.Invocation -> none:
@@ -1819,16 +1030,10 @@ extract invocation/cli.Invocation -> none:
     exception := catch: ubjson.decode config-encoded
     if exception: config-encoded = ubjson.encode (json.decode config-encoded)
 
+  check-container-plan-options_ invocation envelope
   if envelope.kind == Envelope.KIND-ESP32:
-    combine-containers_ envelope
-        --combine=invocation["combine"]
-        --native=invocation["native"]
-        --interpreter=invocation["interpreter"]
-        --ui=ui
+    compile-esp32-containers_ invocation envelope
     extract-esp32 invocation envelope --config-encoded=config-encoded
-  else if envelope.kind != Envelope.KIND-HOST and
-      (invocation["combine"] or invocation["native"] or not invocation["interpreter"]):
-    ui.abort "Only ESP32 and host envelopes support combining containers and native firmware."
   else if envelope.kind == Envelope.KIND-HOST:
     extract-host invocation envelope --config-encoded=config-encoded
   else if envelope.kind == Envelope.KIND-EC618:
@@ -1918,54 +1123,23 @@ extract-host invocation/cli.Invocation envelope/Envelope --config-encoded/ByteAr
   startup-images := {:}
   bundled-images := {:}
   name-to-uuid-mapping := {:}
-  // With --combine, the containers that have their sources are compiled
-  // into the system program. With --native, the system program and the
-  // containers that have their sources are compiled to native code, and
-  // the ones that aren't combined are compiled on their own.
-  combine := invocation["combine"]
-  native := invocation["native"]
-  interpreter := invocation["interpreter"]
-  if not interpreter and not native:
-    ui.abort "Only native firmware can leave out the interpreter. Use --native too."
-  sources := envelope.container-sources
-  combined/Map := combine ? sources : {:}
-  separate := {:}
-  if native:
-    sources.do: | name/string archive/ByteArray |
-      if not combined.contains name: separate[name] = archive
-  if combine and combined.is-empty:
-    ui.emit --warning "There are no containers with sources to combine."
-  if not interpreter:
-    entries.do --keys: | name/string |
-      if is-container-name name and not sources.contains name:
-        ui.abort "Firmware without the interpreter can only run containers that are compiled to native code, but '$name' has no sources."
-  // The containers keep the ids they have when they run from their snapshots,
-  // also when their snapshots are replaced by the ones of their native code.
-  ids := {:}
-  sources.do --keys: | name/string |
-    if combined.contains name or separate.contains name:
-      ids[name] = image-id
-          --snapshot-uuid=(SnapshotBundle name entries[name]).uuid
-          --assets=entries.get "+$name"
+  plan := plan-containers_ invocation envelope
   system-snapshot/ByteArray? := null
-  if native:
-    run-image = build-native-host-firmware_ envelope combined
-        --separate=separate
-        --interpreter=interpreter
-        --ui=ui
+  if plan.is-native:
+    run-image = firmware-native.build-native-host-firmware envelope plan --ui=ui
     system-snapshot = entries[SYSTEM-CONTAINER-NAME]
-  else if not combined.is-empty:
-    system-snapshot = compile-system-with-programs combined --envelope=envelope --ui=ui
-  if system-snapshot: save-snapshot-for-decoding_ system-snapshot --ui=ui
+  else if plan.replaces-system-program:
+    system-snapshot = firmware-combine.compile-system-with-programs plan.combined --envelope=envelope --ui=ui
+  if system-snapshot: firmware-combine.save-snapshot-for-decoding system-snapshot --ui=ui
 
   entries.do: | name/string content/ByteArray |
     if not is-container-name name or name == SYSTEM-CONTAINER-NAME: continue.do
-    if combined.contains name: continue.do
+    if plan.combined.contains name: continue.do
     entry-assets := entries.get "+$name"
     container := extract-container name flags content
         --assets=entry-assets
         --word-size=word-size
-        --id=(ids.get name)
+        --id=(plan.ids.get name)
     uuid := container.id.to-string
     relocated := container.relocate
         --relocation-base=0 // Must be 0, since we add the relocation information back.
@@ -1981,8 +1155,7 @@ extract-host invocation/cli.Invocation envelope/Envelope --config-encoded/ByteAr
     name-to-uuid-mapping[name] = uuid
 
   if system-snapshot:
-    startup-images[HOST-SYSTEM-IMAGE-NAME_] = host-system-image_ envelope system-snapshot combined
-        --ids=ids
+    startup-images[HOST-SYSTEM-IMAGE-NAME_] = host-system-image_ envelope system-snapshot plan
         --flags=flags
         --system-uuid=system-uuid
     name-to-uuid-mapping[HOST-SYSTEM-IMAGE-NAME_] = HOST-SYSTEM-IMAGE-FILE_
@@ -2088,29 +1261,15 @@ HOST-SYSTEM-IMAGE-FILE_ ::= "system"
 
 /**
 Returns the relocatable image of the system program of the host $envelope
-  from its $snapshot, which has the programs in $combined compiled into it.
-
-The image has the system assets that describe the containers that run the
-  combined programs, with the given $ids.
+  from its $snapshot, which has the combined programs of the $plan compiled
+  into it.
 */
-host-system-image_ envelope/Envelope snapshot/ByteArray combined/Map
-    --ids/Map
+host-system-image_ envelope/Envelope snapshot/ByteArray plan/firmware-combine.ContainerPlan -> ByteArray
     --flags/Map?
-    --system-uuid/Uuid -> ByteArray:
-  entries := envelope.entries
-  description := []
-  index := 0
-  combined.do --keys: | name/string |
-    id/Uuid := ids[name]
-    description.add name
-    description.add index++
-    description.add ((flags and flags.get name) or 0)
-    // The system program gives the containers their assets.
-    description.add (entries.get "+$name")
-    description.add id.to-byte-array
-  system-assets := description.is-empty
+    --system-uuid/Uuid:
+  system-assets := plan.combined.is-empty
       ? null
-      : assets.encode { "combined": tison.encode description }
+      : assets.encode { "combined": plan.encode-combined --entries=envelope.entries --flags=flags }
   system := extract-container SYSTEM-CONTAINER-NAME flags snapshot
       --assets=system-assets
       --word-size=envelope.word-size
@@ -2453,7 +1612,12 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
   app-partition := partition-table.find-app  // Typically called ota_0.
   app-partition-offset := app-partition.offset
   if firmware-bin.size > app-partition.size:
-    ui.abort "Firmware is too big to fit in designated partition ($firmware-bin.size > $app-partition.size)"
+    message := "Firmware is too big to fit in designated partition ($firmware-bin.size > $app-partition.size)"
+    if envelope.plan and not envelope.plan.separate.is-empty:
+      // Containers that are native code on their own have their own copies of
+      // the libraries.
+      message += ". Use --combine to make native firmware smaller"
+    ui.abort "$message."
   partitions[app-partition-offset] = firmware-bin
 
   chip := binary.chip-name
@@ -2613,18 +1777,9 @@ flash-cmd -> cli.Command:
             --help="Replace the content of a partition or add a custom partition to the flashed image."
             --split-commas
             --multi,
-        cli.Flag "combine"
-            --help="Combine the containers that have their sources with the system program, so they share code."
-            --default=false,
-        cli.Flag "native"
-            --help="Compile the system program and the containers that have their sources to native code. The envelope must have native support."
-            --default=false,
-        cli.Flag "interpreter"
-            --help="Keep the bytecode interpreter in native firmware, so it can run the containers that don't have their sources and install new ones. With --no-interpreter, all containers must have their sources."
-            --default=true,
         cli.OptionPath "partitions"
             --help="Override the partition table.",
-      ] + (firmware-nrf-cli.flash-options))
+      ] + container-plan-options_ + (firmware-nrf-cli.flash-options))
       --run=:: flash it
 
 flash invocation/cli.Invocation -> none:
@@ -2649,6 +1804,7 @@ flash invocation/cli.Invocation -> none:
   if invocation["network-image"]: ui.abort "--network-image requires --binary."
   envelope := Envelope.load (require-envelope_ invocation) --ui=ui
 
+  check-container-plan-options_ invocation envelope
   if envelope.kind == Envelope.KIND-ZEPHYR:
     exception := catch:
       binary := extract-binary-zephyr envelope
@@ -2684,11 +1840,7 @@ flash invocation/cli.Invocation -> none:
     exception := catch: ubjson.decode config-encoded
     if exception: config-encoded = ubjson.encode (json.decode config-encoded)
 
-  combine-containers_ envelope
-      --combine=invocation["combine"]
-      --native=invocation["native"]
-      --interpreter=invocation["interpreter"]
-      --ui=ui
+  compile-esp32-containers_ invocation envelope
   build-esp32-image invocation envelope --config-encoded=config-encoded
       --write=: | partitions/Map chip/string flashing/Map |
         tmp := directory.mkdtemp "/tmp/toit-flash-"
@@ -2818,6 +1970,7 @@ get-flags envelope/Envelope -> Map?:
 extract-binary-esp32 envelope/Envelope --config-encoded/ByteArray -> ByteArray:
   containers ::= []
   entries := envelope.entries
+  plan := envelope.plan
   properties := entries.get AR-ENTRY-PROPERTIES
       --if-present=: json.decode it
       --if-absent=: {:}
@@ -2839,7 +1992,7 @@ extract-binary-esp32 envelope/Envelope --config-encoded/ByteArray -> ByteArray:
     entry := extract-container name flags content
         --assets=assets
         --word-size=envelope.word-size
-        --id=(envelope.native-containers.get name)
+        --id=(plan and plan.ids.get name)
     containers.add entry
     non-system-images[name] = entry.id.to-byte-array
 
@@ -2850,22 +2003,12 @@ extract-binary-esp32 envelope/Envelope --config-encoded/ByteArray -> ByteArray:
     system-assets := {:}
     // Encode any WiFi information.
     properties.get "wifi" --if-present=: system-assets["wifi"] = tison.encode it
-    // The combined containers are described with the index of their program
-    // in the system program.
-    combined := envelope.combined-containers
-    if not combined.is-empty:
-      container-flags := (properties.get PROPERTY-CONTAINER-FLAGS) or {:}
-      description := []
-      index := 0
-      combined.do: | container/string id/Uuid |
-        description.add container
-        description.add index++
-        description.add ((container-flags.get container) or 0)
-        // The system program gives the containers their assets.
-        description.add (entries.get "+$container")
-        description.add id.to-byte-array
-        non-system-images[container] = id.to-byte-array
-      system-assets["combined"] = tison.encode description
+    if plan and not plan.combined.is-empty:
+      system-assets["combined"] = plan.encode-combined
+          --entries=entries
+          --flags=(properties.get PROPERTY-CONTAINER-FLAGS)
+      plan.combined.do --keys: | container/string |
+        non-system-images[container] = plan.ids[container].to-byte-array
     // Encode any non-system image names.
     if not non-system-images.is-empty: system-assets["images"] = tison.encode non-system-images
     // Encode the system assets and add them to the container.
@@ -3050,8 +2193,11 @@ show invocation/cli.Invocation -> none:
     firmware-bin := extract-binary-esp32 envelope --config-encoded=#[]
     binary := Esp32Binary firmware-bin
     result["chip"] = binary.chip-name
+
+  if envelope.kind == Envelope.KIND-ESP32 or envelope.kind == Envelope.KIND-HOST:
     // Native firmware can be extracted from envelopes with native support.
-    result["native"] = (envelope.entries.contains AR-ENTRY-NATIVE-SUPPORT) ? "supported" : "not supported"
+    has-support := envelope.entries.contains firmware-native.AR-ENTRY-NATIVE-SUPPORT
+    result["native"] = has-support ? "supported" : "not supported"
 
   // Add the containers after the chip name for esthetical reasons.
   entries-json := build-entries-json envelope.entries --word-size=envelope.word-size
@@ -3122,7 +2268,7 @@ json-to-human o/any --indentation/int=0 --skip-indentation/bool=false --chain/Li
 
   return result
 
-class Envelope:
+class Envelope implements firmware-combine.Envelope:
   static MARKER ::= 0x0abeca70
 
   static KIND-ESP32 ::= 0
@@ -3198,14 +2344,18 @@ class Envelope:
     if sources.is-empty: entries.remove AR-ENTRY-CONTAINER-SOURCES
     else: entries[AR-ENTRY-CONTAINER-SOURCES] = tison.encode sources
 
-  // The containers that are combined with the system program when the
-  // firmware is extracted, in the order they are combined in, with their
-  // image ids.
-  combined-containers / Map := {:}  // Map<string, Uuid>.
+  // How the containers run when the firmware is extracted, or null if that
+  // hasn't been decided.
+  plan/firmware-combine.ContainerPlan? := null
 
-  // The containers that are compiled to native code on their own when the
-  // firmware is extracted, with their image ids.
-  native-containers / Map := {:}  // Map<string, Uuid>.
+  is-host -> bool:
+    return kind == KIND-HOST
+
+  container-names -> List:
+    return entries.keys.filter: (is-container-name it) and it != SYSTEM-CONTAINER-NAME
+
+  esp32-chip-name -> string:
+    return (Esp32Binary entries[AR-ENTRY-ESP32-FIRMWARE-BIN]).chip-name
 
   constructor.create .entries --.sdk-version --.kind --.word-size:
     version_ = ENVELOPE-FORMAT-VERSION-ESP32-HOST
