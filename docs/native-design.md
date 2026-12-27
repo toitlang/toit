@@ -73,14 +73,12 @@ program's roots. It is stored as a relocatable image in the executable, and
 
 The bytecodes are gone. Each method is replaced by a record of the same size:
 the method header followed by the original id of the method, which is what
-stack traces use to find names and positions in the source map. Method ids,
-like the ones in lambdas and in the dispatch table, are the offsets of the
-records. The targets of non-local branches don't have records, so they are
-numbered after the last one.
-
-The `entries` table of the `NativeProgram` maps these to the code. It is
-sorted, so the runtime can search it, and the code is stored as an offset
-relative to the table entry, so that the table needs no relocations.
+stack traces use to find names and positions in the source map. The targets
+of non-local branches have records too. Method ids, like the ones in lambdas
+and in the entry points, are the offsets of the records, so the index of the
+record finds the code for a method (`native_record_index` in `src/native.h`).
+The code for each record is in the `code` table of the `NativeProgram`, as
+an offset relative to the table entry, so that the table needs no relocations.
 
 A `NativeProgram` is matched with its `Program` by the uuid of the snapshot it
 was compiled from and the length of its records.
@@ -90,13 +88,14 @@ was compiled from and the length of its records.
 The compiler uses the propagated types to call methods directly where it can,
 and to inline accessors and other small methods.
 
-Virtual calls go through a dispatch table of code pointers that is part of the
-generated code. Its rows overlap, like the interpreter's, so a call site jumps
-to `vtable[class_id + selector_offset]` and passes a key for the selector and
+Virtual calls go through one dispatch table that is part of the generated
+code. Its rows overlap, like the interpreter's, so a call site jumps to
+`vtable[class_id + selector_offset]` and passes a key for the selector and
 arity in `y`. The method's virtual entry checks the key, so the call site
 doesn't need to. When the check fails, `NativeRuntime::virtual_fallback`
-looks the selector up in the program's own dispatch table, and calls the
-program's `lookup_failure` if the receiver doesn't have the method.
+looks the selector up again, and calls the program's `lookup_failure` if the
+receiver doesn't have the method. The program's own dispatch table only has
+the entry points.
 
 Primitives are called directly, so the primitive tables are not needed, and
 only the primitives that a program uses are linked in. The ones that the
