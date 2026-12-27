@@ -946,6 +946,14 @@ void Scheduler::wait_for_any_gc_to_complete(Locker& locker, Process* process, Pr
   process->set_state(new_state);
 }
 
+// TODO(kasper): Try to get back to only using 4KB for the stacks. We
+// bumped the limit to support SD card mounting on ESP32.
+#ifdef CONFIG_TOIT_SCHEDULER_STACK_SIZE
+static const int SCHEDULER_STACK_SIZE = CONFIG_TOIT_SCHEDULER_STACK_SIZE;
+#else
+static const int SCHEDULER_STACK_SIZE = 8 * KB;
+#endif
+
 SchedulerThread* Scheduler::start_thread(Locker& locker) {
   if (num_threads_ == max_threads_) return null;
   // On FreeRTOS we start both threads at boot time and then don't start
@@ -956,9 +964,7 @@ SchedulerThread* Scheduler::start_thread(Locker& locker) {
   if (new_thread == null) FATAL("OS thread spawn failed");
   int core = num_threads_++;
   threads_.prepend(new_thread);
-  // TODO(kasper): Try to get back to only using 4KB for the stacks. We
-  // bumped the limit to support SD card mounting on ESP32.
-  if (!new_thread->spawn(8 * KB, core)) FATAL("OS thread spawn failed");
+  if (!new_thread->spawn(SCHEDULER_STACK_SIZE, core)) FATAL("OS thread spawn failed");
   return new_thread;
 }
 
