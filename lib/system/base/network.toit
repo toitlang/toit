@@ -642,7 +642,7 @@ class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.
     client ::= client_ as NetworkServiceClientBase
     return convert-to-socket-address_ (client.socket-local-address handle_)
 
-  accept -> tcp.Socket?:
+  accept -> tcp.Socket:
     client ::= client_ as NetworkServiceClientBase
     socket ::= client.tcp-accept handle_
     return TcpSocketResourceProxy_ client socket
