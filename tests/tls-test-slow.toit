@@ -57,7 +57,7 @@ run-tests:
 
     // "gnu.org",  // Fails on the GitHub build servers. Other tools (like `wget`) also fail there.
     // It's pretty hard to find a site that requires MbedTLS. This is one of the few:
-    "info.cern.ch",   // Doesn't work with Toit mode, falls back to MbedTLS C code.
+    "cbc.badssl.com",   // Doesn't work with Toit mode, falls back to MbedTLS C code.
 
     "sha256.badssl.com",
     "ecc256.badssl.com",

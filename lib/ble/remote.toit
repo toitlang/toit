@@ -102,7 +102,7 @@ class Central extends Resource_:
     if window != 0 and not 4 <= window <= interval:
       throw "Invalid window"
     duration-us := duration ? (max 0 duration.in-us) : -1
-    resource-state_.clear-state COMPLETED-EVENT_
+    resource-state_.clear-state COMPLETED-EVENT_ | DISCOVERY-EVENT_
     ble-scan-start_ resource_ (not active) duration-us interval window limited-only
     is-macos := system.platform == system.PLATFORM_MACOS
     try:
