@@ -183,6 +183,7 @@ Scheduler::ExitState Scheduler::launch_program(Locker& locker, Process* process)
 
   if (!has_exit_reason()) {
     exit_state_.reason = EXIT_DONE;
+    OS::signal_all(gc_condition_);
   }
 
   while (SchedulerThread* thread = threads_.remove_first()) {
@@ -574,9 +575,15 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
 bool Scheduler::gc_on_scheduler_thread() {
   Thread* current = Thread::current();
   { Locker locker(mutex_);
-    bool here = num_threads_ == 0 || has_exit_reason();
+    bool here = false;
     for (SchedulerThread* thread : threads_) {
       if (thread == current) here = true;
+    }
+    if (!here && (num_threads_ == 0 || has_exit_reason())) {
+      // No scheduler thread can serve a hand-off (none has started yet, or
+      // the VM is shutting down). Never run a cross-process collection on a
+      // foreign thread's stack.
+      return false;
     }
     if (!here && gc_cross_processes_) {
       // A collection of every process is under way (an interpreter's that
@@ -1033,6 +1040,7 @@ void Scheduler::terminate_execution(Locker& locker, ExitState exit) {
   }
 
   OS::signal(has_processes_);
+  OS::signal_all(gc_condition_);
 }
 
 void Scheduler::tick(Locker& locker, int64 now) {

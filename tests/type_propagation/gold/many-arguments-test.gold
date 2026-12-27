@@ -1,0 +1,78 @@
+main tests/type_propagation/many-arguments-test.toit
+  0[053] - invoke static pick tests/type_propagation/many-arguments-test.toit // {String_|Null_|float|SmallInteger_}
+  3[014] - load local 0
+  4[015] - load local 1
+  5[016] - load local 2
+  6[017] - load local 3
+  7[018] - load local 4
+  8[019] - load local 5
+  9[000] - load local S6
+ 11[000] - load local S7
+ 13[000] - load local S8
+ 15[000] - load local S9
+ 17[000] - load local S10
+ 19[000] - load local S11
+ 21[053] - invoke static many tests/type_propagation/many-arguments-test.toit // [{String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}] -> {Null_}
+ 24[002] - pop, load local S0
+ 26[015] - load local 1
+ 27[053] - invoke static few tests/type_propagation/many-arguments-test.toit // [{String_|Null_|float|SmallInteger_}, {String_|Null_|float|SmallInteger_}] -> {Null_}
+ 30[092] - return null S2 0
+
+pick tests/type_propagation/many-arguments-test.toit
+  0[022] - load null
+  1[029] - load method [block] in pick tests/type_propagation/many-arguments-test.toit
+  6[026] - load smi 4
+  8[038] - load block 1
+ 10[058] - invoke virtual repeat // [{SmallInteger_}, [block]] -> {Null_}
+ 14[041] - pop 1
+ 15[002] - pop, load local S0
+ 17[091] - return S2 0
+
+[block] in pick tests/type_propagation/many-arguments-test.toit
+ - argument 0: [block]
+ - argument 1: {SmallInteger_}
+  0[016] - load local 2
+  1[025] - load smi 1
+  2[062] - invoke eq // [{SmallInteger_}, {SmallInteger_}] -> {True|False}
+  3[083] - branch if false T11
+  6[017] - load local 3
+  7[025] - load smi 1
+  8[006] - store outer S1
+ 10[041] - pop 1
+ 11[016] - load local 2
+ 12[026] - load smi 2
+ 14[062] - invoke eq // [{SmallInteger_}, {SmallInteger_}] -> {True|False}
+ 15[083] - branch if false T24
+ 18[017] - load local 3
+ 19[020] - load literal 2
+ 21[006] - store outer S1
+ 23[041] - pop 1
+ 24[022] - load null
+ 25[017] - load local 3
+ 26[026] - load smi 3
+ 28[062] - invoke eq // [{SmallInteger_}, {SmallInteger_}] -> {True|False}
+ 29[083] - branch if false T38
+ 32[002] - pop, load local S3
+ 34[020] - load literal 3.0
+ 36[006] - store outer S1
+ 38[091] - return S1 2
+
+many tests/type_propagation/many-arguments-test.toit
+ - argument 0: {*}
+ - argument 1: {*}
+ - argument 2: {*}
+ - argument 3: {*}
+ - argument 4: {*}
+ - argument 5: {*}
+ - argument 6: {*}
+ - argument 7: {*}
+ - argument 8: {*}
+ - argument 9: {*}
+ - argument 10: {*}
+ - argument 11: {*}
+  0[092] - return null S0 12
+
+few tests/type_propagation/many-arguments-test.toit
+ - argument 0: {String_|Null_|float|SmallInteger_}
+ - argument 1: {String_|Null_|float|SmallInteger_}
+  0[092] - return null S0 2

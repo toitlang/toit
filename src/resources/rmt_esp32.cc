@@ -1129,6 +1129,7 @@ PRIMITIVE(sync_manager_new) {
   Defer del_sync { [&] { if (!handed_to_resource) rmt_del_sync_manager(handle); } };
 
   RmtSyncManagerResource* resource = _new RmtSyncManagerResource(group, handle);
+  if (!resource) FAIL(MALLOC_FAILED);
   handed_to_resource = true;
 
   group->register_resource(resource);
