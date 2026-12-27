@@ -214,10 +214,11 @@ class Scheduler {
   // waiting transition to the new state.
   void wait_for_any_gc_to_complete(Locker& locker, Process* process, Process::State new_state);
 
-  // Waits for the cross-process GC of another thread. Unlike in
+  // Waits for the cross-process GC of another thread (identified by the
+  // [finished] counter snapshot taken when that GC was observed). Unlike in
   // [wait_for_any_gc_to_complete], the process of this thread keeps running and
   // isn't collected by the other thread.
-  void wait_for_other_cross_process_gc(Locker& locker);
+  void wait_for_other_cross_process_gc(Locker& locker, uint32 finished);
 
   // Runs the collection that gc_on_scheduler_thread requested, on the
   // calling scheduler thread (between two processes).

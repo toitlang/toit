@@ -470,6 +470,7 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
   bool doing_idle_process_gc = try_hard || malloc_failed || (process && process->system_refused_memory());
   bool doing_cross_process_gc = false;
   bool other_thread_does_cross_process_gc = false;
+  uint32 other_gc_finished = 0;
   // Avoid getting time if we don't need it.  Best-case scavenges
   // are around 1us on desktop and this call is surprisingly expensive.
   uint64 start = try_hard ? OS::get_monotonic_time() : 0;
@@ -482,6 +483,18 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
     if (gc_cross_processes_) {
       doing_idle_process_gc = false;
       other_thread_does_cross_process_gc = true;
+      other_gc_finished = cross_process_gcs_finished_;
+      // If this thread runs a process, the other thread waits for it to stop.
+      // Tell it to go on without us right away so we can collect our own
+      // process in parallel instead of serializing both GCs.
+      Thread* current = Thread::current();
+      for (SchedulerThread* thread : threads_) {
+        if (thread == current && thread->interpreter()->process() != null) {
+          gc_waiting_for_preemption_--;
+          OS::signal_all(gc_condition_);
+          break;
+        }
+      }
     } else {
       doing_cross_process_gc = true;
       gc_cross_processes_ = true;
@@ -564,7 +577,7 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
     // done. Without waiting, the caller would try its allocation too early, and
     // that is its last attempt.
     Locker locker(mutex_);
-    wait_for_other_cross_process_gc(locker);
+    wait_for_other_cross_process_gc(locker, other_gc_finished);
   }
 
   if (doing_cross_process_gc) {
@@ -956,23 +969,13 @@ void Scheduler::wait_for_any_gc_to_complete(Locker& locker, Process* process, Pr
   process->set_state(new_state);
 }
 
-void Scheduler::wait_for_other_cross_process_gc(Locker& locker) {
-  if (!gc_cross_processes_) return;
-  // If this thread runs a process, then the other thread waits for it to stop.
-  // It can't stop at a preemption point while it waits here, so tell the other
-  // thread to go on without it.
-  Thread* current = Thread::current();
-  for (SchedulerThread* thread : threads_) {
-    if (thread != current || thread->interpreter()->process() == null) continue;
-    gc_waiting_for_preemption_--;
-    OS::signal_all(gc_condition_);
-  }
-  // Only wait for this GC. If the next one has already started when this thread
-  // wakes up, then its thread waits for this one to stop.
-  uint32 finished = cross_process_gcs_finished_;
-  do {
+void Scheduler::wait_for_other_cross_process_gc(Locker& locker, uint32 finished) {
+  // Only wait for the GC that was active when we entered gc(). If it already
+  // finished while we collected our own process (even if a newer GC has since
+  // started), return immediately instead of waiting on the newer GC.
+  while (cross_process_gcs_finished_ == finished) {
     OS::wait(gc_condition_);
-  } while (cross_process_gcs_finished_ == finished);
+  }
 }
 
 SchedulerThread* Scheduler::start_thread(Locker& locker) {
