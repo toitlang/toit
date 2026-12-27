@@ -265,7 +265,7 @@ bool NativeRuntime::run(Interpreter* interpreter, void* result) {
   result_of(&context) = Interpreter::Result(Interpreter::Result::PREEMPTED);
   interpreter->preemption_method_header_bcp_ = null;
   Object** sp = interpreter->load_stack();
-  POP();  // Frame marker.
+  DROP(1);  // Frame marker.
   Object* address = POP();
   Object* top = POP();
   reinterpret_cast<NativeFn>(address)(sp, &context, null, 0, top);
@@ -369,12 +369,17 @@ void NativeRuntime::primitive(NATIVE_PARAMS) {
 
   for (int attempts = 1; true; attempts++) {
     if (!Primitive::is_error(result)) {
-      POP();  // Frame marker.
+      DROP(1);  // Frame marker.
       Object* address = POP();
       DROP(arity);
       PUSH(result);
       process->object_heap()->leave_primitive();
       GO(address, null, 0);
+    }
+    if (result == missing_primitive()) {
+      PUSH(Smi::from(module));
+      PUSH(Smi::from(index));
+      NATIVE_TAIL primitive_failure(sp, c, x, 0, null);
     }
     result = Primitive::unmark_from_error(program, result);
     bool malloc_failed = (result == program->malloc_failed());
@@ -433,7 +438,7 @@ void NativeRuntime::unwind(NATIVE_PARAMS) {
     STACK_AT_PUT(link_offset + 1, tos);
     STACK_AT_PUT(link_offset + 2, to_block(c, target_sp));
     STACK_AT_PUT(link_offset + 3, result_or_height_diff);
-    POP();  // Frame marker.
+    DROP(1);  // Frame marker.
     Object* address = POP();
     GO(address, null, 0);
   } else if (tos_value == Interpreter::UNWIND_REASON_WHEN_THROWING_EXCEPTION || (tos_value & 1) == 0) {
@@ -503,35 +508,6 @@ void NativeRuntime::allocate(NATIVE_PARAMS) {
   CONTINUE();
 }
 
-static bool smi_shl(Object* a, Object* b, Object** result) {
-  word bits = Smi::value(b);
-  if (bits < 0 || bits >= WORD_BIT_SIZE) return false;
-  word shifted = reinterpret_cast<word>(a) << bits;
-  if (reinterpret_cast<word>(a) != (shifted >> bits)) return false;
-  *result = reinterpret_cast<Object*>(shifted);
-  return true;
-}
-
-static bool smi_shr(Object* a, Object* b, Object** result) {
-  word bits = Smi::value(b);
-  if (bits < 0 || bits >= WORD_BIT_SIZE) return false;
-  *result = Smi::from(Smi::value(a) >> bits);
-  return true;
-}
-
-static bool smi_ushr(Object* a, Object* b, Object** result) {
-  word bits = Smi::value(b);
-  word value = Smi::value(a);
-  if (bits < 0 || bits >= WORD_BIT_SIZE || value < 0) return false;
-  *result = Smi::from(value >> bits);
-  return true;
-}
-
-static bool are_floats(Object* a, Object* b) {
-  if (is_smi(a) || is_smi(b)) return false;
-  return HeapObject::cast(a)->has_class_tag(DOUBLE_TAG) && HeapObject::cast(b)->has_class_tag(DOUBLE_TAG);
-}
-
 Object* TAIL_SAFE_HELPER NativeRuntime::binary_result(NativeContext* c, Object* a0, Object* a1, int bytecode) {
   Program* program = c->program;
   Opcode opcode = static_cast<Opcode>(bytecode);
@@ -548,8 +524,15 @@ Object* TAIL_SAFE_HELPER NativeRuntime::binary_result(NativeContext* c, Object* 
     }
   };
 
-  auto floating = [&](double_op* op) {
-    if (are_floats(a0, a1)) result = Interpreter::float_op(c->process, a0, a1, op);
+  bool floats = native_are_doubles(a0, a1);
+  double d0 = floats ? native_double_value(a0) : 0.0;
+  double d1 = floats ? native_double_value(a1) : 0.0;
+
+  // If there is no room for the result, the method for the operation makes room.
+  auto floating = [&](double value) {
+    if (floats && !native_box_double(c, value, &result)) {
+      result = c->process->object_heap()->allocate_double(value);
+    }
   };
 
   switch (opcode) {
@@ -584,28 +567,35 @@ Object* TAIL_SAFE_HELPER NativeRuntime::binary_result(NativeContext* c, Object* 
       if (smis) result = Smi::from(i0 & i1);
       break;
     case INVOKE_DIV:
-      if (smis && i1 != 0) result = Smi::from(i0 / i1);
+      if (!smis) {
+        floating(d0 / d1);
+      } else if (i1 == -1) {
+        // Negating the smallest smi doesn't fit in a smi.
+        native_sub(Smi::zero(), a0, &result);
+      } else {
+        native_div(a0, a1, &result);
+      }
       break;
     case INVOKE_MOD:
-      if (smis && i1 != 0) result = Smi::from(i0 % i1);
+      if (smis) native_mod(a0, a1, &result);
       break;
     case INVOKE_ADD:
-      if (!(smis && native_add(a0, a1, &result))) floating(&double_add);
+      if (!(smis && native_add(a0, a1, &result))) floating(d0 + d1);
       break;
     case INVOKE_SUB:
-      if (!(smis && native_sub(a0, a1, &result))) floating(&double_sub);
+      if (!(smis && native_sub(a0, a1, &result))) floating(d0 - d1);
       break;
     case INVOKE_MUL:
-      if (!(smis && native_mul(a0, a1, &result))) floating(&double_mul);
+      if (!(smis && native_mul(a0, a1, &result))) floating(d0 * d1);
       break;
     case INVOKE_BIT_SHL:
-      if (smis && !smi_shl(a0, a1, &result)) result = null;
+      if (smis) native_shl(a0, a1, &result);
       break;
     case INVOKE_BIT_SHR:
-      if (smis && !smi_shr(a0, a1, &result)) result = null;
+      if (smis) native_shr(a0, a1, &result);
       break;
     case INVOKE_BIT_USHR:
-      if (smis && !smi_ushr(a0, a1, &result)) result = null;
+      if (smis) native_ushr(a0, a1, &result);
       break;
     default:
       UNREACHABLE();
@@ -711,6 +701,9 @@ void NativeRuntime::lambda_tail(NATIVE_PARAMS) {
   int captured_size = 1;
   Object* argument = receiver->at(1);
   if (is_array(argument)) captured_size = Array::cast(argument)->length();
+  // The program can store anything in the fields of the lambda, and a mismatch
+  // would make the code below drop the wrong number of stack slots.
+  if (captured_size != target.captured_count()) NATIVE_TAIL program_failure(sp, c, x, 0, null);
   int user_arity = target.arity() - captured_size;
   if (bci_offset < user_arity) {
     PUSH(c->false_object);  // It's not a block.
@@ -719,7 +712,7 @@ void NativeRuntime::lambda_tail(NATIVE_PARAMS) {
     PUSH(Smi::from(original_bci(target.header_bcp())));
     NATIVE_TAIL code_failure(NATIVE_ARGS);
   }
-  POP();  // Frame marker.
+  DROP(1);  // Frame marker.
   x = reinterpret_cast<void*>(POP());
   // Get rid of the receiver and the arguments that are too many.
   word extra = bci_offset - user_arity;
@@ -818,7 +811,7 @@ void NativeRuntime::smi_repeat(NATIVE_PARAMS) {
   word end = Smi::value(STACK_AT(parameter_offset + 1));
   if (Smi::value(current) >= end) {
     DROP(1);
-    POP();  // Frame marker.
+    DROP(1);  // Frame marker.
     NativeFn next = reinterpret_cast<NativeFn>(POP());
     DROP(1);
     STACK_AT_PUT(0, c->null_object);
@@ -839,7 +832,7 @@ void NativeRuntime::array_do(NATIVE_PARAMS) {
   Array* backing = Array::cast(STACK_AT(parameter_offset + 2));
   if (current >= end) {
     DROP(1);
-    POP();  // Frame marker.
+    DROP(1);  // Frame marker.
     NativeFn next = reinterpret_cast<NativeFn>(POP());
     DROP(2);
     STACK_AT_PUT(0, c->null_object);
@@ -890,7 +883,7 @@ void NativeRuntime::hash_do(NATIVE_PARAMS) {
   }
   // Return from the method, just like primitives do.
   DROP(1);
-  POP();  // Frame marker.
+  DROP(1);  // Frame marker.
   NativeFn next = reinterpret_cast<NativeFn>(POP());
   DROP(NUMBER_OF_ARGUMENTS - 1);
   STACK_AT_PUT(0, result);

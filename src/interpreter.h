@@ -223,13 +223,17 @@ class Interpreter {
   Object* start_address(uint8* bcp);
 
  public:
+  // Whether the executable has the bytecode loop, so it can run programs
+  // that aren't compiled into it.
+  static bool has_bytecodes();
+
   // The bci that stack traces show for a return address in a frame. The one
   // for bytecodes is a weak default in objects.cc, because the compiler also
   // walks stacks.
   static int return_bci(Program* program, uint8* return_address);
 
   // The image of a program that is spawned from a snapshot. It is invalid if
-  // the engine can't run the program.
+  // the engine can't run the program, or if the snapshot is malformed.
   static ProgramImage spawn_image(const uint8* id, const uint8* snapshot, word length);
 };
 

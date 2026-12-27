@@ -35,6 +35,10 @@ Interpreter::Result Interpreter::run() {
   return result;
 }
 
+bool Interpreter::has_bytecodes() {
+  return false;
+}
+
 Object* Interpreter::start_address(uint8* bcp) {
   return NativeRuntime::start_address(process_->program(), bcp);
 }

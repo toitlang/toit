@@ -26,13 +26,16 @@ set(NATIVE_TESTS
   hash-do-mutation-test
   typed-arithmetic-test
   catch-test
+  defer-test
   exception-test
+  lambda-captured-count-test
   lambda-test
   list-test
   map-test
   monitor-test
   non-local-branch-regression-test
   non-local-branch-types-test
+  smi-min-divide-test
   string-test
   task-test
   thread-test
@@ -72,7 +75,9 @@ foreach(test ${NATIVE_TESTS})
 endforeach()
 
 # Tests that only make sense for native code.
-add_native_test("unsupported-launch-test" "${CMAKE_CURRENT_SOURCE_DIR}/unsupported-launch-test.toit" --native)
+foreach(test missing-primitive-test unsupported-launch-test)
+  add_native_test("${test}" "${CMAKE_CURRENT_SOURCE_DIR}/${test}.toit" --native)
+endforeach()
 
 foreach(test ${NATIVE_STRIPPED_TESTS})
   add_native_test("${test}-stripped" "${CMAKE_CURRENT_SOURCE_DIR}/../${test}.toit" --native --strip)
