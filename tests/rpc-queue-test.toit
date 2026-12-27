@@ -14,10 +14,15 @@ Tests how the queue of the RPC broker shares its tasks and entries between
 // Processes that don't exist. The replies are dropped.
 PID-1 ::= 1_000_001
 PID-2 ::= 1_000_002
+PID-3 ::= 1_000_003
+PID-4 ::= 1_000_004
 
 main:
   test-no-useless-tasks
   test-request-limit
+  test-reserved-tasks
+  test-reserved-tasks-after-idle-tasks
+  test-reserved-requests
   test-finished-requests-are-released
 
 class Requests:
@@ -69,6 +74,79 @@ test-request-limit:
   expect-not-null (requests.add PID-2)
   requests.release
   expect-not-null (requests.add PID-1)
+
+/** Two processes together can't use all tasks. */
+test-reserved-tasks:
+  unreserved := RpcBroker.MAX-TASKS - RpcBroker.RESERVED-TASKS
+  requests := Requests
+  (RpcBroker.MAX-REQUESTS / 4).repeat:
+    requests.add PID-1
+    requests.add PID-2
+  sleep --ms=50
+  expect-equals unreserved requests.started
+  expect-equals unreserved requests.queue.tasks_
+
+  // Another process gets one of the reserved tasks, but not more.
+  latch-3 := monitor.Latch
+  3.repeat: requests.add PID-3 --latch=latch-3
+  sleep --ms=50
+  expect-equals (unreserved + 1) requests.started
+  expect-equals (unreserved + 1) requests.queue.tasks_
+
+  // The other reserved tasks are still available.
+  latch-4 := monitor.Latch
+  requests.add PID-4 --latch=latch-4
+  sleep --ms=50
+  expect-equals (unreserved + 2) requests.started
+
+  // The next request of the third process can use the task once the first one is done.
+  latch-3.set true
+  sleep --ms=50
+  expect-equals (unreserved + 4) requests.started
+  latch-4.set true
+  sleep --ms=50
+  expect-equals (unreserved + 4) requests.started
+
+  requests.release
+  expect-equals (RpcBroker.MAX-REQUESTS / 4 * 2 + 4) requests.started
+
+/** Idle tasks don't count for the limit. */
+test-reserved-tasks-after-idle-tasks:
+  unreserved := RpcBroker.MAX-TASKS - RpcBroker.RESERVED-TASKS
+  requests := Requests
+  latch := monitor.Latch
+  (unreserved / 2).repeat:
+    requests.add PID-1 --latch=latch
+    requests.add PID-2 --latch=latch
+  sleep --ms=50
+  latch.set true
+  sleep --ms=50
+  // All tasks are idle now.
+  expect-equals unreserved requests.queue.tasks_
+  expect-equals 0 requests.queue.unprocessed_
+
+  (unreserved / 2).repeat:
+    requests.add PID-1
+    requests.add PID-2
+  requests.add PID-1
+  sleep --ms=50
+  expect-equals (2 * unreserved) requests.started
+  requests.release
+
+/** Several processes together can't use all entries of the queue. */
+test-reserved-requests:
+  requests := Requests
+  accepted := 0
+  RpcBroker.MAX-REQUESTS.repeat:
+    if requests.add PID-1: accepted++
+    if requests.add PID-2: accepted++
+  expect-equals (RpcBroker.MAX-REQUESTS - RpcBroker.RESERVED-REQUESTS) accepted
+  expect-not-null (requests.add PID-3)
+  expect-null (requests.add PID-3)
+  // The processes without requests get the rest, but not more.
+  (RpcBroker.RESERVED-REQUESTS - 1).repeat: expect-not-null (requests.add (PID-4 + it))
+  expect-null (requests.add (PID-4 + RpcBroker.RESERVED-REQUESTS))
+  requests.release
 
 /** A blocked request doesn't keep the ones alive that came after it. */
 test-finished-requests-are-released:

@@ -8,7 +8,7 @@ import rpc.broker show RpcBroker
 import system.services
 
 /**
-Checks that a client with many blocked calls can't keep other clients from
+Checks that clients with many blocked calls can't keep other clients from
   being served.
 */
 
@@ -35,23 +35,35 @@ class Provider extends services.ServiceProvider implements services.ServiceHandl
     (monitor.Latch).get  // Until the request is canceled.
     unreachable
 
-main:
-  provider := Provider
-  provider.install
+/** Starts a process with many blocked calls. */
+spawn-greedy-client -> none:
   spawn::
     client := (Client).open as Client
     // The last few calls are queued.
     (RpcBroker.MAX-TASKS + 4).repeat: task:: catch: client.block
+
+main:
+  provider := Provider
+  provider.install
+
+  spawn-greedy-client
+  // Enough calls that they also go through the queue.
+  check-other-client provider --blocked=RpcBroker.MAX-TASKS-PER-PROCESS --parallel-calls=16
+
+  // Two processes together can't use all tasks or all entries of the queue either.
+  spawn-greedy-client
+  check-other-client provider --blocked=(RpcBroker.MAX-TASKS - RpcBroker.RESERVED-TASKS)
+  exit 0
+
+check-other-client provider/Provider --blocked/int --parallel-calls/int=1 -> none:
   with-timeout --ms=10_000:
-    while provider.blocked < RpcBroker.MAX-TASKS-PER-PROCESS: sleep --ms=5
+    while provider.blocked < blocked: sleep --ms=5
 
   client := (Client).open as Client
-  // Enough calls that they also go through the queue.
   done := monitor.Semaphore
-  calls := 16
-  calls.repeat: task::
-    expect-equals 42 client.fast
+  parallel-calls.repeat: task::
+    5.repeat: expect-equals 42 client.fast
     done.up
-  with-timeout --ms=5_000: calls.repeat: done.down
-  expect-equals RpcBroker.MAX-TASKS-PER-PROCESS provider.blocked
-  exit 0
+  with-timeout --ms=5_000: parallel-calls.repeat: done.down
+  expect-equals blocked provider.blocked
+  client.close
