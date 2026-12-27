@@ -138,9 +138,8 @@ implementation.
 `run-c3-native-tests.sh` installs containers from source in an ESP32-C3
 envelope with native support, and boots the firmware in each of the ways it
 can be extracted: as it is, with `--combine`, with `--native`, and with both.
-Native extraction compiles the generated code with esp-clang and links it with
-the RISC-V toolchain of ESP-IDF, so both must be installed (see
-`docs/native-design.md`):
+Native extraction needs a clang++ for RISC-V and the RISC-V toolchain of ESP-IDF
+(see `docs/native-firmware.md`):
 
 ```sh
 make esp32c3 ESP32_NATIVE_SUPPORT=1

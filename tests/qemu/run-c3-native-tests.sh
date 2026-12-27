@@ -7,7 +7,7 @@
 # extract it: as it is, with the containers combined with the system program,
 # compiled to native code, and both. The envelope must have native support
 # ('make esp32c3 ESP32_NATIVE_SUPPORT=1'), and native extraction needs the
-# ESP-IDF tools (esp-clang and the RISC-V toolchain).
+# RISC-V toolchain of ESP-IDF and a clang++ for RISC-V (docs/native-firmware.md).
 #
 # QEMU must not be given an eFuse file. The eFuses that QEMU has by default
 # have the ADC calibration, so ESP-IDF doesn't calibrate the ADC at startup,
@@ -19,7 +19,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 QEMU_SYSTEM_RISCV32="${QEMU_SYSTEM_RISCV32:-qemu-system-riscv32}"
 TOIT="${TOIT:-${ROOT_DIR}/build/host/sdk/bin/toit}"
 ENVELOPE="${ENVELOPE:-${ROOT_DIR}/build/esp32c3/firmware.envelope}"
-QEMU_TIMEOUT_TICKS="${QEMU_TIMEOUT_TICKS:-600}"
+QEMU_TIMEOUT_TICKS="${QEMU_TIMEOUT_TICKS:-300}"
 
 if ! command -v "${QEMU_SYSTEM_RISCV32}" >/dev/null 2>&1; then
   echo "QEMU executable not found: ${QEMU_SYSTEM_RISCV32}" >&2
@@ -85,14 +85,10 @@ EXPECTED=(
   "TOIT-QEMU-SNAPSHOT"
 )
 
-run_mode() {
-  local mode="$1"
-  shift
-  local image="${TEMP_DIR}/${mode}.bin"
-  local log="${TEMP_DIR}/${mode}.log"
-  echo "=== ${mode}"
-  "${TOIT}" tool firmware -e "${ENVELOPE_WITH_CONTAINERS}" extract "$@" \
-      --format=image -o "${image}"
+# Boots the image, and returns whether all the containers ran.
+boot() {
+  local image="$1"
+  local log="$2"
   "${QEMU_SYSTEM_RISCV32}" \
     -M esp32c3 \
     -accel tcg,thread=single \
@@ -113,11 +109,33 @@ run_mode() {
     sleep 0.1
   done
   stop_qemu
-  if [[ ${found} -ne ${#EXPECTED[@]} ]]; then
-    cat "${log}"
-    echo "ESP32-C3 ${mode} firmware didn't run all containers." >&2
-    exit 1
-  fi
+  [[ ${found} -eq ${#EXPECTED[@]} ]]
+}
+
+# A few percent of the boots hang in QEMU, also with firmware without native
+# code. QEMU can deliver an interrupt after the CPU has raised the interrupt
+# threshold for a critical section. If FreeRTOS switches tasks then, the
+# threshold stays up, and the CPU never gets another interrupt. So a boot that
+# hangs is tried again, but a boot that crashes or prints something wrong
+# doesn't pass because of that: it does the same the next time.
+run_mode() {
+  local mode="$1"
+  shift
+  local image="${TEMP_DIR}/${mode}.bin"
+  local log="${TEMP_DIR}/${mode}.log"
+  echo "=== ${mode}"
+  "${TOIT}" tool firmware -e "${ENVELOPE_WITH_CONTAINERS}" extract "$@" \
+      --format=image -o "${image}"
+  cp "${image}" "${image}.original"
+  for attempt in 1 2 3; do
+    if boot "${image}" "${log}"; then return; fi
+    echo "Boot ${attempt} of the ${mode} firmware didn't run all containers." >&2
+    cat "${log}" >&2
+    # The firmware writes to its flash.
+    cp "${image}.original" "${image}"
+  done
+  echo "ESP32-C3 ${mode} firmware didn't run all containers." >&2
+  exit 1
 }
 
 # With --native, but without --combine, the containers are compiled to native
