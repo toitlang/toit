@@ -59,6 +59,11 @@ In duplex mode the memory may only suffice for one of the two directions.
 It must be possible to configure the bus once there is enough memory again.
 */
 test-low-memory:
+  if (system.process-stats)[system.STATS-INDEX-SYSTEM-FREE-MEMORY] > 1_000_000:
+    // The driver needs internal memory, but the ballast is in PSRAM.
+    print "Skipping the test with little memory, as the heap is in PSRAM."
+    return
+
   bus := create-bus --master
   ballast := []
   // Native memory, as the drivers use it, too. A full Toit heap can still leave enough of it.
