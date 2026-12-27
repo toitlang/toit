@@ -38,9 +38,9 @@ packages:
     url: github.com/toitlang/pkg-fs
     version: 2.3.1
   github.com/toitlang/pkg-host-1:
-    hash: 50b7e52052c0b0baa48eef60609ff0f4df2f02b7
+    hash: b78cdacd971ad50ecb1d82844b32a5f27402038e
     url: github.com/toitlang/pkg-host
-    version: 1.21.0
+    version: 1.22.0
   github.com/toitlang/pkg-http-2:
     hash: b68f3f4a3c26bfdff2beca4fb5ac7bc182f20270
     url: github.com/toitlang/pkg-http

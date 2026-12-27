@@ -16,7 +16,7 @@ dependencies:
     version: ^2.3.1
   host:
     url: github.com/toitlang/pkg-host
-    version: ^1.21.0
+    version: ^1.22.0
   partition-table:
     url: github.com/toitware/toit-partition-table-esp32
     version: ^1.4.0
