@@ -206,12 +206,6 @@ void Interpreter::prepare_process() {
   store_stack();
 }
 
-#ifdef TOIT_EMBEDDED
-#define STACK_ENCODING_BUFFER_SIZE (2*1024)
-#else
-#define STACK_ENCODING_BUFFER_SIZE (16*1024)
-#endif
-
 // TODO(kasper): Share these definitions?
 #define PUSH(o)            ({ Object* _o_ = o; *(--sp) = _o_; })
 #define POP()              (*(sp++))
@@ -244,28 +238,22 @@ Object** Interpreter::push_error(Object** sp, Object* type, const char* message)
 
   // Stack: Type, Instance, ...
 
-  MallocedBuffer buffer(STACK_ENCODING_BUFFER_SIZE);
-  for (int attempts = 1; !buffer.has_content() && attempts < 4; attempts++) {
-    sp = gc(sp, true, attempts, false, "'pushing error'", Smi::value(class_id), 0, true);
-    buffer.allocate(STACK_ENCODING_BUFFER_SIZE);
-  }
-  process->object_heap()->leave_primitive();
-
-  if (!buffer.has_content()) {
-    DROP(2);
-    return push_out_of_memory_error(sp);
-  }
-
-  ProgramOrientedEncoder encoder(process->program(), &buffer);
+  // Compute the size of the trace first, so that we only need memory for the trace itself.
+  // Use a zero-length counting buffer rather than a stack buffer here so we don't pin
+  // extra C stack space across the gc() / heap_summary_report() calls below.
+  UnownedBuffer first(null, 0, ProgramOrientedEncoder::MAX_ERROR_SIZE);
   store_stack(sp);
-  bool success = encoder.encode_error(STACK_AT(0), message, process->task()->stack());
+  ProgramOrientedEncoder(process->program(), &first)
+      .encode_error(STACK_AT(0), message, process->task()->stack());
   sp = load_stack();
+  word size = first.size();
 
-  if (success) {
-    ByteArray* trace = process->allocate_byte_array(buffer.size());
+  if (!first.has_overflow()) {
+    ASSERT(size <= ByteArray::max_internal_size_in_process());
+    ByteArray* trace = process->allocate_byte_array(size);
     for (int attempts = 1; trace == null && attempts < 4; attempts++) {
       sp = gc(sp, false, attempts, false, "'pushing error'", Smi::value(class_id), 0, true);
-      trace = process->allocate_byte_array(buffer.size());
+      trace = process->allocate_byte_array(size);
     }
     process->object_heap()->leave_primitive();
 
@@ -273,8 +261,13 @@ Object** Interpreter::push_error(Object** sp, Object* type, const char* message)
       DROP(2);
       return push_out_of_memory_error(sp);
     }
-    ByteArray::Bytes bytes(trace);
-    memcpy(bytes.address(), buffer.content(), buffer.size());
+    uint8* address = ByteArray::Bytes(trace).address();
+    UnownedBuffer buffer(address, size);
+    store_stack(sp);
+    bool success = ProgramOrientedEncoder(process->program(), &buffer)
+        .encode_error(STACK_AT(0), message, process->task()->stack());
+    sp = load_stack();
+    if (!success || buffer.size() != size) FATAL("error changed while it was encoded");
     PUSH(trace);
   } else {
     STACK_AT_PUT(0, process->program()->out_of_bounds());
