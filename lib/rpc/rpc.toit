@@ -75,7 +75,7 @@ monitor RpcSynchronizer_:
   id_/int := 0
 
   /** If this call gives up, tells the other side to cancel the request, unless $cancel is false. */
-  send pid/int --cancel/bool [send] -> any:
+  send pid/int --cancel/bool=true [send] -> any:
     id := id_
     id_ = id > 0x3fff_ffff ? 0 : id + 1
 
