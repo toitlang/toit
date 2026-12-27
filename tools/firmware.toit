@@ -979,6 +979,10 @@ read-compiled-snapshot_ path/string --envelope/Envelope --ui/cli.Ui -> ByteArray
     ui.abort "The SDK is $bundle.sdk-version, but the envelope is for $envelope.sdk-version."
   return snapshot
 
+// The most native programs that firmware can have, with the system program.
+// See MAX_REGISTERED_PROGRAMS in src/native.cc.
+MAX-NATIVE-PROGRAMS_ ::= 32
+
 /**
 Builds native firmware for the $envelope, with the programs in the given
   $sources combined with the system program and compiled to native code.
@@ -1000,6 +1004,10 @@ build-native-firmware_ envelope/Envelope sources/Map
     ui.abort "The envelope doesn't have native support. Build it with 'ESP32_NATIVE_SUPPORT=1'."
   recipe := native-support-recipe_ support
   check-native-support_ recipe --envelope=envelope --ui=ui
+  if separate.size + 1 > MAX-NATIVE-PROGRAMS_:
+    ui.abort """
+        Native firmware can have at most $(MAX-NATIVE-PROGRAMS_ - 1) containers that are compiled on their own, but there are $separate.size.
+        Use --combine to combine them with the system program."""
   // Find the tools before doing any of the work.
   cxx := find-native-tool_ "TOIT_NATIVE_CXX" "esp-clang/*/esp-clang/bin/clang++"
       --name="esp-clang"

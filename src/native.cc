@@ -57,6 +57,8 @@ namespace toit {
 
 // An executable has the native code of the system program and of its other
 // programs. Firmware can have the native code of many containers.
+// ATTENTION: tools/firmware.toit checks this limit too. If it changes, then
+// MAX-NATIVE-PROGRAMS_ must be updated.
 static const int MAX_REGISTERED_PROGRAMS = 32;
 static const NativeProgram* registered_programs[MAX_REGISTERED_PROGRAMS];
 static int registered_count = 0;
