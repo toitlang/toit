@@ -25,7 +25,6 @@ main:
   try:
     while true:
       socket := server.accept
-      if not socket: continue
       socket.no-delay = true
       done := monitor.Latch
       upstream := task::
