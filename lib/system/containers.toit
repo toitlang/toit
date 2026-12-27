@@ -168,6 +168,11 @@ class ContainerImageWriter extends ServiceResourceProxy:
   write bytes/ByteArray -> none:
     _client_.image-writer-write handle_ bytes
 
+  /**
+  Installs the container that has been written.
+
+  Throws if the container was built with a different SDK than the firmware.
+  */
   commit -> uuid.Uuid
       --data/int=0
       --run-boot/bool=false
