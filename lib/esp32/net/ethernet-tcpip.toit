@@ -4,7 +4,7 @@
 
 import log
 import net
-import net.tcpip show RawEthernetLink StackNetwork TcpPolicy
+import net.tcpip show RawEthernetLink StackNetwork TcpPolicy UdpReceivePolicy
 import net.tcpip.network show TcpSocket_
 import system
 import system.api.ethernet show EthernetService
@@ -22,9 +22,15 @@ class EthernetServiceProvider extends ProxyingNetworkServiceProvider:
   static DHCP-TIMEOUT_ ::= Duration --s=16
 
   logger_/log.Logger ::= log.default.with-name "ethernet"
+  udp-policy_/UdpReceivePolicy
 
-  /** Creates a provider for the OpenETH MAC on QEMU. */
-  constructor.mac-openeth:
+  /**
+  Creates a provider for the OpenETH MAC on QEMU.
+
+  The $udp-policy limits the UDP datagrams that each socket receives.
+  */
+  constructor.mac-openeth --udp-policy/UdpReceivePolicy=UdpReceivePolicy:
+    udp-policy_ = udp-policy
     super "system/ethernet/esp32" --major=0 --minor=2
     provides NetworkService.SELECTOR
         --handler=this
@@ -59,7 +65,7 @@ class EthernetServiceProvider extends ProxyingNetworkServiceProvider:
     link := RawEthernetLink.openeth
     network/EthernetStackNetwork_? := null
     try:
-      network = EthernetStackNetwork_ link
+      network = EthernetStackNetwork_ link --udp-policy=udp-policy_
       logger_.debug "connecting"
       if not (network.wait-for-link --timeout=CONNECT-TIMEOUT_): throw "CONNECT_FAILED"
       logger_.debug "connected"
@@ -80,10 +86,11 @@ class EthernetServiceProvider extends ProxyingNetworkServiceProvider:
 class EthernetStackNetwork_ extends StackNetwork:
   ethernet-link_/RawEthernetLink
 
-  constructor .ethernet-link_:
+  constructor .ethernet-link_ --udp-policy/UdpReceivePolicy:
     super.unconfigured "ethernet" ethernet-link_ ethernet-link_.mac
         --mtu=ethernet-link_.mtu
         --tcp-policy=(TcpPolicy --transfer-reads)
+        --udp-policy=udp-policy
 
   close -> none:
     critical-do --respect-deadline=false:

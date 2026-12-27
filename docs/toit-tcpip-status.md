@@ -102,6 +102,20 @@ interface and the last close stops the driver. DHCP, TCP and UDP run in
 Toit. This tests the Ethernet path independently of Wi-Fi. Physical
 RMII and SPI devices still need driver integration and board testing.
 
+## UDP limits
+
+A UDP socket receives datagrams of up to 1472 bytes, and keeps up to four of them,
+or 4096 bytes, until the application reads them. The stack drops the others. In
+firmware built with `make esp32-tcpip`, set `wifi.CONFIG-UDP-MAX-DATAGRAM-SIZE`,
+`wifi.CONFIG-UDP-MAX-DATAGRAMS` and `wifi.CONFIG-UDP-MAX-BYTES` in the configuration
+map of `wifi.open`, `wifi.configure` or `wifi.establish` to change this. The limits
+apply to each socket of the shared Wi-Fi connection and are fixed when the first client
+opens it. Later clients that ask for more get an error. Datagrams can have up to 8144
+bytes; the default reassembly limits drop larger ones.
+
+`EthernetServiceProvider.mac-openeth` and `StackNetwork` have a `--udp-policy` argument
+for the same limits.
+
 ## IPv6
 
 IPv4 remains enabled by default. In firmware built with `make esp32-tcpip`,

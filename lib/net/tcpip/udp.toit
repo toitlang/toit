@@ -2,16 +2,32 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
-/** Resource policy for one UDP endpoint's receive queue. */
+/**
+Resource policy for one UDP endpoint's receive queue.
+
+The stack drops datagrams that are larger than $max-datagram-size, or that don't
+  fit into the queue anymore. The queue is full when it has $max-datagrams, or when
+  another datagram would exceed $max-bytes. If $max-bytes is not given, then it is
+  big enough for at least one datagram of the maximum size.
+
+Datagrams that don't fit into a frame arrive in fragments. The default
+  reassembly policy of a stack accepts up to $MAX-REASSEMBLED-SIZE bytes.
+*/
 class UdpReceivePolicy:
+  static MAX-BYTES-DEFAULT ::= 4096
+  /**
+  The largest payload that the default reassembly policies accept for IPv4 and for IPv6.
+  */
+  static MAX-REASSEMBLED-SIZE ::= 8192 - 40 - 8
+
   max-datagrams/int
   max-bytes/int
   max-datagram-size/int
 
   constructor
       --.max-datagrams=4
-      --.max-bytes=4096
-      --.max-datagram-size=1472:
+      --.max-datagram-size=1472
+      --.max-bytes=(max MAX-BYTES-DEFAULT max-datagram-size):
     if max-datagrams <= 0 or max-bytes <= 0 or
         not 0 <= max-datagram-size <= 0xffff - 28 or
         max-bytes < max-datagram-size:
