@@ -2578,25 +2578,32 @@ PRIMITIVE(encode_object) {
   return result;
 }
 
-#ifdef TOIT_EMBEDDED
-#define STACK_ENCODING_BUFFER_SIZE (2*1024)
-#else
-#define STACK_ENCODING_BUFFER_SIZE (16*1024)
-#endif
-
 PRIMITIVE(encode_error) {
   ARGS(Object, type, Object, message);
-  MallocedBuffer buffer(STACK_ENCODING_BUFFER_SIZE);
-  if (!buffer.has_content()) FAIL(MALLOC_FAILED);
-  ProgramOrientedEncoder encoder(process->program(), &buffer);
-  process->scheduler_thread()->interpreter()->store_stack();
-  bool success = encoder.encode_error(type, message, process->task()->stack());
-  process->scheduler_thread()->interpreter()->load_stack();
-  if (!success) FAIL(OUT_OF_BOUNDS);
-  ByteArray* result = process->allocate_byte_array(buffer.size());
+  // Compute the size first, so that we only need memory for the result. An error that
+  // is thrown when there is little memory left should keep its type and its trace.
+  Interpreter* interpreter = process->scheduler_thread()->interpreter();
+  uint8 short_error[ProgramOrientedEncoder::SHORT_ERROR_SIZE];
+  UnownedBuffer first(short_error, sizeof(short_error), ProgramOrientedEncoder::MAX_ERROR_SIZE);
+  interpreter->store_stack();
+  ProgramOrientedEncoder(process->program(), &first).encode_error(type, message, process->task()->stack());
+  interpreter->load_stack();
+  word size = first.size();
+  if (first.has_overflow()) FAIL(OUT_OF_BOUNDS);
+  ASSERT(size <= ByteArray::max_internal_size_in_process());
+  ByteArray* result = process->allocate_byte_array(size);
   if (result == null) FAIL(ALLOCATION_FAILED);
-  ByteArray::Bytes bytes(result);
-  memcpy(bytes.address(), buffer.content(), buffer.size());
+  uint8* address = ByteArray::Bytes(result).address();
+  if (first.is_complete()) {
+    memcpy(address, short_error, size);
+  } else {
+    UnownedBuffer buffer(address, size);
+    interpreter->store_stack();
+    bool success = ProgramOrientedEncoder(process->program(), &buffer)
+        .encode_error(type, message, process->task()->stack());
+    interpreter->load_stack();
+    if (!success || buffer.size() != size) FATAL("error changed while it was encoded");
+  }
   return result;
 }
 
