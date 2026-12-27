@@ -107,7 +107,9 @@ env:
   TOIT_VERSION: ${{ github.event.inputs.do-release || github.event.release.tag_name || '' }}
   DO_RELEASE: ${{ github.event_name == 'release' || startsWith(github.event.inputs.do-release, 'v') }}
   DO_MORE_TESTS: ${{ github.event_name == 'schedule' || github.event.inputs.tests == 'more' }}
-  DO_HW_TESTS: ${{ github.event_name == 'schedule' || github.event.inputs.tests == 'more' || github.event.inputs.run-hw-tests == 'true' }}
+  # The runner for the hardware tests is offline. Without it, the 'serial' job blocks the
+  # CI of the branch for 24 hours, so it only runs if it's requested explicitly.
+  DO_HW_TESTS: ${{ github.event.inputs.run-hw-tests == 'true' }}
   DO_TESTS: ${{ github.event.inputs.tests != 'none' }}
   SIGN_MACOS: ${{ github.event.inputs.sign == 'macos' || github.event.inputs.sign == 'macos+windows' }}
   SIGN_WINDOWS: ${{ github.event.inputs.sign == 'windows' || github.event.inputs.sign == 'macos+windows' }}
