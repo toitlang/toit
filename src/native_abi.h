@@ -74,6 +74,13 @@ typedef void (*NativeFn)(NATIVE_PARAMS);
 #define NATIVE_COLD
 #endif
 
+// The garbage collector takes the code addresses on the stack for small
+// integers, because their lowest bit is clear. It is set in the addresses of
+// Thumb functions.
+#ifdef __thumb__
+#error "Native code must be compiled for ARM mode (-marm)"
+#endif
+
 // All the functions that have their address on the stack.
 #define NATIVE_ON_STACK __attribute__((aligned(2)))
 

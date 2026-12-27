@@ -40,6 +40,10 @@ NATIVE-SUPPORT-VERSION ::= 2
 
 KIND-HOST_ ::= "host"
 
+// The most native programs that firmware can have, with the system program.
+// See MAX_REGISTERED_PROGRAMS in src/native.cc.
+MAX-NATIVE-PROGRAMS_ ::= 32
+
 /** The binary and the ELF file of native ESP32 firmware. */
 class NativeEsp32Firmware:
   bin/ByteArray
@@ -144,6 +148,10 @@ The code is the code of firmware, which has the images of the programs
   images have the headers of the methods instead of the bytecodes.
 */
 compile-native-code_ envelope/Envelope plan/ContainerPlan --compiler/List --tmp-dir/string --ui/cli.Ui -> List:
+  if plan.separate.size + 1 > MAX-NATIVE-PROGRAMS_:
+    ui.abort """
+        Native firmware can have at most $(MAX-NATIVE-PROGRAMS_ - 1) containers that are compiled on their own, but there are $plan.separate.size.
+        Use --combine to combine them with the system program."""
   objects := []
   system := compile-to-object_ SYSTEM-CONTAINER-NAME envelope --compiler=compiler --tmp-dir=tmp-dir --ui=ui:
     | arguments/List |
