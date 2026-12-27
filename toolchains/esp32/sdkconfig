@@ -1532,15 +1532,20 @@ CONFIG_I2S_ISR_IRAM_SAFE=y
 #
 # ESP-Driver:RMT Configurations
 #
-# CONFIG_RMT_ENCODER_FUNC_IN_IRAM is not set
-# CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM is not set
-# CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM is not set
+# default:
+CONFIG_RMT_ENCODER_FUNC_IN_IRAM=y
+# default:
+CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM=y
+# default:
+CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM=y
 # default:
 # CONFIG_RMT_RECV_FUNC_IN_IRAM is not set
 # default:
 # CONFIG_RMT_TX_ISR_CACHE_SAFE is not set
 # default:
 # CONFIG_RMT_RX_ISR_CACHE_SAFE is not set
+# default:
+CONFIG_RMT_OBJ_CACHE_SAFE=y
 # default:
 # CONFIG_RMT_ENABLE_DEBUG_LOG is not set
 # default:

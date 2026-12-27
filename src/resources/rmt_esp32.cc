@@ -37,7 +37,9 @@
 #include "../event_sources/ev_queue_esp32.h"
 
 #define SRAM_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
-#if CONFIG_RMT_ISR_IRAM_SAFE || CONFIG_RMT_OBJ_CACHE_SAFE || CONFIG_RMT_TX_ISR_CACHE_SAFE || CONFIG_RMT_RX_ISR_CACHE_SAFE || CONFIG_RMT_RECV_FUNC_IN_IRAM || CONFIG_RMT_TX_ISR_HANDLER_IN_IRAM || CONFIG_RMT_RX_ISR_HANDLER_IN_IRAM
+// The handlers of ESP-IDF are in IRAM so that they are fast enough, but they don't
+// run while the flash cache is off. Our callbacks and buffers don't need it then.
+#if CONFIG_RMT_ISR_IRAM_SAFE || CONFIG_RMT_TX_ISR_CACHE_SAFE || CONFIG_RMT_RX_ISR_CACHE_SAFE || CONFIG_RMT_RECV_FUNC_IN_IRAM
 #define RMT_MEM_ALLOC_CAPS SRAM_CAPS
 #define RMT_IRAM_ATTR IRAM_ATTR
 #else
