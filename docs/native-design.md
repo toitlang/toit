@@ -2,7 +2,8 @@
 
 Toit programs can be compiled to C++ and then to machine code, instead of
 running as bytecodes. This document describes how that works and where the
-pieces are. It is for people who work on the compiler or the runtime.
+pieces are. It is for people who work on the compiler or the runtime. If you
+want to use native code in firmware, see [native-firmware.md](native-firmware.md).
 
 ## Using it
 
@@ -161,19 +162,9 @@ native code, whether they are combined or not. Containers that aren't combined
 are compiled on their own, so they don't share code with the system program,
 but their images are still separate, like the images of other containers.
 Each of them has the native code of the libraries it uses, so on the
-ESP32-C3, a single small container compiled on its own almost fills the
-standard app partition. Combining is what makes native firmware small: the
-system program combined with containers and compiled to native code is
-smaller than the system program as bytecodes. The four ways to extract the
-firmware:
-
-```
-toit tool firmware -e firmware.envelope container install hello hello.toit
-toit tool firmware -e firmware.envelope extract --format=image -o snapshots.img
-toit tool firmware -e firmware.envelope extract --combine --format=image -o combined.img
-toit tool firmware -e firmware.envelope extract --native --format=image -o native.img
-toit tool firmware -e firmware.envelope extract --combine --native --format=image -o both.img
-```
+ESP32-C3, there is only room for one or two small ones in the standard app
+partition. Combining is what makes native firmware small. See
+[native-firmware.md](native-firmware.md) for how to use this and for the sizes.
 
 Native extraction of ESP32 firmware is only for the RISC-V chips, the ESP32-C3
 and the ESP32-C6, and it needs an envelope with native support, which `make
@@ -183,9 +174,8 @@ a second build of the firmware with the native runtime and without generated
 code. It has the libraries without debug information, the linker scripts, and
 a recipe with the commands to compile the generated code, link it, and make
 the firmware image (`toolchains/idf/components/toit/native_support.py`). The
-firmware tool runs the recipe with esp-clang, the ESP-IDF linker, and esptool,
-which it finds in the ESP-IDF tools, or through `TOIT_NATIVE_CXX`,
-`TOIT_NATIVE_LINKER`, and `ESPTOOL_PATH`. Native firmware has the bytecode
+firmware tool runs the recipe with a clang++ for RISC-V, the ESP-IDF linker,
+and esptool. ESP-IDF's linker scripts don't work with LLVM's linker. Native firmware has the bytecode
 loop too, so it runs the containers without sources as bytecodes, and
 containers can still be installed on it. With `--no-interpreter`, the
 firmware is linked with the stub instead, which makes it smaller, but then
@@ -232,4 +222,7 @@ firmware's image, with its flags, is installed again.
 | `src/native_main.cc` | `main` for native executables. |
 | `src/native-sdk.cmake` | What the SDK ships for building native code. |
 | `toolchains/idf/components/toit/native_support.py` | Packs the native support of firmware builds. |
+| `tools/firmware/combine.toit` | Decides how the containers of an envelope run, and compiles the system program with them. |
+| `tools/firmware/native.toit` | Builds native firmware with the native support of an envelope. |
+| `tools/firmware/sources.toit` | Makes the source archives in envelopes. |
 | `tests/native/` | Tests that are compiled to native code. |
