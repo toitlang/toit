@@ -82,11 +82,14 @@ class TypePropagator {
   Program* program() const { return program_; }
   int words_per_type() const { return words_per_type_; }
   word selector_offset(Method method) const;
+  // Whether the class with the given id inherits from the class that has the method.
+  bool is_possible_receiver(Method method, unsigned id) const;
 
   void propagate(TypeDatabase* types);
 
   void call_static(MethodTemplate* caller, TypeScope* scope, uint8* site, Method target, std::vector<Worklist*>& worklists);
   void call_virtual(MethodTemplate* caller, TypeScope* scope, uint8* site, int arity, word offset, std::vector<Worklist*>& worklists);
+  void push_equals_shortcuts(TypeStack* stack, uint8* site);
   void call_block(TypeScope* scope, uint8* site, int arity, bool linked, bool own, std::vector<Worklist*>& worklists);
 
   // Continue a non-local branch or return from the given scope. It
