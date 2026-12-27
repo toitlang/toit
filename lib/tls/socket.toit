@@ -136,8 +136,10 @@ class Socket extends Object with io.CloseableInMixin io.CloseableOutMixin implem
     return session_.write data from to
 
   close -> none:
-    session_.close
-    socket_.close
+    try:
+      session_.close
+    finally:
+      socket_.close
 
   /** Deprecated. Use $(out).close. */
   close-write -> none:

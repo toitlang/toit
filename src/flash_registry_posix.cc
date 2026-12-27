@@ -138,6 +138,7 @@ int FlashRegistry::erase_chunk(word offset, word size) {
   size = Utils::round_up(size, FLASH_PAGE_SIZE);
   memset(region(offset, size), 0xff, size);
   mark_dirty(offset, size);
+  flush();
   return size;
 }
 
