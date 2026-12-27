@@ -152,7 +152,16 @@ monitor RpcSynchronizer_:
               try-await --deadline=deadline: not identical EMPTY call.result
           if not interruptible-call or identical EMPTY call.result:
             process-send_ pid SYSTEM-RPC-CANCEL_ [ id ]
-      finally:
+      finally: | is-untold _ |
+        // The result had already arrived when the caller was interrupted, and there isn't
+        // enough memory to tell the other side that nobody takes it. There won't be
+        // another reply either, so this is the last chance: let the caller have it.
+        if is-untold
+            and not interruptible-call
+            and not identical EMPTY result
+            and result is not RpcException_:
+          has-finished-calls_ = true
+          return result
         calls.remove id
 
     result := call.result
