@@ -3,7 +3,7 @@
 // found in the tests/LICENSE file.
 
 import expect show *
-import esp32.dvp
+import dvp
 import system
 
 VALID-DATA ::= [4, 13, 14, 18, 19, 21, 22, 23]
@@ -35,23 +35,57 @@ main:
   expect-throw "INVALID_ARGUMENT":
     dvp.Port --data=VALID-DATA --pclk=64 --vsync=26 --href=27 --buffer-size=64
 
-  // Invalid byte-swap combinations.
+  // Invalid packings.
+  [-1, 4].do: | packing/int |
+    expect-throw "INVALID_ARGUMENT":
+      open --packing=packing
+  // Swapping needs complete pairs.
   expect-throw "INVALID_ARGUMENT":
-    dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=64 --jpeg=true --byte-swap=true
-  expect-throw "INVALID_ARGUMENT":
-    dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=17 --byte-swap=true
+    open --buffer-size=17 --packing=dvp.Port.PACKING-SWAP-PAIRS
+  // The bytes of a JPEG must stay as they are.
+  [dvp.Port.PACKING-SWAP-PAIRS, dvp.Port.PACKING-EVEN-BYTES, dvp.Port.PACKING-ODD-BYTES].do: | packing/int |
+    expect-throw "INVALID_ARGUMENT":
+      open --jpeg --packing=packing
 
-  // Invalid buffer sizes, buffer counts, and byte strides.
-  expect-throw "INVALID_ARGUMENT":
-    dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=8
-  expect-throw "INVALID_ARGUMENT":
-    dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=64 --buffer-count=0
-  expect-throw "INVALID_ARGUMENT":
-    dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=64 --buffer-count=4
-  expect-throw "INVALID_ARGUMENT":
-    dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=64 --byte-stride=3
+  // Invalid buffer sizes and buffer counts.
+  expect-throw "INVALID_ARGUMENT": open --buffer-size=15
+  expect-throw "INVALID_ARGUMENT": open --buffer-count=0
+  expect-throw "INVALID_ARGUMENT": open --buffer-count=4
 
-  // On host platforms, valid DVP creation cleanly reports PRIMITIVE_LOOKUP_FAILED.
+  // A single buffer can't hold an older and a newer frame.
+  expect-throw "INVALID_ARGUMENT": open --buffer-count=1 --grab-latest
+
+  // On host platforms, valid arguments get as far as the missing primitive.
   if system.platform != system.PLATFORM-FREERTOS:
-    expect-throw "PRIMITIVE_LOOKUP_FAILED":
-      dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=64
+    expect-valid: open
+    expect-valid: open --jpeg
+    expect-valid: open --jpeg --packing=dvp.Port.PACKING-NONE
+    expect-valid: open --packing=dvp.Port.PACKING-SWAP-PAIRS
+    expect-valid: open --buffer-size=17 --packing=dvp.Port.PACKING-EVEN-BYTES
+    expect-valid: open --buffer-size=17 --packing=dvp.Port.PACKING-ODD-BYTES
+    expect-valid: open --no-grab-latest
+    // The default of 'grab-latest' depends on the number of buffers.
+    expect-valid:
+      dvp.Port --data=VALID-DATA --pclk=25 --vsync=26 --href=27 --buffer-size=64 --buffer-count=1
+    expect-valid: open --buffer-count=1 --no-grab-latest
+
+expect-valid [block]:
+  expect-throw "PRIMITIVE_LOOKUP_FAILED" block
+
+open -> none
+    --buffer-size/int=64
+    --buffer-count/int=2
+    --jpeg/bool=false
+    --packing/int=dvp.Port.PACKING-NONE
+    --grab-latest/bool=(buffer-count > 1):
+  port := dvp.Port
+      --data=VALID-DATA
+      --pclk=25
+      --vsync=26
+      --href=27
+      --buffer-size=buffer-size
+      --buffer-count=buffer-count
+      --jpeg=jpeg
+      --packing=packing
+      --grab-latest=grab-latest
+  port.close

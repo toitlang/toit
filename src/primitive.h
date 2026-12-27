@@ -93,9 +93,10 @@ namespace toit {
   PRIMITIVE(destroy, 2)                      \
   PRIMITIVE(start, 1)                        \
   PRIMITIVE(stop, 1)                         \
+  PRIMITIVE(configure, 5)                    \
   PRIMITIVE(acquire_frame, 1)                \
   PRIMITIVE(release_frame, 2)                \
-  PRIMITIVE(dropped_frames, 1)               \
+  PRIMITIVE(dropped_frame_count, 1)          \
 
 #define MODULE_ULP(PRIMITIVE)                \
   PRIMITIVE(memory_size, 0)                  \

@@ -2,8 +2,8 @@
 // Use of this source code is governed by a Zero-Clause BSD license that can be
 // found in the tests/LICENSE file.
 
+import dvp
 import expect show *
-import esp32.dvp
 import gpio
 import gpio.pwm
 import i2s
@@ -135,7 +135,10 @@ test:
   test-multichunk-raw-loopback
   test-prime-and-state-transitions
   test-close-in-canceled-task
-  test-stride2-and-swap
+  test-packings
+  test-configure
+  test-configure-while-frame-is-used
+  test-configure-without-memory
 
   // Verify variable-length JPEG capture, corrupt/overflow drop, and grab-latest ring policy.
   test-jpeg-loopback
@@ -251,7 +254,7 @@ test-multichunk-raw-loopback -> none:
           expect-equals size bytes.size
           expect timestamp-us > 0
           expect-equals expected bytes
-      expect-equals 0 port.dropped-frames
+      expect-equals 0 port.dropped-frame-count
     finally:
       port.close
 
@@ -291,7 +294,7 @@ test-prime-and-state-transitions -> none:
       with-timeout --ms=2000:
         port.read-frame: | bytes timestamp-us |
           expect-equals prime bytes
-      expect port.dropped-frames >= 1
+      expect port.dropped-frame-count >= 1
 
       // Stopping while another task is blocked in read-frame must wake with INVALID_STATE.
       reader-err := null
@@ -376,9 +379,9 @@ test-close-in-canceled-task -> none:
   port/dvp.Port := open-port.call
   port.close
 
-test-stride2-and-swap -> none:
+test-packings -> none:
   with-loopback-pins: | data-pins pclk vsync href |
-    // 1. Byte-swap with stride 1.
+    // 1. Swap the bytes of each pair.
     port := dvp.Port.with-encoded-pins_
         --data=data-pins
         --pclk=pclk
@@ -387,7 +390,7 @@ test-stride2-and-swap -> none:
         --buffer-size=32
         --buffer-count=2
         --jpeg=false
-        --byte-swap=true
+        --packing=dvp.Port.PACKING-SWAP-PAIRS
     try:
       port.start
       sleep --ms=5
@@ -405,8 +408,8 @@ test-stride2-and-swap -> none:
     finally:
       port.close
 
-    // 2. Byte-stride 2 (extract even Y bytes from YUYV-like pairs).
-    stride-port := dvp.Port.with-encoded-pins_
+    // 2. Extract the even bytes (Y from YUYV-like pairs).
+    even-port := dvp.Port.with-encoded-pins_
         --data=data-pins
         --pclk=pclk
         --vsync=vsync
@@ -414,9 +417,9 @@ test-stride2-and-swap -> none:
         --buffer-size=16
         --buffer-count=2
         --jpeg=false
-        --byte-stride=2
+        --packing=dvp.Port.PACKING-EVEN-BYTES
     try:
-      stride-port.start
+      even-port.start
       sleep --ms=5
       pulse-blanking vsync href pclk
       sleep --ms=5
@@ -424,14 +427,14 @@ test-stride2-and-swap -> none:
       bus-bytes := ByteArray 32: (it % 2 == 0) ? (0x20 + it / 2) : 0x80
       send-frame data-pins pclk vsync href bus-bytes
       with-timeout --ms=2000:
-        stride-port.read-frame: | bytes timestamp-us |
+        even-port.read-frame: | bytes timestamp-us |
           expect-equals 16 bytes.size
           for i := 0; i < 16; i++:
             expect-equals (0x20 + i) bytes[i]
     finally:
-      stride-port.close
+      even-port.close
 
-    // 3. Byte-stride 2 with byte-swap (extract odd Y bytes from UYVY-like pairs).
+    // 3. Extract the odd bytes (Y from UYVY-like pairs).
     odd-port := dvp.Port.with-encoded-pins_
         --data=data-pins
         --pclk=pclk
@@ -440,8 +443,7 @@ test-stride2-and-swap -> none:
         --buffer-size=16
         --buffer-count=2
         --jpeg=false
-        --byte-stride=2
-        --byte-swap=true
+        --packing=dvp.Port.PACKING-ODD-BYTES
     try:
       odd-port.start
       sleep --ms=5
@@ -457,6 +459,148 @@ test-stride2-and-swap -> none:
             expect-equals (0x50 + i) bytes[i]
     finally:
       odd-port.close
+
+// Starts the port, sends one frame, and returns what the port received.
+capture-one port/dvp.Port data-pins/List pclk/gpio.Pin vsync/gpio.Pin href/gpio.Pin input/ByteArray -> ByteArray:
+  port.start
+  expect port.is-started
+  sleep --ms=5
+  pulse-blanking vsync href pclk
+  sleep --ms=5
+  send-frame data-pins pclk vsync href input
+  result/ByteArray? := null
+  with-timeout --ms=4000:
+    port.read-frame: | bytes _ | result = bytes.copy
+  port.stop
+  expect-not port.is-started
+  return result
+
+swap-pairs bytes/ByteArray -> ByteArray:
+  return ByteArray bytes.size: bytes[it ^ 1]
+
+test-configure -> none:
+  with-loopback-pins: | data-pins pclk vsync href |
+    port := dvp.Port.with-encoded-pins_
+        --data=data-pins
+        --pclk=pclk
+        --vsync=vsync
+        --href=href
+        --buffer-size=64
+    try:
+      capture := : | input/ByteArray | capture-one port data-pins pclk vsync href input
+
+      input := ByteArray 64: (it * 11 + 5) & 0xff
+      expect-equals input (capture.call input)
+
+      // Switching to every packing, with new and with reused buffers.
+      port.configure --buffer-size=64 --packing=dvp.Port.PACKING-SWAP-PAIRS
+      expect-equals (swap-pairs input) (capture.call input)
+      port.configure --buffer-size=32 --packing=dvp.Port.PACKING-EVEN-BYTES
+      expect-equals (ByteArray 32: input[2 * it]) (capture.call input)
+      port.configure --buffer-size=32 --packing=dvp.Port.PACKING-ODD-BYTES
+      expect-equals (ByteArray 32: input[2 * it + 1]) (capture.call input)
+      port.configure --buffer-size=64 --buffer-count=3
+      expect-equals input (capture.call input)
+
+      // A larger frame, and only one buffer.
+      large := ByteArray 1536: (it * 7 + 1) & 0xff
+      port.configure --buffer-size=large.size --buffer-count=1
+      expect-equals large (capture.call large)
+
+      // JPEG and back.
+      jpeg := ByteArray 40: 0x55
+      jpeg.replace 0 #[0xff, 0xd8]
+      jpeg.replace 38 #[0xff, 0xd9]
+      port.configure --buffer-size=256 --jpeg
+      expect-equals jpeg (capture.call jpeg)
+      port.configure --buffer-size=64
+      expect-equals input (capture.call input)
+
+      // Invalid arguments don't change the port.
+      expect-throw "INVALID_ARGUMENT": port.configure --buffer-size=8
+      expect-throw "INVALID_ARGUMENT": port.configure --buffer-size=64 --buffer-count=1 --grab-latest
+      expect-throw "INVALID_ARGUMENT":
+        port.configure --buffer-size=64 --jpeg --packing=dvp.Port.PACKING-SWAP-PAIRS
+      expect-equals input (capture.call input)
+
+      // Only a stopped port can be configured.
+      port.start
+      expect-throw "INVALID_STATE": port.configure --buffer-size=64
+      expect port.is-started
+      port.stop
+
+      // The buffers must be freed each time.
+      50.repeat: port.configure --buffer-size=(it % 2 == 0 ? 4096 : 1024)
+      port.configure --buffer-size=64
+      expect-equals input (capture.call input)
+    finally:
+      port.close
+    expect port.is-closed
+    expect-not port.is-started
+    expect-throw "CLOSED": port.configure --buffer-size=64
+
+test-configure-while-frame-is-used -> none:
+  with-loopback-pins: | data-pins pclk vsync href |
+    port := dvp.Port.with-encoded-pins_
+        --data=data-pins
+        --pclk=pclk
+        --vsync=vsync
+        --href=href
+        --buffer-size=64
+    try:
+      input := ByteArray 64: (it * 11 + 5) & 0xff
+      port.start
+      sleep --ms=5
+      pulse-blanking vsync href pclk
+      sleep --ms=5
+      send-frame data-pins pclk vsync href input
+
+      configured := monitor.Latch
+      with-timeout --ms=4000:
+        port.read-frame: | bytes _ |
+          port.stop
+          // Waiting for the end of this block would take forever.
+          expect-throw "INVALID_STATE": port.configure --buffer-size=128
+          task::
+            port.configure --buffer-size=128
+            configured.set true
+          sleep --ms=50
+          // The other task waits, so the frame is still valid.
+          expect-not configured.has-value
+          expect-equals input bytes
+        configured.get
+
+      input = ByteArray 128: (it * 3 + 9) & 0xff
+      expect-equals input
+          capture-one port data-pins pclk vsync href input
+    finally:
+      port.close
+
+test-configure-without-memory -> none:
+  port := dvp.Port
+      --data=DATA-PINS
+      --pclk=PCLK-PIN
+      --vsync=VSYNC-PIN
+      --href=HREF-PIN
+      --buffer-size=64
+  try:
+    // More than any board has.
+    error := catch: port.configure --buffer-size=(64 * 1024 * 1024)
+    print "Configuring without enough memory: $error"
+    expect-not-null error
+    // The port has no buffers now, but it still has its pins.
+    expect-not port.is-closed
+    expect-throw "INVALID_STATE": port.start
+    expect-not port.is-started
+    expect-throw "ALREADY_IN_USE": gpio.Pin PCLK-PIN --input
+    // It can be used again after a successful call.
+    port.configure --buffer-size=64
+    port.start
+    port.stop
+  finally:
+    port.close
+  pin := gpio.Pin PCLK-PIN --input
+  pin.close
 
 test-jpeg-loopback -> none:
   with-loopback-pins: | data-pins pclk vsync href |
@@ -488,10 +632,10 @@ test-jpeg-loopback -> none:
       oversized-jpeg[101] = 0xd9
       oversized-jpeg[298] = 0xff
       oversized-jpeg[299] = 0xd9
-      drops-before := port.dropped-frames
+      drops-before := port.dropped-frame-count
       send-frame data-pins pclk vsync href oversized-jpeg
       sleep --ms=10
-      expect port.dropped-frames > drops-before
+      expect port.dropped-frame-count > drops-before
 
       // Send 3 valid variable-length JPEG frames into a 3-slot ring with grab-latest=true
       // (1 slot holds the next incoming capture, leaving f2 and f3 queued while f1 is dropped).
@@ -515,7 +659,7 @@ test-jpeg-loopback -> none:
       send-frame data-pins pclk vsync href f3
       sleep --ms=20
 
-      expect port.dropped-frames >= 2
+      expect port.dropped-frame-count >= 2
       read-tags := []
       with-timeout --ms=2000:
         for i := 0; i < 2; i++:
@@ -549,7 +693,6 @@ test-pwm-coexistence -> none:
           --href=href
           --buffer-size=32
           --buffer-count=1
-          --jpeg=false
       try:
         port.start
         sleep --ms=5

@@ -17,6 +17,7 @@ TYPE_PRIMITIVE_BYTE_ARRAY(create)
 TYPE_PRIMITIVE_NULL(destroy)
 TYPE_PRIMITIVE_NULL(start)
 TYPE_PRIMITIVE_NULL(stop)
+TYPE_PRIMITIVE_NULL(configure)
 
 TYPE_PRIMITIVE(acquire_frame) {
   result.add_array(program);
@@ -25,7 +26,7 @@ TYPE_PRIMITIVE(acquire_frame) {
 }
 
 TYPE_PRIMITIVE_NULL(release_frame)
-TYPE_PRIMITIVE_INT(dropped_frames)
+TYPE_PRIMITIVE_INT(dropped_frame_count)
 
 }  // namespace toit::compiler
 }  // namespace toit

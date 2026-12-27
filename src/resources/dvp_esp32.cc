@@ -84,10 +84,17 @@ const int kDvpFlagGrabLatest = 1 << 1;
 const int kDvpFlagPclkInvert = 1 << 2;
 const int kDvpFlagVsyncInvert = 1 << 3;
 const int kDvpFlagHrefInvert = 1 << 4;
-const int kDvpFlagByteSwap = 1 << 5;
-const int kDvpAllFlagsMask = kDvpFlagJpeg | kDvpFlagGrabLatest |
+// The flags that can be changed after the port has been created.
+const int kDvpFormatFlagsMask = kDvpFlagJpeg | kDvpFlagGrabLatest;
+const int kDvpAllFlagsMask = kDvpFormatFlagsMask |
                              kDvpFlagPclkInvert | kDvpFlagVsyncInvert |
-                             kDvpFlagHrefInvert | kDvpFlagByteSwap;
+                             kDvpFlagHrefInvert;
+
+// Must match the `PACKING-*` constants in `lib/dvp.toit`.
+const int kDvpPackingNone = 0;
+const int kDvpPackingSwapPairs = 1;
+const int kDvpPackingEvenBytes = 2;
+const int kDvpPackingOddBytes = 3;
 
 const int kDvpDataWidth = 8;
 const int kDvpMaxBuffers = 3;
@@ -207,7 +214,7 @@ class DvpResource : public EventQueueResource {
               QueueHandle_t event_queue,
               size_t buffer_size,
               int buffer_count,
-              int byte_stride,
+              int packing,
               int flags,
               const int* data_pins,
               int pclk_pin,
@@ -218,21 +225,15 @@ class DvpResource : public EventQueueResource {
       , process_(group->process())
       , heap_(group->process()->object_heap())
       , leased_view_(group->process()->null_object())
-      , buffer_size_(buffer_size)
-      , buffer_count_(buffer_count)
-      , byte_stride_(byte_stride)
-      , jpeg_((flags & kDvpFlagJpeg) != 0)
-      , grab_latest_((flags & kDvpFlagGrabLatest) != 0)
       , pclk_invert_((flags & kDvpFlagPclkInvert) != 0)
       , vsync_invert_((flags & kDvpFlagVsyncInvert) != 0)
       , href_invert_((flags & kDvpFlagHrefInvert) != 0)
-      , byte_swap_((flags & kDvpFlagByteSwap) != 0)
-      , raw_bus_size_(buffer_size * static_cast<size_t>(jpeg_ ? 1 : byte_stride))
       , pclk_pin_(pclk_pin)
       , vsync_pin_(vsync_pin)
       , href_pin_(href_pin)
       , vsync_owned_(vsync_owned) {
     spinlock_initialize(&spinlock_);
+    set_format(buffer_size, buffer_count, packing, flags);
     heap_->add_external_root(&leased_view_);
     for (int i = 0; i < kDvpDataWidth; i++) {
       data_pins_[i] = data_pins[i];
@@ -258,11 +259,12 @@ class DvpResource : public EventQueueResource {
   bool receive_event(word* data) override;
   Object* start(Process* process);
   void stop();
+  Object* configure(Process* process, size_t buffer_size, int buffer_count, int packing, int flags);
   Object* acquire_frame(Process* process);
   bool release_frame(ByteArray* leased_bytes);
   void neuter_leased_view();
   void neuter_and_unlink_leased_view();
-  int64 dropped_frames() const;
+  int64 dropped_frame_count() const;
 
   static Object* create(DvpResourceGroup* group,
                         Process* process,
@@ -276,7 +278,7 @@ class DvpResource : public EventQueueResource {
                         bool href_owned,
                         size_t buffer_size,
                         int buffer_count,
-                        int byte_stride,
+                        int packing,
                         int flags,
                         DvpResource** out_resource);
 
@@ -302,6 +304,10 @@ class DvpResource : public EventQueueResource {
   void IRAM_ATTR abort_capture_slot_locked(int slot, bool count_drop);
   void return_slot_free(int slot, bool count_drop);
 
+  void set_format(size_t buffer_size, int buffer_count, int packing, int flags);
+  // The number of bytes that a frame needs in memory.
+  size_t frame_slot_size() const;
+  bool has_frame_slots() const { return slots_[0].buf != null; }
   Object* allocate_frame_slots(Process* process);
   void free_frame_slots();
   esp_err_t init_hw(const bool* data_owned, bool pclk_owned, bool vsync_owned, bool href_owned);
@@ -333,22 +339,25 @@ class DvpResource : public EventQueueResource {
 
   void IRAM_ATTR arm_gdma_isr_locked(int slot);
   void resume_if_waiting_on_slot();
+  bool hardware_byte_swap() const;
 #endif
 
   Process* process_;
   ObjectHeap* heap_;
   HeapRoot leased_view_;
   size_t tracked_external_bytes_ = 0;
-  const size_t buffer_size_;
-  const int buffer_count_;
-  const int byte_stride_;
-  const bool jpeg_;
-  const bool grab_latest_;
+  // The format. Only changes while the port is stopped.
+  size_t buffer_size_ = 0;
+  size_t raw_bus_size_ = 0;
+  int buffer_count_ = 0;
+  int byte_stride_ = 1;
+  bool byte_swap_ = false;
+  bool jpeg_ = false;
+  bool grab_latest_ = false;
+
   const bool pclk_invert_;
   const bool vsync_invert_;
   const bool href_invert_;
-  const bool byte_swap_;
-  const size_t raw_bus_size_;
 
   int data_pins_[kDvpDataWidth];
   int pclk_pin_;
@@ -492,7 +501,7 @@ int DvpResource::claim_capture_slot_locked() {
       return idx;
     }
   }
-  if (grab_latest_ && buffer_count_ > 1 && ready_count_ > 0) {
+  if (grab_latest_ && ready_count_ > 0) {
     int idx = ready_queue_[ready_head_];
     ready_head_ = (ready_head_ + 1) % kDvpMaxBuffers;
     ready_count_--;
@@ -582,15 +591,67 @@ void DvpResource::release_capturing_ready_and_acquiring_locked() {
   pending_event_ &= ~kDvpFrameReadyState;
 }
 
-int64 DvpResource::dropped_frames() const {
+int64 DvpResource::dropped_frame_count() const {
   portENTER_CRITICAL(&spinlock_);
   int64 value = dropped_frames_;
   portEXIT_CRITICAL(&spinlock_);
   return value;
 }
 
+void DvpResource::set_format(size_t buffer_size, int buffer_count, int packing, int flags) {
+  buffer_size_ = buffer_size;
+  buffer_count_ = buffer_count;
+  byte_stride_ = (packing == kDvpPackingEvenBytes || packing == kDvpPackingOddBytes) ? 2 : 1;
+  byte_swap_ = packing == kDvpPackingSwapPairs || packing == kDvpPackingOddBytes;
+  jpeg_ = (flags & kDvpFlagJpeg) != 0;
+  grab_latest_ = (flags & kDvpFlagGrabLatest) != 0;
+  raw_bus_size_ = buffer_size * static_cast<size_t>(byte_stride_);
+}
+
+size_t DvpResource::frame_slot_size() const {
+#if defined(CONFIG_IDF_TARGET_ESP32)
+  // The worker task only copies the bytes that are kept.
+  return buffer_size_;
+#else
+  return raw_bus_size_;
+#endif
+}
+
+Object* DvpResource::configure(Process* process,
+                               size_t buffer_size,
+                               int buffer_count,
+                               int packing,
+                               int flags) {
+  if (!hw_initialized_) FAIL(ALREADY_CLOSED);
+  // A leased frame still uses its buffer.
+  if (running_ || leased_slot_ >= 0) FAIL(INVALID_STATE);
+
+  size_t old_slot_size = frame_slot_size();
+  int old_buffer_count = buffer_count_;
+  set_format(buffer_size, buffer_count, packing, flags);
+#if defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
+  cam_ll_swap_dma_data_byte_order(hal_.hw, hardware_byte_swap());
+#endif
+
+  if (has_frame_slots()) {
+    if (frame_slot_size() == old_slot_size && buffer_count_ == old_buffer_count) return null;
+#if defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
+    // Make sure that the DMA doesn't finish a burst into a buffer that was freed.
+    gdma_stop(dma_chan_);
+    gdma_reset(dma_chan_);
+#endif
+    // There is often not enough memory for the old and the new buffers, so the
+    // old ones must go first. If the allocation fails, then the primitive runs
+    // again after a garbage collection. If it still fails, then the port stays
+    // without buffers until the next successful call.
+    free_frame_slots();
+  }
+  return allocate_frame_slots(process);
+}
+
 void DvpResource::free_frame_slots() {
-  for (int i = 0; i < buffer_count_; i++) {
+  last_claimed_ = -1;
+  for (int i = 0; i < kDvpMaxBuffers; i++) {
     if (slots_[i].buf != null) {
 #if defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
       if ((slots_[i].compacted ||
@@ -613,6 +674,10 @@ void DvpResource::free_frame_slots() {
     heap_caps_free(overflow_buf_);
     overflow_buf_ = null;
     overflow_buf_size_ = 0;
+  }
+  if (descs_ != null) {
+    heap_caps_free(descs_);
+    descs_ = null;
   }
 #endif
   if (tracked_external_bytes_ > 0) {
@@ -813,7 +878,7 @@ Object* DvpResource::create(DvpResourceGroup* group,
                             bool href_owned,
                             size_t buffer_size,
                             int buffer_count,
-                            int byte_stride,
+                            int packing,
                             int flags,
                             DvpResource** out_resource) {
   QueueHandle_t event_queue = xQueueCreateWithCaps(
@@ -825,7 +890,7 @@ Object* DvpResource::create(DvpResourceGroup* group,
       event_queue,
       buffer_size,
       buffer_count,
-      byte_stride,
+      packing,
       flags,
       data_pins,
       pclk_pin,
@@ -1427,6 +1492,8 @@ void DvpResource::worker_loop() {
 Object* DvpResource::start(Process* process) {
   if (!hw_initialized_) FAIL(ALREADY_CLOSED);
   if (running_) return null;
+  // The last call to `configure` failed.
+  if (!has_frame_slots()) FAIL(INVALID_STATE);
 
   if (!allocate_bounce_ring()) FAIL(MALLOC_FAILED);
 
@@ -1604,6 +1671,15 @@ Object* DvpResource::allocate_frame_slots(Process* process) {
   return null;
 }
 
+bool DvpResource::hardware_byte_swap() const {
+#if defined(CONFIG_IDF_TARGET_ESP32P4) && !defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
+  // P4 rev3+ does not support 8-bit hardware byte swap; software swaps in acquire_frame.
+  return false;
+#else
+  return byte_swap_ && !jpeg_ && byte_stride_ == 1;
+#endif
+}
+
 esp_err_t DvpResource::init_hw(const bool* data_owned,
                                bool pclk_owned,
                                bool vsync_owned,
@@ -1696,12 +1772,7 @@ esp_err_t DvpResource::init_hw(const bool* data_owned,
   hal_cfg.port = 0;
   hal_cfg.cam_data_width = 8;
   hal_cfg.bit_swap_en = false;
-#if defined(CONFIG_IDF_TARGET_ESP32P4) && !defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
-  // P4 rev3+ does not support 8-bit hardware byte swap; software swaps in acquire_frame.
-  hal_cfg.byte_swap_en = false;
-#else
-  hal_cfg.byte_swap_en = (byte_swap_ && !jpeg_ && byte_stride_ == 1);
-#endif
+  hal_cfg.byte_swap_en = hardware_byte_swap();
   cam_hal_init(&hal_, &hal_cfg);
   hal_initted_ = true;
 
@@ -1738,10 +1809,6 @@ void DvpResource::deinit_hw() {
     gdma_disconnect(dma_chan_);
     gdma_del_channel(dma_chan_);
     dma_chan_ = null;
-  }
-  if (descs_ != null) {
-    heap_caps_free(descs_);
-    descs_ = null;
   }
   if (hal_initted_) {
     cam_hal_deinit(&hal_);
@@ -1964,6 +2031,8 @@ void DvpResource::resume_if_waiting_on_slot() {
 
 Object* DvpResource::start(Process* process) {
   if (!hw_initialized_) FAIL(ALREADY_CLOSED);
+  // The last call to `configure` failed.
+  if (!has_frame_slots()) FAIL(INVALID_STATE);
 
   portENTER_CRITICAL(&spinlock_);
   if (running_) {
@@ -2039,6 +2108,19 @@ static Object* validate_encoded_pin(word encoded, Process* process) {
   return null;
 }
 
+static Object* validate_format(int buffer_size, int buffer_count, int packing, int flags, Process* process) {
+  if (buffer_size < static_cast<int>(kDvpMinBufferSize)) FAIL(INVALID_ARGUMENT);
+  if (buffer_count < 1 || buffer_count > kDvpMaxBuffers) FAIL(INVALID_ARGUMENT);
+  if (packing < kDvpPackingNone || packing > kDvpPackingOddBytes) FAIL(INVALID_ARGUMENT);
+  if ((flags & kDvpFlagJpeg) != 0 && packing != kDvpPackingNone) FAIL(INVALID_ARGUMENT);
+  // With a single buffer there is never an older frame that could be replaced.
+  if ((flags & kDvpFlagGrabLatest) != 0 && buffer_count < 2) FAIL(INVALID_ARGUMENT);
+  if (packing == kDvpPackingSwapPairs && (buffer_size & 1) != 0) FAIL(INVALID_ARGUMENT);
+  // The camera sends twice as many bytes if only every second one is kept.
+  if (packing >= kDvpPackingEvenBytes && buffer_size > INT_MAX / 2) FAIL(OUT_OF_RANGE);
+  return null;
+}
+
 PRIMITIVE(create) {
   ARGS(DvpResourceGroup, group,
        Array, data_pins,
@@ -2047,19 +2129,13 @@ PRIMITIVE(create) {
        int, href,
        int, buffer_size,
        int, buffer_count,
-       int, byte_stride,
+       int, packing,
        int, flags);
 
   if (data_pins->length() != kDvpDataWidth) FAIL(INVALID_ARGUMENT);
-  if (buffer_size < static_cast<int>(kDvpMinBufferSize)) FAIL(INVALID_ARGUMENT);
-  if (buffer_count < 1 || buffer_count > kDvpMaxBuffers) FAIL(INVALID_ARGUMENT);
-  if (byte_stride != 1 && byte_stride != 2) FAIL(INVALID_ARGUMENT);
   if ((flags & ~kDvpAllFlagsMask) != 0) FAIL(INVALID_ARGUMENT);
-  bool jpeg = (flags & kDvpFlagJpeg) != 0;
-  bool byte_swap = (flags & kDvpFlagByteSwap) != 0;
-  if (jpeg && byte_swap) FAIL(INVALID_ARGUMENT);
-  if (byte_swap && byte_stride == 1 && (buffer_size & 1) != 0) FAIL(INVALID_ARGUMENT);
-  if (buffer_size > INT_MAX / byte_stride) FAIL(OUT_OF_RANGE);
+  Object* format_err = validate_format(buffer_size, buffer_count, packing, flags, process);
+  if (format_err != null) return format_err;
 
   word encoded_data[kDvpDataWidth] = {};
   for (int i = 0; i < kDvpDataWidth; i++) {
@@ -2128,7 +2204,7 @@ PRIMITIVE(create) {
       href_owned,
       static_cast<size_t>(buffer_size),
       buffer_count,
-      byte_stride,
+      packing,
       flags,
       &resource);
   if (err != null) return err;
@@ -2162,6 +2238,20 @@ PRIMITIVE(stop) {
   return process->null_object();
 }
 
+PRIMITIVE(configure) {
+  ARGS(DvpResource, resource,
+       int, buffer_size,
+       int, buffer_count,
+       int, packing,
+       int, flags);
+  if ((flags & ~kDvpFormatFlagsMask) != 0) FAIL(INVALID_ARGUMENT);
+  Object* err = validate_format(buffer_size, buffer_count, packing, flags, process);
+  if (err != null) return err;
+  err = resource->configure(process, static_cast<size_t>(buffer_size), buffer_count, packing, flags);
+  if (err != null) return err;
+  return process->null_object();
+}
+
 PRIMITIVE(acquire_frame) {
   ARGS(DvpResource, resource);
   return resource->acquire_frame(process);
@@ -2173,9 +2263,9 @@ PRIMITIVE(release_frame) {
   return process->null_object();
 }
 
-PRIMITIVE(dropped_frames) {
+PRIMITIVE(dropped_frame_count) {
   ARGS(DvpResource, resource);
-  return Primitive::integer(resource->dropped_frames(), process);
+  return Primitive::integer(resource->dropped_frame_count(), process);
 }
 
 }  // namespace toit
