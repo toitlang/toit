@@ -1141,13 +1141,20 @@ class TlsGroup_:
     users_++
     return handle_
 
+  /**
+  Gives up one use of the group.
+
+  Either succeeds, or throws and changes nothing. The call of $tls-deinit_ fails if
+    there is no memory to grow the stack, and the caller then tries again later. If the
+    use was already given up at that time, then the group would be freed while another
+    session uses it.
+  Runs during the cleanup after a lack of memory. Don't use more stack than necessary.
+  */
   unuse -> none:
-    assert: users_ > 0
-    users_--
-    if users_ == 0:
-      handle := handle_
+    if users_ == 1:
+      if handle_: tls-deinit_ handle_
       handle_ = null
-      if handle: tls-deinit_ handle
+    users_--
 
 /**
 Generate $size random bytes using the PRF of RFC 5246.
