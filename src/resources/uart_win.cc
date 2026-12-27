@@ -122,6 +122,11 @@ public:
 
     // We need to copy the buffer out to a long-lived heap object
     write_buffer_ = static_cast<char*>(malloc(length));
+    if (write_buffer_ == null) {
+      write_ready_ = true;
+      SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+      return false;
+    }
     memcpy(write_buffer_, buffer, length);
 
     DWORD tmp;

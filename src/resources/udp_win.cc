@@ -141,6 +141,11 @@ class UdpSocketResource : public WindowsResource {
     write_ready_ = false;
 
     write_buffer_.buf = static_cast<char*>(malloc(length));
+    if (write_buffer_.buf == null) {
+      write_ready_ = true;
+      SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+      return false;
+    }
     memcpy(write_buffer_.buf, buffer, length);
     write_buffer_.len = length;
 
