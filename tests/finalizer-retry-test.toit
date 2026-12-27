@@ -8,6 +8,8 @@ import expect show *
 Tests that a finalizer that runs out of memory is called again until it works,
   also if there isn't enough memory for a longer time, and that the other
   finalizers aren't blocked by it.
+
+Also tests that all finalizers have their turn if several of them run out of memory.
 */
 
 class Resource:
@@ -17,6 +19,10 @@ is-released := false
 others := 0
 
 main:
+  test-long-lack-of-memory
+  3.repeat: test-several it
+
+test-long-lack-of-memory:
   create-resources
   with-timeout --ms=20_000:
     while others < 5 or attempts < 5:
@@ -28,6 +34,22 @@ main:
   attempts-at-release := attempts
   10.repeat: make-garbage
   expect-equals attempts-at-release attempts
+
+/**
+Tests three finalizers that can only run once the one with the given number has
+  released its memory. The order of the calls isn't specified.
+*/
+test-several releasing/int -> none:
+  finished := {}
+  create-dependent-resources releasing finished
+  with-timeout --ms=20_000:
+    while finished.size < 3: make-garbage
+
+create-dependent-resources releasing/int finished/Set -> none:
+  3.repeat: | i/int |
+    add-finalizer Resource::
+      if i != releasing and not finished.contains releasing: throw "OUT_OF_MEMORY"
+      finished.add i
 
 create-resources -> none:
   add-finalizer Resource::

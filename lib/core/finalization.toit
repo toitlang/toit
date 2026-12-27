@@ -68,6 +68,8 @@ monitor FinalizationStack_:
     // locked when the finalizers are being added and removed.
     task_ = task --name="Finalization task" --background::
       self ::= Task.current
+      // How many finalizers at the start of the list have already failed often.
+      postponed := 0
       try:
         while not self.is-canceled:
           next/Lambda? := null
@@ -83,17 +85,24 @@ monitor FinalizationStack_:
           // A finalizer that ran out of memory hasn't released its resource, and nobody
           // else does. So never give up. Only print the first trace.
           attempts := 0
+          if postponed > lambdas_.size:
+            postponed--
+            attempts = FINALIZER-ATTEMPTS
           while is-out-of-memory_ (catch --trace=(attempts == 0): next.call):
             wait-for-memory_
             if ++attempts < FINALIZER-ATTEMPTS: continue
-            // The memory can be full for a long time. Try less often, and let the other
-            // finalizers have their turn. Swapping them doesn't need memory.
-            catch: sleep --ms=FINALIZER-PAUSE-MS
-            if not lambdas_.is-empty:
-              other/Lambda := lambdas_.first
-              lambdas_[0] = next
-              next = other
-              attempts = 0
+            // The memory can be full for a long time. Try less often, and call the other
+            // finalizers first: one of them might release the memory. Putting this one at
+            // the start of the list instead of the last one doesn't need memory.
+            catch: critical-do: sleep --ms=FINALIZER-PAUSE-MS
+            last := lambdas_.size - 1
+            if last < 0: continue
+            other/Lambda := lambdas_[last]
+            lambdas_.replace 1 lambdas_ 0 last
+            lambdas_[0] = next
+            next = other
+            attempts = postponed > last ? FINALIZER-ATTEMPTS : 0
+            if attempts == 0: postponed++
       finally:
         task_ = null
         // An exception would end the process.
