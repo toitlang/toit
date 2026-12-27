@@ -133,6 +133,11 @@ so are the blocks and methods they call (`find_hot_methods`). We stop one call
 away from the loops, because going further adds a lot of code for little. The
 code of the system program is never hot.
 
+Flash is scarce in firmware (`Flags::native_firmware`), so there the loops of
+the SDK are hot, but what they call isn't. The calls from the loops of the
+program and its packages still count, so its own code is as fast as it is in
+executables.
+
 Growing the stack can run out of memory, and the check for it is at the start
 of each method. Inlining a call must not remove that check, because then a
 method can get further before it fails than it does as bytecodes. That is why

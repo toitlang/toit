@@ -2673,20 +2673,24 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
 
   if (Flags::native != null) {
     TypeDatabase* types = TypeDatabase::compute(program, &method_selector_offsets);
+    auto methods_in_package = [&](const char* package_id) {
+      std::set<std::string> files;
+      for (auto unit : units) {
+        if (unit->source() == null || unit->source()->package_id() != package_id) continue;
+        files.insert(unit->source()->absolute_path());
+      }
+      return source_mapper->methods_in_files(files);
+    };
     // The system program mostly waits for things, so when programs are
     // compiled into it, only their code and the libraries are optimized for
     // speed. The files of the system program are in the first entry package.
     std::vector<int> cold_methods;
-    if (!configuration_.combined.is_empty()) {
-      std::set<std::string> system_files;
-      for (auto unit : units) {
-        if (unit->source() == null) continue;
-        if (unit->source()->package_id() != Package::ENTRY_PACKAGE_ID) continue;
-        system_files.insert(unit->source()->absolute_path());
-      }
-      cold_methods = source_mapper->methods_in_files(system_files);
-    }
-    auto code = generate_native_code(program, types, source_mapper->methods(), cold_methods);
+    if (!configuration_.combined.is_empty()) cold_methods = methods_in_package(Package::ENTRY_PACKAGE_ID);
+    // There isn't much room for firmware, so there we don't make more of the
+    // SDK hot just because the SDK calls it.
+    std::vector<int> library_methods;
+    if (Flags::native_firmware) library_methods = methods_in_package(Package::SDK_PACKAGE_ID);
+    auto code = generate_native_code(program, types, source_mapper->methods(), cold_methods, library_methods);
     delete types;
     FILE* file = fopen(Flags::native, "wb");
     if (file == null || fwrite(code.c_str(), 1, code.size(), file) != code.size()) {

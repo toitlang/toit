@@ -60,7 +60,7 @@ static const int opcode_length[] { BYTECODES(BYTECODE_LENGTH) -1 };
 class NativeGenerator : private NativeCodeWriter {
  public:
   NativeGenerator(Program* program, TypeDatabase* types, std::vector<int> methods,
-                  const std::vector<int>& cold_methods);
+                  const std::vector<int>& cold_methods, const std::vector<int>& library_methods);
 
   std::string generate();
 
@@ -111,6 +111,8 @@ class NativeGenerator : private NativeCodeWriter {
   // The methods that are always optimized for size, like the ones of the
   // system program that the applications are compiled into.
   std::set<int> cold_methods_;
+  // The methods that don't make what they call hot.
+  std::set<int> library_methods_;
   bool is_cold(const MethodInfo& info) const {
     return Flags::native_all_cold || cold_methods_.count(method_id(info.method)) != 0;
   }
@@ -314,10 +316,12 @@ class NativeGenerator : private NativeCodeWriter {
 };
 
 NativeGenerator::NativeGenerator(Program* program, TypeDatabase* types, std::vector<int> methods,
-                                 const std::vector<int>& cold_methods)
+                                 const std::vector<int>& cold_methods,
+                                 const std::vector<int>& library_methods)
     : program_(program)
     , types_(types)
-    , cold_methods_(cold_methods.begin(), cold_methods.end()) {
+    , cold_methods_(cold_methods.begin(), cold_methods.end())
+    , library_methods_(library_methods.begin(), library_methods.end()) {
   std::sort(methods.begin(), methods.end());
   methods.erase(std::unique(methods.begin(), methods.end()), methods.end());
   for (unsigned i = 0; i < methods.size(); i++) {
@@ -1070,6 +1074,7 @@ void NativeGenerator::find_hot_methods() {
   while (!pending.empty()) {
     MethodInfo* info = pending.back();
     pending.pop_back();
+    bool is_library = library_methods_.count(method_id(info->method)) != 0;
     int block = -1;
     uint8* bcp = info->method.entry();
     while (bcp < info->end) {
@@ -1089,7 +1094,7 @@ void NativeGenerator::find_hot_methods() {
         });
         if (is_hot || has_loops) mark_hot(block);
         // Calls that never return throw, so they aren't what takes the time.
-        if (is_hot && targets.size() <= MAX_TARGETS && !types_->does_not_return(bci(next))) {
+        if (is_hot && !is_library && targets.size() <= MAX_TARGETS && !types_->does_not_return(bci(next))) {
           callees.insert(targets.begin(), targets.end());
         }
         block = -1;
@@ -2656,8 +2661,9 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
 }
 
 std::string generate_native_code(Program* program, TypeDatabase* types, std::vector<int> methods,
-                                 const std::vector<int>& cold_methods) {
-  NativeGenerator generator(program, types, methods, cold_methods);
+                                 const std::vector<int>& cold_methods,
+                                 const std::vector<int>& library_methods) {
+  NativeGenerator generator(program, types, methods, cold_methods, library_methods);
   return generator.generate();
 }
 
