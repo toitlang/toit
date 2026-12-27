@@ -482,10 +482,13 @@ class Session:
       reader_.clear
       reader_.close
       reader_ = null
-    if writer_:
-      writer_.close
-      writer_ = null
     symmetric-session_ = null
+    if writer_:
+      writer := writer_
+      writer_ = null
+      // Fails if the peer has reset the connection. There is nothing left to shut
+      // down then, and the caller must still be able to close the connection.
+      catch: writer.close
 
   ensure-handshaken_:
     // TODO(kasper): It is a bit unfortunate that the $tls_ field
