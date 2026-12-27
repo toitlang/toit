@@ -1083,4 +1083,3 @@ bool NativeRuntime::is_interface(NativeContext* c, Object* value, word offset) {
 }
 
 }  // namespace toit
-
