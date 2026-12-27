@@ -147,8 +147,9 @@ PRIMITIVE(writer_sdk_version) {
   ProgramImage image = output->image();
   if (!image.is_valid() || output->cursor() != image.end()) FAIL(OUT_OF_BOUNDS);
   // The assets after the program don't matter here.
-  word program_size = output->program_size();
-  if (program_size > image.byte_size()) FAIL(OUT_OF_BOUNDS);
+  // The program size comes from the image and can't be trusted.
+  uword program_size = output->program_size();
+  if (program_size == 0 || program_size > static_cast<uword>(image.byte_size())) FAIL(OUT_OF_BOUNDS);
   const String* version = Program::sdk_version_of_image(image.begin(), program_size);
   if (!version) return process->null_object();
   String::Bytes content(version);
