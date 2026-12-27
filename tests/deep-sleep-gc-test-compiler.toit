@@ -27,6 +27,7 @@ main args:
   tmp-dir := directory.mkdtemp "/tmp/toit-deep-sleep-test-"
   try:
     starts-path := "$tmp-dir/starts"
+    file.write-contents #[] --path=starts-path
     // If the VM frees the program too early, then the next start only crashes
     // reliably with a snapshot.
     snapshot := "$tmp-dir/test.snapshot"
@@ -38,11 +39,11 @@ main args:
     directory.rmdir --recursive tmp-dir
 
 sleep-deeply starts-path/string:
-  // One byte for each start.
-  stream := file.Stream starts-path (file.APPEND | file.CREAT | file.WRONLY) 0x1a4
-  stream.out.write #['.']
-  stream.close
-  if (file.size starts-path) == STARTS: return
+  // One byte for each start. Avoid file.APPEND | file.CREAT since Windows
+  // maps CREAT without TRUNC to CREATE_NEW and ignores APPEND.
+  starts := (file.read-contents starts-path).size + 1
+  file.write-contents (ByteArray starts) --path=starts-path
+  if starts == STARTS: return
 
   // The timers still fire when the VM shuts down.
   10.repeat: spawn:: while true: sleep (Duration --us=500)
