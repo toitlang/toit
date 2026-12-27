@@ -28,6 +28,7 @@ engines implement the same small interface, declared at the end of the
 - `start_address`: the return address that processes and tasks start from.
 - `return_bci`: the bci that stack traces show for a return address.
 - `spawn_image`: the image of a program that is spawned from a snapshot.
+- `has_bytecodes`: whether the executable has the bytecode loop.
 
 The bytecode engine is `src/interpreter_run.cc`, and the native engine is
 `src/interpreter_native.cc`. The linker picks one: interpreter executables
@@ -98,7 +99,32 @@ the entry points.
 
 Primitives are called directly, so the primitive tables are not needed, and
 only the primitives that a program uses are linked in. The ones that the
-platform doesn't have are stubs that fail (`src/native_module_stubs.cc`).
+platform doesn't have are stubs (`src/native_module_stubs.cc`). Calling them
+throws `PRIMITIVE_LOOKUP_FAILED`, like it does for bytecodes.
+
+## Types and hot code
+
+The generator gets the types that the compiler propagated through the whole
+program (`TypeDatabase`), so it knows which classes each value can have. That
+decides what code it generates:
+
+- Arithmetic and comparisons skip the checks for what the operands can't be,
+  and floats stay unboxed within a block.
+- Type checks only tell the classes apart that the value can have. Most of
+  them are a comparison with null or with a single class id.
+- Calls with one possible target are direct. This includes operators on
+  classes that aren't built in.
+
+The types also make fast paths unnecessary in many places, but the rest of
+them take space, so most are only generated for hot code. Loops are hot, and
+so are the blocks and methods they call (`find_hot_methods`). We stop one call
+away from the loops, because going further adds a lot of code for little. The
+code of the system program is never hot.
+
+Growing the stack can run out of memory, and the check for it is at the start
+of each method. Inlining a call must not remove that check, because then a
+method can get further before it fails than it does as bytecodes. That is why
+methods with inlined calls reserve the stack for them.
 
 ## Stack traces
 
