@@ -53,7 +53,39 @@ main:
 
   server-task.cancel
   socket.close
+
+  test-close-after-reset network certificate
+
   network.close
+
+// The peer resets the connection. Closing the socket must not throw, and must close
+// the TCP socket.
+test-close-after-reset network/net.Client certificate/tls.Certificate:
+  server := network.tcp-listen 0
+  try:
+    got-data := monitor.Latch
+    reset := monitor.Latch
+    task::
+      tcp-socket := server.accept
+      tls-socket := tls.Socket.server tcp-socket --certificate=certificate
+      tls-socket.handshake
+      got-data.get
+      // Closing a TCP socket with unread data sends a reset.
+      sleep --ms=50
+      tcp-socket.close
+      reset.set true
+
+    tcp-socket := network.tcp-connect "localhost" server.local-address.port
+    tls-socket := tls.Socket.client tcp-socket --skip-certificate-validation
+    tls-socket.handshake
+    tls-socket.out.write "unread"
+    got-data.set true
+    reset.get
+    sleep --ms=50
+    tls-socket.close
+    expect-throw "NOT_CONNECTED": tcp-socket.local-address
+  finally:
+    server.close
 
 expect-throw-pattern pattern [block]:
   e := catch block
