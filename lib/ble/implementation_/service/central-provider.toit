@@ -117,6 +117,10 @@ abstract class Provider extends scanning-provider.Provider implements shared.Fac
     pool := pool_
     if pool: pool.flush-idle
 
+  wait-idle-controller-closed_ -> none:
+    pool := pool_
+    if pool: pool.wait-idle-closed
+
   // Called synchronously before a connection task starts. Reservations include
   // pending setup and cleanup, so neither can escape the configured limit.
   reserve-pool_ -> shared.Host?:

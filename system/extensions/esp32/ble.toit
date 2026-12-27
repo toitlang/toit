@@ -31,14 +31,18 @@ On firmware whose Bluetooth controller has no native host, the system
 */
 
 /**
-The built-in provider: the default policy, one central session and two
-  peripheral sessions (two centrals may connect at once), registered as
-  strongly unpreferred so that a deployment's provider takes precedence.
+The built-in provider: the default policy, two central sessions (connections
+  to two peripherals) or two peripheral sessions (two centrals may connect at
+  once), registered as strongly unpreferred so that a deployment's provider
+  takes precedence.
+
+The controller of the original ESP32 is configured for two connections.
 */
 class BleServiceProvider extends ble.Provider:
   constructor: super --priority=ServiceProvider.PRIORITY-UNPREFERRED-STRONGLY
   open-transport -> transport.Transport: return esp32.Esp32Transport
   peripheral-session-limit -> int: return 2
+  central-session-limit -> int: return 2
   // Bound in-flight controller-to-host ACL frames below the 8 non-scan slots
   // reserved in Esp32PacketQueue (16 total slots) so VM pauses cannot overflow VHCI.
   receive-acl-packets -> int: return 6

@@ -144,9 +144,14 @@ class Host:
       idle-timer_ = null
     close-now_
 
-  /** Waits for an in-progress idle teardown before opening a replacement host. */
+  /**
+  Waits while the end of the idle grace window closes the controller.
+
+  Does nothing without a grace window: then only the last session closes the
+    controller, and new sessions are refused until that has finished.
+  */
   wait-idle-closed -> none:
-    if closing_ and references_ == 0: closed-latch_.get
+    if idle-grace_ and closing_ and references_ == 0: closed-latch_.get
 
   close-now_ -> none:
     if closing_:
