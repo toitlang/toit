@@ -27,6 +27,7 @@ test-write-too-much:
   chunk := ByteArray CHUNK-SIZE
   CHUNKS-PER-PAGE.repeat: writer.write chunk
   expect-throw "OUT_OF_BOUNDS": writer.write chunk
+  expect-throw "OUT_OF_BOUNDS": writer.write (ByteArray 10)
   2.repeat: catch: writer.write chunk
   writer.close
   expect-equals #[1, 2, 3, 4] (region.read --from=0 --to=4)
@@ -34,9 +35,19 @@ test-write-too-much:
   regions := storage.Region.list --flash
   expect-equals ["flash:after-image"] regions
 
-/** The program size in the header of the image is larger than the image. */
+  // Partial-chunk overflow must not leave partial-chunk-fill_ stuck.
+  writer2 := containers.ContainerImageWriter PAGE-SIZE
+  (CHUNKS-PER-PAGE - 1).repeat: writer2.write chunk
+  writer2.write chunk[..10]
+  expect-throw "OUT_OF_BOUNDS": writer2.write chunk
+  // The remaining bytes of the last chunk still fit cleanly.
+  writer2.write chunk[10..]
+  expect-throw "OUT_OF_BOUNDS": writer2.write #[1]
+  writer2.close
+
+/** The program size in the header of the image is zero or larger than the image. */
 test-bad-program-size:
-  [0x7f, 0xff].do: | value/int |
+  [0x00, 0x7f, 0xff].do: | value/int |
     writer := containers.ContainerImageWriter PAGE-SIZE
     chunk := ByteArray CHUNK-SIZE --initial=value
     // The first word has the relocation bits.
@@ -47,8 +58,9 @@ test-bad-program-size:
 test-bad-sizes:
   [0, -1, -5000, -100_000, int.MIN].do: | size/int |
     expect-throw "INVALID_ARGUMENT": containers.ContainerImageWriter size
-  expect-throw "INVALID_ARGUMENT":
-    storage.Region.open --flash "huge" --capacity=int.MAX
+  [int.MAX, int.MAX - PAGE-SIZE, int.MAX - PAGE-SIZE + 1].do: | capacity/int |
+    expect-throw "INVALID_ARGUMENT":
+      storage.Region.open --flash "huge" --capacity=capacity
   // The flash is still intact.
   region := storage.Region.open --flash "after-image" --capacity=1000
   expect-equals #[1, 2, 3, 4] (region.read --from=0 --to=4)

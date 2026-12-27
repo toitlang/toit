@@ -34,7 +34,10 @@ PRIMITIVE(current_id) {
 
 PRIMITIVE(writer_create) {
   ARGS(int, offset, int, byte_size);
-  if (offset < 0 || byte_size <= 0 || byte_size > FlashRegistry::allocations_size() - offset) {
+  if (offset < 0 || byte_size <= 0 ||
+      !Utils::is_aligned(offset, FLASH_PAGE_SIZE) ||
+      !Utils::is_aligned(byte_size, FLASH_PAGE_SIZE) ||
+      byte_size > FlashRegistry::allocations_size() - offset) {
     FAIL(OUT_OF_BOUNDS);
   }
 
@@ -112,7 +115,7 @@ PRIMITIVE(writer_commit) {
   // bounds and mark the metadata to indicate the presence of the assets.
   // The program size comes from the image and can't be trusted.
   uword program_size = output->program_size();
-  if (program_size > static_cast<uword>(image.byte_size())) FAIL(OUT_OF_BOUNDS);
+  if (program_size == 0 || program_size > static_cast<uword>(image.byte_size())) FAIL(OUT_OF_BOUNDS);
   uword assets_extra = image.byte_size() - program_size;
   if (assets_extra > 0) {
     if (assets_extra < sizeof(uint32)) FAIL(OUT_OF_BOUNDS);
