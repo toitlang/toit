@@ -138,6 +138,7 @@ test:
   test-raw-loopback
   test-multichunk-raw-loopback
   test-prime-and-state-transitions
+  test-full-buffers
   test-close-in-canceled-task
   test-packings
   test-configure
@@ -353,6 +354,59 @@ test-prime-and-state-transitions -> none:
     sleep --ms=10
     vsync.set 1
     edge-done.get
+
+test-full-buffers -> none:
+  with-loopback-pins: | data-pins pclk vsync href |
+    port := dvp.Port.with-encoded-pins_
+        --data=data-pins
+        --pclk=pclk
+        --vsync=vsync
+        --href=href
+        --buffer-size=64
+        --buffer-count=2
+        --jpeg=false
+        --grab-latest=false
+    try:
+      frames := List 8: | n | ByteArray 64: (it * 3 + n * 17) & 0xff
+      expect-next := : | expected/ByteArray |
+        with-timeout --ms=2000:
+          port.read-frame: | bytes _ | expect-equals expected bytes
+
+      port.start
+      sleep --ms=5
+      pulse-blanking vsync href pclk
+      sleep --ms=5
+
+      // Consecutive frames. None may be lost.
+      4.repeat:
+        send-frame data-pins pclk vsync href frames[it]
+        expect-next.call frames[it]
+      expect-equals 0 port.dropped-frame-count
+
+      // The first two frames fill the buffers. The others are dropped.
+      4.repeat: send-frame data-pins pclk vsync href frames[it]
+      sleep --ms=5
+      // The ESP32 already counts the frame that would follow.
+      expect-equals (IS-S3 ? 2 : 3) port.dropped-frame-count
+      2.repeat: expect-next.call frames[it]
+
+      // Reading the frames made room for new ones.
+      pulse-blanking vsync href pclk
+      sleep --ms=5
+      2.repeat:
+        send-frame data-pins pclk vsync href frames[4 + it]
+        expect-next.call frames[4 + it]
+
+      // A frame that is much too large doesn't prevent the reception of the next one.
+      dropped := port.dropped-frame-count
+      send-frame data-pins pclk vsync href (ByteArray 1000: 0x5a)
+      sleep --ms=5
+      expect port.dropped-frame-count > dropped
+      2.repeat:
+        send-frame data-pins pclk vsync href frames[6 + it]
+        expect-next.call frames[6 + it]
+    finally:
+      port.close
 
 test-close-in-canceled-task -> none:
   open-port := ::
