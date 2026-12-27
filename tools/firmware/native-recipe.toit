@@ -26,6 +26,9 @@ If a build of the SDK needs a new argument, it must be added here. Adding
   native support to an envelope does the check too, so it fails early.
 */
 
+/** Where the sysroots of host envelopes for other architectures come from. */
+SYSROOTS-URL ::= "https://github.com/toitlang/sysroots/releases/download/"
+
 /** The only linker that recipes can use. */
 NATIVE-LINKER ::= "riscv32-esp-elf-g++"
 
@@ -104,6 +107,10 @@ Calls $on-error with a message if it doesn't. The block must not return.
 check-native-recipe recipe/Map --is-host/bool [on-error] -> none:
   if is-host:
     check-target-flags_ recipe["target-flags"] on-error
+    // Users are asked to download the sysroot.
+    if url := recipe.get "sysroot-url":
+      if not url.starts-with SYSROOTS-URL or not is-plain-path_ url[SYSROOTS-URL.size..]:
+        on-error.call "unknown sysroot '$url'"
   else:
     if recipe["linker"] != NATIVE-LINKER: on-error.call "unknown linker '$recipe["linker"]'"
     check-elf2image_ recipe["elf2image"] on-error
@@ -196,6 +203,8 @@ is-plain_ value/string -> bool:
 /** Whether the $path is in the folder that the native support is unpacked to. */
 is-support-path_ path/string -> bool:
   prefix := "{support}/"
-  if not path.starts-with prefix: return false
-  return (path[prefix.size..].split "/").every: | segment/string |
+  return path.starts-with prefix and is-plain-path_ path[prefix.size..]
+
+is-plain-path_ path/string -> bool:
+  return (path.split "/").every: | segment/string |
     is-plain_ segment and segment != "." and segment != ".."

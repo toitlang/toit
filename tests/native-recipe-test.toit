@@ -177,6 +177,16 @@ test-other:
     recipe["bytecodes"][it] = "-fplugin=evil.so"
     expect-not (is-allowed recipe --no-is-host)
 
+  sysroot := host-recipe
+  sysroot["sysroot-url"] = "https://github.com/toitlang/sysroots/releases/download/v1.6.0/sysroot-aarch64.tar.gz"
+  expect (is-allowed sysroot --is-host)
+  [
+    "https://example.com/sysroot-aarch64.tar.gz",
+    "https://github.com/toitlang/sysroots/releases/download/../../../../evil/x/sysroot.tar.gz",
+  ].do:
+    sysroot["sysroot-url"] = it
+    expect-not (is-allowed sysroot --is-host)
+
   [["-fplugin=evil.so"], ["-arch"], ["-arch", "-fplugin=evil.so"], ["--target=x", "evil.cc"]].do:
     recipe := host-recipe
     recipe["target-flags"] = it

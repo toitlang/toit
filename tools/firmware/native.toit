@@ -341,8 +341,8 @@ check-native-support recipe/Map --envelope/Envelope --chip/string? --ui/cli.Ui -
     ui.abort "The native support is for $recipe["chip"], but the envelope is for $chip."
 
 // The toitlang/sysroots release that host envelopes for other architectures
-// are built with. See TOITLANG_SYSROOTS in the Makefile.
-SYSROOTS-URL_ ::= "https://github.com/toitlang/sysroots/releases/download/v1.6.0"
+// are built with. See SYSROOT_URL in the Makefile.
+SYSROOTS-VERSION_ ::= "v1.6.0"
 
 /**
 Packs the native support of a host envelope from the $native-directory of the
@@ -391,7 +391,7 @@ pack-host-native-support native-directory/string
   }
   if sysroot:
     recipe["sysroot"] = sysroot
-    recipe["sysroot-url"] = "$SYSROOTS-URL_/sysroot-$(sysroot).tar.gz"
+    recipe["sysroot-url"] = "$SYSROOTS-URL$SYSROOTS-VERSION_/sysroot-$(sysroot).tar.gz"
 
   // A plain tar. The envelope is compressed as a whole when it is published.
   buffer := io.Buffer
