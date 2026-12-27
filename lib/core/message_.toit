@@ -199,6 +199,13 @@ monitor MessageProcessor_:
 
   run message/Array_ -> bool:
     if message_ or not task_: return false
+    // If the task of this processor is the last one that is awake, then it reads the
+    // messages itself while it waits for the next one. It could only handle the message
+    // after reading the others, and another task would already have handled those.
+    // End this one. Otherwise, a waiting task would be left behind for each message.
+    if identical task_ Task_.current:
+      task_ = null
+      return false
     message_ = message
     return true
 

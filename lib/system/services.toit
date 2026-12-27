@@ -609,6 +609,9 @@ abstract class ServiceResourceProxy:
   /**
   The $on-notified_ method is called asynchronously when the remote resource
     has been notified through a call to $ServiceResource.notify_.
+
+  The calls are made in the order in which the notifications were sent. If a call has to
+    wait, for example for a monitor, then the next one can start before it has finished.
   */
   on-notified_ notification/any -> none:
     // Override in subclasses.
