@@ -340,7 +340,6 @@ class DvpResource : public EventQueueResource {
   void IRAM_ATTR arm_gdma_isr_locked(int slot, bool synchronize);
   void IRAM_ATTR capture_next_frame_locked(bool synchronize);
   void resume_if_waiting_on_slot();
-  bool hardware_byte_swap() const;
 #endif
 
   Process* process_;
@@ -630,9 +629,6 @@ Object* DvpResource::configure(Process* process,
   size_t old_slot_size = frame_slot_size();
   int old_buffer_count = buffer_count_;
   set_format(buffer_size, buffer_count, packing, flags);
-#if defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
-  cam_ll_swap_dma_data_byte_order(hal_.hw, hardware_byte_swap());
-#endif
 
   if (has_frame_slots()) {
     if (frame_slot_size() == old_slot_size && buffer_count_ == old_buffer_count) return null;
@@ -765,10 +761,16 @@ Object* DvpResource::acquire_frame(Process* process) {
       }
       portEXIT_CRITICAL(&spinlock_);
     }
-#if defined(CONFIG_IDF_TARGET_ESP32P4) && !defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
     if (!jpeg_ && byte_stride_ == 1 && byte_swap_ && !compacted) {
       size_t swap_len = len & ~static_cast<size_t>(1);
-      for (size_t i = 0; i + 1 < swap_len; i += 2) {
+      size_t i = 0;
+      // The buffers are aligned.
+      uint32* words = reinterpret_cast<uint32*>(buf);
+      for (; i + 3 < swap_len; i += 4) {
+        uint32 word = words[i / 4];
+        words[i / 4] = ((word & 0x00ff00ff) << 8) | ((word >> 8) & 0x00ff00ff);
+      }
+      for (; i + 1 < swap_len; i += 2) {
         uint8_t tmp = buf[i];
         buf[i] = buf[i + 1];
         buf[i + 1] = tmp;
@@ -779,7 +781,6 @@ Object* DvpResource::acquire_frame(Process* process) {
       }
       portEXIT_CRITICAL(&spinlock_);
     }
-#endif
 #endif
 
     if (jpeg_ && !validated) {
@@ -1672,15 +1673,6 @@ Object* DvpResource::allocate_frame_slots(Process* process) {
   return null;
 }
 
-bool DvpResource::hardware_byte_swap() const {
-#if defined(CONFIG_IDF_TARGET_ESP32P4) && !defined(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
-  // P4 rev3+ does not support 8-bit hardware byte swap; software swaps in acquire_frame.
-  return false;
-#else
-  return byte_swap_ && !jpeg_ && byte_stride_ == 1;
-#endif
-}
-
 esp_err_t DvpResource::init_hw(const bool* data_owned,
                                bool pclk_owned,
                                bool vsync_owned,
@@ -1773,7 +1765,8 @@ esp_err_t DvpResource::init_hw(const bool* data_owned,
   hal_cfg.port = 0;
   hal_cfg.cam_data_width = 8;
   hal_cfg.bit_swap_en = false;
-  hal_cfg.byte_swap_en = hardware_byte_swap();
+  // LCD_CAM only swaps bytes if the bus has 16 bits. See 'acquire_frame'.
+  hal_cfg.byte_swap_en = false;
   cam_hal_init(&hal_, &hal_cfg);
   hal_initted_ = true;
 
