@@ -26,8 +26,11 @@ test:
   // Prints the heap report, which takes a while. There are no more than one in 10 seconds.
   catch: ByteArray 10_000_000
 
-  test-short-shortage --limit=0
-  test-short-shortage --limit=(reserved + 60 * KB)
+  if free > 1_000_000:
+    print "The heap is in PSRAM. A process can't take all of it in a short time."
+  else:
+    test-short-shortage --limit=0
+    test-short-shortage --limit=(reserved + 60 * KB)
   test-own-limit
 
 // Measuring the memory must not use any.
