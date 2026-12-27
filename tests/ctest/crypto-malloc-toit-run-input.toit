@@ -2,12 +2,12 @@
 // Use of this source code is governed by a Zero-Clause BSD license that can
 // be found in the tests/LICENSE file.
 
+import crypto
 import crypto.ec
 import crypto.rsa
 import expect show *
 import io show LITTLE-ENDIAN
 import system.external
-import tls.session show tls-get-random_
 
 EXTERNAL-ID ::= "toit.io/crypto-malloc-test"
 
@@ -97,8 +97,7 @@ main:
   // collect garbage. A failed allocation must not leave a broken pool behind.
   2.repeat:
     fail-allocation 1
-    random-bytes := ByteArray 16
-    tls-get-random_ random-bytes
+    random-bytes := crypto.random --size=16
     expect (fail-allocation 0)
     expect (random-bytes.any: it != 0)
 
