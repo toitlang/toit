@@ -7,7 +7,7 @@ import expect show *
 import io
 import tar
 
-import ..tools.firmware
+import ..tools.firmware.sources
 
 /**
 Tests the paths in the source archives of containers. The paths can come from
