@@ -143,10 +143,11 @@ class Scheduler {
   // primitives, for example one waiting for a lock that the caller holds),
   // or the collection hasn't finished within GC_HAND_OFF_TOTAL_US, returns
   // false without a collection for this caller; the caller's allocation
-  // then fails. On a scheduler thread, and while no scheduler thread runs
-  // (before the first starts, at exit), collects on the calling thread as
-  // gc() does, and returns true. The caller must not hold the scheduler
-  // lock or a lock of a higher level.
+  // then fails. On a scheduler thread, collects in place as gc() does and
+  // returns true. When no scheduler thread is running (before the first
+  // starts, or during shutdown), returns false without collecting on the
+  // calling thread's stack. The caller must not hold the scheduler lock or
+  // a lock of a higher level.
   bool gc_on_scheduler_thread();
   static const int64 GC_HAND_OFF_TAKE_US = 1000000;
   static const int64 GC_HAND_OFF_TOTAL_US = 3000000;

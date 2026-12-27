@@ -583,6 +583,11 @@ test-hw-pi: rebuild-cmake-hw download-packages-hw-pi
 test-hw-esp32: rebuild-cmake-hw download-packages-hw-esp32
 	(cd $(BUILD)/hw && ninja check_hw_esp32)
 
+# Needs a firmware that supports the ULP in ESP32_ULP_ENVELOPE.
+.PHONY: test-hw-esp32-ulp
+test-hw-esp32-ulp: rebuild-cmake-hw download-packages-hw-esp32
+	(cd $(BUILD)/hw && ninja check_esp32_ulp)
+
 .PHONY: build-test-assets
 build-test-assets: $(BUILD)/$(HOST)/CMakeCache.txt
 	(cd $(BUILD)/$(HOST) && ninja build_test_assets)
