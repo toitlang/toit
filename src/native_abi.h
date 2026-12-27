@@ -295,6 +295,9 @@ class NativeRuntime {
   static void at_put(NATIVE_PARAMS);
   static void size(NATIVE_PARAMS);
   static void virtual_fallback(NATIVE_PARAMS);
+  // The entries of the dispatch table that have no method. Calls get here
+  // straight from the call site, so the stack hasn't been spilled.
+  static void virtual_missing(NATIVE_PARAMS);
   static void as_failure(NATIVE_PARAMS);
   static void code_failure(NATIVE_PARAMS);
   static void block_failure(NATIVE_PARAMS);

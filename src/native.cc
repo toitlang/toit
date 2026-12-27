@@ -683,12 +683,17 @@ void NativeRuntime::virtual_fallback(NATIVE_PARAMS) {
   Object* receiver = STACK_AT(y & 0xff);
   int index = dispatch_index(c, receiver, offset);
   // The entries for interface checks have no code. This is where they end up.
-  if (index >= 0 && c->native->dispatch_table[index] != virtual_fallback) {
+  if (index >= 0 && c->native->dispatch_table[index] != virtual_missing) {
     GO(c->native->dispatch_table[index], x, y);
   }
   PUSH(receiver);
   PUSH(Smi::from(offset));
   CALL(c->program->lookup_failure());
+}
+
+void NativeRuntime::virtual_missing(NATIVE_PARAMS) {
+  PUSH(t);
+  NATIVE_TAIL virtual_fallback(NATIVE_ARGS);
 }
 
 // The value is on the stack and the bci to report is in y.

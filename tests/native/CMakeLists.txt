@@ -36,6 +36,7 @@ set(NATIVE_TESTS
   lambda-captured-count-test
   lambda-test
   list-test
+  lookup-missing-test
   map-test
   monitor-test
   non-local-branch-regression-test
