@@ -729,12 +729,13 @@ create-source-archive path/string --ui/cli.Ui -> ByteArray:
   write-repro
       --writer=buffer
       --compiler-flags=(analyzer.build-run-flags --project-uri=project-uri)
-      --compiler-input=(json.stringify [entry])
+      --compiler-input=(json.stringify [translator.to-path entry-uri --to-compiler])
       --info="toit/archive"
       --protocol=protocol
       --cwd-path=(fs.to-slash directory.cwd)
       --include-sdk=false
-  project-root := fs.to-slash (translator.to-path project-uri)
+  // The archive has the paths of the compiler, like '/C:/my-app' on Windows.
+  project-root := translator.to-path project-uri --to-compiler
   return relocate-source-archive_ (prune-lock-files_ buffer.bytes) --project-root=project-root
 
 /**
