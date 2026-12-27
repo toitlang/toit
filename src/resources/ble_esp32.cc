@@ -344,12 +344,16 @@ class BleCallbackResource : public BleResource {
   }
 
  protected:
-  void delete_token() {
-    Locker locker(group()->mutex());
+  void delete_token_locked() {
     if (token_ != kInvalidToken && token_ != kDeletedToken) {
       group()->token_resource_map.remove(token_);
     }
     token_ = kDeletedToken;
+  }
+
+  void delete_token() {
+    Locker locker(group()->mutex());
+    delete_token_locked();
   }
 
  private:
@@ -1152,18 +1156,20 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
   /// Relies on the fact that all children unregister themselves in their destructor.
   /// See 'delete_if_able'.
   void delete_or_mark_for_deletion() override {
-    delete_token();  // From now on, callbacks can't reach this instance.
-    // Without callbacks the state doesn't change anymore. Don't leave a connection or
-    // an attempt to connect behind that nobody can end.
-    // Errors mean that NimBLE is already done with the connection, or that the
-    // callback for it is still coming. See 'on_event' for the latter.
-    if (state_ == CONNECTING) {
-      ble_gap_conn_cancel();
-    } else if (state_ == CONNECTED) {
+    {
       Locker locker(group()->mutex());
-      terminate_connection(handle_);
+      delete_token_locked();  // From now on, callbacks can't reach this instance.
+      // Without callbacks the state doesn't change anymore. Don't leave a connection or
+      // an attempt to connect behind that nobody can end.
+      // Errors mean that NimBLE is already done with the connection, or that the
+      // callback for it is still coming. See 'on_event' for the latter.
+      if (state_ == CONNECTING) {
+        ble_gap_conn_cancel();
+      } else if (state_ == CONNECTED) {
+        terminate_connection(handle_);
+      }
+      state_ = DELETABLE;
     }
-    state_ = DELETABLE;
     // Clears all services that haven't been given to the user yet.
     clear_pending_services();
     delete_if_able();
@@ -1401,12 +1407,17 @@ class BleAdapterResource : public BleResource, public Thread {
     int err = ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
     if (err != BLE_ERR_SUCCESS) return err;
     // There are at most as many connections as entries, so one of them is unused.
+    // Scan the whole array first to avoid inserting duplicate handles.
+    uint16* free_slot = null;
     for (uint16& entry : terminating_connections_) {
-      if (entry == handle || ble_gap_conn_find(entry, null) != BLE_ERR_SUCCESS) {
-        entry = handle;
-        break;
+      if (entry == handle) return err;
+      if (!free_slot &&
+          (entry == BLE_HS_CONN_HANDLE_NONE ||
+           ble_gap_conn_find(entry, null) != BLE_ERR_SUCCESS)) {
+        free_slot = &entry;
       }
     }
+    if (free_slot) *free_slot = handle;
     return err;
   }
 
@@ -1449,14 +1460,24 @@ class BleAdapterResource : public BleResource, public Thread {
     const int INTERVAL_MS = 10;
     const int TIMEOUT_MS = 2000;  // The same as for the connections that NimBLE ends.
     int waited_ms = 0;
-    for (uint16 handle : terminating_connections_) {
-      if (handle == BLE_HS_CONN_HANDLE_NONE) continue;
-      // The handle might have been reused for a connection that isn't ending yet.
-      ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
-      while (waited_ms < TIMEOUT_MS && ble_gap_conn_find(handle, null) == BLE_ERR_SUCCESS) {
-        vTaskDelay(pdMS_TO_TICKS(INTERVAL_MS));
-        waited_ms += INTERVAL_MS;
+    while (waited_ms < TIMEOUT_MS) {
+      bool any_active = false;
+      {
+        Locker locker(group()->mutex());
+        for (uint16& handle : terminating_connections_) {
+          if (handle == BLE_HS_CONN_HANDLE_NONE) continue;
+          if (ble_gap_conn_find(handle, null) != BLE_ERR_SUCCESS) {
+            handle = BLE_HS_CONN_HANDLE_NONE;
+            continue;
+          }
+          // The handle might have been reused for a connection that isn't ending yet.
+          ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+          any_active = true;
+        }
       }
+      if (!any_active) return;
+      vTaskDelay(pdMS_TO_TICKS(INTERVAL_MS));
+      waited_ms += INTERVAL_MS;
     }
   }
 

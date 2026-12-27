@@ -557,7 +557,7 @@ class RemoteDevice extends Resource_:
     finally: | is-exception _ |
       // For example a timeout. Give up on the connection now, and not when the
       // garbage collector finds this object. Closing would throw in a canceled task.
-      if is-exception: critical-do: close_
+      if is-exception: critical-do --no-respect-deadline: close_
     if state & (CONNECT-FAILED-EVENT_ | DISCONNECTED-EVENT_) != 0:
       close_
       throw "BLE connection failed"
