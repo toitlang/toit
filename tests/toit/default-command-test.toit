@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import expect show *
+import fs
 import host.file
 import host.pipe
 
@@ -58,3 +59,33 @@ main args:
     [src-path, script-path, snapshot-path].do: | path/string |
       [[], ["--"]].do: | prefix/List |
         expect-equals "hello\n" (toit-exe.backticks (prefix + [path, "hello"]))
+
+    // Options of the 'toit' command in front of the source file are used, and all
+    // arguments after it are for the program.
+    sdk-dir := fs.dirname (fs.dirname args[0])
+    [src-path, script-path].do: | path/string |
+      [
+        ["--sdk-dir=$sdk-dir"],
+        ["--sdk-dir", sdk-dir],
+        ["--verbose", "--sdk_dir=$sdk-dir", "--verbosity-level", "info"],
+      ].do: | options/List |
+        output = toit-exe.backticks (options + [path, "--foo", "--sdk-dir=x"])
+        expect-equals "--foo\n--sdk-dir=x\n" output
+        expect-equals "hello\n" (toit-exe.backticks (options + ["--", path, "hello"]))
+
+      // There is no SDK in the given directory.
+      wrong-dir := "$tmp-dir/no-sdk"
+      [
+        ["--sdk-dir=$wrong-dir"],
+        ["--sdk-dir", wrong-dir],
+        ["--sdk-dir=$wrong-dir", "--"],
+      ].do: | options/List |
+        result := toit-exe.fork (options + [path, "hello"])
+        expect-not-equals 0 result.exit-code
+        expect-equals "" result.stdout
+
+    // An option without a value is still an error.
+    fork-result = toit-exe.fork ["--sdk-dir"]
+    expect-not-equals 0 fork-result.exit-code
+    combined = fork-result.stdout + fork-result.stderr
+    expect (combined.contains "requires an argument")

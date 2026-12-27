@@ -50,6 +50,29 @@ is-toit-source path/string -> bool:
     return true
   return false
 
+/**
+Counts the arguments in front of the command that are options of the `toit` command itself.
+
+For `toit --sdk-dir x foo.toit` the result is 2.
+*/
+count-leading-options args/List -> int:
+  // The '--sdk-dir' option of the root command, and the options that the CLI package adds.
+  flags := ["--verbose", "--no-verbose"]
+  value-options := ["--sdk-dir", "--verbosity-level", "--output-format"]
+  count := 0
+  while count < args.size:
+    arg := (args[count] as string).replace --all "_" "-"
+    split := arg.index-of "="
+    name := split < 0 ? arg : arg[..split]
+    if flags.contains name:
+      count++
+    else if value-options.contains name:
+      // The value is either part of the argument or the next argument.
+      count += split < 0 ? 2 : 1
+    else:
+      break
+  return min count args.size
+
 main args/List:
   // We don't want to add a `--version` option to the root command,
   // as that would make the option available to all subcommands.
@@ -64,6 +87,10 @@ main args/List:
       --help="Path to the SDK root."
       --directory
       --hidden
+
+  // Options like '--sdk-dir' can be in front of the source file. The CLI package doesn't
+  // give them to the default command, so we have to pass them on.
+  leading-options := args[..count-leading-options args]
 
   // Late-binding reference so the default command's callback can
   // re-dispatch through the root command group.
@@ -105,7 +132,7 @@ main args/List:
         // This path is reached when the early interception (which
         // rewrites `toit foo.toit` to `toit run -- foo.toit`) does
         // not fire. For example, `toit -- foo.toit arg1 arg2`.
-        root-ref.run ["run", "--"] + [source] + rest-args
+        root-ref.run leading-options + ["run", "--", source] + rest-args
 
   commands-command := cli.Command "commands"
       --options=[sdk-dir-option]
@@ -281,8 +308,9 @@ main args/List:
     root-command.check
     true
 
-  if args.size > 0 and is-toit-source args[0]:
-    args = ["run", "--"] + args
+  command-args := args[leading-options.size..]
+  if command-args.size > 0 and is-toit-source command-args[0]:
+    args = leading-options + ["run", "--"] + command-args
 
   root-command.run args
 
