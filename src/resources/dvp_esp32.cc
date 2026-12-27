@@ -292,7 +292,7 @@ class DvpResource : public EventQueueResource {
 #if defined(CONFIG_SOC_LCDCAM_CAM_SUPPORTED)
   enum class SyncState {
     STOPPED,
-    WAIT_VSYNC,
+    WAIT_BUFFER,
     CAPTURING,
   };
 #endif
@@ -337,7 +337,8 @@ class DvpResource : public EventQueueResource {
                                         void* user_data);
   static void IRAM_ATTR lcdcam_vsync_isr(void* arg);
 
-  void IRAM_ATTR arm_gdma_isr_locked(int slot);
+  void IRAM_ATTR arm_gdma_isr_locked(int slot, bool synchronize);
+  void IRAM_ATTR capture_next_frame_locked(bool synchronize);
   void resume_if_waiting_on_slot();
   bool hardware_byte_swap() const;
 #endif
@@ -1852,7 +1853,18 @@ void DvpResource::deinit_hw() {
   hw_initialized_ = false;
 }
 
-void DvpResource::arm_gdma_isr_locked(int slot) {
+// LCD_CAM must run to detect VSYNC. After a reset it discards everything until
+// the first VSYNC, for which it reports neither an interrupt nor the end of a
+// frame.
+// If 'synchronize' is true, then LCD_CAM is reset, and the capture starts with the
+// next complete frame. Otherwise, this function must be called between two
+// frames, and LCD_CAM continues to run. A reset would lose the next frame.
+void DvpResource::arm_gdma_isr_locked(int slot, bool synchronize) {
+  if (synchronize) {
+    cam_ll_stop(hal_.hw);
+    cam_ll_reset(hal_.hw);
+    cam_ll_fifo_reset(hal_.hw);
+  }
   gdma_stop(dma_chan_);
   gdma_reset(dma_chan_);
 
@@ -1888,9 +1900,24 @@ void DvpResource::arm_gdma_isr_locked(int slot) {
   }
 
   gdma_start(dma_chan_, reinterpret_cast<intptr_t>(&descs_[0]));
-  cam_ll_reset(hal_.hw);
-  cam_ll_fifo_reset(hal_.hw);
-  cam_ll_start(hal_.hw);
+  if (synchronize) cam_ll_start(hal_.hw);
+}
+
+// Captures the next frame, or waits if there is no free buffer. LCD_CAM continues
+// to run while waiting, so that the VSYNC interrupt can count the dropped frames.
+void DvpResource::capture_next_frame_locked(bool synchronize) {
+  int slot = claim_capture_slot_locked();
+  if (slot >= 0) {
+    sync_state_ = SyncState::CAPTURING;
+    arm_gdma_isr_locked(slot, synchronize);
+  } else {
+    gdma_stop(dma_chan_);
+    sync_state_ = SyncState::WAIT_BUFFER;
+    cam_ll_clear_interrupt_status(hal_.hw, kLcdCamVsyncIntMask);
+  }
+  PERIPH_RCC_ATOMIC() {
+    cam_ll_enable_interrupt(hal_.hw, kLcdCamVsyncIntMask, slot < 0);
+  }
 }
 
 void DvpResource::lcdcam_vsync_isr(void* arg) {
@@ -1899,18 +1926,7 @@ void DvpResource::lcdcam_vsync_isr(void* arg) {
   cam_ll_clear_interrupt_status(self->hal_.hw, kLcdCamVsyncIntMask);
 
   portENTER_CRITICAL_ISR(&self->spinlock_);
-  if (!self->running_ || self->sync_state_ != SyncState::WAIT_VSYNC) {
-    portEXIT_CRITICAL_ISR(&self->spinlock_);
-    return;
-  }
-  int slot = self->claim_capture_slot_locked();
-  if (slot >= 0) {
-    self->sync_state_ = SyncState::CAPTURING;
-    PERIPH_RCC_ATOMIC() {
-      cam_ll_enable_interrupt(self->hal_.hw, kLcdCamVsyncIntMask, false);
-    }
-    self->arm_gdma_isr_locked(slot);
-  } else {
+  if (self->running_ && self->sync_state_ == SyncState::WAIT_BUFFER) {
     self->dropped_frames_++;
   }
   portEXIT_CRITICAL_ISR(&self->spinlock_);
@@ -1967,19 +1983,7 @@ bool DvpResource::gdma_eof_isr(gdma_channel_handle_t dma_chan,
     self->abort_capture_slot_locked(finished_slot, true);
   }
 
-  int next_slot = self->claim_capture_slot_locked();
-  if (next_slot >= 0) {
-    self->sync_state_ = SyncState::CAPTURING;
-    self->arm_gdma_isr_locked(next_slot);
-  } else {
-    cam_ll_stop(self->hal_.hw);
-    gdma_stop(self->dma_chan_);
-    self->sync_state_ = SyncState::WAIT_VSYNC;
-    cam_ll_clear_interrupt_status(self->hal_.hw, kLcdCamVsyncIntMask);
-    PERIPH_RCC_ATOMIC() {
-      cam_ll_enable_interrupt(self->hal_.hw, kLcdCamVsyncIntMask, true);
-    }
-  }
+  self->capture_next_frame_locked(/*synchronize=*/false);
   portEXIT_CRITICAL_ISR(&self->spinlock_);
 
   BaseType_t higher_priority_woken = pdFALSE;
@@ -1998,20 +2002,13 @@ bool DvpResource::gdma_error_isr(gdma_channel_handle_t dma_chan,
   auto* self = static_cast<DvpResource*>(user_data);
   portENTER_CRITICAL_ISR(&self->spinlock_);
   if (self->running_) {
-    cam_ll_stop(self->hal_.hw);
-    gdma_stop(self->dma_chan_);
-    gdma_reset(self->dma_chan_);
-    cam_ll_fifo_reset(self->hal_.hw);
     if (self->capturing_slot_ >= 0) {
       self->abort_capture_slot_locked(self->capturing_slot_, true);
     } else {
       self->dropped_frames_++;
     }
-    self->sync_state_ = SyncState::WAIT_VSYNC;
-    cam_ll_clear_interrupt_status(self->hal_.hw, kLcdCamVsyncIntMask);
-    PERIPH_RCC_ATOMIC() {
-      cam_ll_enable_interrupt(self->hal_.hw, kLcdCamVsyncIntMask, true);
-    }
+    // The rest of the frame is still arriving.
+    self->capture_next_frame_locked(/*synchronize=*/true);
   }
   portEXIT_CRITICAL_ISR(&self->spinlock_);
   return false;
@@ -2019,12 +2016,10 @@ bool DvpResource::gdma_error_isr(gdma_channel_handle_t dma_chan,
 
 void DvpResource::resume_if_waiting_on_slot() {
   portENTER_CRITICAL(&spinlock_);
-  if (running_ && sync_state_ == SyncState::WAIT_VSYNC && capturing_slot_ < 0) {
-    // Next VSYNC interrupt will re-arm cleanly from frame boundary.
-    cam_ll_clear_interrupt_status(hal_.hw, kLcdCamVsyncIntMask);
-    PERIPH_RCC_ATOMIC() {
-      cam_ll_enable_interrupt(hal_.hw, kLcdCamVsyncIntMask, true);
-    }
+  if (running_ && sync_state_ == SyncState::WAIT_BUFFER && capturing_slot_ < 0) {
+    capture_next_frame_locked(/*synchronize=*/true);
+    // The current frame is lost.
+    if (capturing_slot_ >= 0) dropped_frames_++;
   }
   portEXIT_CRITICAL(&spinlock_);
 }
@@ -2040,15 +2035,9 @@ Object* DvpResource::start(Process* process) {
     return null;
   }
   running_ = true;
-  sync_state_ = SyncState::WAIT_VSYNC;
   capturing_slot_ = -1;
   pending_event_ &= ~kDvpFrameReadyState;
-  cam_ll_stop(hal_.hw);
-  gdma_stop(dma_chan_);
-  cam_ll_clear_interrupt_status(hal_.hw, kLcdCamVsyncIntMask);
-  PERIPH_RCC_ATOMIC() {
-    cam_ll_enable_interrupt(hal_.hw, kLcdCamVsyncIntMask, true);
-  }
+  capture_next_frame_locked(/*synchronize=*/true);
   portEXIT_CRITICAL(&spinlock_);
   return null;
 }
