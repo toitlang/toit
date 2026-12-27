@@ -161,6 +161,15 @@ class TypePropagator {
                    Method target,
                    std::vector<ConcreteType>& arguments);
 
+  void call_method(MethodTemplate* caller,
+                   TypeScope* scope,
+                   uint8* site,
+                   Method target,
+                   std::vector<ConcreteType>& arguments,
+                   int max_types);
+
+  int compute_max_types(TypeStack* stack, int arity, int from) const;
+
   void propagate_blocks(MethodTemplate* caller,
                        TypeScope* scope,
                        int arity,

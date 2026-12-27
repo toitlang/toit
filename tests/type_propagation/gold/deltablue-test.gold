@@ -201,7 +201,7 @@ Constraint.satisfy tests/type_propagation/deltablue-test.toit
   4[058] - invoke virtual choose-method // [{EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}, {LargeInteger_|SmallInteger_}] -> {Null_}
   8[002] - pop, load local S3
  10[060] - invoke virtual get is-satisfied // [{EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}] -> {Null_|True|False}
- 13[082] - branch if true T36
+ 13[082] - branch if true T33
  16[009] - load field local 3 // [{EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}] -> {Null_|Strength}
  18[032] - load global var lazy G0 // {Strength}
  20[062] - invoke eq // [{Null_|Strength}, {Strength}] -> {True|False}
@@ -209,37 +209,35 @@ Constraint.satisfy tests/type_propagation/deltablue-test.toit
  24[020] - load literal Could not satisfy a required constraint!
  26[053] - invoke static throw <sdk>/core/exceptions.toit // [{String_}] -> {}
  29[041] - pop 1
- 30[022] - load null
- 31[048] - as class EqualityConstraint?(50 - 54) // {True}
- 33[091] - return S1 2
- 36[017] - load local 3
- 37[017] - load local 3
- 38[058] - invoke virtual mark-inputs // [{EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}, {LargeInteger_|SmallInteger_}] -> {Null_}
- 42[002] - pop, load local S3
- 44[058] - invoke virtual output // [{EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}] -> {Null_|Variable}
- 48[009] - load field local 32 // [{Null_|Variable}] -> {Null_|EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}
- 50[014] - load local 0
- 51[083] - branch if false T60
- 54[014] - load local 0
- 55[058] - invoke virtual mark-unsatisfied // [{Null_|EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}] -> {Null_}
- 59[041] - pop 1
- 60[015] - load local 1
- 61[000] - load local S6
- 63[013] - store field, pop 2
- 65[030] - load global var G7 // {Null_|Planner}
- 67[000] - load local S6
- 69[000] - load local S6
- 71[058] - invoke virtual add-propagate // [{Null_|Planner}, {EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}, {LargeInteger_|SmallInteger_}] -> {True|False}
- 75[082] - branch if true T84
- 78[020] - load literal Cycle encountered
- 80[053] - invoke static throw <sdk>/core/exceptions.toit // [{String_}] -> {}
- 83[041] - pop 1
- 84[015] - load local 1
- 85[019] - load local 5
- 86[013] - store field, pop 3
- 88[014] - load local 0
- 89[048] - as class EqualityConstraint?(50 - 54) // {True}
- 91[091] - return S3 2
+ 30[092] - return null S0 2
+ 33[017] - load local 3
+ 34[017] - load local 3
+ 35[058] - invoke virtual mark-inputs // [{EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}, {LargeInteger_|SmallInteger_}] -> {Null_}
+ 39[002] - pop, load local S3
+ 41[058] - invoke virtual output // [{EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}] -> {Null_|Variable}
+ 45[009] - load field local 32 // [{Null_|Variable}] -> {Null_|EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}
+ 47[014] - load local 0
+ 48[083] - branch if false T57
+ 51[014] - load local 0
+ 52[058] - invoke virtual mark-unsatisfied // [{Null_|EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}] -> {Null_}
+ 56[041] - pop 1
+ 57[015] - load local 1
+ 58[000] - load local S6
+ 60[013] - store field, pop 2
+ 62[030] - load global var G7 // {Null_|Planner}
+ 64[000] - load local S6
+ 66[000] - load local S6
+ 68[058] - invoke virtual add-propagate // [{Null_|Planner}, {EqualityConstraint|ScaleConstraint|EditConstraint|StayConstraint}, {LargeInteger_|SmallInteger_}] -> {True|False}
+ 72[082] - branch if true T81
+ 75[020] - load literal Cycle encountered
+ 77[053] - invoke static throw <sdk>/core/exceptions.toit // [{String_}] -> {}
+ 80[041] - pop 1
+ 81[015] - load local 1
+ 82[019] - load local 5
+ 83[013] - store field, pop 3
+ 85[014] - load local 0
+ 86[048] - as class EqualityConstraint?(50 - 54) // {True}
+ 88[091] - return S3 2
 
 Constraint.destroy-constraint tests/type_propagation/deltablue-test.toit
  - argument 0: {EditConstraint}

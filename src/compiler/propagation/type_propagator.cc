@@ -67,6 +67,11 @@ namespace compiler {
 
 static const int INITIALIZER_ID_INDEX = 0;
 
+// Limits for the number of types that we analyze separately for each
+// argument, and for the number of combinations of them for each call.
+static const int MAX_TYPES_PER_ARGUMENT = 5;
+static const int MAX_COMBINATIONS_PER_CALL = 256;
+
 TypePropagator::TypePropagator(
     Program* program,
     const MethodSelectorOffsets* method_selector_offsets)
@@ -464,6 +469,35 @@ void TypePropagator::call_method(MethodTemplate* caller,
                                  uint8* site,
                                  Method target,
                                  std::vector<ConcreteType>& arguments) {
+  call_method(caller, scope, site, target, arguments,
+              compute_max_types(scope->top(), target.arity(), arguments.size()));
+}
+
+// Computes how many types an argument can have before we use the any type
+// for it. Methods with many arguments would otherwise be analyzed for a huge
+// number of combinations, even if each argument has only a few types.
+int TypePropagator::compute_max_types(TypeStack* stack, int arity, int from) const {
+  int max_types = MAX_TYPES_PER_ARGUMENT;
+  while (max_types > 1) {
+    int combinations = 1;
+    for (int i = from; i < arity && combinations <= MAX_COMBINATIONS_PER_CALL; i++) {
+      TypeSet type = stack->local(arity - i);
+      if (type.is_block()) continue;
+      int size = type.size(words_per_type_);
+      if (size > 1 && size <= max_types) combinations *= size;
+    }
+    if (combinations <= MAX_COMBINATIONS_PER_CALL) break;
+    max_types--;
+  }
+  return max_types;
+}
+
+void TypePropagator::call_method(MethodTemplate* caller,
+                                 TypeScope* scope,
+                                 uint8* site,
+                                 Method target,
+                                 std::vector<ConcreteType>& arguments,
+                                 int max_types) {
   TypeStack* stack = scope->top();
   int arity = target.arity();
   int index = arguments.size();
@@ -492,15 +526,15 @@ void TypePropagator::call_method(MethodTemplate* caller,
   TypeSet type = stack->local(arity - index);
   if (type.is_block()) {
     arguments.push_back(ConcreteType(type.block()));
-    call_method(caller, scope, site, target, arguments);
+    call_method(caller, scope, site, target, arguments, max_types);
     arguments.pop_back();
-  } else if (type.size(words_per_type_) > 5) {
+  } else if (type.size(words_per_type_) > max_types) {
     // If one of the arguments is megamorphic, we analyze the target
     // method with the any type for that argument instead. This cuts
     // down on the number of separate analysis at the cost of more
     // mixing of types and worse propagated types.
     arguments.push_back(ConcreteType::any());
-    call_method(caller, scope, site, target, arguments);
+    call_method(caller, scope, site, target, arguments, max_types);
     arguments.pop_back();
   } else {
     TypeSet::Iterator it(type, words_per_type_);
@@ -508,7 +542,7 @@ void TypePropagator::call_method(MethodTemplate* caller,
       unsigned id = it.next();
       if (!has_instances(id, caller)) continue;
       arguments.push_back(ConcreteType(id));
-      call_method(caller, scope, site, target, arguments);
+      call_method(caller, scope, site, target, arguments, max_types);
       arguments.pop_back();
     }
   }
@@ -593,7 +627,7 @@ void TypePropagator::unwind(TypeScope* scope,
       finally_scope->set_unwinding(linked->unwinding(target));
       TypeStack* top = finally_scope->top();
       top->pop();  // Pop try-block.
-      top->push_smi(program());  // The result is dropped right away.
+      top->push_smi(program());  // The result isn't used when unwinding.
       finally_scope->own_stacks();
       TypeScope* superfluous =
           worklists[level_linked]->add(finally_bcp, finally_scope, false);
@@ -1655,6 +1689,8 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     stack->push_smi(program);  // Unwind chain next.
     // Try/finally is implemented as:
     //   LINK, LOAD BLOCK, INVOKE BLOCK, POP, UNLINK, <finally code>, UNWIND.
+    // If the value of the try-block is needed (see 'defer'), then there is a
+    // STORE LOCAL before the POP.
     // As such we can never have nested linked code, as the block would be
     // evaluated independently.
     ASSERT(!linked);
