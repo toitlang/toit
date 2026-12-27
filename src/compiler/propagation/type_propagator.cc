@@ -888,6 +888,7 @@ void TypePropagator::load_field(MethodTemplate* user, TypeStack* stack, uint8* s
   TypeSet::Iterator it(instance, words_per_type_);
   while (it.has_next()) {
     unsigned id = it.next();
+    if (!has_field(id, index)) continue;
     TypeSet result = field(id, index)->use(this, user, site);
     stack->merge_top(result);
   }
@@ -902,6 +903,7 @@ void TypePropagator::store_field(MethodTemplate* user, TypeStack* stack, int ind
   TypeSet::Iterator it(instance, words_per_type_);
   while (it.has_next()) {
     unsigned id = it.next();
+    if (!has_field(id, index)) continue;
     field(id, index)->merge(this, value);
   }
 
@@ -941,6 +943,13 @@ bool TypePropagator::handle_typecheck_result(TypeScope* scope, uint8* site, bool
   output(site)->type().add_all(stack->local(0), words_per_type());
   if (as_check) stack->pop();
   return can_succeed;
+}
+
+bool TypePropagator::has_field(unsigned type, int index) const {
+  // The analysis doesn't know about null checks, so the receiver of a field access might
+  // seem to be null. If we recorded a field for `Null_`, then the types of unrelated
+  // fields with the same index would be mixed.
+  return index < program()->instance_fields_for(Smi::from(type));
 }
 
 TypeVariable* TypePropagator::field(unsigned type, int index) {

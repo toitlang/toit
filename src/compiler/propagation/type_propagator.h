@@ -103,6 +103,7 @@ class TypePropagator {
   bool handle_typecheck_result(TypeScope* stack, uint8* site, bool as_check, int result);
 
   TypeVariable* global_variable(int index);
+  bool has_field(unsigned type, int index) const;
   TypeVariable* field(unsigned type, int index);
   TypeVariable* output(uint8* site);
 
