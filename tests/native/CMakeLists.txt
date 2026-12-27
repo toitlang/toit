@@ -31,6 +31,7 @@ set(NATIVE_TESTS
   typed-operator-test
   catch-test
   defer-test
+  esp32-ulp-test
   exception-test
   exception-trace-size-test
   lambda-captured-count-test
