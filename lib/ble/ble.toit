@@ -292,6 +292,7 @@ class DataBlock:
   Decodes a raw advertisement data packet into a list of data blocks.
 
   If the data is invalid, a raw data block is created with the remaining data.
+  A block that is too short or too long for its type is returned as raw data block, too.
   */
   static decode raw/ByteArray -> List:
     result := []
@@ -305,10 +306,24 @@ class DataBlock:
         result.add (DataBlock.raw raw[pos ..])
         break
       type := raw[pos + 1]
-      data := raw[pos + 2 .. pos + size + 1].copy
-      result.add (DataBlock type data)
+      if is-valid-size_ type (size - 1):
+        data := raw[pos + 2 .. pos + size + 1].copy
+        result.add (DataBlock type data)
+      else:
+        result.add (DataBlock.raw raw[pos .. pos + size + 1].copy)
       pos += 1 + size
     return result
+
+  /** Whether a received block of the given $type can have $size bytes of data. */
+  static is-valid-size_ type/int size/int -> bool:
+    if type == TYPE-SERVICE-UUIDS-16-INCOMPLETE or type == TYPE-SERVICE-UUIDS-16-COMPLETE: return size % 2 == 0
+    if type == TYPE-SERVICE-UUIDS-32-INCOMPLETE or type == TYPE-SERVICE-UUIDS-32-COMPLETE: return size % 4 == 0
+    if type == TYPE-SERVICE-UUIDS-128-INCOMPLETE or type == TYPE-SERVICE-UUIDS-128-COMPLETE: return size % 16 == 0
+    if type == TYPE-TX-POWER-LEVEL: return size == 1
+    if type == TYPE-SERVICE-DATA-16 or type == TYPE-MANUFACTURER-SPECIFIC: return size >= 2
+    if type == TYPE-SERVICE-DATA-32: return size >= 4
+    if type == TYPE-SERVICE-DATA-128: return size >= 16
+    return true
 
   /**
   Constructs a new advertisement data field.
@@ -530,12 +545,13 @@ class DataBlock:
   Returns the (possibly shortened) name of the device.
 
   If the name is incomplete, it is a prefix of the complete name.
+  Bytes that aren't valid UTF-8 are replaced with the replacement character.
 
   Check the $type against $TYPE-NAME-COMPLETE to know whether the name is complete.
   */
   name -> string:
     if not is-name: throw "INVALID_TYPE"
-    return data.to-string
+    return data.to-string-non-throwing
 
   /**
   Whether this data block encodes service UUIDs.

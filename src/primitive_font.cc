@@ -513,8 +513,11 @@ PRIMITIVE(get_nonbuiltin) {
     AllocationManager manager(process);
     const uint8* font_characters;
     bool was_allocated = false;
-    // If the byte array is in the program image we should just point at it.
-    if (HeapObject::cast(block_array)->on_program_heap(process)) {
+    // If the byte data is in the program image we should just point at it.
+    // Check `bytes` rather than `block_array` because `block_array` may be a
+    // heap wrapper (such as CowByteArray_ or ByteArraySlice_) whose backing
+    // data lives in the program image.
+    if (reinterpret_cast<const HeapObject*>(bytes)->on_program_heap(process)) {
       font_characters = bytes;
     } else {
       auto mutable_font_characters = manager.alloc(length);
