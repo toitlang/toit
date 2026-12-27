@@ -600,7 +600,8 @@ Object* TAIL_SAFE_HELPER NativeRuntime::binary_result(NativeContext* c, Object* 
       if (smis) result = Smi::from(i0 & i1);
       break;
     case INVOKE_DIV:
-      if (smis && i1 != 0) result = Smi::from(i0 / i1);
+      // MIN_SMI / -1 is not a smi. Leave it to the method.
+      if (smis && i1 != 0 && !(i0 == Smi::MIN_SMI_VALUE && i1 == -1)) result = Smi::from(i0 / i1);
       break;
     case INVOKE_MOD:
       if (smis && i1 != 0) result = Smi::from(i0 % i1);
@@ -727,6 +728,12 @@ void NativeRuntime::lambda_tail(NATIVE_PARAMS) {
   int captured_size = 1;
   Object* argument = receiver->at(1);
   if (is_array(argument)) captured_size = Array::cast(argument)->length();
+  // The program can store anything in the fields of the lambda. A mismatch
+  // would make the code below drop the wrong number of stack slots.
+  if (captured_size != target.captured_count()) {
+    PUSH(Smi::from(0));
+    CALL(program->program_failure());
+  }
   int user_arity = target.arity() - captured_size;
   if (bci_offset < user_arity) {
     PUSH(c->false_object);  // It's not a block.
