@@ -2,6 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the lib/LICENSE file.
 
+import crypto
 import crypto.aes show *
 import crypto.chacha20 show *
 import crypto.checksum
@@ -720,8 +721,7 @@ class ToitHandshake_:
     session-ticket_ = list[1]
     master-secret_ = list[2]
     cipher-suite_ = CipherSuite_ list[3]
-    client-random_ = ByteArray CLIENT-RANDOM-SIZE_
-    tls-get-random_ client-random_
+    client-random_ = crypto.random --size=CLIENT-RANDOM-SIZE_
 
   static CLIENT-HELLO-TEMPLATE-1_ ::= #[
       22,          // Record type: HANDSHAKE_
@@ -768,6 +768,8 @@ class ToitHandshake_:
     if not compare-byte-arrays_ server-hello.session-id session-id_:
       // Session ID not accepted.  Abandon and reconnect, using MbedTLS.
       throw "RESUME_FAILED"
+    if server-hello.cipher-suite != cipher-suite_.id:
+      throw "PROTOCOL_ERROR"
     next-server-packet := session_.read-handshake-packet_
     if next-server-packet[0] == HANDSHAKE_ and next-server-packet[5] == NEW-SESSION-TICKET_:
       // RFC 5077 section 3.3: a 4-byte lifetime hint and a 2-byte length
@@ -840,8 +842,7 @@ class ToitHandshake_:
     client-hello.replace index client-random_
     index += CLIENT-RANDOM-SIZE_
     if session-id_.size == 0:
-      session-id_ = ByteArray 32
-      tls-get-random_ session-id_
+      session-id_ = crypto.random --size=32
     client-hello[index++] = session-id_.size  // Session ID length.
     client-hello.replace index session-id_
     index += session-id_.size
@@ -1083,6 +1084,7 @@ class SymmetricSession_:
         explicit-iv = #[]
         8.repeat: iv[4 + it] ^= sequence-number[it]
 
+      if encrypted-length < Aead_.TAG-SIZE + explicit-iv.size: throw "PROTOCOL_ERROR"
       plaintext-length := encrypted-length - Aead_.TAG-SIZE - explicit-iv.size
       decryptor := read-keys.new-decryptor iv
       // Accumulate plaintext in a local to ensure that no data is read by the
@@ -1256,6 +1258,3 @@ tls-take-outgoing_ tls-socket -> ByteArray:
 
 tls-get-internals_ tls-socket -> List:
   #primitive.tls.get-internals
-
-tls-get-random_ destination/ByteArray -> none:
-  #primitive.tls.get-random
