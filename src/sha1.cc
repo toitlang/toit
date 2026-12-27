@@ -43,7 +43,7 @@ void Sha1::add(const uint8* contents, intptr_t extra) {
 }
 
 void Sha1::get_hash(uint8* hash) {
-  int64_t original_length = length_ * 8;  // In bits.
+  int64 original_length = length_ * 8;  // In bits.
   uint8 terminator = 0x80;
   add(&terminator, 1);
   intptr_t remaining = BLOCK_SIZE - block_posn_;
