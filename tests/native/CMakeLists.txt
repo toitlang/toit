@@ -31,6 +31,7 @@ set(NATIVE_TESTS
   catch-test
   defer-test
   exception-test
+  exception-trace-size-test
   lambda-captured-count-test
   lambda-test
   list-test
@@ -39,6 +40,7 @@ set(NATIVE_TESTS
   non-local-branch-regression-test
   non-local-branch-types-test
   smi-min-divide-test
+  stack-shrink-block-test
   string-test
   task-test
   thread-test
