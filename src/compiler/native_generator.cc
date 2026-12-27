@@ -1327,12 +1327,13 @@ void NativeGenerator::emit_block_entry(Method method, bool is_dead) {
   });
 }
 
-// The most stack an inlined call can use. It has the room for a frame and
-// each of its opcodes pushes at most one value. We also reserve this for the
-// accessors that don't need it, because growing the stack can fail. Inlining
-// must not move that failure from one of the first calls of a method to a later
-// one, like when a task is only half linked into the list of running tasks.
-static const int INLINED_STACK_USE = 8;
+// Methods with inlined calls check that there is enough stack for one of those
+// calls, like the call itself would have done: a frame and the height of an
+// accessor or a leaf. Growing the stack can fail, and inlining must not move that
+// failure from one of the first calls of a method to a later one that isn't
+// inlined, like when a task is only half linked into the list of running tasks.
+static const int INLINED_MAX_HEIGHT = 4;  // The heights in methods are multiples of this.
+static const int INLINED_STACK_USE = Interpreter::FRAME_SIZE + INLINED_MAX_HEIGHT;
 
 // Emitting methods and blocks.
 
@@ -1501,7 +1502,12 @@ bool NativeGenerator::emit_direct_calls(uint8* bcp, uint8* next, int stack_offse
 // these, but not when the target depends on the propagated types.
 bool NativeGenerator::is_leaf(Method method) const {
   static const int MAX_OPCODES = 6;
+  // The garbage collector can shrink the stack in the middle of a method. It
+  // leaves this much beyond the height of the method for calls.
+  static const int MAX_PUSHES = RESERVED_STACK_FOR_CALLS - Interpreter::FRAME_SIZE;
   if (!method.is_normal_method() && !method.is_field_accessor()) return false;
+  if (method.max_height() > INLINED_MAX_HEIGHT) return false;
+  int pushes = 0;
   uint8* bcp = method.entry();
   for (int i = 0; i < MAX_OPCODES; i++) {
     Opcode opcode = static_cast<Opcode>(*bcp);
@@ -1514,16 +1520,7 @@ bool NativeGenerator::is_leaf(Method method) const {
       case LOAD_LOCAL_3:
       case LOAD_LOCAL_4:
       case LOAD_LOCAL_5:
-      case POP_LOAD_LOCAL:
-      case STORE_LOCAL:
-      case STORE_LOCAL_POP:
-      case LOAD_FIELD:
-      case LOAD_FIELD_WIDE:
       case LOAD_FIELD_LOCAL:
-      case POP_LOAD_FIELD_LOCAL:
-      case STORE_FIELD:
-      case STORE_FIELD_WIDE:
-      case STORE_FIELD_POP:
       case LOAD_LITERAL:
       case LOAD_LITERAL_WIDE:
       case LOAD_NULL:
@@ -1532,9 +1529,19 @@ bool NativeGenerator::is_leaf(Method method) const {
       case LOAD_SMI_U8:
       case LOAD_SMI_U16:
       case LOAD_SMI_U32:
+        if (++pushes > MAX_PUSHES) return false;
+        break;
+      case POP_LOAD_LOCAL:
+      case STORE_LOCAL:
+      case STORE_LOCAL_POP:
+      case LOAD_FIELD:
+      case LOAD_FIELD_WIDE:
+      case POP_LOAD_FIELD_LOCAL:
+      case STORE_FIELD:
+      case STORE_FIELD_WIDE:
+      case STORE_FIELD_POP:
       case POP:
       case POP_1:
-        bcp += opcode_length[opcode];
         break;
       case RETURN:
       case RETURN_NULL:
@@ -1542,6 +1549,7 @@ bool NativeGenerator::is_leaf(Method method) const {
       default:
         return false;
     }
+    bcp += opcode_length[opcode];
   }
   return false;
 }
