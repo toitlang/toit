@@ -331,14 +331,13 @@ check-native-support recipe/Map --envelope/Envelope --chip/string? --ui/cli.Ui -
     ui.abort "The native support has version $recipe["version"], but $NATIVE-SUPPORT-VERSION is supported."
   if recipe["sdk-version"] != envelope.sdk-version:
     ui.abort "The native support is for $recipe["sdk-version"], but the envelope is for $envelope.sdk-version."
+  // The envelope can come from anywhere, and must not run code on this machine.
+  check-native-recipe recipe --is-host=envelope.is-host: | message/string |
+    ui.abort "The native support of the envelope isn't valid: $message."
   if envelope.is-host:
     if (recipe.get "kind") != KIND-HOST_ or recipe["word-size"] != envelope.word-size:
       ui.abort "The native support isn't for this host envelope."
-    return
-  // The envelope can come from anywhere, and must not run code on this machine.
-  check-native-recipe recipe: | message/string |
-    ui.abort "The native support of the envelope isn't valid: $message."
-  if recipe["chip"] != chip:
+  else if recipe["chip"] != chip:
     ui.abort "The native support is for $recipe["chip"], but the envelope is for $chip."
 
 // The toitlang/sysroots release that host envelopes for other architectures

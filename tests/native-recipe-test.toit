@@ -53,18 +53,47 @@ esp32-recipe -> Map:
     ],
   }
 
-is-allowed recipe/Map -> bool:
-  check-native-recipe recipe: return false
+host-recipe -> Map:
+  return {
+    "target-flags": ["--target=x86_64-linux-gnu"],
+    "compile": [
+      "-std=gnu++11", "-w", "-Wno-unused-command-line-argument", "-fno-exceptions", "-fno-rtti",
+      "-ffunction-sections", "-fdata-sections", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+    ],
+    "link": [
+      "{native}", "-Wl,--as-needed", "{support}/lib/libtoit_native_run_image.a", "-static-libstdc++",
+      "-Wl,--gc-sections", "-lpthread", "-lz", "-ldl", "-static-libgcc", "-s",
+    ],
+    "bytecodes": {
+      "library": "{support}/lib/libtoit_native_bytecodes.a",
+      "stub": "{support}/lib/libtoit_no_bytecodes.a",
+    },
+  }
+
+is-allowed recipe/Map --is-host/bool -> bool:
+  check-native-recipe recipe --is-host=is-host: return false
   return true
 
 // Whether the ESP32 recipe is still allowed with more arguments.
 allows key/string arguments/List -> bool:
   recipe := esp32-recipe
   recipe[key] = recipe[key] + arguments
-  return is-allowed recipe
+  return is-allowed recipe --no-is-host
 
 test-valid:
-  expect (is-allowed esp32-recipe)
+  expect (is-allowed esp32-recipe --no-is-host)
+  expect (is-allowed host-recipe --is-host)
+
+  // The flags of the other targets.
+  arm := host-recipe
+  arm["compile"].add-all ["-marm", "-march=armv5te", "-mtune=arm926ej-s", "-msoft-float", "-mfloat-abi=soft"]
+  arm["compile"].add-all ["-mcpu=cortex-a7", "-mfpu=neon-vfpv4", "-mfloat-abi=hard"]
+  expect (is-allowed arm --is-host)
+
+  mac := host-recipe
+  mac["target-flags"] = ["-arch", "arm64", "-arch", "x86_64"]
+  mac["link"].add-all ["-framework", "Foundation", "-lObjC", "-Wl,-dead_strip_dylibs", "-Wl,-x", "-Wl,-S"]
+  expect (is-allowed mac --is-host)
 
 test-compile:
   expect (allows "compile" ["-Os"])
@@ -120,7 +149,7 @@ test-link:
 
   recipe := esp32-recipe
   recipe["link"].remove "-fno-lto"
-  expect-not (is-allowed recipe)
+  expect-not (is-allowed recipe --no-is-host)
 
 test-elf2image:
   expect (allows "elf2image" ["--min-rev", "3"])
@@ -135,15 +164,20 @@ test-elf2image:
   ].do:
     recipe := esp32-recipe
     recipe["elf2image"] = it
-    expect-not (is-allowed recipe)
+    expect-not (is-allowed recipe --no-is-host)
 
 test-other:
   ["riscv32-esp-elf-gcc", "../../../../bin/sh", "sh"].do:
     recipe := esp32-recipe
     recipe["linker"] = it
-    expect-not (is-allowed recipe)
+    expect-not (is-allowed recipe --no-is-host)
 
   ["library", "stub"].do:
     recipe := esp32-recipe
     recipe["bytecodes"][it] = "-fplugin=evil.so"
-    expect-not (is-allowed recipe)
+    expect-not (is-allowed recipe --no-is-host)
+
+  [["-fplugin=evil.so"], ["-arch"], ["-arch", "-fplugin=evil.so"], ["--target=x", "evil.cc"]].do:
+    recipe := host-recipe
+    recipe["target-flags"] = it
+    expect-not (is-allowed recipe --is-host)

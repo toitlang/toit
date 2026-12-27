@@ -38,12 +38,14 @@ COMPILE-FLAGS_ ::= {
   "-fno-exceptions",
   "-fno-rtti",
   "-fno-unwind-tables",
+  "-marm",
+  "-msoft-float",
   "-w",
 }
 
 // Flags that are followed by a plain value, without a space.
 COMPILE-PREFIXES_ ::= [
-  "--target=", "-Wno-", "-mabi=", "-march=", "-mcpu=", "-mtune=", "-std=",
+  "--target=", "-Wno-", "-mabi=", "-march=", "-mcpu=", "-mfloat-abi=", "-mfpu=", "-mtune=", "-std=",
 ]
 
 // '-Xclang' passes any argument on to the compiler, so the whole sequence
@@ -69,6 +71,11 @@ LINK-FLAGS_ ::= {
   "-Wl,--start-group",
   "-Wl,--warn-common",
   "-Wl,--whole-archive",
+  "-Wl,-S",
+  "-Wl,-dead_strip",
+  "-Wl,-dead_strip_dylibs",
+  "-Wl,-no_compact_unwind",
+  "-Wl,-x",
 }
 
 LINK-PREFIXES_ ::= [
@@ -94,17 +101,30 @@ Checks that the given $recipe only has arguments that are allowed.
 
 Calls $on-error with a message if it doesn't. The block must not return.
 */
-check-native-recipe recipe/Map [on-error] -> none:
-  if recipe["linker"] != NATIVE-LINKER: on-error.call "unknown linker '$recipe["linker"]'"
-  check-elf2image_ recipe["elf2image"] on-error
-  // The code in the archives of the native support must not be compiled by
-  // the linker, because it could have options for the compiler.
-  if not recipe["link"].contains "-fno-lto": on-error.call "missing linker argument '-fno-lto'"
+check-native-recipe recipe/Map --is-host/bool [on-error] -> none:
+  if is-host:
+    check-target-flags_ recipe["target-flags"] on-error
+  else:
+    if recipe["linker"] != NATIVE-LINKER: on-error.call "unknown linker '$recipe["linker"]'"
+    check-elf2image_ recipe["elf2image"] on-error
+    // The code in the archives of the native support must not be compiled by
+    // the linker, because it could have options for the compiler.
+    if not recipe["link"].contains "-fno-lto": on-error.call "missing linker argument '-fno-lto'"
   check-compile-flags_ recipe["compile"] on-error
   check-link-flags_ recipe["link"] on-error
   ["library", "stub"].do: | key/string |
     path := recipe["bytecodes"][key]
     if not is-support-path_ path: on-error.call "invalid library '$path'"
+
+check-target-flags_ flags/List [on-error] -> none:
+  i := 0
+  while i < flags.size:
+    flag/string := flags[i++]
+    if flag == "-arch":
+      if i < flags.size and is-plain_ flags[i++]: continue
+    else if has-plain-value_ flag ["--target="]:
+      continue
+    on-error.call "target argument '$flag' isn't allowed"
 
 check-compile-flags_ flags/List [on-error] -> none:
   i := 0
@@ -134,7 +154,7 @@ check-link-flags_ flags/List [on-error] -> none:
       value/string := flags[i]
       is-valid := false
       if flag == "-o": is-valid = value == "{output}"
-      else if flag == "-u": is-valid = is-plain_ value
+      else if flag == "-u" or flag == "-framework": is-valid = is-plain_ value
       else if flag == "-T": is-valid = value.ends-with ".ld" and (is-plain_ value or is-support-path_ value)
       if is-valid:
         i++
