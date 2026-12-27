@@ -46,6 +46,30 @@ A storage bucket is a key-value mapping that resides outside the
 Buckets are referred to via a schema and a path. The scheme
   indicates the volatility and storage medium of the bucket
   and the path allows separating buckets.
+
+# Full storage area on the ESP32
+On the ESP32, all flash buckets of all containers share the "nvs"
+  partition with ESP-IDF, which also keeps data there, for example the
+  keys of bonded Bluetooth devices. The partition has 64 KB by default.
+
+If there is no space for a new value, then storing it throws
+  `ESP_ERR_NVS_NOT_ENOUGH_SPACE`. Values that aren't needed anymore can
+  be removed with $remove.
+
+If the partition doesn't have a single free page left, then it can't be
+  opened anymore. Every access to a flash bucket, and also opening the
+  Wi-Fi, then throws `ESP_ERR_NVS_NO_FREE_PAGES`. This can happen if a
+  firmware with a different partition table was installed. The system never erases
+  the partition on its own, as that deletes the data of all containers. To
+  start over with an empty partition, erase it with a cable and esptool:
+```
+esptool erase-region 0x350000 0x10000
+```
+The numbers are the offset and the size of the "nvs" partition in the
+  partition table. The offset above is the default for the ESP32, ESP32-S2,
+  ESP32-S3 and ESP32-P4. It is 0x370000 for the ESP32-C3, and 0x3b0000 for the
+  ESP32-C6. If the firmware uses its own partition table, then the
+  offset is different, and this command would erase something else.
 */
 class Bucket extends ServiceResourceProxy:
   static SCHEME-FLASH ::= "flash"
