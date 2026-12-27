@@ -24,7 +24,10 @@ endif()
 set(NATIVE_TESTS
   float-temporary-test
   hash-do-mutation-test
+  rpc-reply-oom-tasks-test
   typed-arithmetic-test
+  typed-check-test
+  typed-operator-test
   catch-test
   defer-test
   exception-test

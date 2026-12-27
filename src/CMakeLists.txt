@@ -362,6 +362,8 @@ if (NOT ${TOIT_IS_EMBEDDED})
     )
     target_link_libraries(toit_native_main PUBLIC ${TOIT_LINK_LIBS})
     target_include_directories(toit_native_main PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    # This is the native counterpart of the bytecode loop.
+    set_source_files_properties(native.cc PROPERTIES COMPILE_OPTIONS "-O3")
   endif()
 
   set(VESSEL_SIZES 128 256 512 1024 8192)

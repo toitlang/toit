@@ -226,6 +226,10 @@ inline unsigned native_class_id(Object* object, unsigned smi_class_id) {
   return native_is_smi(object) ? smi_class_id : native_heap_class_id(object);
 }
 
+inline bool native_is_between(unsigned id, unsigned first, unsigned last) {
+  return id - first <= last - first;
+}
+
 inline Object* native_field(Object* instance, int index) {
   return *native_word_address(instance, index + 1);
 }
@@ -351,9 +355,11 @@ class NativeRuntime {
   static OverflowResult handle_overflow(NativeContext* c, Object** sp, Method target);
   static Object* binary_result(NativeContext* c, Object* a0, Object* a1, int bytecode);
   // A smi that is zero looks like a null pointer, so that can't mean failure.
+  // The flag is a word, because compilers can clear the padding after a bool
+  // and then load all of it, which stalls until the stores are done.
   struct ValueResult {
     Object* value;
-    bool is_done;
+    intptr_t is_done;
   };
   static ValueResult at_result(NativeContext* c, Object* receiver, Object* index, Object* value,
                                bool is_put);
