@@ -32,6 +32,7 @@ import system.assets
 import ar
 import cli
 import fs
+import fs.posix
 import fs.xdg
 import host.directory
 import host.file
@@ -711,6 +712,9 @@ Creates a source archive for the program at the given $path.
 The archive has the sources of the program and of the packages it uses,
   but not the sources of the SDK, so the program can be compiled again when
   the firmware is extracted.
+
+The paths in the archive are the ones of the compiler, so they always have
+  slashes, like '/C:/my-app' on Windows. Use the functions of fs.posix for them.
 */
 create-source-archive path/string --ui/cli.Ui -> ByteArray:
   sdk-lib := find-sdk-lib_
@@ -774,9 +778,9 @@ relocate-source-archive_ archive/ByteArray --project-root/string -> ByteArray:
   entries.do: | entry/List |
     name/string := entry[0]
     if (is-file.call name) and not (cache-paths.any: is-below_ name it):
-      directories.add (fs.dirname name)
+      directories.add (posix.dirname name)
   root := common-directory_ directories
-  base := fs.basename root
+  base := posix.basename root
   if base == "": base = "program"
 
   moves := []  // Of [from, to] pairs, the most specific first.
@@ -871,7 +875,7 @@ prune-lock-files_ archive/ByteArray -> ByteArray:
   entries.do: | entry/List |
     name/string := entry[0]
     if not name.ends-with "/package.lock": continue.do
-    pruned := prune-lock-file_ entry[1] --lock-dir=(fs.dirname name) --file-names=file-names
+    pruned := prune-lock-file_ entry[1] --lock-dir=(posix.dirname name) --file-names=file-names
     if pruned:
       entry[1] = pruned
       changed = true
@@ -896,7 +900,7 @@ prune-lock-file_ lock/ByteArray --lock-dir/string --file-names/List -> ByteArray
   packages.do: | id/string entry |
     if entry is not Map: continue.do
     if path := entry.get "path":
-      if has-files.call "$(fs.clean "$lock-dir/$path/src")/": used.add id
+      if has-files.call "$(posix.clean "$lock-dir/$path/src")/": used.add id
     else if (entry.contains "url") and (entry.contains "version"):
       folder := "/$entry["url"]/$entry["version"]/src/"
       found := file-names.any: | name/string | name.contains folder

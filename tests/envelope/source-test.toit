@@ -52,9 +52,29 @@ Tests that the envelope doesn't have the paths of the machine that installed
 test-paths test/EnvelopeTest:
   project := "$test.tmp-dir/my-app"
   directory.mkdir --recursive "$project/src"
-  file.write-contents --path="$project/package.yaml" ""
+  // The lock files in the envelope only keep the packages that are used.
+  greeter := "$test.tmp-dir/greeter"
+  directory.mkdir --recursive "$greeter/src"
+  file.write-contents --path="$greeter/package.yaml" "name: greeter"
+  file.write-contents --path="$greeter/src/greeter.toit" """
+    GREETING ::= "hello from my-app"
+    """
+  file.write-contents --path="$project/package.yaml" """
+    dependencies:
+      greeter:
+        path: ../greeter
+    """
+  file.write-contents --path="$project/package.lock" """
+    prefixes:
+      greeter: greeter
+    packages:
+      greeter:
+        path: ../greeter
+        name: greeter
+    """
   file.write-contents --path="$project/src/util.toit" """
-    greet: print "hello from my-app"
+    import greeter
+    greet: print greeter.GREETING
     """
   source := "$project/src/main.toit"
   file.write-contents --path=source """
