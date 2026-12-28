@@ -5,6 +5,9 @@
 import expect show *
 import net
 import net.modules.dns show *
+import net.udp
+
+LOCALHOST ::= net.IpAddress.parse "127.0.0.1"
 
 main:
   network := net.open
@@ -113,24 +116,65 @@ long-test network/net.Client:
           --network=network
 
 fallback-test network/net.Client:
-  print "Doing fallback test - may pause for a few seconds"
-  // There will be a short timeout (about 2.5 seconds), then it will switch to
-  // Google and succeed.
-  client := DnsClient [
-      "240.0.0.0",  // Black hole that never answers.
-      "8.8.8.8",    // Google DNS.
-      ]
-  dns-lookup --client=client "www.apple.com" --network=network
-  print "Fell back to good server, should go fast again now."
-  // Check that we switched permanently to the DNS server that answers quickly.
-  with-timeout (DNS-RETRY-TIMEOUT * 2):
-    dns-lookup --network=network --client=client "www.google.com"
+  // Uses local servers, so that lost packets can't have any influence.
+  requests := {:}
+  record := :: | server/string name/string |
+    (requests.get name --init=: []).add server
+  silent := start-server network --on-request=:: record.call "silent" it
+  good := start-server network
+      --address=(net.IpAddress.parse "1.2.3.4")
+      --on-request=:: record.call "good" it
+  try:
+    client := DnsClient [
+        net.SocketAddress LOCALHOST silent.local-address.port,
+        net.SocketAddress LOCALHOST good.local-address.port,
+        ]
+    // There will be a short timeout, then it will switch to the good server and
+    // succeed.
+    expect-equals "1.2.3.4" (dns-lookup --client=client "first.test" --network=network).stringify
+    first-requests := requests["first.test"]
+    expect (first-requests.contains "silent")
+    expect (first-requests.contains "good")
+
+    // Check that we switched permanently to the DNS server that answers. We don't
+    // measure the time, as that would fail on machines that are busy.
+    expect-equals "1.2.3.4" (dns-lookup --client=client "second.test" --network=network).stringify
+    second-requests := requests["second.test"]
+    expect-equals "good" second-requests.first
+    expect-not (second-requests.contains "silent")
+  finally:
+    silent.close
+    good.close
 
   // The --server option still works.
   dns-lookup --network=network --server="8.8.4.4" "www.facebook.com"
 
   expect-throw "BAD_FORMAT":
     dns-lookup --network=network --server="5.5.5" "www.google.com"
+
+/**
+Starts a DNS server on this machine.
+
+Calls $on-request with the queried name for every request.
+Answers with the given $address. If the $address is null, never answers.
+*/
+start-server network/net.Client --address/net.IpAddress?=null --on-request/Lambda -> udp.Socket:
+  server := network.udp-open
+  task --background::
+    // The test closes the socket.
+    catch --unwind=(: it != "NOT_CONNECTED" and it != "ALREADY_CLOSED" and it != "CLOSED"):
+      while true:
+        message/udp.Datagram? := server.receive
+        if not message: break
+        query := decode-packet message.data
+        name := query.questions[0].name
+        on-request.call name
+        if address:
+          response := create-dns-packet query.questions [AResource name 120 address]
+              --id=query.id
+              --is-response
+          server.send (udp.Datagram response message.address)
+  return server
 
 fallback-test-2 network/net.Client:
   // Start with the server that returns an error, then fall back to the

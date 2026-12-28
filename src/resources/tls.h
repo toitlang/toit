@@ -60,7 +60,7 @@ class BaseMbedTlsSocket : public TlsSocket {
   virtual bool init() = 0;
   void apply_certs(Process* process);
   void disable_certificate_validation();
-  int add_certificate(X509Certificate* cert, const uint8_t* private_key, size_t private_key_length, const uint8_t* password, int password_length);
+  int add_certificate(X509Certificate* cert, const uint8_t* private_key, size_t private_key_length, const uint8_t* password, size_t password_length);
   int add_root_certificate(X509Certificate* cert);
   void register_root_callback();
   void uninit_certs();
@@ -80,8 +80,13 @@ class BaseMbedTlsSocket : public TlsSocket {
   mbedtls_ssl_config conf_;
 
  private:
+  struct OwnedCert {
+    mbedtls_x509_crt cert;
+    mbedtls_pk_context key;
+    OwnedCert* next = null;
+  };
   mbedtls_x509_crt* root_certs_;
-  mbedtls_pk_context* private_key_;
+  OwnedCert* owned_certs_;
   uint32_t error_flags_;
   char* error_details_[ERROR_DETAILS];
 };
