@@ -93,6 +93,8 @@ Object* X509Certificate::common_name_or_error(Process* process) {
   while (item) {
     // Find OID that corresponds to the CN (CommonName) field of the subject.
     if (item->oid.len == 3 && strncmp("\x55\x04\x03", char_cast(item->oid.p), 3) == 0) {
+      // Depending on the ASN.1 type, the name might use another encoding.
+      if (!Utils::is_valid_utf_8(item->val.p, item->val.len)) FAIL(ILLEGAL_UTF_8);
       return process->allocate_string_or_error(char_cast(item->val.p), item->val.len);
     }
     item = item->next;

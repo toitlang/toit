@@ -194,7 +194,7 @@ PRIMITIVE(opendir2) {
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 #ifndef TOIT_FREERTOS
-  int fd = FILE_OPEN_(current_dir(process), pathname, O_RDONLY | O_DIRECTORY);
+  int fd = FILE_OPEN_(current_dir(process), pathname, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (fd < 0) return return_open_error(process, errno);
   DIR* dir = fdopendir(fd);
   if (dir == null) {
@@ -444,7 +444,7 @@ PRIMITIVE(update_times) {
   times[0].tv_nsec = atime_nsec;
   times[1].tv_sec = mtime_sec;
   times[1].tv_nsec = mtime_nsec;
-  if (utimensat(AT_FDCWD, path, times, 0) != 0) {
+  if (utimensat(current_dir(process), path, times, 0) != 0) {
     // Not really an "open" call, but the errors are the same.
     return return_open_error(process, errno);
   }
@@ -479,7 +479,7 @@ PRIMITIVE(chdir) {
 #ifndef TOIT_FREERTOS
   ARGS(cstring, pathname);
   int old_dir = current_dir(process);
-  int new_dir = FILE_OPEN_(old_dir, pathname, O_DIRECTORY | O_RDONLY);
+  int new_dir = FILE_OPEN_(old_dir, pathname, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
   if (new_dir < 0) return return_open_error(process, errno);
   process->set_current_directory(new_dir);
   close(old_dir);
@@ -526,7 +526,7 @@ PRIMITIVE(readlink) {
   uint8* backing = allocation.alloc(PATH_MAX + 1);
   if (!backing) FAIL(ALLOCATION_FAILED);
 
-  int result = readlinkat(process->current_directory(), pathname,
+  int result = readlinkat(current_dir(process), pathname,
                               reinterpret_cast<char*>(backing), PATH_MAX);
   if (result < 0) return return_open_error(process, errno);
 
@@ -581,7 +581,7 @@ PRIMITIVE(mkdtemp) {
 
 PRIMITIVE(is_open_file) {
   ARGS(int, fd);
-  int result = lseek(fd, 0, SEEK_CUR);
+  off_t result = lseek(fd, 0, SEEK_CUR);
   if (result < 0) {
     if (errno == ESPIPE) return process->false_object();
     if (errno == EBADF) FAIL(INVALID_ARGUMENT);

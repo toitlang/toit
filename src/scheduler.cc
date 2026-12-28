@@ -347,20 +347,23 @@ int Scheduler::spawn(Program* program, ProcessGroup* process_group, int priority
   SystemMessage* termination = new_process_message(SystemMessage::TERMINATED, process_group->id());
   if (!termination) return INVALID_PROCESS_ID;
 
+  // Allocate both messages before creating the process: the process takes over
+  // the termination message and the arguments, and registers itself with the group.
+  SystemMessage* spawned = new_process_message(SystemMessage::SPAWNED, process_group->id());
+  if (!spawned) {
+    delete termination;
+    return INVALID_PROCESS_ID;
+  }
+
   // Takes over the initial_memory.
   Process* process = _new Process(program, process_group, termination, method, initial_memory);
   if (!process) {
+    delete spawned;
     delete termination;
     return INVALID_PROCESS_ID;
   }
   process->set_spawn_arguments(arguments->take_buffer());  // Neuters the encoder.
 
-  SystemMessage* spawned = new_process_message(SystemMessage::SPAWNED, process_group->id());
-  if (!spawned) {
-    delete termination;
-    delete process;
-    return INVALID_PROCESS_ID;
-  }
   int pid = process->id();
   spawned->set_pid(pid);
   // Send the SPAWNED message before returning from the call to spawn. This is necessary
@@ -760,6 +763,9 @@ Object* Scheduler::process_stats(Array* array, int group_id, int process_id, Pro
 
 void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* scheduler_thread) {
   wait_for_any_gc_to_complete(locker, process, Process::RUNNING);
+  // While we waited, another process may have ended the execution. It only
+  // stopped the processes that were running.
+  if (has_exit_reason()) return;
   process->set_scheduler_thread(scheduler_thread);
   process->set_run_timestamp(OS::get_monotonic_time());
 
@@ -806,7 +812,11 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
       // TODO(kasper): Would it be meaningful to clear the KILL
       // signal bits here like the other cases?
     } else if (signals & Process::PREEMPT) {
-      result = Interpreter::Result(Interpreter::Result::PREEMPTED);
+      // The process may just have asked for a deep sleep or a reset. It doesn't
+      // ask again.
+      if (result.state() == Interpreter::Result::YIELDED) {
+        result = Interpreter::Result(Interpreter::Result::PREEMPTED);
+      }
       process->clear_signal(Process::PREEMPT);
     } else {
       UNREACHABLE();
@@ -889,12 +899,15 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
     }
 
     case Interpreter::Result::DEEP_SLEEP: {
+      // A garbage collection may be waiting for this process to stop.
+      wait_for_any_gc_to_complete(locker, process, Process::RUNNING);
       ExitState exit(EXIT_DEEP_SLEEP, result.value());
       terminate_execution(locker, exit);
       break;
     }
 
     case Interpreter::Result::RESET: {
+      wait_for_any_gc_to_complete(locker, process, Process::RUNNING);
       ExitState exit(EXIT_RESET);
       terminate_execution(locker, exit);
       break;
@@ -1001,6 +1014,11 @@ void Scheduler::process_ready(Process* process) {
 
 void Scheduler::process_ready(Locker& locker, Process* process) {
   USE(locker);  // We assume we own the mutex here.
+
+  // No process runs anymore. Resources still have events while we delete the
+  // processes, and must not start new threads or leave deleted processes in
+  // the ready queues.
+  if (has_exit_reason()) return;
 
   Process::State state = process->state();
   if (state != Process::IDLE) {
