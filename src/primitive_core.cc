@@ -460,49 +460,56 @@ static Array* get_array_from_list(Object* object, Process* process) {
   return result;
 }
 
-PRIMITIVE(crc) {
-  ARGS(int64, accumulator, word, width, Blob, data, word, from, word, to, Object, table_object);
-  if ((width != 0 && width < 8) || width > 64) FAIL(INVALID_ARGUMENT);
+// The table contains 256 little-endian entries of type T.
+// The accumulator type A should be uint32 if possible, as shifting 64-bit
+// integers is slow on 32-bit platforms.
+template<typename T, typename A>
+static uint64 crc_update_loop(A accumulator, word width, const uint8* data, word length, const uint8* table) {
+  // The table is at least word-aligned.
+  static const int ALIGNMENT = sizeof(T) < WORD_SIZE ? sizeof(T) : WORD_SIZE;
   bool big_endian = width != 0;
+  for (word i = 0; i < length; i++) {
+    A index = big_endian ? accumulator >> (width - 8) : accumulator;
+    index = (data[i] ^ index) & 0xff;
+    T entry;
+    memcpy(&entry, __builtin_assume_aligned(table + index * sizeof(T), ALIGNMENT), sizeof(T));
+    accumulator = (big_endian ? accumulator << 8 : accumulator >> 8) ^ entry;
+  }
+  return accumulator;
+}
+
+template<typename T>
+static uint64 crc_update(uint64 accumulator, word width, const uint8* data, word length, const uint8* table) {
+  if (sizeof(T) <= sizeof(uint32) && accumulator <= 0xffffffff) {
+    return crc_update_loop<T, uint32>(accumulator, width, data, length, table);
+  }
+  return crc_update_loop<T, uint64>(accumulator, width, data, length, table);
+}
+
+PRIMITIVE(crc) {
+  ARGS(int64, accumulator, word, width, Blob, data, word, from, word, to, Blob, table);
+  if ((width != 0 && width < 8) || width > 64) FAIL(INVALID_ARGUMENT);
   if (to == from) return _raw_accumulator;
   if (from < 0 || to > data.length() || from > to) FAIL(OUT_OF_BOUNDS);
-  Array* table = get_array_from_list(table_object, process);
-  const uint8* byte_table = null;
-  if (table) {
-    if (table->length() != 0x100) FAIL(INVALID_ARGUMENT);
-  } else {
-    Blob blob;
-    if (!table_object->byte_content(process->program(), &blob, STRINGS_OR_BYTE_ARRAYS)) FAIL(WRONG_OBJECT_TYPE);
-    if (blob.length() != 0x100) FAIL(INVALID_ARGUMENT);
-    byte_table = blob.address();
-  }
-  for (word i = from; i < to; i++) {
-    uint8 byte = data.address()[i];
-    uint64 index = accumulator;
-    if (big_endian) index >>= width - 8;
-    index = (byte ^ index) & 0xff;
-    int64 entry;
-    if (byte_table) {
-      entry = byte_table[index];
-    } else {
-      Object* table_entry = table->at(index);
-      INT64_VALUE_OR_WRONG_TYPE(int_table_entry, table_entry);
-      entry = int_table_entry;
-    }
-    if (big_endian) {
-      accumulator = Utils::wrapping_shift_left(accumulator, 8) ^ entry;
-    } else {
-      accumulator = (static_cast<uint64>(accumulator) >> 8) ^ entry;
-    }
+  if (!Utils::is_aligned(reinterpret_cast<uword>(table.address()), WORD_SIZE)) FAIL(INVALID_ARGUMENT);
+  const uint8* address = data.address() + from;
+  word length = to - from;
+  uint64 result;
+  switch (table.length()) {
+    case 0x100 * 1: result = crc_update<uint8>(accumulator, width, address, length, table.address()); break;
+    case 0x100 * 2: result = crc_update<uint16>(accumulator, width, address, length, table.address()); break;
+    case 0x100 * 4: result = crc_update<uint32>(accumulator, width, address, length, table.address()); break;
+    case 0x100 * 8: result = crc_update<uint64>(accumulator, width, address, length, table.address()); break;
+    default: FAIL(INVALID_ARGUMENT);
   }
   if ((width & 63) != 0) {
     // If width is less than 64 we have to mask the result.  For the little
     // endian case (width == 0) we don't need to mask.
     uint64 mask = 1;
     mask = (mask << (width & 63)) - 1;
-    accumulator &= mask;
+    result &= mask;
   }
-  return Primitive::integer(accumulator, process);
+  return Primitive::integer(result, process);
 }
 
 PRIMITIVE(string_from_rune) {
@@ -1126,7 +1133,7 @@ PRIMITIVE(float_parse) {
     // There is no way to tell strtod to stop early.
     // We have to copy the area we are interested in.
     copied = reinterpret_cast<char*>(malloc(to - from + 1));
-    if (copied == null) FAIL(ALLOCATION_FAILED);
+    if (copied == null) FAIL(MALLOC_FAILED);
     memcpy(copied, from_ptr, to - from);
     copied[to - from] = 0;
     from_ptr = copied;
@@ -1135,7 +1142,8 @@ PRIMITIVE(float_parse) {
   char* ptr = null;
   double result = strtod(from_ptr, &ptr);
   // Throw exception if conversion failed or strtod did not process the entire string.
-  bool succeeded = *ptr == '\0';
+  // The input may contain null characters, so finding one doesn't mean that it's the end.
+  bool succeeded = ptr == from_ptr + (to - from);
   if (needs_free) free(copied);
   if (!succeeded) FAIL(ERROR);
   return Primitive::allocate_double(result, process);
@@ -1427,31 +1435,27 @@ PRIMITIVE(seconds_since_epoch_local) {
   return Primitive::integer(result, process);
 }
 
-static char* current_buffer = null;
-
 PRIMITIVE(set_tz) {
   ARGS(cstring, rules)
-  size_t length = rules ? strlen(rules) : 0;
-  if (length == 0) {
-    putenv((char*)("TZ"));
-    tzset();
-    free(current_buffer);
-    current_buffer = null;
-    return process->null_object();
+  bool ok = true;
+  // The environment is shared by all processes.
+  { Locker locker(OS::global_mutex());
+    if (rules == null || rules[0] == '\0') {
+#ifdef TOIT_WINDOWS
+      ok = _putenv_s("TZ", "") == 0;
+#else
+      ok = unsetenv("TZ") == 0;
+#endif
+    } else {
+#ifdef TOIT_WINDOWS
+      ok = _putenv_s("TZ", rules) == 0;
+#else
+      ok = setenv("TZ", rules, 1) == 0;
+#endif
+    }
+    if (ok) tzset();
   }
-  const char* prefix = "TZ=";
-  const int prefix_size = strlen(prefix);
-  int buffer_size = prefix_size + length + 1;
-  char* tz_buffer = static_cast<char*>(malloc(buffer_size));
-  if (tz_buffer == null) FAIL(ALLOCATION_FAILED);
-  strcpy(tz_buffer, prefix);
-  memcpy(tz_buffer + prefix_size, rules, buffer_size - prefix_size);
-  tz_buffer[buffer_size - 1] = '\0';
-  putenv((char*)("TZ"));
-  putenv(tz_buffer);
-  tzset();
-  free(current_buffer);
-  current_buffer = tz_buffer;
+  if (!ok) FAIL(MALLOC_FAILED);
   return process->null_object();
 }
 
