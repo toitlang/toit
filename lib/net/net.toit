@@ -29,11 +29,11 @@ service_ -> NetworkServiceClient?:
 /**
 Gets the default network interface.
 
-Uses the installed network service with the highest priority. Ethernet
-  has precedence over WiFi. However, Ethernet providers are typically installed
-  by a container, and are not available right after the boot. If a program
-  needs Ethernet, use `ethernet.open` from the `net.ethernet` library, which
-  waits for the provider.
+Uses the installed network service with the highest priority. Network providers
+  installed by a separate container (such as Ethernet or cellular) may not be
+  available immediately after boot; if a program specifically requires one, use
+  its dedicated open function (such as `ethernet.open` from `net.ethernet`),
+  which waits for the provider.
 
 The service is remembered for later calls. If no connection can be
   established, then the next call looks for the best service again.
