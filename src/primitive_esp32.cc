@@ -794,7 +794,7 @@ PRIMITIVE(pm_lock_new) {
   esp_pm_lock_handle_t handle;
   esp_err_t err = esp_pm_lock_create(lock_type, 0, name, &handle);
   if (err != ESP_OK) return Primitive::os_error(err, process);
-  Defer release_lock { [&] { if (!handed_to_resource) esp_pm_lock_release(handle); } };
+  Defer delete_lock { [&] { if (!handed_to_resource) esp_pm_lock_delete(handle); } };
 
   auto resource = _new PmLockResource(group, handle, const_cast<char*>(name));
   if (resource == null) FAIL(ALLOCATION_FAILED);

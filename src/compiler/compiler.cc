@@ -2239,11 +2239,13 @@ class MethodLimitChecker : public ir::TraversingVisitor {
     // The try body is a nested block (ir::Code) with its own stack frame.
     node->body()->accept(this);
     // While the finally handler runs, 4 slots remain on the enclosing stack
-    // frame (1 for the try block and 3 for the unwind frame).
-    current_try_slots_ += 4;
+    // frame (1 for the try block and 3 for the unwind frame), plus an optional
+    // result slot for `defer` statements evaluated for value.
+    int try_slots = node->is_defer() ? 5 : 4;
+    current_try_slots_ += try_slots;
     max_slots_ = std::max(max_slots_, current_blocks_ + current_try_slots_);
     node->handler()->accept(this);
-    current_try_slots_ -= 4;
+    current_try_slots_ -= try_slots;
   }
 
  private:
@@ -2288,7 +2290,7 @@ toit::Program* construct_program(ir::Program* ir_program,
                                  SourceMapper* source_mapper,
                                  TypeOracle* oracle,
                                  TypeDatabase* propagated_types,
-                                 bool run_optimizations,
+                                 int optimization_level,
                                  MethodSelectorOffsets* method_selector_offsets) {
   source_mapper->register_selectors(ir_program->classes());
 
@@ -2302,7 +2304,7 @@ toit::Program* construct_program(ir::Program* ir_program,
 
   ASSERT(_sorted_by_inheritance(ir_program->classes()));
 
-  if (run_optimizations) optimize(ir_program, oracle);
+  if (optimization_level >= 1) optimize(ir_program, oracle, optimization_level);
   tree_shake(ir_program);
 
   // It is important that we seed and finalize the oracle in the same
@@ -2311,7 +2313,7 @@ toit::Program* construct_program(ir::Program* ir_program,
   // corresponding IR nodes for the fully optimized version.
   if (propagated_types) {
     oracle->finalize(ir_program, propagated_types);
-    optimize(ir_program, oracle);
+    optimize(ir_program, oracle, optimization_level);
     tree_shake(ir_program);
   } else {
     oracle->seed(ir_program);
@@ -2559,8 +2561,9 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
 
   // Only optimize the program, if we didn't encounter any errors.
   // If there was an error, we might not be able to trust the type annotations.
-  bool run_optimizations = !diagnostics()->encountered_error() &&
-      configuration_.optimization_level >= 1;
+  int optimization_level = diagnostics()->encountered_error()
+      ? 0
+      : configuration_.optimization_level;
 
   SourceMapper unoptimized_source_mapper(source_manager());
   auto source_mapper = &unoptimized_source_mapper;
@@ -2571,11 +2574,11 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
                                    source_mapper,
                                    &oracle,
                                    null,
-                                   run_optimizations,
+                                   optimization_level,
                                    &method_selector_offsets);
 
   SourceMapper optimized_source_mapper(source_manager());
-  if (run_optimizations && configuration_.optimization_level >= 2) {
+  if (optimization_level >= 2) {
     statistics.switch_phase(PipelineStatistics::OPTIMIZATION);
     bool quiet = true;
     ir_program = resolve(units, ENTRY_UNIT_INDEX, CORE_UNIT_INDEX, quiet);
@@ -2596,7 +2599,7 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
                                 source_mapper,
                                 &oracle,
                                 types,
-                                true,
+                                optimization_level,
                                 &method_selector_offsets);
     delete types;
   }

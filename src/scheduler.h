@@ -136,8 +136,8 @@ class Scheduler {
   // hard), but on a scheduler thread: the caller posts a request, wakes or
   // preempts the scheduler threads, and waits until a scheduler thread has
   // run a collection that started after the request (or, if a collection
-  // of every process is under way when it asks, until that one finished:
-  // gc() does nothing then). So the collection needs a scheduler thread's
+  // of every process is under way when it asks, until that one finished).
+  // So the collection needs a scheduler thread's
   // stack, not the caller's. The wait is bounded: if no scheduler thread
   // takes the request within GC_HAND_OFF_TAKE_US (all of them busy in
   // primitives, for example one waiting for a lock that the caller holds),
@@ -169,6 +169,8 @@ class Scheduler {
   static const int INVALID_PROCESS_ID = -1;
 
   bool is_locked() const { return OS::is_locked(mutex_); }
+  // For tests that create processes. The caller must hold the lock.
+  Mutex* mutex() const { return mutex_; }
   bool is_boot_process(Process* process) const { return boot_process_ == process; }
 
   // Returns the id of the boot process, or INVALID_PROCESS_ID if there is none.
@@ -213,6 +215,12 @@ class Scheduler {
   // Check if a cross-process GC is in process and wait for it to complete if so. After
   // waiting transition to the new state.
   void wait_for_any_gc_to_complete(Locker& locker, Process* process, Process::State new_state);
+
+  // Waits for the cross-process GC of another thread (identified by the
+  // [finished] counter snapshot taken when that GC was observed). Unlike in
+  // [wait_for_any_gc_to_complete], the process of this thread keeps running and
+  // isn't collected by the other thread.
+  void wait_for_other_cross_process_gc(Locker& locker, uint32 finished);
 
   // Runs the collection that gc_on_scheduler_thread requested, on the
   // calling scheduler thread (between two processes).
@@ -262,6 +270,9 @@ class Scheduler {
 
   // Are we currently doing a cross-process GC?
   bool gc_cross_processes_;
+
+  // Number of finished cross-process GCs (wrapping counter).
+  uint32 cross_process_gcs_finished_ = 0;
 
   // Number of OS threads that we're waiting for to be preempted for GC.
   int gc_waiting_for_preemption_;

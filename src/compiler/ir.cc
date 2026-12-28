@@ -662,7 +662,7 @@ class Printer : public Visitor {
 
   void visit_TryFinally(TryFinally* node) {
     indent();
-    printf("(try:\n");
+    printf(node->is_defer() ? "(defer:\n" : "(try:\n");
     indentation_++;
     visit(node->body());
     indentation_--;
