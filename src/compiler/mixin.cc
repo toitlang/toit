@@ -44,6 +44,12 @@ class SuperCallVisitor : protected ir::ReplacingVisitor {
   explicit SuperCallVisitor(ir::Class* holder) : holder_(holder) {}
 
  protected:
+  ir::Node* visit_Method(ir::Method* node) override {
+    ASSERT(!in_super_);
+    has_seen_super_ = false;
+    return ir::ReplacingVisitor::visit_Method(node);
+  }
+
   ir::Node* visit_Super(ir::Super* node) override {
     if (node->expression() == null) {
       auto replacement = visit_static_super_call(null, node->range());
@@ -53,7 +59,8 @@ class SuperCallVisitor : protected ir::ReplacingVisitor {
       return node;
     }
     // A super expressions must be at the top-level of the constructor. As such,
-    // they can't be nested.
+    // they can't be nested. The only exception is the code that follows a
+    // `defer`, which is in a block. See [block_depth_].
     // Also, there can only be one.
     // These are checked in resolver-method.
     ASSERT(!in_super_);
@@ -80,8 +87,19 @@ class SuperCallVisitor : protected ir::ReplacingVisitor {
     return ir::ReplacingVisitor::visit_CallStatic(node);
   }
 
+  ir::Node* visit_Code(ir::Code* node) override {
+    if (node->is_block()) block_depth_++;
+    auto result = ir::ReplacingVisitor::visit_Code(node);
+    if (node->is_block()) block_depth_--;
+    return result;
+  }
+
   /// May be null if there wasn't any explicit call.
   virtual ir::Node* visit_static_super_call(ir::CallStatic* node, const Source::Range& range) = 0;
+
+  /// The number of blocks between the constructor and the current node.
+  /// All references to variables of the constructor must take it into account.
+  int block_depth_ = 0;
 
  private:
   ir::Class* const holder_;
@@ -177,15 +195,6 @@ class MixinConstructorVisitor : protected SuperCallVisitor {
     return SuperCallVisitor::visit_Method(node);
   }
 
-  /// Keeps track of how deep we are for field accesses.
-  /// We need this when we replace field accesses with accesses to the local variable.
-  ir::Node* visit_Code(ir::Code* node) override {
-    if (node->is_block()) block_depth_++;
-    auto result = SuperCallVisitor::visit_Code(node);
-    if (node->is_block()) block_depth_--;
-    return result;
-  }
-
   /// Replaces the static super call with a call to the block.
   ir::Node* visit_static_super_call(ir::CallStatic* node, const Source::Range& range) override {
     ASSERT(node == null || node->arguments().length() == 1);
@@ -223,7 +232,6 @@ class MixinConstructorVisitor : protected SuperCallVisitor {
   }
 
  private:
-  int block_depth_ = 0;
   ir::Parameter* this_ = null;
   ir::Parameter* next_super_ = null;
   List<ir::Field*> fields_;
@@ -454,7 +462,7 @@ class ConstructorVisitor : protected SuperCallVisitor {
     ASSERT(outer_this_param_ != null);
     ASSERT(original_super_expression == null || original_super_expression->arguments().length() >= 1);
     ir::Expression* outermost_this_ref = original_super_expression == null
-        ? zone_new<ir::ReferenceLocal>(outer_this_param_, 0, range)
+        ? zone_new<ir::ReferenceLocal>(outer_this_param_, block_depth_, range)
         : original_super_expression->as_Call()->arguments()[0];
 
     // Keep track of how many block calls we do to reach the original expression.
@@ -567,17 +575,17 @@ class ConstructorVisitor : protected SuperCallVisitor {
         if (arg->is_Literal()) continue;
         if (arg->is_ReferenceLocal()) {
           auto ref = arg->as_ReferenceLocal();
-          // Super calls must be at the "top-level" of the constructor, and
-          // their arguments are thus at block-level 0, too.
-          ASSERT(ref->block_depth() == 0);
+          // Super calls must be at the "top-level" of the constructor, but may
+          // be nested in the block of a `defer`.
+          int block_depth = ref->block_depth() + original_args_block_depth;
           if (arg->is_ReferenceBlock()) {
             auto block_ref = ref->as_ReferenceBlock();
             arguments[i] = zone_new<ir::ReferenceBlock>(block_ref->target(),
-                                                   original_args_block_depth,
+                                                   block_depth,
                                                    arg->range());
           } else {
             arguments[i] = zone_new<ir::ReferenceLocal>(ref->target(),
-                                                   original_args_block_depth,
+                                                   block_depth,
                                                    ref->range());
           }
           continue;
