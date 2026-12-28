@@ -136,6 +136,7 @@ test:
 
   // Verify raw capture, multi-chunk EOF_CHUNK, prime sizes, overflow reject, concurrent stop, and borrowed VSYNC restore.
   test-raw-loopback
+  test-timestamp
   test-multichunk-raw-loopback
   test-prime-and-state-transitions
   test-full-buffers
@@ -230,6 +231,32 @@ test-raw-loopback -> none:
           leaked2 = bytes
           port.close
       expect-equals 0 leaked2.size
+    finally:
+      port.close
+
+// Programs must be able to compute the age of a frame with `Time.monotonic-us`.
+test-timestamp -> none:
+  with-loopback-pins: | data-pins pclk vsync href |
+    port := dvp.Port.with-encoded-pins_
+        --data=data-pins
+        --pclk=pclk
+        --vsync=vsync
+        --href=href
+        --buffer-size=64
+    try:
+      port.start
+      sleep --ms=5
+      pulse-blanking vsync href pclk
+      sleep --ms=5
+      send-frame data-pins pclk vsync href (ByteArray 64: it)
+      sent-us := Time.monotonic-us
+      // The time must be the one of the end of the frame, not the one of reading it.
+      sleep --ms=50
+      with-timeout --ms=2000:
+        port.read-frame: | _ timestamp-us/int |
+          // Soon after the boot, other clocks of the ESP32 are only a few
+          // milliseconds off. The tolerance must be smaller than that.
+          expect sent-us - 2_000 <= timestamp-us <= sent-us + 1_000
     finally:
       port.close
 

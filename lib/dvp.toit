@@ -399,8 +399,9 @@ class Port:
   /**
   Calls the $block with the next frame.
 
-  The $block receives the bytes of the frame (a $ByteArray) and the time in
-    microseconds at which the frame was complete (an integer).
+  The $block receives the bytes of the frame (a $ByteArray) and the time at which
+    the frame was complete (an integer, in microseconds). It is a time of the
+    clock $Time.monotonic-us.
 
   The bytes aren't copied. They are only valid during the execution of the $block.
     Afterwards the byte array is empty, as the buffer is used for another frame.

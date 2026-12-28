@@ -808,7 +808,11 @@ Object* DvpResource::acquire_frame(Process* process) {
         /*clear_content=*/false);
     if (view == null) FAIL(ALLOCATION_FAILED);
 
-    Object* ts_obj = Primitive::integer(ts_us, process);
+    // Programs compare the time of the frame with `Time.monotonic-us`, which uses
+    // a different clock than `esp_timer_get_time`. The two clocks don't run at
+    // the same speed, so the difference isn't constant.
+    int64 age_us = esp_timer_get_time() - ts_us;
+    Object* ts_obj = Primitive::integer(OS::get_system_time() - age_us, process);
     if (Primitive::is_error(ts_obj)) return ts_obj;
 
     Array* result = process->object_heap()->allocate_array(2, process->null_object());
