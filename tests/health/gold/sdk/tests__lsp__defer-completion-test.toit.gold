@@ -1,0 +1,3 @@
+tests/lsp/defer-completion-test.toit:39:7: error: 'continue.run' can't leave the body of a 'defer'
+      continue.run
+      ^~~~~~~~
