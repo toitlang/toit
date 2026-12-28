@@ -17,6 +17,7 @@
 
 #ifdef TOIT_WINDOWS
 
+#include "linked.h"
 #include "os.h"
 #include "process.h"
 #include "program.h"
@@ -62,7 +63,7 @@ static char* to_narrow_string(const wchar_t* string_w) {
 
 char* OS::get_executable_path() {
   const int BUFFER_SIZE = 32767 + 1;
-  wchar_t* buffer = unvoid_cast<wchar_t*>(malloc(BUFFER_SIZE));
+  wchar_t* buffer = unvoid_cast<wchar_t*>(malloc(BUFFER_SIZE * sizeof(wchar_t)));
   word length_w = GetModuleFileNameW(NULL, buffer, BUFFER_SIZE);
   // GetModuleFileNameW truncates the path to the buffer size.
   // If the returned length is equal to the BUFFER_SIZE we assume that the
@@ -129,66 +130,173 @@ bool OS::get_process_cpu_times(int64* user_us, int64* system_us) {
   return true;
 }
 
+// The handles a thread uses to wait for condition variables. A thread waits for
+// at most one condition variable at a time, so it needs only one set.
+struct WaitHandles {
+  HANDLE wakeup;  // An auto-reset event.
+  HANDLE timer;   // A manual-reset timer. Only allocated when needed.
+};
+
+static pthread_key_t wait_handles_key;
+
+static void delete_wait_handles(void* value) {
+  WaitHandles* handles = unvoid_cast<WaitHandles*>(value);
+  CloseHandle(handles->wakeup);
+  if (handles->timer != NULL) CloseHandle(handles->timer);
+  delete handles;
+}
+
+static WaitHandles* current_wait_handles() {
+  WaitHandles* result = unvoid_cast<WaitHandles*>(pthread_getspecific(wait_handles_key));
+  if (result != null) return result;
+  result = _new WaitHandles();
+  if (result == null) FATAL("unable to allocate wait handles");
+  result->wakeup = CreateEventW(NULL, FALSE, FALSE, NULL);
+  if (result->wakeup == NULL) FATAL("CreateEvent() error: %lu", GetLastError());
+  result->timer = NULL;
+  if (pthread_setspecific(wait_handles_key, void_cast(result)) != 0) {
+    FATAL("pthread_setspecific failed");
+  }
+  return result;
+}
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+static HANDLE ensure_wait_timer(WaitHandles* handles) {
+  if (handles->timer == NULL) {
+    // Use a manual-reset timer so SetWaitableTimer() is guaranteed to clear any
+    // signaled state on both Windows and Wine (e.g. if wakeup and timer raced).
+    handles->timer = CreateWaitableTimerExW(
+        NULL,
+        NULL,
+        CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_ALL_ACCESS);
+    if (handles->timer == NULL) {
+      // Versions before Windows 10 1803 don't have high-resolution timers.
+      handles->timer = CreateWaitableTimerExW(
+          NULL, NULL, CREATE_WAITABLE_TIMER_MANUAL_RESET, TIMER_ALL_ACCESS);
+    }
+    if (handles->timer == NULL) FATAL("CreateWaitableTimerEx() error: %lu", GetLastError());
+  }
+  return handles->timer;
+}
+
+class ConditionVariableWaiter;
+typedef DoubleLinkedList<ConditionVariableWaiter> ConditionVariableWaiterList;
+
+class ConditionVariableWaiter : public ConditionVariableWaiterList::Element {
+ public:
+  explicit ConditionVariableWaiter(HANDLE wakeup) : wakeup(wakeup) {}
+
+  const HANDLE wakeup;
+  bool signaled = false;
+};
+
+// The timeouts of winpthreads (and of WaitForSingleObject) only have the
+// resolution of the system tick, normally 15.6 ms, and winpthreads doesn't get
+// better when the tick is shortened with 'timeBeginPeriod'. High-resolution
+// timers are precise to about a millisecond, and need no shorter system tick,
+// which would cost energy all the time.
+// A pthread condition can't be combined with a timer, which is why this class
+// keeps its own list of waiting threads.
 class ConditionVariable {
  public:
   explicit ConditionVariable(Mutex* mutex)
-      : mutex_(mutex) {
-    if (pthread_cond_init(&cond_, NULL) != 0) {
-      FATAL("pthread_cond_init() error");
-    }
-  }
+      : mutex_(mutex) {}
 
   ~ConditionVariable() {
-    pthread_cond_destroy(&cond_);
+    ASSERT(waiters_.is_empty());
   }
 
   void wait() {
-    if (pthread_cond_wait(&cond_, &mutex_->mutex_) != 0) {
-      FATAL("pthread_cond_timedwait() error");
+    if (!mutex_->is_locked()) {
+      FATAL("wait on unlocked mutex");
     }
+    Mutex* mutex = mutex_;
+    ConditionVariableWaiter waiter(current_wait_handles()->wakeup);
+    waiters_.append(&waiter);
+    mutex->unlock();
+    DWORD result = WaitForSingleObject(waiter.wakeup, INFINITE);
+    if (result != WAIT_OBJECT_0) FATAL("WaitForSingleObject() error: %lu", GetLastError());
+    mutex->lock();
+    // Whoever signaled has already removed the waiter from the list.
+    ASSERT(waiter.signaled);
   }
 
   bool wait_us(int64 us) {
+    if (!mutex_->is_locked()) {
+      FATAL("wait on unlocked mutex");
+    }
     if (us <= 0LL) return false;
-    // Avoid overflowing the nanosecond computation below. The delay can
+    // Avoid overflowing the computation of the timeout below. The delay can
     // come from user code (for example a timer deadline of int.MAX).
     if (us > OS::MAX_WAIT_US) us = OS::MAX_WAIT_US;
 
-    // TODO: We really should use monotonic time here.
-    struct timespec deadline = { 0, };
-    if (!OS::get_real_time(&deadline)) {
-      FATAL("cannot get time for deadline");
+    Mutex* mutex = mutex_;
+    WaitHandles* wait_handles = current_wait_handles();
+    HANDLE timer = ensure_wait_timer(wait_handles);
+    ConditionVariableWaiter waiter(wait_handles->wakeup);
+
+    LARGE_INTEGER timeout;
+    timeout.QuadPart = -us * 10LL;  // Units of 100 ns. Negative values are relative.
+    // This also resets a timer that has expired.
+    if (!SetWaitableTimer(timer, &timeout, 0, NULL, NULL, FALSE)) {
+      FATAL("SetWaitableTimer() error: %lu", GetLastError());
     }
-    OS::timespec_increment(&deadline, us * 1000LL);
-    int error = pthread_cond_timedwait(&cond_, &mutex_->mutex_, &deadline);
-    if (error == 0) return true;
-    if (error == ETIMEDOUT) return false;
-    FATAL("pthread_cond_timedwait() error: %d", error);
+
+    waiters_.append(&waiter);
+    mutex->unlock();
+    HANDLE handles[] = { waiter.wakeup, timer };
+    DWORD result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+    if (result != WAIT_OBJECT_0 && result != WAIT_OBJECT_0 + 1) {
+      FATAL("WaitForMultipleObjects() error: %lu", GetLastError());
+    }
+    bool timed_out = result == WAIT_OBJECT_0 + 1;
+    if (!timed_out && !CancelWaitableTimer(timer)) {
+      FATAL("CancelWaitableTimer() error: %lu", GetLastError());
+    }
+    mutex->lock();
+
+    if (!waiter.signaled) {
+      ASSERT(timed_out);
+      waiters_.unlink(&waiter);
+      return false;
+    }
+    // If the signal arrived after the timeout, then the event is still set. The
+    // next wait of this thread must not see it.
+    if (timed_out && !ResetEvent(waiter.wakeup)) {
+      FATAL("ResetEvent() error: %lu", GetLastError());
+    }
+    return true;
   }
 
   void signal() {
     if (!mutex_->is_locked()) {
       FATAL("signal on unlocked mutex");
     }
-    int error = pthread_cond_signal(&cond_);
-    if (error != 0) {
-      FATAL("pthread_cond_signal() error: %d", error);
-    }
+    if (!waiters_.is_empty()) signal_first();
   }
 
   void signal_all() {
     if (!mutex_->is_locked()) {
       FATAL("signal_all on unlocked mutex");
     }
-    int error = pthread_cond_broadcast(&cond_);
-    if (error != 0) {
-      FATAL("pthread_cond_broadcast() error: %d", error);
-    }
+    while (!waiters_.is_empty()) signal_first();
   }
 
  private:
   Mutex* mutex_;
-  pthread_cond_t cond_;
+  ConditionVariableWaiterList waiters_;  // The longest waiting thread is first.
+
+  void signal_first() {
+    ConditionVariableWaiter* waiter = waiters_.remove_first();
+    waiter->signaled = true;
+    // The waiter can't return, and thus not disappear, before the mutex is
+    // unlocked.
+    if (!SetEvent(waiter->wakeup)) FATAL("SetEvent() error: %lu", GetLastError());
+  }
 };
 
 static pthread_key_t thread_key;
@@ -259,7 +367,12 @@ void OS::set_up() {
   SetConsoleOutputCP(CP_UTF8);  // Enable UTF-8 on the terminal.
   SetConsoleCP(CP_UTF8);  // Enable UTF-8 on the input.
   ASSERT(sizeof(void*) == sizeof(pthread_t));
-  (void) pthread_key_create(&thread_key, null);
+  if (pthread_key_create(&thread_key, null) != 0) {
+    FATAL("pthread_key_create failed");
+  }
+  if (pthread_key_create(&wait_handles_key, &delete_wait_handles) != 0) {
+    FATAL("pthread_key_create failed");
+  }
   Thread::ensure_system_thread();
   set_up_mutexes();
 }
@@ -309,7 +422,7 @@ char* OS::getenv(const char* variable) {
   wchar_t* variable_w = to_wide_string(variable);
 
   const int BUFFER_SIZE = 32767;
-  wchar_t* buffer = unvoid_cast<wchar_t*>(malloc(BUFFER_SIZE));
+  wchar_t* buffer = unvoid_cast<wchar_t*>(malloc(BUFFER_SIZE * sizeof(wchar_t)));
   int length_w = GetEnvironmentVariableW(variable_w, buffer, BUFFER_SIZE);
   free(variable_w);
   // The GetEnvironmentVariableW function returns the length the variable needs,

@@ -67,6 +67,7 @@ class ProgramBuilder {
   // Removes the top 'len' elements and replaces them with an array containing those elements.
   void create_class(int id, const char* name, int instance_size, bool is_runtime);
   int create_method(word selector_offset, bool is_field_stub, int arity, List<uint8> codes, int max_height);
+  void set_method_holder_range(int method_id, int start_id, int end_id);
   int create_lambda(int captured_count, int arity, List<uint8> codes, int max_height);
   int create_block(int arity, List<uint8> codes, int max_height);
   int absolute_bci_for(int method_id);
