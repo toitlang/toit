@@ -1126,7 +1126,7 @@ PRIMITIVE(float_parse) {
     // There is no way to tell strtod to stop early.
     // We have to copy the area we are interested in.
     copied = reinterpret_cast<char*>(malloc(to - from + 1));
-    if (copied == null) FAIL(ALLOCATION_FAILED);
+    if (copied == null) FAIL(MALLOC_FAILED);
     memcpy(copied, from_ptr, to - from);
     copied[to - from] = 0;
     from_ptr = copied;
@@ -1135,7 +1135,8 @@ PRIMITIVE(float_parse) {
   char* ptr = null;
   double result = strtod(from_ptr, &ptr);
   // Throw exception if conversion failed or strtod did not process the entire string.
-  bool succeeded = *ptr == '\0';
+  // The input may contain null characters, so finding one doesn't mean that it's the end.
+  bool succeeded = ptr == from_ptr + (to - from);
   if (needs_free) free(copied);
   if (!succeeded) FAIL(ERROR);
   return Primitive::allocate_double(result, process);
