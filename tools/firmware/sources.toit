@@ -219,7 +219,11 @@ relocate-lock-file_ lock/ByteArray --lock-dir/string [relocate] -> ByteArray:
   new-dir := relocate.call lock-dir
   packages.map --in-place: | _ entry |
     path := entry is Map ? entry.get "path" : null
-    new-path := path and (posix.to-relative --base=new-dir (relocate.call (local-package-path_ path --lock-dir=lock-dir)))
+    new-path := path
+    if path:
+      relocated := relocate.call (local-package-path_ path --lock-dir=lock-dir)
+      // On Windows, the result of 'posix.to-relative' can have backslashes.
+      new-path = fs.to-slash (posix.to-relative relocated --base=new-dir)
     if new-path != path:
       entry = entry.copy
       entry["path"] = new-path
