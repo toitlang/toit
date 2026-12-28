@@ -573,8 +573,8 @@ void TypePropagator::propagate_blocks(MethodTemplate* caller,
     TypeSet type = stack->local(arity - i - 1);
     if (!type.is_block()) continue;
     BlockTemplate* block = type.block();
-    // The block is our own if it is defined inside the same method as the caller.
-    bool own = block->origin()->method().header_bcp() == caller->method().header_bcp();
+    // The block is our own if it was created by this activation of the caller.
+    bool own = !type.is_block_argument();
     if (own) blocks.insert(block);
   }
 
@@ -627,7 +627,7 @@ void TypePropagator::unwind(TypeScope* scope,
       finally_scope->set_unwinding(linked->unwinding(target));
       TypeStack* top = finally_scope->top();
       top->pop();  // Pop try-block.
-      top->push_smi(program());  // The result is dropped right away.
+      top->push_smi(program());  // The result isn't used when unwinding.
       finally_scope->own_stacks();
       TypeScope* superfluous =
           worklists[level_linked]->add(finally_bcp, finally_scope, false);
@@ -933,13 +933,16 @@ bool TypePropagator::handle_typecheck_result(TypeScope* scope, uint8* site, bool
   } else {
     ASSERT(can_fail);
     stack->push_bool_specific(program(), false);
-    if (as_check) {
+  }
+  output(site)->type().add_all(stack->local(0), words_per_type());
+  if (as_check) {
+    stack->pop();
+    if (can_fail) {
+      // The check throws when it fails, even if it can also succeed.
       ensure_as_check_failure();
       scope->throw_maybe();
     }
   }
-  output(site)->type().add_all(stack->local(0), words_per_type());
-  if (as_check) stack->pop();
   return can_succeed;
 }
 
@@ -1371,7 +1374,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     B_ARG1(index);
     TypeSet receiver = stack->local(index - 1);
     BlockTemplate* block = receiver.block();
-    bool own = block->origin()->method().header_bcp() == method->method().header_bcp();
+    bool own = !receiver.is_block_argument();
     if (linked) block->set_finally_bcp(bcp + INVOKE_BLOCK_LENGTH);
     propagator->call_block(scope, bcp, index, linked, own, worklists);
     if (stack->top_is_empty()) {
@@ -1689,6 +1692,8 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     stack->push_smi(program);  // Unwind chain next.
     // Try/finally is implemented as:
     //   LINK, LOAD BLOCK, INVOKE BLOCK, POP, UNLINK, <finally code>, UNWIND.
+    // If the value of the try-block is needed (see 'defer'), then there is a
+    // STORE LOCAL before the POP.
     // As such we can never have nested linked code, as the block would be
     // evaluated independently.
     ASSERT(!linked);

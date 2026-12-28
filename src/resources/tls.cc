@@ -23,6 +23,7 @@
 #include <mbedtls/oid.h>
 #include <mbedtls/pem.h>
 #include <mbedtls/platform.h>
+#include <mbedtls/platform_util.h>
 #if MBEDTLS_VERSION_MAJOR >= 3
 #include <../library/ssl_misc.h>
 #include <mbedtls/cipher.h>
@@ -56,40 +57,69 @@ void MbedTlsResourceGroup::uninit() {
 }
 
 void BaseMbedTlsSocket::uninit_certs() {
-  if (private_key_ != null) mbedtls_pk_free(private_key_);
-  delete private_key_;
-  private_key_ = null;
+  while (owned_certs_ != null) {
+    OwnedCert* next = owned_certs_->next;
+    mbedtls_pk_free(&owned_certs_->key);
+    mbedtls_x509_crt_free(&owned_certs_->cert);
+    delete owned_certs_;
+    owned_certs_ = next;
+  }
 }
 
 #if MBEDTLS_VERSION_MAJOR >= 3
 static int random_generator(void* arg, unsigned char* output, size_t len) {
   auto mixer = reinterpret_cast<EntropyMixer*>(arg);
-  return mixer->get_entropy(output, len);
+  return mixer->get_entropy(output, len) ? 0 : MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;
 }
 #endif
 
-int BaseMbedTlsSocket::add_certificate(X509Certificate* cert, const uint8_t* private_key, size_t private_key_length, const uint8_t* password, int password_length) {
-  uninit_certs();  // Remove any old cert on the config.
+int BaseMbedTlsSocket::add_certificate(X509Certificate* cert, const uint8_t* private_key, size_t private_key_length, const uint8_t* password, size_t password_length) {
+  OwnedCert* entry = _new OwnedCert;
+  if (!entry) return MBEDTLS_ERR_PK_ALLOC_FAILED;
+  mbedtls_x509_crt_init(&entry->cert);
+  mbedtls_pk_init(&entry->key);
 
-  private_key_ = _new mbedtls_pk_context;
-  if (!private_key_) return MBEDTLS_ERR_PK_ALLOC_FAILED;
-  mbedtls_pk_init(private_key_);
+  int ret = 0;
+  for (const mbedtls_x509_crt* src = cert->cert(); src != null; src = src->next) {
+    if (!src->own_buffer) {
+      ret = mbedtls_x509_crt_parse_der_nocopy(&entry->cert, src->raw.p, src->raw.len);
+    } else {
+      ret = mbedtls_x509_crt_parse_der(&entry->cert, src->raw.p, src->raw.len);
+    }
+    if (ret != 0) {
+      mbedtls_pk_free(&entry->key);
+      mbedtls_x509_crt_free(&entry->cert);
+      delete entry;
+      return ret;
+    }
+  }
+
+  const unsigned char* pwd = password_length > 0 ? password : null;
 #if MBEDTLS_VERSION_MAJOR >= 3
   // We need a random number generator to blind the calculations in the RSA, to
   // avoid timing attacks.
   void* random_arg = reinterpret_cast<void*>(EntropyMixer::instance());
-  int ret = mbedtls_pk_parse_key(private_key_, private_key, private_key_length, password, password_length, random_generator, random_arg);
+  ret = mbedtls_pk_parse_key(&entry->key, private_key, private_key_length, pwd, password_length, random_generator, random_arg);
 #else
-  int ret = mbedtls_pk_parse_key(private_key_, private_key, private_key_length, password, password_length);
+  ret = mbedtls_pk_parse_key(&entry->key, private_key, private_key_length, pwd, password_length);
 #endif
-  if (ret < 0) {
-    delete private_key_;
-    private_key_ = null;
+  if (ret != 0) {
+    mbedtls_pk_free(&entry->key);
+    mbedtls_x509_crt_free(&entry->cert);
+    delete entry;
     return ret;
   }
 
-  ret = mbedtls_ssl_conf_own_cert(&conf_, cert->cert(), private_key_);
-  return ret;
+  ret = mbedtls_ssl_conf_own_cert(&conf_, &entry->cert, &entry->key);
+  if (ret != 0) {
+    mbedtls_pk_free(&entry->key);
+    mbedtls_x509_crt_free(&entry->cert);
+    delete entry;
+    return ret;
+  }
+  entry->next = owned_certs_;
+  owned_certs_ = entry;
+  return 0;
 }
 
 int BaseMbedTlsSocket::add_root_certificate(X509Certificate* cert) {
@@ -97,10 +127,23 @@ int BaseMbedTlsSocket::add_root_certificate(X509Certificate* cert) {
   mbedtls_x509_crt** last = &root_certs_;
   // Move to end of chain.
   while (*last != null) last = &(*last)->next;
-  ASSERT(!cert->cert()->next);
-  // Do a shallow copy of the cert.
-  *last = _new mbedtls_x509_crt(*(cert->cert()));
-  if (*last == null) return MBEDTLS_ERR_PK_ALLOC_FAILED;
+  const mbedtls_x509_crt* src = cert->cert();
+  ASSERT(!src->next);
+  mbedtls_x509_crt* copy = _new mbedtls_x509_crt;
+  if (copy == null) return MBEDTLS_ERR_PK_ALLOC_FAILED;
+  mbedtls_x509_crt_init(copy);
+  int ret;
+  if (!src->own_buffer) {
+    ret = mbedtls_x509_crt_parse_der_nocopy(copy, src->raw.p, src->raw.len);
+  } else {
+    ret = mbedtls_x509_crt_parse_der(copy, src->raw.p, src->raw.len);
+  }
+  if (ret != 0) {
+    mbedtls_x509_crt_free(copy);
+    delete copy;
+    return ret;
+  }
+  *last = copy;
   // By default we don't enable certificate verification in server mode, but if
   // the user adds a root that indicates that they certainly want verification.
   mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_REQUIRED);
@@ -147,6 +190,7 @@ static void tagging_mbedtls_free(void* address) {
 // Use the unparsed certificates on the process to find the right one
 // for this connection.
 static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate, mbedtls_x509_crt** chain) {
+  *chain = null;
   BaseMbedTlsSocket* socket = unvoid_cast<BaseMbedTlsSocket*>(context);
   Process* process = socket->resource_group()->process();
 
@@ -159,9 +203,6 @@ static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate
   } else {
     uint32 issuer_hash = BaseMbedTlsSocket::hash_subject(issuer_buffer, ret);
 
-    *chain = null;
-    mbedtls_x509_crt cert;
-    mbedtls_x509_crt_init(&cert);
     mbedtls_x509_crt** last = chain;
     bool found_root_with_matching_subject = false;
     Locker locker(OS::tls_mutex());
@@ -179,10 +220,14 @@ static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate
       } else {
         ret = mbedtls_x509_crt_parse_der_nocopy(cert, unparsed->data(), unparsed->length());
       }
-      if (ret != 0) goto failed;
+      if (ret != 0) {
+        mbedtls_x509_crt_free(cert);
+        tagging_mbedtls_free(cert);
+        goto failed;
+      }
       found_root_with_matching_subject = true;
       *last = cert;
-      last = &cert->next;
+      while (*last != null) last = &(*last)->next;
       // We could break here, but a CRC32 checksum is not collision proof, so we had
       // better keep going in case there's a different cert with the same checksum.
     }
@@ -194,11 +239,10 @@ static int toit_tls_find_root(void* context, const mbedtls_x509_crt* certificate
   }
 
 failed:
-  for (mbedtls_x509_crt* cert = *chain; cert; ) {
-    mbedtls_x509_crt* next = cert->next;
-    mbedtls_x509_crt_free(cert);
-    tagging_mbedtls_free(cert);
-    cert = next;
+  if (*chain != null) {
+    mbedtls_x509_crt_free(*chain);
+    tagging_mbedtls_free(*chain);
+    *chain = null;
   }
   return ret;  // Problem.  Sadly, this is discarded unless you have a patched MbedTLS.
 }
@@ -320,7 +364,7 @@ uint32_t MbedTlsResourceGroup::on_event(Resource* resource, word data, uint32_t 
 BaseMbedTlsSocket::BaseMbedTlsSocket(MbedTlsResourceGroup* group)
     : TlsSocket(group)
     , root_certs_(null)
-    , private_key_(null)
+    , owned_certs_(null)
     ,   error_flags_(0) {
   mbedtls_ssl_init(&ssl);
   group->init_conf(&conf_);
@@ -329,13 +373,12 @@ BaseMbedTlsSocket::BaseMbedTlsSocket(MbedTlsResourceGroup* group)
 
 BaseMbedTlsSocket::~BaseMbedTlsSocket() {
   mbedtls_ssl_free(&ssl);
-  uninit_certs();
   mbedtls_ssl_config_free(&conf_);
+  uninit_certs();
   for (mbedtls_x509_crt* c = root_certs_; c != null;) {
     mbedtls_x509_crt* n = c->next;
-    // We just delete the shallow copy, so there is no need
-    // to call mbedtls_x509_crt_free(). The actual freeing
-    // is taken care of by the x509 resource destruction.
+    c->next = null;
+    mbedtls_x509_crt_free(c);
     delete c;
     c = n;
   }
@@ -495,6 +538,9 @@ PRIMITIVE(set_incoming) {
 
 PRIMITIVE(init) {
   ARGS(bool, server)
+#if !defined(MBEDTLS_SSL_SRV_C)
+  if (server) FAIL(UNIMPLEMENTED);
+#endif
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
@@ -729,7 +775,7 @@ static Object* add_global_root(const uint8* data, size_t length, Object* hash, P
 
   UnparsedRootCertificate* root = _new UnparsedRootCertificate(data, length, needs_delete);
   if (!root) {
-    if (needs_delete) delete data;
+    if (needs_delete) delete[] data;
     FAIL(MALLOC_FAILED);
   }
 
@@ -799,9 +845,26 @@ PRIMITIVE(add_root_certificate) {
 }
 
 PRIMITIVE(add_certificate) {
-  ARGS(BaseMbedTlsSocket, socket, X509Certificate, certificate, blob_or_string_with_terminating_null, private_key, blob_or_string_with_terminating_null, password);
+  ARGS(BaseMbedTlsSocket, socket, X509Certificate, certificate, Blob, private_key, Blob, password);
 
-  int ret = socket->add_certificate(certificate, private_key, private_key_length, password, password_length);
+  bool pem = X509ResourceGroup::is_pem_format(private_key.address(), private_key.length());
+  uint8* pem_buf = null;
+  const uint8* parse_buf = private_key.address();
+  size_t parse_len = private_key.length();
+  if (pem) {
+    pem_buf = unvoid_cast<uint8*>(malloc(parse_len + 1));
+    if (!pem_buf) FAIL(MALLOC_FAILED);
+    memcpy(pem_buf, private_key.address(), parse_len);
+    pem_buf[parse_len] = '\0';
+    parse_buf = pem_buf;
+    parse_len++;
+  }
+
+  int ret = socket->add_certificate(certificate, parse_buf, parse_len, password.address(), password.length());
+  if (pem_buf) {
+    mbedtls_platform_zeroize(pem_buf, parse_len);
+    free(pem_buf);
+  }
   if (ret != 0) return tls_error(socket, process, ret);
   return process->null_object();
 }
@@ -932,8 +995,12 @@ PRIMITIVE(get_internals) {
   if (!encode_iv || !decode_iv || !encode_key || !decode_key || !result || !session_id || !session_ticket || !master_secret) FAIL(ALLOCATION_FAILED);
   memcpy(ByteArray::Bytes(encode_iv).address(), socket->ssl.transform_out->iv_enc, iv_len);
   memcpy(ByteArray::Bytes(decode_iv).address(), socket->ssl.transform_in->iv_dec, iv_len);
-  memcpy(ByteArray::Bytes(session_id).address(), socket->ssl.session->id, socket->ssl.session->id_len);
-  memcpy(ByteArray::Bytes(session_ticket).address(), socket->ssl.session->ticket, socket->ssl.session->ticket_len);
+  if (socket->ssl.session->id_len > 0) {
+    memcpy(ByteArray::Bytes(session_id).address(), socket->ssl.session->id, socket->ssl.session->id_len);
+  }
+  if (socket->ssl.session->ticket_len > 0) {
+    memcpy(ByteArray::Bytes(session_ticket).address(), socket->ssl.session->ticket, socket->ssl.session->ticket_len);
+  }
   memcpy(ByteArray::Bytes(master_secret).address(), socket->ssl.session->master, 48);
   if (out_info->mode == MBEDTLS_MODE_GCM) {
     mbedtls_gcm_context* out_gcm_context = reinterpret_cast<mbedtls_gcm_context*>(out_cipher_ctx->cipher_ctx);
@@ -994,12 +1061,6 @@ PRIMITIVE(get_internals) {
   result->at_put(8, Smi::from(socket->ssl.session->ciphersuite));
 
   return result;
-}
-
-PRIMITIVE(get_random) {
-  ARGS(MutableBlob, destination);
-  EntropyMixer::instance()->get_entropy(destination.address(), destination.length());
-  return process->null_object();
 }
 
 #ifdef TOIT_EMBEDDED
