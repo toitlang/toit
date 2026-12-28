@@ -83,6 +83,16 @@ class NativeGenerator : private NativeCodeWriter {
     int field;        // The field of an accessor or -1.
     bool can_be_null;
     int leaf;         // The method of a leaf or -1.
+    bool is_primitive;
+  };
+
+  // The primitives that are done without a call if we know the type of the
+  // number that they are for.
+  enum NumberPrimitive {
+    NOT_INLINED,
+    TO_FLOAT,
+    NEGATE,
+    SQUARE_ROOT,
   };
 
   struct MethodInfo {
@@ -284,7 +294,14 @@ class NativeGenerator : private NativeCodeWriter {
   bool is_leaf(Method method) const;
   bool find_call_targets(uint8* bcp, std::set<int>* targets, bool* can_be_null) const;
   int leaf_target(uint8* bcp) const;
+  bool is_inlined_call(uint8* bcp) const {
+    bool is_float = false;
+    return leaf_target(bcp) >= 0 || number_primitive(bcp, &is_float) != NOT_INLINED;
+  }
   bool emit_inlined_leaf(const MethodInfo& info, uint8* bcp);
+  NumberPrimitive number_primitive(uint8* bcp, bool* is_float) const;
+  bool emit_number_primitive(uint8* bcp);
+  void emit_fast_primitive(int module, int index);
   void emit_virtual(uint8* bcp, uint8* next, int stack_offset, int selector_offset);
   void emit_arithmetic(uint8* bcp, uint8* next, Opcode opcode, const char* helper, const char* float_op = null);
   void emit_relational(uint8* bcp, uint8* next, Opcode opcode, const char* op);
@@ -535,11 +552,11 @@ bool NativeGenerator::stays_in_block(uint8* bcp) const {
       // A receiver that can be null needs a way out of the block.
       bool can_be_null = false;
       if (accessor_field(bcp, &can_be_null) >= 0 && !can_be_null) return true;
-      return leaf_target(bcp) >= 0;
+      return is_inlined_call(bcp);
     }
     case INVOKE_STATIC:
     case INVOKE_VIRTUAL:
-      return leaf_target(bcp) >= 0;
+      return is_inlined_call(bcp);
     default:
       return false;
   }
@@ -1033,6 +1050,19 @@ void NativeGenerator::find_float_temporaries(MethodInfo* info) {
         stack.push_back(true);
         break;
       }
+      case INVOKE_STATIC:
+      case INVOKE_VIRTUAL:
+      case INVOKE_VIRTUAL_GET: {
+        bool is_float = false;
+        NumberPrimitive primitive = number_primitive(bcp, &is_float);
+        if (primitive == NOT_INLINED) {
+          stack.clear();
+          break;
+        }
+        pop(1);
+        stack.push_back(is_float || primitive == TO_FLOAT);
+        break;
+      }
       default:
         stack.clear();
         break;
@@ -1052,12 +1082,14 @@ void NativeGenerator::find_inlined_calls(MethodInfo* info) {
       int field = accessor_field(bcp, &can_be_null);
       // It's smaller to let the dispatch table deal with null in cold code.
       if (field >= 0 && (!can_be_null || is_hot_code(*info, bcp))) {
-        info->inlined_calls[bcp] = { field, can_be_null, -1 };
+        info->inlined_calls[bcp] = { field, can_be_null, -1, false };
         continue;
       }
     }
     int leaf = leaf_target(bcp);
-    if (leaf >= 0) info->inlined_calls[bcp] = { -1, false, leaf };
+    if (leaf >= 0) info->inlined_calls[bcp] = { -1, false, leaf, false };
+    bool is_float = false;
+    if (number_primitive(bcp, &is_float) != NOT_INLINED) info->inlined_calls[bcp] = { -1, false, -1, true };
   }
   info->has_inlined_calls = !info->inlined_calls.empty();
 }
@@ -1673,6 +1705,112 @@ bool NativeGenerator::emit_inlined_leaf(const MethodInfo& info, uint8* bcp) {
     drop_push(drop, "c->null_object");
   }
   return true;
+}
+
+static bool is_primitive(Method method, const char* name) {
+  uint8* bcp = method.entry();
+  if (*bcp != PRIMITIVE) return false;
+  int index = Utils::read_unaligned_uint16(bcp + 2);
+  return strcmp(module_names[bcp[1]], "core") == 0 && strcmp(module_infos[bcp[1]][index].name, name) == 0;
+}
+
+// Finds out if a call only gets to a primitive that can't fail for the number that
+// it's called on, and that needs less code than the call.
+NativeGenerator::NumberPrimitive NativeGenerator::number_primitive(uint8* bcp, bool* is_float) const {
+  Opcode opcode = static_cast<Opcode>(*bcp);
+  if (opcode != INVOKE_STATIC && opcode != INVOKE_VIRTUAL && opcode != INVOKE_VIRTUAL_GET) return NOT_INLINED;
+  std::set<int> targets;
+  bool can_be_null = false;
+  if (!find_call_targets(bcp, &targets, &can_be_null) || can_be_null || targets.empty()) return NOT_INLINED;
+  NumberPrimitive result = NOT_INLINED;
+  for (int entry : targets) {
+    if (method_ids_.count(entry) == 0) return NOT_INLINED;
+    Method method(program_->bytecodes, entry);
+    if (!method.is_normal_method() || method.arity() != 1) return NOT_INLINED;
+    NumberPrimitive primitive = NOT_INLINED;
+    if (is_primitive(method, "number_to_float")) {
+      primitive = TO_FLOAT;
+    } else if (is_primitive(method, "float_sqrt")) {
+      primitive = SQUARE_ROOT;
+    } else if (is_primitive(method, "smi_unary_minus") || is_primitive(method, "large_integer_unary_minus") ||
+               is_primitive(method, "float_unary_minus")) {
+      primitive = NEGATE;
+    }
+    if (primitive == NOT_INLINED || (result != NOT_INLINED && primitive != result)) return NOT_INLINED;
+    result = primitive;
+  }
+  // There are only types for the operands of virtual calls. For other calls we
+  // know what the method is called with.
+  std::vector<TypeSet> input = opcode == INVOKE_STATIC
+      ? types_->arguments(Method(program_->bytecodes, *targets.begin()))
+      : types_->input(bci(bcp));
+  if (input.size() != 1 || input[0].is_block()) return NOT_INLINED;
+  *is_float = input[0].size(TypeSet::words_per_type(program_)) == 1 &&
+      input[0].contains(Smi::value(program_->double_class_id()));
+  if (*is_float) return result;
+  return result != SQUARE_ROOT && is_int_type(input[0]) ? result : NOT_INLINED;
+}
+
+// The results that are floats stay unboxed, like the ones of other operations.
+bool NativeGenerator::emit_number_primitive(uint8* bcp) {
+  auto probe = current_info_->inlined_calls.find(bcp);
+  if (probe == current_info_->inlined_calls.end() || !probe->second.is_primitive) return false;
+  bool is_float = false;
+  NumberPrimitive primitive = number_primitive(bcp, &is_float);
+  if (!is_float && primitive == NEGATE) {
+    // This is the same as subtracting from zero, for all integers.
+    flush_stack();
+    scope([&] {
+      line("Object* result = nullptr;");
+      line("if (NATIVE_LIKELY(native_fast_smi_unary_minus(c, STACK_AT(0), &result))) {");
+      stack_at_put(0, "result");
+      line("} else {");
+      line("result = STACK_AT(0);");
+      stack_at_put(0, smi(0));
+      push("result");
+      line(cat("NATIVE_RUNTIME_CALL(native_call_int_stub(sp, c, ", INVOKE_SUB, "));"));
+      line("}");
+    });
+    return true;
+  }
+  // If there is more on the tracked stack, the real one doesn't have to change.
+  int kept = tracked_.size() > 1 ? 1 : keep_on_top(1, true);
+  std::string value = is_float
+      ? double_operand(0, kept)
+      : cat("static_cast<double>(native_int_value(", operand(0, kept), "))");
+  if (primitive == NEGATE) value = cat("-", value);
+  if (primitive == SQUARE_ROOT) value = cat("native_sqrt(", value, ")");
+  std::string name = cat("d", double_count_++);
+  line(cat("double ", name, " = ", value, ";"));
+  pop_tracked(1);
+  tracked_.push_back({ -1, name, true, -1 });
+  return true;
+}
+
+// The primitives that are called the most do so little that getting to
+// them takes most of the time. Each primitive is only in the method that wraps it,
+// so these take up very little space.
+void NativeGenerator::emit_fast_primitive(int module, int index) {
+  static const char* const FAST_PRIMITIVES[] = {
+    "number_to_float", "number_to_integer", "smi_unary_minus", "float_unary_minus", "float_sqrt",
+    "min_special_compare_to", "string_length", "string_at", "string_hash_code", "list_add",
+  };
+  if (strcmp(module_names[module], "core") != 0) return;
+  const PrimitiveInfo& info = module_infos[module][index];
+  bool is_fast = std::any_of(std::begin(FAST_PRIMITIVES), std::end(FAST_PRIMITIVES),
+      [&](const char* name) { return strcmp(name, info.name) == 0; });
+  if (!is_fast) return;
+  std::string call = cat("native_fast_", info.name, "(c, ");
+  if (strcmp(info.name, "list_add") == 0) call += cat(Smi::value(program_->list_class_id()), ", ");
+  for (int i = info.arity - 1; i >= 0; i--) call += stack_at(Interpreter::FRAME_SIZE + i) + ", ";
+  scope([&] {
+    line("Object* result = nullptr;");
+    if_likely(call + "&result)", [&] {
+      line("NativeFn next = NATIVE_FN(STACK_AT(1));");
+      drop_push(Interpreter::FRAME_SIZE + info.arity, "result");
+      tail_call("next");
+    });
+  });
 }
 
 std::string NativeGenerator::class_id_expression(const std::string& receiver, bool can_be_smi) const {
@@ -2296,6 +2434,12 @@ bool NativeGenerator::uses_tracked_stack(const MethodInfo& info, uint8* bcp) con
     case INVOKE_GT:
     case INVOKE_GTE:
       return info.merged_comparisons.count(bcp) != 0 || operands(bcp).are_floats;
+    case INVOKE_STATIC:
+    case INVOKE_VIRTUAL:
+    case INVOKE_VIRTUAL_GET: {
+      auto probe = info.inlined_calls.find(bcp);
+      return probe != info.inlined_calls.end() && probe->second.is_primitive;
+    }
     default:
       return false;
   }
@@ -2479,7 +2623,7 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
       emit_as(bcp, next, byte1 >> 5, false, (byte1 & 0x1f) << 1);
       break;
     case INVOKE_STATIC:
-      if (emit_inlined_leaf(info, bcp)) break;
+      if (emit_inlined_leaf(info, bcp) || emit_number_primitive(bcp)) break;
       emit_call(program_->dispatch_table[wide1], next);
       break;
     case INVOKE_STATIC_TAIL: {
@@ -2504,11 +2648,11 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
       break;
     case INVOKE_VIRTUAL:
     case INVOKE_VIRTUAL_WIDE:
-      if (emit_inlined_leaf(info, bcp)) break;
+      if (emit_inlined_leaf(info, bcp) || emit_number_primitive(bcp)) break;
       emit_virtual(bcp, next, arg(INVOKE_VIRTUAL_WIDE), Utils::read_unaligned_uint16(bcp + (opcode == INVOKE_VIRTUAL ? 2 : 3)));
       break;
     case INVOKE_VIRTUAL_GET:
-      if (emit_inlined_accessor(bcp, next) || emit_inlined_leaf(info, bcp)) break;
+      if (emit_inlined_accessor(bcp, next) || emit_inlined_leaf(info, bcp) || emit_number_primitive(bcp)) break;
       emit_virtual(bcp, next, 0, wide1);
       break;
     case INVOKE_VIRTUAL_SET:
@@ -2611,6 +2755,7 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
     }
     case PRIMITIVE: {
       int index = Utils::read_unaligned_uint16(bcp + 2);
+      emit_fast_primitive(byte1, index);
       word y = (static_cast<word>(index) << 16) | (byte1 << 8) | module_infos[byte1][index].arity;
       spill();
       tail_call("NativeRuntime::primitive", address_of(label(next)), y, "NATIVE_OBJECT(&" + primitive_name(byte1, index) + ")");

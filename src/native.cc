@@ -138,6 +138,11 @@ int NativeRuntime::register_program(const NativeProgram* program) {
   static_assert(String::SENTINEL == NATIVE_STRING_LENGTH_SENTINEL, "string sentinel");
   static_assert(String::INTERNAL_LENGTH_OFFSET == WORD_SIZE + 4, "string length");
   static_assert(String::INTERNAL_HEADER_SIZE == 2 * WORD_SIZE, "string content");
+  static_assert(String::EXTERNAL_LENGTH_OFFSET == 2 * WORD_SIZE, "external string");
+  static_assert(String::EXTERNAL_ADDRESS_OFFSET == 3 * WORD_SIZE, "external string");
+  static_assert(String::HASH_CODE_OFFSET == WORD_SIZE, "string hash code");
+  static_assert(String::NO_HASH_CODE == NATIVE_NO_HASH_CODE, "string hash code");
+  static_assert(STRING_TAG == NATIVE_STRING_TAG, "string tag");
   static_assert(INSTANCE_TAG == NATIVE_INSTANCE_TAG, "instance tag");
   static_assert(DOUBLE_TAG == NATIVE_DOUBLE_TAG, "double tag");
   static_assert(ARRAY_TAG == NATIVE_ARRAY_TAG, "array tag");
