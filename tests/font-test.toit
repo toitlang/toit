@@ -155,3 +155,9 @@ test-missing-glyph-substitution:
     sans10.contains -1
   expect-throw "OUT_OF_RANGE":
     sans10.contains 0x110000
+  // The font has other characters that are close to this one.
+  expect-not
+    sans10.contains 0x7f
+  // Data that is too short for the header.
+  expect-throw "INVALID_ARGUMENT": Font [#[0x97, 0xf0, 0x17, 0x70, 8, 0, 0, 0xff]]
+  expect-throw "INVALID_ARGUMENT": Font [#[]]
