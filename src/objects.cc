@@ -254,11 +254,13 @@ void Array::roots_do(RootCallback* cb) {
   cb->do_roots(_root_at(_offset_from(0)), length());
 }
 
-word Stack::absolute_bci_at_preemption(Program* program, int method_bci) {
+word Stack::absolute_bci_at_preemption(Program* program, uint8* method_header, int* method_bci) {
+  // On Windows, the weak default can only be called from this file.
+  *method_bci = Interpreter::method_bci(program, method_header);
   // Check that the stack has both words.
   if (_stack_sp_addr() + 1 >= _stack_base_addr()) return -1;
   // Native code doesn't know where in the method it was preempted.
-  if (at(0) == native_frame_marker()) return method_bci;
+  if (at(0) == native_frame_marker()) return *method_bci;
   // Check that the frame marker is correct.
   if (at(0) != program->frame_marker()) return -1;
   // Get the bytecode pointer and convert it to an index.

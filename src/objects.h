@@ -976,8 +976,9 @@ class Stack : public HeapObject {
   word length() const { return _word_at(LENGTH_OFFSET); }
   word top() const { return _word_at(TOP_OFFSET); }
   word try_top() const { return _word_at(TRY_TOP_OFFSET); }
-  // Returns the $method_bci if the stack belongs to native code.
-  word absolute_bci_at_preemption(Program* program, int method_bci);
+  // Also gives the bci of the method with the $method_header, which is the
+  // result if the stack belongs to native code.
+  word absolute_bci_at_preemption(Program* program, uint8* method_header, int* method_bci);
 
   // We keep track of a single method that we have invoked, but where the
   // check for stack overflow and any necessary growth of the stack hasn't

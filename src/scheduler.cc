@@ -830,8 +830,8 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
           ASSERT(preemption_method_header_bcp);
           if (preemption_method_header_bcp) {
             Program* program = process->program();
-            int method = Interpreter::method_bci(program, preemption_method_header_bcp);
-            int bci = stack->absolute_bci_at_preemption(program, method);
+            int method = -1;
+            int bci = stack->absolute_bci_at_preemption(program, preemption_method_header_bcp, &method);
             if (bci >= 0) {
               profiler->register_method(method);
               profiler->increment(bci);
