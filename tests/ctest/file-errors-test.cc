@@ -38,6 +38,7 @@
 #include "../../src/primitive.h"
 #include "../../src/process.h"
 #include "../../src/process_group.h"
+#include "../../src/scheduler.h"
 #include "../../src/snapshot.h"
 #include "../../src/vm.h"
 
@@ -66,11 +67,15 @@ static Process* new_process(Program* program, ProcessGroup* group) {
   InitialMemoryManager manager;
   if (!manager.allocate()) FATAL("no memory");
   manager.global_variables = program->global_variables.copy();
+  Locker locker(VM::current()->scheduler()->mutex());
   return _new Process(program, group, null, &manager);
 }
 
 static void delete_process(ProcessGroup* group, Process* process) {
-  group->remove(process);
+  {
+    Locker locker(VM::current()->scheduler()->mutex());
+    group->remove(process);
+  }
   delete process;
 }
 
