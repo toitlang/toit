@@ -1156,7 +1156,7 @@ static std::string primitive_name(int module, int index) {
 }
 
 // The primitives are called directly, so the linker can see which ones are
-// used and drop the rest of the runtime. See native_module_stubs.cc for the
+// used and drop the rest of the runtime. See native_module_stubs.cc.in for the
 // primitives that a platform doesn't have.
 void NativeGenerator::emit_primitive_declarations() {
   std::set<std::pair<int, int>> primitives;

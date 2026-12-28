@@ -77,7 +77,7 @@ file(GLOB run_SRC
 )
 
 # Exclude files with a main(), and files that are not used in the compiler.
-list(FILTER toit_core_SRC EXCLUDE REGEX "/(toit|toit_run|toit_run_image|vessel|native_main|native_module_stubs|vm|objects_runtime).cc$")
+list(FILTER toit_core_SRC EXCLUDE REGEX "/(toit|toit_run|toit_run_image|vessel|native_main|vm|objects_runtime).cc$")
 list(REMOVE_ITEM toit_core_SRC ${run_SRC})
 
 # Executables with native code have a replacement for the bytecode loop, and they
@@ -347,11 +347,27 @@ if (NOT ${TOIT_IS_EMBEDDED})
   # Programs that have been compiled to native code are linked with
   # this. They provide the snapshot that the vessels get patched with.
   if (TOIT_NATIVE_SUPPORTED)
+    # One file with stubs for each of the modules in the MODULES macro.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS primitive.h)
+    file(READ primitive.h primitive_header)
+    string(REGEX MATCHALL "M\\([a-z0-9_]+, *MODULE_[A-Z0-9_]+\\)" primitive_modules "${primitive_header}")
+    if (NOT primitive_modules)
+      message(FATAL_ERROR "No primitive modules found in primitive.h")
+    endif()
+    set(native_stubs_SRC)
+    foreach(module ${primitive_modules})
+      string(REGEX REPLACE "M\\(([a-z0-9_]+),.*" "\\1" TOIT_STUB_MODULE "${module}")
+      string(REGEX REPLACE ".*(MODULE_[A-Z0-9_]+).*" "\\1" TOIT_STUB_ENTRIES "${module}")
+      set(stubs "${CMAKE_CURRENT_BINARY_DIR}/native_stubs/${TOIT_STUB_MODULE}_stubs.cc")
+      configure_file(native_module_stubs.cc.in "${stubs}" @ONLY)
+      list(APPEND native_stubs_SRC "${stubs}")
+    endforeach()
     add_library(
       toit_native_stubs
       STATIC
-      native_module_stubs.cc
+      ${native_stubs_SRC}
     )
+    target_include_directories(toit_native_stubs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
     add_library(
       toit_native_main

@@ -102,7 +102,7 @@ of the stack and does the same.
 
 Primitives are called directly, so the primitive tables are not needed, and
 only the primitives that a program uses are linked in. The ones that the
-platform doesn't have are stubs (`src/native_module_stubs.cc`). Calling them
+platform doesn't have are stubs (`src/native_module_stubs.cc.in`). Calling them
 throws `PRIMITIVE_LOOKUP_FAILED`, like it does for bytecodes.
 
 ## Types and hot code
