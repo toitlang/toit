@@ -37,7 +37,7 @@ main args:
     expect (output.contains "hello from the container")
     expect (output.contains "exit code: 0")
 
-    // Windows doesn't let another process change the mapped file.
+    // On Windows, the flash registry is only in memory.
     if system.platform != system.PLATFORM-WINDOWS:
       print "Start with another SDK"
       // As if the firmware had been updated since the installation.
@@ -50,7 +50,8 @@ main args:
       expect-not (output.contains "hello from the container")
 
     print "Install from another SDK"
-    file.delete "$test.tmp-dir/flash-registry"
+    if system.platform != system.PLATFORM-WINDOWS:
+      file.delete "$test.tmp-dir/flash-registry"
     file.delete "$test.tmp-dir/ota0/installed-images/$id"
     source.replace-version snapshot
     build-image test snapshot image
