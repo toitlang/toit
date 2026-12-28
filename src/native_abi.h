@@ -60,11 +60,27 @@ struct NativeContext;
 
 typedef void (*NativeFn)(NATIVE_PARAMS);
 
-#if defined(__clang__)
+// All jumps are tail calls. The generated code needs a compiler that guarantees
+// them. The runtime also works with older versions of GCC, which do them when
+// they optimize.
+#ifndef __has_cpp_attribute
+#define __has_cpp_attribute(attribute) 0
+#endif
+#if __has_cpp_attribute(clang::musttail)
 #define NATIVE_TAIL [[clang::musttail]] return
+#define NATIVE_GUARANTEES_TAIL_CALLS
+#elif __has_cpp_attribute(gnu::musttail)
+#define NATIVE_TAIL [[gnu::musttail]] return
+#define NATIVE_GUARANTEES_TAIL_CALLS
+#elif defined(__clang__)
+#error "Native code needs guaranteed tail calls, which Clang has since version 13"
 #else
 #define NATIVE_TAIL return
 #endif
+
+// Loops use this in place of the number of arguments if they never call their
+// block. No block takes that many. See 'check_loop_block' in native.cc.
+#define NATIVE_CHECK_LOOP_BLOCK 0xff
 
 // Most code runs rarely, so it is optimized for size. Hot code is left alone.
 #if defined(__clang__)
@@ -273,6 +289,7 @@ class NativeRuntime {
   // interpreter.h.
   static Object* start_address(Program* program, uint8_t* bcp);
   static int return_bci(Program* program, uint8_t* address);
+  static int method_bci(Program* program, uint8_t* header);
 
   static void stack_overflow(NATIVE_PARAMS);
   static void preempt(NATIVE_PARAMS);
@@ -300,8 +317,6 @@ class NativeRuntime {
   static void initializer_tail(NATIVE_PARAMS);
   static void load_global_dynamic(NATIVE_PARAMS);
   static void store_global_dynamic(NATIVE_PARAMS);
-  static void smi_repeat(NATIVE_PARAMS);
-  static void array_do(NATIVE_PARAMS);
   static void hash_do(NATIVE_PARAMS);
   static void pending_exception(NATIVE_PARAMS);
 

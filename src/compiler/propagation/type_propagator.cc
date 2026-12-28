@@ -1756,12 +1756,18 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     }
   OPCODE_END();
 
+  // The loops return null without calling the block if there is nothing to do.
+  // The generic code that follows doesn't have that case.
   OPCODE_BEGIN(INTRINSIC_SMI_REPEAT);
+    stack->push_null(program);
+    method->ret(propagator, stack);
     // Fall-through to generic case.
     stack->pop();
   OPCODE_END();
 
   OPCODE_BEGIN(INTRINSIC_ARRAY_DO);
+    stack->push_null(program);
+    method->ret(propagator, stack);
     // Fall-through to generic case.
     stack->pop();
   OPCODE_END();

@@ -254,9 +254,11 @@ void Array::roots_do(RootCallback* cb) {
   cb->do_roots(_root_at(_offset_from(0)), length());
 }
 
-word Stack::absolute_bci_at_preemption(Program* program) {
+word Stack::absolute_bci_at_preemption(Program* program, int method_bci) {
   // Check that the stack has both words.
   if (_stack_sp_addr() + 1 >= _stack_base_addr()) return -1;
+  // Native code doesn't know where in the method it was preempted.
+  if (at(0) == native_frame_marker()) return method_bci;
   // Check that the frame marker is correct.
   if (at(0) != program->frame_marker()) return -1;
   // Get the bytecode pointer and convert it to an index.
@@ -318,6 +320,11 @@ void Stack::roots_do(Program* program, RootCallback* cb) {
 // with the one in interpreter_native.cc.
 __attribute__((weak)) int Interpreter::return_bci(Program* program, uint8* return_address) {
   return program->absolute_bci_from_bcp(return_address);
+}
+
+// The same for the methods that are preempted.
+__attribute__((weak)) int Interpreter::method_bci(Program* program, uint8* method_header) {
+  return program->absolute_bci_from_bcp(method_header);
 }
 
 int Stack::frames_do(Program* program, FrameCallback* cb) {

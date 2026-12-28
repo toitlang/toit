@@ -232,6 +232,9 @@ class Interpreter {
   // walks stacks.
   static int return_bci(Program* program, uint8* return_address);
 
+  // The same for the method that a process is preempted in.
+  static int method_bci(Program* program, uint8* method_header);
+
   // The image of a program that is spawned from a snapshot. It is invalid if
   // the engine can't run the program, or if the snapshot is malformed.
   static ProgramImage spawn_image(const uint8* id, const uint8* snapshot, word length);

@@ -827,12 +827,15 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
       if (profiler && task && profiler->should_profile_task(task->id())) {
         Stack* stack = task->stack();
         if (stack) {
-          int bci = stack->absolute_bci_at_preemption(process->program());
           ASSERT(preemption_method_header_bcp);
-          if (bci >= 0 && preemption_method_header_bcp) {
-            int method = process->program()->absolute_bci_from_bcp(preemption_method_header_bcp);
-            profiler->register_method(method);
-            profiler->increment(bci);
+          if (preemption_method_header_bcp) {
+            Program* program = process->program();
+            int method = Interpreter::method_bci(program, preemption_method_header_bcp);
+            int bci = stack->absolute_bci_at_preemption(program, method);
+            if (bci >= 0) {
+              profiler->register_method(method);
+              profiler->increment(bci);
+            }
           }
         }
       }

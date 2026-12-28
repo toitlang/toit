@@ -236,6 +236,12 @@ int NativeRuntime::return_bci(Program* program, uint8* address) {
   return -1;
 }
 
+// Returns the original id of a method.
+int NativeRuntime::method_bci(Program* program, uint8* header) {
+  if (native_program_for(program) == null) return program->absolute_bci_from_bcp(header);
+  return original_bci(header) - Method::entry_offset();
+}
+
 bool NativeRuntime::run(Interpreter* interpreter, void* result) {
   Process* process = interpreter->process_;
   Program* program = process->program();
@@ -321,9 +327,23 @@ void NativeRuntime::stack_overflow(NATIVE_PARAMS) {
   NATIVE_TAIL throw_exception(sp, c, null, 0, null);
 }
 
+// The loop of an intrinsic is over before it has called its block, so nothing
+// has looked at how many arguments the block takes. The bytecodes always do that
+// first, and continue after the intrinsic if there are too many. The loop has
+// pushed the block and the address of the code after the intrinsic.
+static void check_loop_block(NATIVE_PARAMS) {
+  Method method(c->program->bytecodes, y >> 8);
+  void* after = POP();
+  DROP(1);
+  if (method.arity() > 2) GO(after, null, 0);
+  PUSH(c->null_object);  // The loop drops the result of the block.
+  CONTINUE();
+}
+
 // Blocks ignore the arguments they don't need. The generated code has the
 // method id and the number of arguments in y.
 void NativeRuntime::block_arguments(NATIVE_PARAMS) {
+  if ((y & 0xff) == NATIVE_CHECK_LOOP_BLOCK) NATIVE_TAIL check_loop_block(NATIVE_ARGS);
   Method method(c->program->bytecodes, y >> 8);
   word extra = (y & 0xff) - method.arity();
   if (extra < 0) NATIVE_TAIL block_failure(NATIVE_ARGS);
@@ -332,6 +352,7 @@ void NativeRuntime::block_arguments(NATIVE_PARAMS) {
 }
 
 void NativeRuntime::block_failure(NATIVE_PARAMS) {
+  if ((y & 0xff) == NATIVE_CHECK_LOOP_BLOCK) NATIVE_TAIL check_loop_block(NATIVE_ARGS);
   // The generated code has the method id and the number of arguments in y.
   Method method(c->program->bytecodes, y >> 8);
   word arguments = y & 0xff;
@@ -666,8 +687,11 @@ void NativeRuntime::virtual_fallback(NATIVE_PARAMS) {
   word offset = y >> 8;
   Object* receiver = STACK_AT(y & 0xff);
   int index = dispatch_index(c, receiver, offset);
-  // The entries for interface checks have no code. This is where they end up.
-  if (index >= 0 && c->native->dispatch_table[index] != virtual_fallback) {
+  if (index >= 0) {
+    // The compiler leaves out the methods that it knows are never called.
+    if (c->native->dispatch_table[index] == virtual_missing) {
+      FATAL("no native code for the method with selector offset %d", static_cast<int>(offset));
+    }
     GO(c->native->dispatch_table[index], x, y);
   }
   PUSH(receiver);
@@ -809,50 +833,6 @@ void NativeRuntime::halt(NATIVE_PARAMS) {
     interpreter->store_stack(sp);
     result_of(c) = Interpreter::Result(Interpreter::Result::RESET);
   }
-}
-
-// These intrinsics are loops. The block returns to the intrinsic itself,
-// which is in x. If the block takes too many arguments, it fails when it
-// is called, so we don't need to look at the code that follows the intrinsic.
-void NativeRuntime::smi_repeat(NATIVE_PARAMS) {
-  DROP(1);  // Drop last result of calling the block (or initial discardable value).
-  Object* current = STACK_AT(0);
-  int parameter_offset = 1 + Interpreter::FRAME_SIZE;
-  Object* block = STACK_AT(parameter_offset + 0);
-  word end = Smi::value(STACK_AT(parameter_offset + 1));
-  if (Smi::value(current) >= end) {
-    DROP(1);
-    DROP(1);  // Frame marker.
-    NativeFn next = reinterpret_cast<NativeFn>(POP());
-    DROP(1);
-    STACK_AT_PUT(0, c->null_object);
-    GO(next, null, 0);
-  }
-  STACK_AT_PUT(0, Smi::from(Smi::value(current) + 1));
-  PUSH(block);
-  PUSH(current);
-  GO(*from_block(c, block), x, 2);
-}
-
-void NativeRuntime::array_do(NATIVE_PARAMS) {
-  DROP(1);  // Drop last result of calling the block (or initial discardable value).
-  word current = Smi::value(STACK_AT(0));
-  int parameter_offset = 1 + Interpreter::FRAME_SIZE;
-  Object* block = STACK_AT(parameter_offset + 0);
-  word end = Smi::value(STACK_AT(parameter_offset + 1));
-  Array* backing = Array::cast(STACK_AT(parameter_offset + 2));
-  if (current >= end) {
-    DROP(1);
-    DROP(1);  // Frame marker.
-    NativeFn next = reinterpret_cast<NativeFn>(POP());
-    DROP(2);
-    STACK_AT_PUT(0, c->null_object);
-    GO(next, null, 0);
-  }
-  STACK_AT_PUT(0, Smi::from(current + 1));
-  PUSH(block);
-  PUSH(backing->at(current));
-  GO(*from_block(c, block), x, 2);
 }
 
 NativeRuntime::HashDoResult TAIL_SAFE_HELPER NativeRuntime::hash_do_step(
