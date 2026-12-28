@@ -126,6 +126,19 @@ bool Interpreter::fast_at(Process* process, Object* receiver, Object* arg, bool 
       Object* backing = instance->at(Instance::BYTE_ARRAY_COW_BACKING_INDEX);
       if (!is_byte_array(backing)) return false;
       byte_array = ByteArray::cast(backing);
+    } else if (class_id == program->list_slice_class_id()) {
+      Object* from_object = instance->at(Instance::LIST_SLICE_FROM_INDEX);
+      Object* to_object = instance->at(Instance::LIST_SLICE_TO_INDEX);
+      if (!is_smi(from_object) || !is_smi(to_object)) return false;
+      word from = Smi::value(from_object);
+      if (from < 0 || n >= Smi::value(to_object) - from) return false;
+      // The underlying list can be of any class that extends List, but
+      // everything else is rare. It is never a slice, so this doesn't recurse
+      // any further. The list could have become smaller, so it checks the index
+      // again.
+      Object* list = instance->at(Instance::LIST_SLICE_LIST_INDEX);
+      if (!is_instance(list) || Instance::cast(list)->class_id() != program->list_class_id()) return false;
+      return fast_at(process, list, Smi::from(from + n), is_put, value);
     } else {
       return false;
     }
@@ -201,6 +214,15 @@ bool Interpreter::fast_size(Process* process, Object* receiver, Smi** result) {
       if (!is_byte_array(backing)) return false;
       ByteArray::Bytes bytes(ByteArray::cast(backing));
       *result = Smi::from(bytes.length());
+      return true;
+    } else if (class_id == program->list_slice_class_id()) {
+      Object* from_object = instance->at(Instance::LIST_SLICE_FROM_INDEX);
+      Object* to_object = instance->at(Instance::LIST_SLICE_TO_INDEX);
+      if (!is_smi(from_object) || !is_smi(to_object)) return false;
+      word from = Smi::value(from_object);
+      word to = Smi::value(to_object);
+      if (from < 0 || from > to) return false;
+      *result = Smi::from(to - from);
       return true;
     } else {
       return false;
