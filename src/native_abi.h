@@ -281,6 +281,9 @@ class NativeRuntime {
   static void at_put(NATIVE_PARAMS);
   static void size(NATIVE_PARAMS);
   static void virtual_fallback(NATIVE_PARAMS);
+  // The empty slots of the generated dispatch tables. This is the only part of
+  // the runtime that is called with the top of the stack in 't'.
+  static void virtual_missing(NATIVE_PARAMS);
   static void as_failure(NATIVE_PARAMS);
   static void code_failure(NATIVE_PARAMS);
   static void block_failure(NATIVE_PARAMS);

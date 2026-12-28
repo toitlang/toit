@@ -1186,7 +1186,7 @@ void NativeGenerator::emit_tables() {
   for (int i = 0; i < dispatch_table.length(); i++) {
     int entry = dispatch_table[i];
     bool valid = entry >= 0 && has_virtual_entry(entry);
-    this->entry(valid ? virtual_label(entry) : std::string("NativeRuntime::virtual_fallback"));
+    this->entry(valid ? virtual_label(entry) : std::string("NativeRuntime::virtual_missing"));
   }
   line("};");
   line("");

@@ -36,6 +36,7 @@ set(NATIVE_TESTS
   lambda-test
   list-test
   map-test
+  missing-method-test
   monitor-test
   non-local-branch-regression-test
   non-local-branch-types-test

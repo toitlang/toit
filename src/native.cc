@@ -673,6 +673,15 @@ void NativeRuntime::virtual_fallback(NATIVE_PARAMS) {
   CALL(target);
 }
 
+// Virtual calls don't know whether there is a method in the slot they jump to,
+// so they never spill the top of the stack. The methods of other classes check
+// that they are the right one and spill it if they aren't. The empty slots
+// have to do the same.
+void NativeRuntime::virtual_missing(NATIVE_PARAMS) {
+  PUSH(t);
+  NATIVE_TAIL virtual_fallback(NATIVE_ARGS);
+}
+
 // The value is on the stack and the bci to report is in y.
 void NativeRuntime::as_failure(NATIVE_PARAMS) {
   PUSH(Smi::from(y));

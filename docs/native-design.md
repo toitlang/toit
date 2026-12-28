@@ -96,7 +96,9 @@ to `vtable[class_id + selector_offset]` and passes a key for the selector and
 arity in `y`. The method's virtual entry checks the key, so the call site
 doesn't need to. When the check fails, `NativeRuntime::virtual_fallback`
 looks the selector up in the program's own dispatch table, and calls the
-program's `lookup_failure` if the receiver doesn't have the method.
+program's `lookup_failure` if the receiver doesn't have the method. The empty
+slots of the table have `NativeRuntime::virtual_missing`, which spills the top
+of the stack and does the same.
 
 Primitives are called directly, so the primitive tables are not needed, and
 only the primitives that a program uses are linked in. The ones that the
