@@ -251,8 +251,10 @@ class Registries:
     registries.do: | name registry/Registry |
       registries-map[name] = registry.to-map
 
-    cache-file := cache.get-file-path "registries.yaml" : | store/FileStore | store.save #[]
-    file.write-contents --path=cache-file (yaml.encode registries-map)
+    // Other processes can read the file at any time, so it is replaced and not
+    // written in place.
+    cache.update "registries.yaml": | _ store/FileStore |
+      store.save (yaml.encode registries-map)
 
 
 abstract class Registry:
