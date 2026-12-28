@@ -460,7 +460,8 @@ inline bool native_box_double(NativeContext* c, double value, Object** result) {
   if (*c->allocation_limit - top <= NATIVE_DOUBLE_SIZE) return false;
   uintptr_t end = top + NATIVE_DOUBLE_SIZE;
   *c->allocation_top = end;
-  *reinterpret_cast<uintptr_t*>(end) = c->chunk_end_sentinel;
+  // The header of the next object goes here, so it must have the same type.
+  *reinterpret_cast<Object**>(end) = NATIVE_OBJECT(c->chunk_end_sentinel);
   Object* box = reinterpret_cast<Object*>(top + NATIVE_HEAP_TAG);
   *native_word_address(box, 0) = c->double_header;
   __builtin_memcpy(native_word_address(box, 1), &value, sizeof(double));
@@ -503,6 +504,13 @@ inline bool native_string_at(NativeContext* /*c*/, Object* string, Object* index
 
 #if defined(__aarch64__)
 
+// The stubs don't save x18, because it is reserved on some platforms.
+#if defined(__APPLE__)
+#define NATIVE_STUB_CLOBBERS "x16", "x17", "cc", "memory"
+#else
+#define NATIVE_STUB_CLOBBERS "x16", "x17", "x18", "cc", "memory"
+#endif
+
 inline __attribute__((always_inline)) Object** native_call_int_stub(Object** sp_, NativeContext* c_, intptr_t opcode) {
   register Object** r0 __asm__("x0") = sp_;
   register NativeContext* r1 __asm__("x1") = c_;
@@ -510,7 +518,7 @@ inline __attribute__((always_inline)) Object** native_call_int_stub(Object** sp_
   __asm__ volatile("mov x16, x30\n"
                    "bl " NATIVE_SYMBOL(toit_native_int_stub) "\n"
                    "mov x30, x16\n"
-                   : "+r"(r0) : "r"(r1), "r"(r2) : "x16", "x17", "cc", "memory");
+                   : "+r"(r0) : "r"(r1), "r"(r2) : NATIVE_STUB_CLOBBERS);
   return r0;
 }
 
@@ -521,7 +529,7 @@ inline __attribute__((always_inline)) Object** native_call_double_stub(Object** 
   __asm__ volatile("mov x16, x30\n"
                    "bl " NATIVE_SYMBOL(toit_native_double_stub) "\n"
                    "mov x30, x16\n"
-                   : "+r"(r0) : "r"(r1), "w"(d0) : "x16", "x17", "cc", "memory");
+                   : "+r"(r0) : "r"(r1), "w"(d0) : NATIVE_STUB_CLOBBERS);
   return r0;
 }
 

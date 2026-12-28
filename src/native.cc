@@ -718,6 +718,7 @@ void NativeRuntime::code_failure(NATIVE_PARAMS) {
   CALL(c->program->code_failure());
 }
 
+// The bci to report is in y. It is 0 if we don't know it.
 void NativeRuntime::program_failure(NATIVE_PARAMS) {
   PUSH(Smi::from(y));
   CALL(c->program->program_failure());
@@ -727,7 +728,8 @@ void NativeRuntime::primitive_failure(NATIVE_PARAMS) {
   CALL(c->program->primitive_lookup_failure());
 }
 
-// The number of arguments on the stack is in y.
+// The number of arguments on the stack is in y. The address in x is only for the
+// stack traces of failures.
 void NativeRuntime::lambda_tail(NATIVE_PARAMS) {
   Program* program = c->program;
   word bci_offset = y;

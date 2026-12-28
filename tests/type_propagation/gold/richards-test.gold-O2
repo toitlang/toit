@@ -254,7 +254,7 @@ Scheduler.schedule tests/type_propagation/richards-test.toit
  27[081] - branch T47
  30[016] - load local 2
  31[009] - load field local 67 // [{Scheduler}] -> {*}
- 33[060] - invoke virtual get id // [{*}] -> {Null_|LargeInteger_|SmallInteger_|ByteArray_}
+ 33[060] - invoke virtual get id // [{*}] -> {Null_|LargeInteger_|SmallInteger_}
  36[013] - store field, pop 5
  38[016] - load local 2
  39[009] - load field local 67 // [{Scheduler}] -> {*}
@@ -329,8 +329,8 @@ Scheduler.queue tests/type_propagation/richards-test.toit
  25[022] - load null
  26[013] - store field, pop 0
  28[017] - load local 3
- 29[009] - load field local 85 // [{Scheduler}] -> {Null_|LargeInteger_|SmallInteger_|ByteArray_}
- 31[048] - as class LargeInteger_(22 - 24) // [{Null_|LargeInteger_|SmallInteger_|ByteArray_}] -> {True|False}
+ 29[009] - load field local 85 // [{Scheduler}] -> {Null_|LargeInteger_|SmallInteger_}
+ 31[048] - as class LargeInteger_(22 - 24) // [{Null_|LargeInteger_|SmallInteger_}] -> {True|False}
  33[013] - store field, pop 1
  35[014] - load local 0
  36[009] - load field local 69 // [{Scheduler}] -> {*}

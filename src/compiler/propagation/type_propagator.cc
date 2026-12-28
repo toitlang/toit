@@ -334,7 +334,7 @@ void TypePropagator::propagate(TypeDatabase* types) {
 
   // Initialize Exception_.trace
   stack.push_byte_array(program(), true);
-  field(Smi::value(program()->task_class_id()), 1)->merge(this, stack.local(0));
+  field(Smi::value(program()->exception_class_id()), 1)->merge(this, stack.local(0));
   stack.pop();
 
   // Initialize Map fields. We allocate the map instances from within

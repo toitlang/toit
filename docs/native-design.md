@@ -14,9 +14,19 @@ This compiles the program and the system program to C++, compiles that with
 `clang++`, and links it with the runtime from the SDK. The result is a normal
 executable. `--native-source` writes the generated C++ instead.
 
-The C++ compiler has to guarantee tail calls, which Clang does. `TOIT_CXX`
-selects a different one. Native code is supported for 64-bit release builds
-on the host, except on Windows.
+Native code is always compiled with `-O2`, so asserts are off unless they are
+enabled with `--enable-asserts`. Native executables can't run or launch
+programs from snapshots, because they have no interpreter.
+
+The C++ compiler has to guarantee tail calls, which Clang does since version 13.
+`TOIT_CXX` is the path of the compiler to use. Linking also needs zlib and, on
+Linux, a static libstdc++.
+
+Native code is supported for 64-bit release builds on the host, except on
+Windows. Cross builds, debug builds and the Debian package don't support it. For
+SDKs that are built with link-time optimization, like the releases, the
+libraries for native code have normal code in them too, because the user's
+linker can't read anything else.
 
 ## One engine per executable
 
@@ -27,6 +37,7 @@ engines implement the same small interface, declared at the end of the
 - `run`: runs the current process until it yields, stops or is preempted.
 - `start_address`: the return address that processes and tasks start from.
 - `return_bci`: the bci that stack traces show for a return address.
+- `method_bci`: the bci that the profiler uses for a method.
 - `spawn_image`: the image of a program that is spawned from a snapshot.
 - `has_bytecodes`: whether the executable has the bytecode loop.
 
@@ -35,8 +46,8 @@ The bytecode engine is `src/interpreter_run.cc`, and the native engine is
 link `toit_interpreter`, and native executables link `toit_native_main`,
 which also has the native runtime (`src/native.cc`) and `main`
 (`src/native_main.cc`). Everything else is shared. The bytecode version of
-`return_bci` is a weak default in `src/objects.cc`, because the compiler also
-walks stacks.
+`return_bci` and `method_bci` are weak defaults in `src/objects.cc`, because the
+compiler also walks stacks.
 
 ## The ABI
 
@@ -56,8 +67,13 @@ the way they do for bytecodes. All functions have the same parameters:
 - `x` and `y`: scratch values whose meaning depends on the callee.
 - `t`: the top of the stack.
 
-The top of the stack is spilled before calling the runtime, which always sees
-the whole stack in memory. Return addresses are the addresses of functions,
+The rule for the top of the stack is that generated code has it in `t`, and the
+runtime has it in memory. Generated code spills it before it goes to the runtime,
+and the runtime loads it before it goes back. Virtual calls don't know which of
+the two they get to, so they never spill, and the code they get to must expect the
+top of the stack in `t`.
+
+Return addresses are the addresses of functions,
 which are aligned, so the garbage collector sees them as smis. Native frames
 have a constant frame marker, `Stack::native_frame_marker()`.
 
@@ -107,8 +123,12 @@ throws `PRIMITIVE_LOOKUP_FAILED`, like it does for bytecodes.
 ## Types and hot code
 
 The generator gets the types that the compiler propagated through the whole
-program (`TypeDatabase`), so it knows which classes each value can have. That
-decides what code it generates:
+program (`TypeDatabase`), so it knows which classes each value can have. Native
+code trusts them for memory safety. The interpreter still checks its operands, so
+a type that is wrong is harmless there, but it can corrupt the memory of a native
+program.
+
+The types decide what code we generate:
 
 - Arithmetic and comparisons skip the checks for what the operands can't be,
   and floats stay unboxed within a block.

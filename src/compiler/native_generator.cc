@@ -781,6 +781,12 @@ void NativeGenerator::find_blocks(MethodInfo* info) {
         entered_from(next + BRANCH_IF_TRUE_LENGTH, bcp);
       }
     }
+    if (opcode == INVOKE_LAMBDA_TAIL) {
+      // Nothing returns to this, but it is in the stack trace if the lambda gets
+      // too few arguments.
+      dead_continuations_.insert(next);
+      return_points_.insert(next);
+    }
     if (opcode == INTRINSIC_SMI_REPEAT || opcode == INTRINSIC_ARRAY_DO || opcode == INTRINSIC_HASH_DO) {
       // The blocks return to the intrinsic.
       has_label(bcp);
@@ -941,7 +947,6 @@ void NativeGenerator::find_hot_code(MethodInfo* info) {
 // forgets everything at any bytecode it doesn't know about.
 void NativeGenerator::find_float_temporaries(MethodInfo* info) {
   std::vector<bool> stack;  // Whether the elements are temporaries. Below it, nothing is.
-  uint8* continuation = null;
   auto pop = [&](int count) {
     while (count-- > 0 && !stack.empty()) stack.pop_back();
   };
@@ -952,13 +957,7 @@ void NativeGenerator::find_float_temporaries(MethodInfo* info) {
   };
   for (uint8* bcp : info->reachable) {
     Opcode opcode = static_cast<Opcode>(*bcp);
-    auto block = info->blocks.find(bcp);
-    if (block != info->blocks.end()) {
-      // Only the operation that leaves a temporary can get to its continuation.
-      bool is_target = branch_targets_.count(bci(bcp)) != 0;
-      if (bcp != continuation || block->second.entries != 0 || is_target) stack.clear();
-    }
-    continuation = null;
+    if (info->blocks.count(bcp) != 0) stack.clear();
     switch (opcode) {
       case LOAD_LOCAL:
         load_local(bcp[1]);
@@ -1013,7 +1012,6 @@ void NativeGenerator::find_float_temporaries(MethodInfo* info) {
         }
         pop(2);
         stack.push_back(true);
-        continuation = bcp + opcode_length[opcode];
         break;
       }
       default:
@@ -2488,7 +2486,7 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
       });
       break;
     case INVOKE_LAMBDA_TAIL:
-      emit_runtime("lambda_tail", "nullptr", byte1);
+      emit_runtime("lambda_tail", address_of(label(next)), byte1);
       break;
     case INVOKE_INITIALIZER_TAIL:
       emit_runtime("initializer_tail", "nullptr", static_cast<word>(bcp[2]) << 16 | bcp[1]);
