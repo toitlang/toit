@@ -367,11 +367,34 @@ if (NOT ${TOIT_IS_EMBEDDED})
   # Programs that have been compiled to native code are linked with
   # this. They provide the snapshot that the vessels get patched with.
   if (TOIT_NATIVE_SUPPORTED)
+    # The stubs of each module of primitives are in an object file of their own.
+    # The linker of macOS doesn't look for a function again once a stub has
+    # defined it. If they were all in one file, then a program with a primitive
+    # that the platform doesn't have could get the stubs of other modules too.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/primitive.h")
+    file(READ primitive.h TOIT_PRIMITIVE_H)
+    string(REGEX MATCHALL "M\\([a-z0-9_]+, *MODULE_[A-Z0-9_]+\\)" TOIT_PRIMITIVE_MODULES "${TOIT_PRIMITIVE_H}")
+    if (NOT TOIT_PRIMITIVE_MODULES)
+      message(FATAL_ERROR "Couldn't find the modules in primitive.h")
+    endif()
+    set(TOIT_NATIVE_STUBS_SRC)
+    foreach(module ${TOIT_PRIMITIVE_MODULES})
+      string(REGEX REPLACE "M\\(([a-z0-9_]+), *(MODULE_[A-Z0-9_]+)\\)" "\\1;\\2" module "${module}")
+      list(GET module 0 name)
+      list(GET module 1 entries)
+      set(source "${CMAKE_CURRENT_BINARY_DIR}/native_module_stubs/${name}.cc")
+      file(CONFIGURE OUTPUT "${source}" @ONLY CONTENT
+"#define NATIVE_STUB_MODULES(M) M(@name@, @entries@)
+#include \"native_module_stubs.cc\"
+")
+      list(APPEND TOIT_NATIVE_STUBS_SRC "${source}")
+    endforeach()
     add_library(
       toit_native_stubs
       STATIC
-      native_module_stubs.cc
+      ${TOIT_NATIVE_STUBS_SRC}
     )
+    target_include_directories(toit_native_stubs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
     # Native executables have the stub instead of the bytecode loop. The
     # firmware of host envelopes is linked with the bytecode loop instead, so
