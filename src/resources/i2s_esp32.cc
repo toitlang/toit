@@ -18,9 +18,11 @@
 #ifdef TOIT_ESP32
 
 #include <driver/i2s_std.h>
+#include <esp_clk_tree.h>
 #include <esp_log.h>
 #include "freertos/FreeRTOS.h"
 #include <freertos/queue.h>
+#include <hal/i2s_ll.h>
 #include <rom/ets_sys.h>
 
 #include "../objects_inline.h"
@@ -71,10 +73,12 @@ class I2sResource: public EventQueueResource {
   I2sResource(I2sResourceGroup* group,
               i2s_chan_handle_t tx_handle,
               i2s_chan_handle_t rx_handle,
-              QueueHandle_t queue)
+              QueueHandle_t queue,
+              bool is_master)
     : EventQueueResource(group, queue)
     , tx_handle_(tx_handle)
-    , rx_handle_(rx_handle) {
+    , rx_handle_(rx_handle)
+    , is_master_(is_master) {
     spinlock_initialize(&spinlock_);
   }
 
@@ -96,6 +100,7 @@ class I2sResource: public EventQueueResource {
 
   i2s_chan_handle_t tx_handle() const { return tx_handle_; }
   i2s_chan_handle_t rx_handle() const { return rx_handle_; }
+  bool is_master() const { return is_master_; }
 
   // GPIO pins reserved by this channel (mclk/sck/ws/tx/rx).
   GpioPins& owned_pins() { return owned_pins_; }
@@ -167,6 +172,7 @@ class I2sResource: public EventQueueResource {
 
   i2s_chan_handle_t tx_handle_;
   i2s_chan_handle_t rx_handle_;
+  bool is_master_;
   mutable spinlock_t spinlock_;
   word pending_event_ = 0;
   State state_ = UNITIALIZED;
@@ -314,7 +320,7 @@ PRIMITIVE(create) {
 
   bool successful_return = false;
 
-  I2sResource* resource = new (resource_memory) I2sResource(group, tx_handle, rx_handle, queue);
+  I2sResource* resource = new (resource_memory) I2sResource(group, tx_handle, rx_handle, queue, is_master);
   // From now on, it's the resource that is responsible for releasing resources.
   handed_to_resource = true;
   // The reservation now belongs to the resource and is released on close.
@@ -438,8 +444,31 @@ PRIMITIVE(configure) {
     };
 
 #ifdef SOC_I2S_HW_VERSION_2
-    if (mclk_is_input) std_cfg.clk_cfg.clk_src = I2S_CLK_SRC_EXTERNAL;
-    std_cfg.clk_cfg.ext_clk_freq_hz = static_cast<uint32>(external_frequency);
+    if (mclk_is_input) {
+      std_cfg.clk_cfg.clk_src = I2S_CLK_SRC_EXTERNAL;
+      std_cfg.clk_cfg.ext_clk_freq_hz = static_cast<uint32>(external_frequency);
+    }
+#ifdef SOC_I2S_SUPPORTS_XTAL
+    else {
+      uint32_t default_sclk = 0;
+      if (esp_clk_tree_src_get_freq_hz(
+              static_cast<soc_module_clk_t>(I2S_CLK_SRC_DEFAULT),
+              ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED,
+              &default_sclk) == ESP_OK) {
+        // Mirror i2s_std_calculate_clock() in ESP-IDF: master derives mclk
+        // from sample_rate * mclk_multiple, while slave fixes bclk_div = 8
+        // over 2 slots (mclk = sample_rate * 2 * bits_per_sample * 8).
+        // Fall back to XTAL when the default clock source would exceed the
+        // 8-bit integer divider limit (I2S_LL_CLK_FRAC_DIV_N_MAX == 256).
+        uint64 mclk = resource->is_master()
+            ? static_cast<uint64>(sample_rate) * toit_mclk_multiplier
+            : static_cast<uint64>(sample_rate) * 2 * bits_per_sample * 8;
+        if (mclk > 0 && default_sclk / mclk >= I2S_LL_CLK_FRAC_DIV_N_MAX) {
+          std_cfg.clk_cfg.clk_src = I2S_CLK_SRC_XTAL;
+        }
+      }
+    }
+#endif
 #endif
     std_cfg.clk_cfg.mclk_multiple = mclk_multiple;
 

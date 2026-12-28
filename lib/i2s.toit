@@ -27,6 +27,15 @@ The ESP32S2 has one I2S peripheral. Only pins 18, 19, and 20 can be used as
 The channels on the peripheral are not independent. It's not possible to have two
   simplex channels on the same peripheral.
 
+On the original ESP32 (`I2S HW v1`), operating as a transmit slave with an
+  external clock master running on an independent oscillator has a known
+  silicon limitation: phase drift between the external `SCK`/`WS` signals and
+  the internal clock can occasionally cause the transmitter to emit an isolated
+  all-zero frame while still consuming the sample from the FIFO (see
+  https://github.com/espressif/esp-idf/issues/15275). Prefer configuring the
+  original ESP32 as the clock master when transmitting, or use a newer variant
+  such as ESP32-S3, ESP32-C3, or ESP32-C6 when TX-slave operation is required.
+
 # Other ESP32 variants
 The ESP32C3, and ESP32C6 have one I2S peripheral. There are no restrictions on
   which pins can be used for the master clock. The master clock can be used as
@@ -429,9 +438,20 @@ class Bus:
     or 1152. If none is given, it defaults to 384 for 24 bits per sample and
     256 otherwise. If the bits-per-sample is 24 bits, then the multiplier must
     be a multiple of 3.
-  The $mclk-multiplier is mostly revelant if a mclk pin was provided, but can
-    also be used to allow slower sample-rates: a higher multiplier allows for
-    a slower frequency.
+  The $mclk-multiplier is mostly relevant if a mclk pin was provided, but in
+    master mode it can also be used to allow slower sample rates: a higher
+    multiplier allows for a slower frequency.
+  In slave mode on ESP32 platforms, ESP-IDF derives the internal clock from the
+    bit clock (`sample-rate * 2 * bits-per-sample * 8`) rather than
+    $mclk-multiplier, so $mclk-multiplier does not affect the minimum sample
+    rate. Because the integer clock divider is 8-bit (`< 256`), the original
+    ESP32 and ESP32-S2 (using the 160 MHz PLL clock) require
+    `sample-rate * bits-per-sample > 39_062` in slave mode (for example, at
+    least ~4.9 kHz for 8-bit or ~2.5 kHz for 16-bit). Newer variants (ESP32-S3,
+    ESP32-C3, ESP32-C6, etc.) automatically fall back to the 40 MHz XTAL clock
+    source when the default PLL divider would overflow, lowering the minimum
+    sample rate by a factor of 4 (for example, down to ~1.25 kHz for 8-bit or
+    ~611 Hz for 16-bit in slave mode).
   If the $mclk-external-frequency is set to a value and a mclk pin was provided, then
     the master clock is read from the mclk pin. This is only supported on some ESP32
     variants. The $mclk-external-frequency value must be higher than the clock

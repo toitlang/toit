@@ -34,7 +34,6 @@ set(TOIT_SKIP_TESTS
   i2s-board1.toit-esp32-pcm32-inmonoleft
   i2s-board1.toit-esp32-pcm32-mclk
   i2s-test.toit-esp32s3
-  i2s-board1.toit-esp32s3-msb16-writer-fast-slave
   i2s-board1.toit-esp32s3-pcm16-outstereoleft
   i2s-board1.toit-esp32s3-pcm16-outstereoright
   i2s-board1.toit-esp32s3-pcm16-outmonoboth
@@ -45,27 +44,17 @@ set(TOIT_SKIP_TESTS
   i2s-board1.toit-esp32-msb32
   i2s-board1.toit-esp32-pcm32
   i2s-board1.toit-esp32-pcm16-outmonoright
-  i2s-board1.toit-esp32s3-msb16
-  i2s-board1.toit-esp32s3-pcm16-outmonoleft
   i2s-board1.toit-esp32-pcm16
   i2s-board1.toit-esp32-pcm8
   i2s-board1.toit-esp32-pcm16-inmonoleft
   i2s-board1.toit-esp32-pcm16-inmonoright
   i2s-board1.toit-esp32-pcm16-outmonoleft
-  i2s-board1.toit-esp32-philips16-slave
-  i2s-board1.toit-esp32-philips16-writer
   i2s-board1.toit-esp32-philips16-writer-slave
-  i2s-board1.toit-esp32-philips16-fast-slave
   i2s-board1.toit-esp32-philips24
-  i2s-board1.toit-esp32-philips24-slave
   i2s-board1.toit-esp32-msb16-writer-fast-slave
   # The plain philips16 variant can corrupt the classic ESP32's deep-sleep boot
   # state and leave it boot-looping on a garbage wake stub.
   i2s-board1.toit-esp32-philips16
-  # Broken on the esp32s3 (same esp-idf I2S issue). Consistently failing in the
-  # nightly (6/6) and reproduced locally.
-  i2s-board1.toit-esp32s3-pcm8
-  i2s-board1.toit-esp32s3-msb8-slave
   # Flaky on the esp32s3 (~1/6 nightlies); the esp32 variant is already skipped
   # above. Same esp-idf I2S issue (#15275). Mostly passes but unreliable, and the
   # failure did not reproduce locally (12/12), so we skip rather than chase it.
