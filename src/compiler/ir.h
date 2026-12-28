@@ -1618,9 +1618,15 @@ class ReferenceLocal : public Reference {
   int block_depth() const { return block_depth_; }
   bool is_block() const { return target()->is_block(); }
 
+  /// Whether the local can't be null here, even if its type is nullable.
+  /// Computed by [mark_non_null_references].
+  bool is_non_null() const { return is_non_null_; }
+  void set_is_non_null(bool value) { is_non_null_ = value; }
+
  private:
   Local* target_;
   int block_depth_;
+  bool is_non_null_ = false;
 };
 
 class ReferenceBlock : public ReferenceLocal {
