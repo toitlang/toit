@@ -161,9 +161,15 @@ class Font : public SimpleResource {
      for (int i = 0; i < block_count_; i++) {
        delete blocks_[i];
      }
-     delete blocks_;
+     delete[] blocks_;
      blocks_ = null;
+     if (external_size_ != 0) {
+       resource_group()->process()->unregister_external_allocation(external_size_);
+     }
    }
+
+   // Hands over the accounting for memory that is owned by the blocks.
+   void add_external_size(word size) { external_size_ += size; }
 
    // Returns false on allocation error.
    bool add(const FontBlock* block) {
@@ -183,6 +189,7 @@ class Font : public SimpleResource {
    // Null terminated array of block pointers.
    const FontBlock* const* blocks_;
    int block_count_;
+   word external_size_ = 0;
    static const int _CACHE_SIZE = 32;
    static const int _CACHE_GRANULARITY_BITS = 3;
    static const int _CACHE_GRANULARITY = 1 << _CACHE_GRANULARITY_BITS;
