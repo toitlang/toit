@@ -31,10 +31,12 @@ test-block-it:
   results := []
   [1, 2].do:
     it += 10
-    get := (:: it).call it
-    results.add get
+    // The inner lambda has an explicit parameter, so it captures the enclosing block's 'it'.
+    inc := :: | d | it += d
     results.add it
-  expect-equals [11, 11, 12, 12] results
+    inc.call 100
+    results.add it
+  expect-equals [11, 111, 12, 112] results
 
   results = []
   [1, 2].do: | x |
