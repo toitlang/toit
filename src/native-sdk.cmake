@@ -69,6 +69,11 @@ if (APPLE)
 else()
   list(PREPEND TOIT_NATIVE_LINK_FLAGS "-Wl,--as-needed")
 endif()
+if (TOIT_IS_CROSS)
+  # All the programs of cross builds are linked statically,
+  # so they run with any version of the system libraries.
+  list(PREPEND TOIT_NATIVE_LINK_FLAGS "-static")
+endif()
 
 # Static libraries depend on each other, which the
 # linker only handles if it sees them in the right order.
@@ -100,6 +105,9 @@ set(TOIT_NATIVE_COMPILE_FLAGS
 
 # The system program is native code too. It goes through the same steps as
 # the programs in the executables, so it is only compiled once if we can.
+# Cross builds can't run their compiler, and their native runtime is only for
+# the firmware of their envelopes, which has a system program of its own.
+if (NOT TOIT_IS_CROSS)
 set(TOIT_NATIVE_SYSTEM_SOURCE "${TOIT_SDK_SOURCE_DIR}/system/extensions/host/toit.run.toit")
 set(TOIT_NATIVE_SYSTEM_OBJECT "${TOIT_NATIVE_DIR}/system.o")
 
@@ -160,7 +168,14 @@ else()
   list(PREPEND TOIT_NATIVE_LINK_FLAGS "@SDK@/system.cc")
   set(TOIT_NATIVE_SYSTEM_OUTPUT "${TOIT_NATIVE_SYSTEM_CC}")
 endif()
+endif()  # NOT TOIT_IS_CROSS
 
+# The generated code must use the floating-point ABI and the instructions of
+# the runtime it is linked with.
+if (DEFINED ARM_CPU_FLAGS)
+  separate_arguments(TOIT_NATIVE_ARM_CPU_FLAGS UNIX_COMMAND "${ARM_CPU_FLAGS}")
+  list(APPEND TOIT_NATIVE_COMPILE_FLAGS ${TOIT_NATIVE_ARM_CPU_FLAGS})
+endif()
 string(REPLACE ";" " " TOIT_NATIVE_COMPILE_LINE "${TOIT_NATIVE_COMPILE_FLAGS}")
 string(REPLACE ";" " " TOIT_NATIVE_LINK_LINE "${TOIT_NATIVE_LINK_FLAGS}")
 file(GENERATE

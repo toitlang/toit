@@ -151,6 +151,11 @@ add_test(
 )
 
 # Runs the firmware of the host envelope in all the ways it can be extracted.
+if (CMAKE_SIZEOF_VOID_P EQUAL 4)
+  set(ENVELOPE_TARGET host32)
+else()
+  set(ENVELOPE_TARGET host)
+endif()
 add_test(
   NAME "tests/native/firmware-test"
   COMMAND "${CMAKE_COMMAND}" -E env
@@ -158,7 +163,7 @@ add_test(
       "TOIT_CXX=${TOIT_NATIVE_CXX}"
       "ENVELOPE=${CMAKE_BINARY_DIR}/firmware.envelope"
       "NATIVE_DIR=${CMAKE_BINARY_DIR}/sdk/lib/toit/native"
-      bash "${TOIT_SDK_SOURCE_DIR}/tests/cross/run-envelope-tests.sh" host
+      bash "${TOIT_SDK_SOURCE_DIR}/tests/cross/run-envelope-tests.sh" ${ENVELOPE_TARGET}
   CONFIGURATIONS slow
 )
 set_tests_properties("tests/native/firmware-test" PROPERTIES TIMEOUT 1200)

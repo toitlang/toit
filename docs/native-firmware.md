@@ -19,8 +19,8 @@ toit tool firmware -e firmware.envelope container install my-app main.toit
 toit tool firmware -e firmware.envelope flash --combine --port /dev/ttyUSB0
 ```
 
-For native code on an ESP32-C3 with 4 MB of flash, leave the interpreter out too,
-so the firmware fits:
+For native code on an ESP32-C3 or ESP32-C6 with 4 MB of flash, leave the
+interpreter out too, so the firmware fits:
 
 ```
 toit tool firmware -e firmware.envelope flash --combine --native --no-interpreter --port /dev/ttyUSB0
@@ -65,25 +65,24 @@ with, so an update that is too big for them fails.
 
 | | `--combine` | `--native` |
 |---|---|---|
-| ESP32-C3 | yes | yes, with native support in the envelope |
-| ESP32, ESP32-C6, ESP32-S2, ESP32-S3 | yes | no |
-| Host envelopes for x86-64 and ARM64 | yes | yes, with native support in the envelope |
-| Other host envelopes | yes | no |
+| ESP32-C3, ESP32-C6 | yes | yes, with native support in the envelope |
+| ESP32, ESP32-S2, ESP32-S3 | yes | no |
+| Host envelopes | yes | yes, with native support in the envelope |
 | EC618, nRF5340 | no | no |
 
 `toit tool firmware -e firmware.envelope show` tells whether an envelope has
-native support. To build one that has it, use `make esp32c3 ESP32_NATIVE_SUPPORT=1`.
-For a host envelope, `toit tool firmware native-support add` adds it from the
-`lib/toit/native` folder of the SDK.
+native support. To build one that has it, use `make esp32c3 ESP32_NATIVE_SUPPORT=1`
+(or `esp32c6`). For a host envelope, `toit tool firmware native-support add` adds it
+from the `lib/toit/native` folder of the SDK.
 
 The version of the SDK must be the version of the envelope, and envelopes with
 a system program of their own don't support these options.
 
 ## The tools for native firmware
 
-`--native` compiles C++ code, so for the ESP32-C3 it needs two tools that don't
-come with the SDK. The firmware tool finds them if they are installed with ESP-IDF,
-or if they are in the `PATH`:
+`--native` compiles C++ code, so for the ESP32-C3 and the ESP32-C6 it needs two
+tools that don't come with the SDK. The firmware tool finds them if they are
+installed with ESP-IDF, or if they are in the `PATH`:
 
 - A `clang++` that can compile for RISC-V. This is either Espressif's
   (`idf_tools.py install esp-clang`), or LLVM's, but not the one from Apple.
@@ -93,7 +92,9 @@ or if they are in the `PATH`:
   envelope was built with, and the firmware tool tells you which one that is. Set
   `TOIT_NATIVE_LINKER` to use a specific `riscv32-esp-elf-g++`.
 
-Host envelopes only need `clang++`.
+Host envelopes only need `clang++`, and 32-bit ARM needs version 20 or later of
+it. The envelopes for other architectures also need `lld` and the sysroot that
+they were built with, and the firmware tool tells you where to get that.
 
 ## Programs and their sources
 

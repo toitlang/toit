@@ -193,22 +193,37 @@ set(EXTERNAL_TOIT_LIBS)
 include(tools/external.cmake)
 
 # Native code is built for the host with the SDK, and for now
-# it is only supported for the normal 64-bit release builds.
+# it is only supported for the normal release builds. Cross builds
+# have the native runtime, so the firmware of their envelopes can be
+# extracted as native code.
 set(TOIT_NATIVE_SUPPORTED FALSE)
-if (NOT ${TOIT_IS_EMBEDDED} AND NOT ${TOIT_IS_CROSS} AND NOT WIN32 AND
-    "${CMAKE_BUILD_TYPE}" STREQUAL "Release" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-  set(TOIT_NATIVE_SUPPORTED TRUE)
+if (NOT ${TOIT_IS_EMBEDDED} AND NOT WIN32 AND "${CMAKE_BUILD_TYPE}" STREQUAL "Release")
   include(CheckCXXCompilerFlag)
+  # Clang fails with an internal error if it can't do a tail call that it has
+  # to guarantee. For 32-bit ARM it can do them since version 20. Native code
+  # can't be Thumb code, see native_abi.h.
   include(CheckCXXSourceCompiles)
-  # The runtime for native code is all tail calls.
+  set(TOIT_SAVED_TRY_COMPILE_TARGET_TYPE "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+  set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
   check_cxx_source_compiles("
-    #if defined(__clang__) && !__has_cpp_attribute(clang::musttail)
+    #if defined(__thumb__)
     #error
     #endif
-    int main() { return 0; }" TOIT_HAS_TAIL_CALLS)
-  if (NOT TOIT_HAS_TAIL_CALLS)
-    set(TOIT_NATIVE_SUPPORTED FALSE)
-    message(WARNING "Building without support for native code, because the compiler can't guarantee tail calls")
+    #if defined(__clang__)
+    #define TAIL [[clang::musttail]] return
+    #else
+    #define TAIL return
+    #endif
+    typedef void (*Fn)(void**, void*, void*, long, void*);
+    void tail(void** sp, void* c, void* x, long y, void* t) {
+      void* top = *(sp++);
+      TAIL reinterpret_cast<Fn>(t)(sp, c, x, y, top);
+    }" TOIT_HAS_TAIL_CALLS)
+  set(CMAKE_TRY_COMPILE_TARGET_TYPE "${TOIT_SAVED_TRY_COMPILE_TARGET_TYPE}")
+  if (TOIT_HAS_TAIL_CALLS)
+    set(TOIT_NATIVE_SUPPORTED TRUE)
+  else()
+    message(WARNING "Building without support for native code, because the compiler can't guarantee tail calls or makes Thumb code")
   endif()
   # Users link native code with the libraries in the SDK, and their linker
   # doesn't understand the files that compilers write for link-time optimization.

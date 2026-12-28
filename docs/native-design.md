@@ -19,17 +19,17 @@ Native code is always compiled with `-O2`, so asserts are off unless they are
 enabled with `--enable-asserts`. Native executables can't run or launch
 programs from snapshots, because they have no interpreter.
 
-The C++ compiler has to guarantee tail calls, which Clang does since version 13.
-`TOIT_CXX` is the path of the compiler to use. Linking also needs zlib and, on
-Linux, a static libstdc++.
+The C++ compiler has to guarantee tail calls, which Clang does since version 13,
+and for 32-bit ARM since version 20. `TOIT_CXX` is the path of the compiler to
+use. Linking also needs zlib and, on Linux, a static libstdc++.
 
-Native code is supported for 64-bit release builds on Linux and macOS, except for
-cross builds, and on the ESP32-C3. It isn't supported on Windows, or on the Xtensa
-chips (the ESP32, the ESP32-S2 and the ESP32-S3), because Clang doesn't implement
-tail calls for Xtensa. The Debian package doesn't support it either. For SDKs that
-are built with link-time optimization, like the releases, the libraries for native
-code have normal code in them too, because the user's linker can't read anything
-else.
+Native code is supported for release builds on Linux and macOS, on x86, x86-64,
+ARM, ARM64 and RISC-V, and on the ESP32-C3 and the ESP32-C6. It isn't supported
+on Windows, or on the Xtensa chips (the ESP32, the ESP32-S2 and the ESP32-S3),
+because Clang doesn't implement tail calls for Xtensa. The Debian package doesn't
+support it either. For SDKs that are built with link-time optimization, like the
+releases, the libraries for native code have normal code in them too, because the
+user's linker can't read anything else.
 
 ## Engines
 
@@ -187,18 +187,20 @@ ESP32-C3, there is only room for one or two small ones in the standard app
 partition. Combining is what makes native firmware small. See
 [native-firmware.md](native-firmware.md) for how to use this and for the sizes.
 
-Native extraction of ESP32 firmware is only for the ESP32-C3, and it needs an
-envelope with native support, which `make esp32c3 ESP32_NATIVE_SUPPORT=1` builds.
-`toit tool firmware show` tells whether an envelope has it. The native support comes from
+Native extraction of ESP32 firmware is only for the RISC-V chips, the ESP32-C3
+and the ESP32-C6, and it needs an envelope with native support, which `make
+esp32c3 ESP32_NATIVE_SUPPORT=1` (or `esp32c6`) builds. `toit tool
+firmware show` tells whether an envelope has it. The native support comes from
 a second build of the firmware with the native runtime and without generated
 code. It has the libraries without debug information, the linker scripts, and
 a recipe with the commands to compile the generated code, link it, and make
 the firmware image (`toolchains/idf/components/toit/native_support.py`). The
 firmware tool runs the recipe with a clang++ for RISC-V, the ESP-IDF linker,
-and esptool. ESP-IDF's linker scripts don't work with LLVM's linker. Native firmware has the bytecode
-loop too, so it runs the containers without sources as bytecodes, and
-containers can still be installed on it. With `--no-interpreter`, the
-firmware is linked with the stub instead, which makes it smaller, but then
+and esptool. ESP-IDF's linker scripts don't work with LLVM's linker.
+
+Native firmware has the bytecode loop too, so it runs the containers without
+sources as bytecodes, and containers can still be installed on it. With
+`--no-interpreter`, the firmware is linked with the stub instead, which makes it smaller, but then
 all its containers must have their sources, and containers that aren't in
 the firmware can't be installed. The recipe names the library with the
 bytecode loop and the stub that replaces it.
