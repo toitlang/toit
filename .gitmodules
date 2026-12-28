@@ -1,6 +1,6 @@
 [submodule "third_party/esp-idf"]
 	path = third_party/esp-idf
-	url = https://github.com/close2/esp-idf.git
+	url = https://github.com/toitware/esp-idf.git
 	branch = patch-head-6.1.1
 	ignore = untracked
 [submodule "third_party/luatos-soc-ec618"]
