@@ -95,7 +95,7 @@ uword OldSpace::allocate_in_new_chunk(uword size) {
   ASSERT(top_ == 0);  // Space is flushed.
   // Allocate new chunk.  After a certain heap size we start allocating
   // multi-page chunks to improve fragmentation.
-  int tracking_size = tracking_allocations_ ? 0 : PromotedTrack::header_size();
+  int tracking_size = tracking_allocations_ ? PromotedTrack::header_size() : 0;
   word max_expansion_signed = heap_->max_external_allocation();
   if (max_expansion_signed > 0) {
     uword max_expansion = max_expansion_signed;
