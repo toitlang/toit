@@ -19,6 +19,7 @@
 
 #include <sys/epoll.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <signal.h>
@@ -29,35 +30,6 @@
 #include "epoll_linux.h"
 
 namespace toit {
-
-enum {
-  kAdd,
-  kRemove,
-};
-
-bool write_full(int fd, uint8_t* data, word length) {
-  word offset = 0;
-  while (offset < length) {
-    word wrote = write(fd, data + offset, length - offset);
-    if (wrote < 0 && errno != EINTR) {
-      return false;
-    }
-    offset += wrote;
-  }
-  return true;
-}
-
-bool read_full(int fd, uint8_t* data, word length) {
-  word offset = 0;
-  while (offset < length) {
-    word wrote = read(fd, data + offset, length - offset);
-    if (wrote < 0 && errno != EINTR) {
-      return false;
-    }
-    offset += wrote;
-  }
-  return true;
-}
 
 bool EpollEventSourceBase::start() {
   if (epoll_fd_ != -1) FATAL("already started");
@@ -76,13 +48,6 @@ bool EpollEventSourceBase::start() {
   control_read_ = fds[0];
   control_write_ = fds[1];
 
-  epoll_event event = {0, {0}};
-  event.events = EPOLLIN | EPOLLOUT;
-  event.data.fd = control_read_;
-  if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, control_read_, &event) == -1) {
-    FATAL("failed to register close fd: %d\n", errno);
-  }
-
   return spawn();
 }
 
@@ -96,87 +61,53 @@ void EpollEventSourceBase::stop() {
 
 
 void EpollEventSourceBase::on_register_resource(Locker& locker, Resource* resource) {
-  uint64_t cmd = fd_for_resource(resource);
-  cmd <<= 32;
-  cmd |= kAdd;
-  if (!write_full(control_write_, reinterpret_cast<uint8_t*>(&cmd), sizeof(cmd))) {
-    FATAL("failed to send 0x%llx to epoll: %d", cmd, errno);
+  int fd = fd_for_resource(resource);
+  epoll_event event = {0, {0}};
+  event.events = EPOLLIN | EPOLLOUT | EPOLLET;
+  event.data.fd = fd;
+  if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, fd, &event) == -1) {
+    FATAL("failed to add 0x%x to epoll: %d", fd, errno);
   }
 }
 
 void EpollEventSourceBase::on_unregister_resource(Locker& locker, Resource* resource) {
-  uint64_t cmd = fd_for_resource(resource);
-  cmd <<= 32;
-  cmd |= kRemove;
-  if (!write_full(control_write_, reinterpret_cast<uint8_t*>(&cmd), sizeof(cmd))) {
-    FATAL("failed to send 0x%llx to epoll: %d", cmd, errno);
+  int fd = fd_for_resource(resource);
+  if (epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, null) == -1) {
+    FATAL("failed to remove 0x%x from epoll: %d", fd, errno);
   }
+  on_removed(locker, resource);
 }
 
 void EpollEventSourceBase::entry() {
   while (true) {
-    epoll_event event;
-    int ready = epoll_wait(epoll_fd_, &event, 1, -1);
-    switch (ready) {
-      case 1: {
-        if (event.data.fd == control_read_) {
-          if (event.events & EPOLLHUP) {
-            close(control_read_);
-            control_read_ = -1;
-            return;
-          }
-
-          uint64_t cmd = 0;
-          if (!read_full(control_read_, reinterpret_cast<uint8_t*>(&cmd), sizeof(cmd))) {
-            FATAL("failed to receive 0x%llx in epoll: %d", cmd, errno);
-          }
-
-          int id = cmd >> 32;
-          switch (cmd & ((1LL << 32) - 1)) {
-            case kAdd: {
-                epoll_event event = {0, {0}};
-                event.events = EPOLLIN | EPOLLOUT | EPOLLET;
-                event.data.fd = id;
-                if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, id, &event) == -1) {
-                  FATAL("failed to add 0x%lx to epoll: %d", id, errno);
-                }
-              }
-              break;
-
-            case kRemove: {
-                if (epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, id, null) == -1) {
-                  FATAL("failed to remove 0x%lx from epoll: %d", id, errno);
-                }
-                on_removed(id);
-              }
-              break;
-          }
-
-          continue;
-        }
-
-        Locker locker(mutex());
-        Resource* r = find_resource_for_fd(locker, event.data.fd);
-        if (r != null) dispatch(locker, r, event.events);
-        break;
-      }
-
-      case 0:
-        // No events (timeout), loop.
-        break;
-
-      case  -1: {
-        if (errno == EINTR) {
-          // No events (timeout), loop.
-          break;
-        }
-        // FALL THROUGH.
-      }
-
-      default:
-        FATAL("error waiting for epoll events");
-        break;
+    // Wait without fetching the event. The resource of an event that was fetched
+    // without the lock could be gone by the time we get the lock, and its file
+    // descriptor could already belong to a different resource.
+    struct pollfd fds[] = {
+      { epoll_fd_, POLLIN, 0 },
+      { control_read_, 0, 0 },
+    };
+    if (poll(fds, 2, -1) == -1) {
+      if (errno == EINTR) continue;
+      FATAL("error waiting for epoll events: %d", errno);
     }
+
+    if (fds[1].revents != 0) {
+      // The write end was closed. See `stop`.
+      close(control_read_);
+      control_read_ = -1;
+      return;
+    }
+
+    Locker locker(mutex());
+    epoll_event event;
+    int ready = epoll_wait(epoll_fd_, &event, 1, 0);
+    if (ready == -1 && errno != EINTR) {
+      FATAL("error fetching epoll events: %d", errno);
+    }
+    if (ready != 1) continue;
+    Resource* r = find_resource_for_fd(locker, event.data.fd);
+    if (r != null) dispatch(locker, r, event.events);
   }
 }
 
@@ -196,7 +127,10 @@ EpollEventSource::~EpollEventSource() {
   instance_ = null;
 }
 
-void EpollEventSource::on_removed(int fd) {
+void EpollEventSource::on_removed(Locker& locker, Resource* resource) {
+  int fd = fd_for_resource(resource);
+  // Closing a serial port can block until its output has been sent.
+  Unlocker unlock(locker);
   close(fd);
 }
 
