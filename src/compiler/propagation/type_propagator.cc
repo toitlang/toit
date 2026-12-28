@@ -772,7 +772,8 @@ void TypePropagator::call_virtual(MethodTemplate* caller,
                                   uint8* site,
                                   int arity,
                                   word offset,
-                                  std::vector<Worklist*>& worklists) {
+                                  std::vector<Worklist*>& worklists,
+                                  bool is_eq) {
   TypeStack* stack = scope->top();
   TypeSet receiver = stack->local(arity - 1);
   if (site) add_input(site, stack, arity);
@@ -781,7 +782,7 @@ void TypePropagator::call_virtual(MethodTemplate* caller,
   std::vector<ConcreteType> arguments;
 
   Program* program = this->program();
-  if (offset == program->invoke_bytecode_offset(INVOKE_EQ)) {
+  if (is_eq) {
     push_equals_shortcuts(stack, site);
   } else {
     stack->push_empty();
@@ -1446,6 +1447,12 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     if (stack->top_is_empty()) return scope;
   OPCODE_END();
 
+  OPCODE_BEGIN(INVOKE_EQ);
+    word offset = program->invoke_bytecode_offset(INVOKE_EQ);
+    propagator->call_virtual(method, scope, bcp, 2, offset, worklists, true);
+    if (stack->top_is_empty()) return scope;
+  OPCODE_END();
+
 #define INVOKE_VIRTUAL_BINARY(opcode)                         \
   OPCODE_BEGIN(opcode);                                       \
     word offset = program->invoke_bytecode_offset(opcode);    \
@@ -1453,7 +1460,6 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     if (stack->top_is_empty()) return scope;                  \
   OPCODE_END();
 
-  INVOKE_VIRTUAL_BINARY(INVOKE_EQ)
   INVOKE_VIRTUAL_BINARY(INVOKE_LT)
   INVOKE_VIRTUAL_BINARY(INVOKE_LTE)
   INVOKE_VIRTUAL_BINARY(INVOKE_GT)

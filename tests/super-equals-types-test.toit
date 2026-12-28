@@ -62,6 +62,21 @@ test-identical:
   nan/any := float.NAN
   expect-not nan == nan
 
+mixin EqMixin:
+  same-as x/any -> bool: return this == x
+
+class MixinEq extends Object with EqMixin:
+  operator == other -> bool: return false
+
+test-mixin-equals:
+  x := MixinEq
+  y/any := A
+  if x.same-as x: y = B
+  expect-equals "B" y.id
+  expect (x.same-as x)
+  expect-not (x.same-as MixinEq)
+  expect-not (x.same-as null)
+
 test-null-equals:
   values := [null, 1, "x", A]
   values.do: | a |
@@ -72,4 +87,5 @@ main:
   test-super-in-lambda
   test-super-equals
   test-identical
+  test-mixin-equals
   test-null-equals
