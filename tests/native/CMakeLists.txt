@@ -34,6 +34,7 @@ set(NATIVE_TESTS
   esp32-ulp-test
   exception-test
   exception-trace-size-test
+  index-large-test
   lambda-captured-count-test
   lambda-test
   list-test

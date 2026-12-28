@@ -751,6 +751,7 @@ class ByteArray : public HeapObject {
 
   friend class ObjectHeap;
   friend class ProgramHeap;
+  friend class NativeRuntime;
   friend class ShortPrintVisitor;
   friend class VmFinalizerNode;
 
