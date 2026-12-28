@@ -64,13 +64,13 @@ class TapLink extends ReactorLink:
     if wakeup_: throw "LINK_ALREADY_OWNED"
     wakeup_ = wakeup
     initial-event_ = true
-    state.set-callback:: wakeup.signal
+    state.set-callback --inline:: wakeup.signal_
 
   detach-wakeup wakeup/ReactorWakeup_ -> none:
     if not wakeup_ or not identical wakeup_ wakeup: return
     wakeup_ = null
     state := state_
-    if state: state.set-callback:: null
+    if state: state.set-callback --inline:: null
 
   poll-event -> LinkEvent?:
     resource := resource_

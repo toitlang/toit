@@ -483,6 +483,9 @@ abstract class ProxyingNetworkServiceProviderBase extends ServiceProvider implem
     try:
       network := get-network.call module
       if not network or network.is-closed: throw "Network closed"
+      // The client may have been closed while the interface was opened. Nobody
+      // would release a resource that is registered for it now.
+      if (pid --client=client) == null: throw "Network closed"
       mask := proxy-mask | NetworkService.PROXY-QUARANTINE
       if network is ConnectivitySource_: mask |= NetworkService.PROXY-CONNECTIVITY
       result := [null, mask, network.name]
@@ -626,8 +629,8 @@ class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin
     return read_
 
   read_ -> ByteArray?:
+    if is-closed: return null
     handle := handle_
-    if not handle: return null
     return (client_ as NetworkServiceClientBase).socket-read handle
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
@@ -661,8 +664,8 @@ class UdpSocketResourceProxy_ extends SocketResourceProxy_ implements udp.Socket
     super client handle
 
   receive -> udp.Datagram?:
+    if is-closed: return null
     handle := handle_
-    if not handle: return null
     result ::= (client_ as NetworkServiceClientBase).udp-receive handle
     if not result: return null
     return udp.Datagram result[0] (convert-to-socket-address_ result 1)
@@ -773,8 +776,8 @@ class TcpServerSocketResourceProxy_ extends ServiceResourceProxy implements tcp.
     return convert-to-socket-address_ (client.socket-local-address handle_)
 
   accept -> tcp.Socket?:
+    if is-closed: throw "NOT_CONNECTED"
     handle := handle_
-    if not handle: return null
     client ::= client_ as NetworkServiceClientBase
     socket ::= client.tcp-accept handle
     if not socket: return null

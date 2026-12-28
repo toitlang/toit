@@ -28,6 +28,7 @@ main:
   test-proxy-network-close --link-failure
   test-dual-provider --no-ap-first
   test-dual-provider --ap-first
+  test-close-while-connecting
   print "OK"
 
 test-memory-pressure:
@@ -147,7 +148,7 @@ test-proxy-network-close --link-failure/bool=false:
       udp-finished := monitor.Latch
       accept-finished := monitor.Latch
       task:: udp-finished.set receiver.receive
-      task:: accept-finished.set listener.accept
+      task:: accept-finished.set (catch: listener.accept)
       task:: tcp-finished.set (catch: socket.in.read)
       yield
 
@@ -155,12 +156,12 @@ test-proxy-network-close --link-failure/bool=false:
       else: stack-network.close
       with-timeout --ms=2000:
         expect-null udp-finished.get
-        expect-null accept-finished.get
+        expect-equals "NOT_CONNECTED" accept-finished.get
         expect-not-null tcp-finished.get
         expect network-closed.get
       expect network.is-closed
       expect-null receiver.read
-      expect-null listener.accept
+      expect-throw "NOT_CONNECTED": listener.accept
 
       receiver.close
       listener.close
@@ -374,3 +375,31 @@ test-interface network/net.Interface peer/StackNetwork:
   finally:
     listener.close
     peer-server.close
+
+class SlowWifiProvider extends VirtualWifiProvider:
+  started/monitor.Latch ::= monitor.Latch
+  proceed/monitor.Latch ::= monitor.Latch
+
+  open-network configuration/WifiConfiguration_ -> net.Interface:
+    started.set true
+    proceed.get
+    return super configuration
+
+/** The interface must not stay on for a client that gave up while it was opened. */
+test-close-while-connecting:
+  provider := SlowWifiProvider
+  provider.install
+  client := WifiServiceClient
+  try:
+    client.open
+    finished := monitor.Latch
+    task:: finished.set (catch: client.connect {wifi.CONFIG-SSID: "upstream"})
+    provider.started.get
+    client.close
+    provider.proceed.set true
+    with-timeout --ms=2000:
+      expect-not-null finished.get
+      while provider.station-state_.module: sleep --ms=5
+  finally:
+    client.close
+    provider.uninstall

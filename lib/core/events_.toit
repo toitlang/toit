@@ -23,9 +23,24 @@ monitor ResourceState_:
     example by logging through a log service. Callbacks for this resource
     run in order and never concurrently. Notifications that arrive while
     the callback runs lead to one more call with the accumulated state.
+
+  If $inline is true, the callback runs directly in the message processing
+    loop, which saves a new task for each notification. Such a callback must
+    neither block nor yield nor throw.
   */
-  set-callback callback/Lambda -> none:
+  set-callback callback/Lambda --inline/bool=false -> none:
     callback_ = callback
+    callback-inline_ = inline
+
+  /**
+  Returns and clears the bits of $mask.
+
+  Neither takes the lock nor yields, for links that check for frames often.
+  */
+  take-state_ mask/int -> int:
+    bits := state_ & mask
+    if bits != 0: state_ ^= bits
+    return bits
 
   wait-for-state bits:
     return wait-for-state_ bits
@@ -62,7 +77,9 @@ monitor ResourceState_:
       resource := resource_
       if resource:
         state_ |= read-state_ group_ resource
-        if callback_: schedule-callback_
+        if callback_:
+          if callback-inline_: callback_.call state_
+          else: schedule-callback_
     finally:
       // Always call the super implementation to avoid getting
       // into a situation, where timeouts might be ignored.
@@ -100,6 +117,7 @@ monitor ResourceState_:
   group_ := ?
   resource_ := ?
   callback_/Lambda? := null
+  callback-inline_/bool := false
   callback-pending_/bool := false
   callback-running_/bool := false
   state_ := 0

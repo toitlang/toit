@@ -188,7 +188,15 @@ class NeighborCache:
       deadlines_.arm entry.deadline (now-us + policy.failed-cooldown-us) \
           NEIGHBOR-DEADLINE-FAILED-EXPIRY
       return
-    // Reachable or failed entries simply expire.
+    if entry.state == NEIGHBOR-REACHABLE and local-address and entry.attempts < policy.max-requests and
+        entry.last-used-us > now-us - policy.reachable-lifetime-us:
+      // The entry is in use. Ask the neighbor directly, and keep on sending
+      // until it doesn't answer anymore.
+      send-request_ entry local-address now-us effects
+          --destination=entry.hardware-address
+          --deadline-kind=NEIGHBOR-DEADLINE-REACHABLE-EXPIRY
+      return
+    // Unused or failed entries simply expire.
     remove_ entry "neighbor-expired" effects
 
   /** Drops every entry and pending frame. */
@@ -208,12 +216,14 @@ class NeighborCache:
     entry.pending-bytes_ += length
     return SendResult.queued
 
-  send-request_ entry/NeighborEntry local-address/ByteArray now-us/int effects/Effects -> none:
+  send-request_ entry/NeighborEntry local-address/ByteArray now-us/int effects/Effects
+      --destination/ByteArray=BROADCAST-HARDWARE-ADDRESS
+      --deadline-kind/int=NEIGHBOR-DEADLINE-RETRY -> none:
     request := arp.build-request hardware-address_ local-address entry.ip-address
-    effects.transmit (ethernet.build BROADCAST-HARDWARE-ADDRESS hardware-address_ \
+    effects.transmit (ethernet.build destination hardware-address_ \
         ethernet.ETHERTYPE-ARP (PacketView request))
     entry.attempts++
-    deadlines_.arm entry.deadline (now-us + policy.request-interval-us) NEIGHBOR-DEADLINE-RETRY
+    deadlines_.arm entry.deadline (now-us + policy.request-interval-us) deadline-kind
 
   drop-pending_ entry/NeighborEntry reason/string effects/Effects -> none:
     while not entry.pending_.is-empty:

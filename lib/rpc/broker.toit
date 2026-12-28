@@ -85,33 +85,86 @@ class RpcBroker implements SystemMessageHandler_:
     request := RpcRequest_ pid gid id arguments procedure
     if not queue_.add request: send-exception-reply.call "Cannot enqueue more requests"
 
+/**
+Work that answers an $RpcRequest_ later.
+*/
+interface RpcAnswerer_:
+  /** The caller doesn't wait any longer. The request must not be answered. */
+  on-canceled request/RpcRequest_ -> none
+
+/**
+A request of another process.
+
+A handler that would have to wait can return the request itself instead of a
+  result, and call $answer or $fail later. The waiting request then doesn't
+  need one of the few tasks of the broker.
+*/
 class RpcRequest_:
+  /**
+  The request of the handler that has just been called.
+
+  Only valid until the handler yields for the first time.
+  */
+  static current/RpcRequest_? := null
+
   next/RpcRequest_? := null
+  queue/RpcRequestQueue_? := null  // Set while waiting for an answer without a task.
+  answerer/RpcAnswerer_? := null
+  is-answered/bool := false
 
   pid/int
   gid/int
   id/int
-  arguments/any
+  arguments/any := ?
   procedure/Lambda
 
   constructor .pid .gid .id .arguments .procedure:
 
+  /** Answers the request with $result. Does nothing if it has been canceled. */
+  answer result/any -> none:
+    if is-answered: return
+    done_
+    send_ [ id, false, result ]
+
+  /** Answers the request with an exception. Does nothing if it has been canceled. */
+  fail exception/string -> none:
+    if is-answered: return
+    done_
+    send_ [ id, true, exception, null ]
+
+  cancel -> none:
+    if is-answered: return
+    done_
+    if answerer: answerer.on-canceled this
+
+  done_ -> none:
+    is-answered = true
+    if queue: queue.remove-deferred_ this
+
+  send_ reply/List -> none:
+    // An exception from sending the reply (for example a result that
+    // can't be serialized) must not escape: it would kill the process.
+    // The caller gets it instead, or no reply if that fails too.
+    error := catch: process-send_ pid SYSTEM-RPC-REPLY_ reply
+    if error: catch: process-send_ pid SYSTEM-RPC-REPLY_ [ id, true, error.stringify, null ]
+
   process -> none:
     result/any := null
     try:
+      current = this
       result = procedure.call arguments gid pid
       if result is RpcSerializable: result = result.serialize-for-rpc
     finally: | is-exception exception |
+      // Don't keep the arguments alive, for example the data of a write.
+      current = null
+      if is-answered or (not is-exception and identical result this): return
       // If we get an exception, we send back a string representation of
       // it to avoid running into issues with unserializable exceptions.
       reply := is-exception
           ? [ id, true, exception.value.stringify, exception.trace ]
           : [ id, false, result ]
-      // An exception from sending the reply (for example a result that
-      // can't be serialized) must not escape: it would kill the process.
-      // The caller gets it instead, or no reply if that fails too.
-      error := catch: process-send_ pid SYSTEM-RPC-REPLY_ reply
-      if error: catch: process-send_ pid SYSTEM-RPC-REPLY_ [ id, true, error.stringify, null ]
+      is-answered = true
+      send_ reply
       return  // Stops any unwinding.
 
 monitor RpcRequestQueue_:
@@ -126,6 +179,10 @@ monitor RpcRequestQueue_:
 
   first_/RpcRequest_? := null
   last_/RpcRequest_? := null
+
+  // Requests that wait for an answer without a task.
+  deferred_/RpcRequest_? := null
+  deferred-count_/int := 0
 
   unprocessed_/int := 0
   tasks_/int := 0
@@ -175,6 +232,29 @@ monitor RpcRequestQueue_:
       processing-requests_[task-index] = request
       return request
 
+  add-deferred_ request/RpcRequest_ -> none:
+    if deferred-count_ >= RpcBroker.MAX-REQUESTS:
+      if request.answerer: request.answerer.on-canceled request
+      request.fail "Cannot enqueue more requests"
+      return
+    deferred-count_++
+    request.arguments = null
+    request.queue = this
+    request.next = deferred_
+    deferred_ = request
+
+  remove-deferred_ request/RpcRequest_ -> none:
+    request.queue = null
+    deferred-count_--
+    previous/RpcRequest_? := null
+    current := deferred_
+    while not identical current request:
+      previous = current
+      current = current.next
+    if previous: previous.next = request.next
+    else: deferred_ = request.next
+    request.next = null
+
   cancel [predicate] -> none:
     // First we get rid of any unprocessed request where the 'predicate' block
     // answers true. This is a simple linked list traversal with the usual
@@ -195,6 +275,12 @@ monitor RpcRequestQueue_:
       else:
         previous = current
       current = next
+    // The same for requests that wait for an answer.
+    deferred := deferred_
+    while deferred:
+      next := deferred.next
+      if predicate.call deferred: deferred.cancel
+      deferred = next
     // Then we cancel any requests that are in progress by canceling the
     // associated processing task.
     processing-requests_.size.repeat:
@@ -226,6 +312,10 @@ monitor RpcRequestQueue_:
               // defensive feels right.
               processing-requests_[task-index] = null
               unprocessed_--
+              if not next.is-answered:
+                // If the task is canceled, so is the request.
+                if Task.current.is-canceled: next.cancel
+                else: add-deferred_ next
         finally:
           processing-tasks_[task-index] = null
           tasks_--

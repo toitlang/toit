@@ -68,13 +68,13 @@ class RawEthernetLink extends ReactorLink:
     if wakeup_: throw "LINK_ALREADY_OWNED"
     wakeup_ = wakeup
     observed-generation_ = -1
-    state.set-callback:: wakeup.signal
+    state.set-callback --inline:: wakeup.signal_
 
   detach-wakeup wakeup/ReactorWakeup_ -> none:
     if not wakeup_ or not identical wakeup_ wakeup: return
     wakeup_ = null
     state := state_
-    if state: state.set-callback:: null
+    if state: state.set-callback --inline:: null
 
   poll-event -> LinkEvent?:
     resource := resource_
@@ -82,8 +82,7 @@ class RawEthernetLink extends ReactorLink:
     if not resource or not state: return null
     // Both receive and link transitions signal the same bit. Check for
     // transitions before reading, even while draining a queued batch.
-    if observed-generation_ < 0 or (state.state & RAW-ETHERNET-READY_) != 0:
-      state.clear-state RAW-ETHERNET-READY_
+    if (state.take-state_ RAW-ETHERNET-READY_) != 0 or observed-generation_ < 0:
       status := raw-ethernet-status_ resource
       generation := status >> 1
       if generation != observed-generation_:

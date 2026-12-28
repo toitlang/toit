@@ -19,11 +19,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+// Older versions of linux/if.h need the types of sys/socket.h.
+#include <sys/socket.h>
 #include <linux/if.h>
 #include <linux/if_tun.h>
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 #include "../event_sources/epoll_linux.h"

@@ -78,6 +78,10 @@ class DhcpServer:
       return
     chaddr := message.client-hardware-address
     if chaddr != source-hardware: return
+    // Replies echo the client identifier in one option. A longer one, split
+    // over several options, doesn't fit.
+    client-identifier := message.option wire.OPTION-CLIENT-IDENTIFIER
+    if client-identifier and client-identifier.size > 255: return
     type := message.option-uint8 wire.OPTION-MESSAGE-TYPE
     if type == wire.MESSAGE-DISCOVER:
       lease := allocate_ chaddr (message.option-address wire.OPTION-REQUESTED-ADDRESS) now-us

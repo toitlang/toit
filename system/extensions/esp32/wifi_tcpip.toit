@@ -12,6 +12,7 @@ import system
 import system.assets
 import system.firmware
 import system.storage
+import rpc.broker show RpcRequest_
 import system.api.network show NetworkService
 import system.api.wifi show WifiService
 import system.base.network show ProxyingNetworkServiceProviderBase NetworkModule NetworkState
@@ -54,12 +55,16 @@ class RawWifiServiceProvider extends ProxyingNetworkServiceProviderBase:
       return ap-info (network-for client arguments)
     if index == WifiService.SCAN-INDEX: return scan arguments
     if index == WifiService.CONFIGURE-INDEX: return configure arguments
+    if index == NetworkService.SOCKET-READ-INDEX:
+      request := RpcRequest_.current
+      socket := convert-to-socket_ client arguments
+      if socket is TcpSocket_: return (socket as TcpSocket_).serve request
     if index == NetworkService.SOCKET-WRITE-INDEX:
-      // The argument array belongs to this request and can move into the send buffer.
+      request := RpcRequest_.current
       socket := convert-to-socket_ client arguments[0]
       data := arguments[1]
-      if socket is TcpSocket_ and data is ByteArray:
-        return (socket as TcpSocket_).write-owned data
+      // The argument array belongs to this request and can move into the send buffer.
+      if socket is TcpSocket_ and data is ByteArray: return (socket as TcpSocket_).serve request --data=data
     return super index arguments --gid=gid --client=client
 
   connect client/int -> List: return connect client null

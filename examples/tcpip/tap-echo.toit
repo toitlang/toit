@@ -24,7 +24,8 @@ main:
       (InterfaceConfig #[0x02, 0x00, 0x00, 0x00, 0x00, 0x02] #[10, 0, 0, 2] --mtu=link.mtu)
   server := network.tcp-listen 7
   print "echo server on 10.0.0.2:7"
-  while socket := server.accept:
+  while true:
+    socket := server.accept
     task::
       while data := socket.in.read:
         socket.out.write data

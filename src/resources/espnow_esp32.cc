@@ -104,16 +104,10 @@ class DatagramPool {
         continue;
       }
 
-      if (used_ > 0) {
-        Datagram* oldest = &datagrams_[head_];
-        int used_buffer = newest->offset + newest->len - oldest->offset;
-        if (used_buffer < 0) used_buffer += buffer_size_;
-        int free_buffer = buffer_size_ - used_buffer;
-        if (free_buffer < data_size) {
-          *overflow_buffer_size = true;
-          drop_oldest(locker);
-          continue;
-        }
+      if (buffer_size_ - used_bytes_ < data_size) {
+        *overflow_buffer_size = true;
+        drop_oldest(locker);
+        continue;
       }
       break;
     }
@@ -134,6 +128,7 @@ class DatagramPool {
     }
     memcpy(datagram->mac, mac, 6);
     used_++;
+    used_bytes_ += data_size;
     return true;
   }
 
@@ -178,10 +173,14 @@ class DatagramPool {
   struct Datagram* datagrams_ = null;
   int head_ = 0;
   int used_ = 0;
+  // The number of bytes of the buffer that are in use. Can't be computed from the
+  // offsets: they are the same for an empty and for a full buffer.
+  int used_bytes_ = 0;
   int queue_size_ = 0;
 
   void drop_oldest(const SpinLocker& locker) {
     ASSERT(used_ > 0);
+    used_bytes_ -= datagrams_[head_].len;
     head_ = (head_ + 1) % queue_size_;
     used_--;
   }
