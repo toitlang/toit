@@ -341,33 +341,16 @@ void Process::publish_heap_stats() {
   heap_stats_.full_compacting_gc_count = object_heap_.gc_count(COMPACTING_GC);
 }
 
-#ifdef TOIT_EC618
-extern "C" int32_t rngGenRandom(uint8_t rand[24]);
-#endif
-
 void Process::_ensure_random_seeded() {
   if (random_seeded_) return;
   uint8 seed[16];
-#ifdef TOIT_EC618
-  // On EC618, the EntropyMixer static instance may not be safely initialized
-  // (its constructor needs FreeRTOS which may not be up during static init).
-  // Seed directly from the hardware RNG.
-  uint8_t rand_buf[24];
-  if (rngGenRandom(rand_buf) == 0) {
-    memcpy(seed, rand_buf, sizeof(seed));
-  } else {
-    // Fallback: constant seed. Not ideal but prevents a crash.
-    memset(seed, 0x42, sizeof(seed));
-  }
-#else
-#if defined(TOIT_ZEPHYR)
+#if defined(TOIT_ZEPHYR) || defined(TOIT_EC618)
   // Fail closed when the hardware entropy source is unavailable.
   if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {
     FATAL("hardware entropy source unavailable");
   }
 #else
   EntropyMixer::instance()->get_entropy(seed, sizeof(seed));
-#endif
 #endif
   random_seed(seed, sizeof(seed));
   random_seeded_ = true;
@@ -387,15 +370,39 @@ uint64 Process::random() {
   return random_state0_ + random_state1_;
 }
 
+// The finalizer of splitmix64. Every bit of the input affects all bits of the result, and
+// different inputs give different results.
+static uint64 mix_seed(uint64 x) {
+  x ^= x >> 30;
+  x *= 0xbf58476d1ce4e5b9ull;
+  x ^= x >> 27;
+  x *= 0x94d049bb133111ebull;
+  x ^= x >> 31;
+  return x;
+}
+
 void Process::random_seed(const uint8* buffer, size_t size) {
-  random_state0_ = 0xdefa17;
-  random_state1_ = 0xf00baa;
-  memcpy(&random_state0_, buffer, Utils::min(size, sizeof(random_state0_)));
-  if (size >= sizeof(random_state0_)) {
-    buffer += sizeof(random_state0_);
-    size -= sizeof(random_state0_);
-    memcpy(&random_state1_, buffer, Utils::min(size, sizeof(random_state1_)));
-  }
+  // The generator itself mixes badly: similar states give similar numbers.
+  // Mix the original size into s1 and the finalizer so seeds of different
+  // lengths don't cancel out against the first chunk.
+  uint64 orig_size = size;
+  uint64 s0 = 0xdefa17ull;
+  uint64 s1 = 0xf00baaull + orig_size;
+  do {
+    uint64 chunk = 0;
+    size_t chunk_size = Utils::min(size, sizeof(chunk));
+    if (chunk_size != 0) memcpy(&chunk, buffer, chunk_size);
+    buffer += chunk_size;
+    size -= chunk_size;
+    uint64 mixed = mix_seed(s0 ^ chunk);
+    s0 = s1;
+    s1 = mixed;
+  } while (size > 0);
+  s0 = mix_seed(s0 + s1 + orig_size);
+  // The generator only returns zeros if its state is zero.
+  if (s0 == 0 && s1 == 0) s0 = 0xdefa17ull;
+  random_state0_ = s0;
+  random_state1_ = s1;
   random_seeded_ = true;
 }
 
@@ -463,7 +470,7 @@ UnparsedRootCertificate::UnparsedRootCertificate(const uint8* data, size_t lengt
     : data_(data), length_(length), needs_delete_(needs_delete) {}
 
 UnparsedRootCertificate::~UnparsedRootCertificate() {
-  if (needs_delete_) delete(data_);
+  if (needs_delete_) delete[] data_;
   data_ = null;
 }
 
