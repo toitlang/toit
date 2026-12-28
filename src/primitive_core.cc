@@ -1427,31 +1427,27 @@ PRIMITIVE(seconds_since_epoch_local) {
   return Primitive::integer(result, process);
 }
 
-static char* current_buffer = null;
-
 PRIMITIVE(set_tz) {
   ARGS(cstring, rules)
-  size_t length = rules ? strlen(rules) : 0;
-  if (length == 0) {
-    putenv((char*)("TZ"));
-    tzset();
-    free(current_buffer);
-    current_buffer = null;
-    return process->null_object();
+  bool ok = true;
+  // The environment is shared by all processes.
+  { Locker locker(OS::global_mutex());
+    if (rules == null || rules[0] == '\0') {
+#ifdef TOIT_WINDOWS
+      ok = _putenv_s("TZ", "") == 0;
+#else
+      ok = unsetenv("TZ") == 0;
+#endif
+    } else {
+#ifdef TOIT_WINDOWS
+      ok = _putenv_s("TZ", rules) == 0;
+#else
+      ok = setenv("TZ", rules, 1) == 0;
+#endif
+    }
+    if (ok) tzset();
   }
-  const char* prefix = "TZ=";
-  const int prefix_size = strlen(prefix);
-  int buffer_size = prefix_size + length + 1;
-  char* tz_buffer = static_cast<char*>(malloc(buffer_size));
-  if (tz_buffer == null) FAIL(ALLOCATION_FAILED);
-  strcpy(tz_buffer, prefix);
-  memcpy(tz_buffer + prefix_size, rules, buffer_size - prefix_size);
-  tz_buffer[buffer_size - 1] = '\0';
-  putenv((char*)("TZ"));
-  putenv(tz_buffer);
-  tzset();
-  free(current_buffer);
-  current_buffer = tz_buffer;
+  if (!ok) FAIL(MALLOC_FAILED);
   return process->null_object();
 }
 
