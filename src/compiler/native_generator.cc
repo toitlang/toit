@@ -155,7 +155,10 @@ class NativeGenerator : private NativeCodeWriter {
     bool is_likely = false;
     // Floats need no checks if we know that it's what they are, and it's
     // only worth checking for them if it can be the case for both of them.
+    // One of them can also be an integer.
     bool are_floats = false;
+    bool left_is_int = false;
+    bool right_is_int = false;
     bool can_be_floats = false;
     bool are_smis() const { return left_is_smi && right_is_smi; }
   };
@@ -252,7 +255,8 @@ class NativeGenerator : private NativeCodeWriter {
   int keep_on_top(int count, bool allow_doubles = false);
   void flush_stack();
   std::string operand(int index, int kept) const;
-  std::string double_operand(int index, int kept) const;
+  std::string int_operand(const Operands& operands, int index, int kept) const;
+  std::string double_operand(const Operands& operands, int index, int kept) const;
   void emit_box(const std::string& value);
   void emit_int_operation(uint8* bcp, Opcode opcode, const char* helper);
   void emit_float_operation(uint8* bcp, const char* float_op);
@@ -488,11 +492,16 @@ NativeGenerator::Operands NativeGenerator::operands(uint8* bcp) const {
   result.left_is_smi = is_smi_type(input[0]);
   result.right_is_smi = is_smi_type(input[1]);
   result.can_be_smis = input[0].contains(smi_id) && input[1].contains(smi_id);
-  result.are_ints = is_int_type(input[0]) && is_int_type(input[1]);
+  result.left_is_int = is_int_type(input[0]);
+  result.right_is_int = is_int_type(input[1]);
+  result.are_ints = result.left_is_int && result.right_is_int;
   unsigned double_id = Smi::value(program_->double_class_id());
   int words_per_type = TypeSet::words_per_type(program_);
   auto is_float = [&](TypeSet type) { return type.size(words_per_type) == 1 && type.contains(double_id); };
-  result.are_floats = is_float(input[0]) && is_float(input[1]);
+  bool left_is_float = is_float(input[0]);
+  bool right_is_float = is_float(input[1]);
+  result.are_floats = (left_is_float && (right_is_float || result.right_is_int)) ||
+      (right_is_float && result.left_is_int);
   result.can_be_floats = input[0].contains(double_id) && input[1].contains(double_id);
   // Integers take up two of the classes. That leaves room for null or a float.
   static const int LIKELY_TYPES = 3;
@@ -1829,7 +1838,16 @@ std::string NativeGenerator::operand(int index, int kept) const {
 }
 
 // The double at the given index after a call to keep_on_top.
-std::string NativeGenerator::double_operand(int index, int kept) const {
+std::string NativeGenerator::int_operand(const Operands& operands, int index, int kept) const {
+  bool is_smi = index == 0 ? operands.right_is_smi : operands.left_is_smi;
+  return cat(is_smi ? "native_smi_value(" : "native_int_value(", operand(index, kept), ")");
+}
+
+// Returns the value of an operand of a float operation. Integers are converted.
+std::string NativeGenerator::double_operand(const Operands& operands, int index, int kept) const {
+  if (index == 0 ? operands.right_is_int : operands.left_is_int) {
+    return cat("static_cast<double>(", int_operand(operands, index, kept), ")");
+  }
   if (index < kept && tracked_[tracked_.size() - 1 - index].is_double) {
     return tracked_[tracked_.size() - 1 - index].text;
   }
@@ -1876,7 +1894,8 @@ void NativeGenerator::emit_float_operation(uint8* bcp, const char* float_op) {
   // If both operands are tracked, the stack doesn't change, so what's below them
   // can stay where it is too.
   int kept = tracked_.size() > 2 ? 2 : keep_on_top(2, true);
-  std::string value = cat(double_operand(1, kept), " ", float_op, " ", double_operand(0, kept));
+  Operands info = operands(bcp);
+  std::string value = cat(double_operand(info, 1, kept), " ", float_op, " ", double_operand(info, 0, kept));
   auto reused = current_info_->reused_floats.find(bcp);
   if (reused != current_info_->reused_floats.end() && reused->second >= kept) {
     bool reuses_left = reused->second == 1;
@@ -1919,8 +1938,14 @@ void NativeGenerator::emit_relational(uint8* bcp, uint8* next, Opcode opcode, co
   std::string smi_compare = cat("NATIVE_COMPARE_SMIS(", left, ", ", op, ", ", right, ")");
   if (operands.are_ints || operands.are_floats) {
     std::string compare = smi_compare;
-    if (operands.are_floats) {
-      compare = cat(double_operand(1, kept), " ", op, " ", double_operand(0, kept));
+    if (operands.left_is_int && operands.are_floats) {
+      compare = cat("native_compare_int_with_double(", int_operand(operands, 1, kept), ", ",
+          double_operand(operands, 0, kept), ") ", op, " 0.0");
+    } else if (operands.right_is_int && operands.are_floats) {
+      compare = cat("0.0 ", op, " native_compare_int_with_double(", int_operand(operands, 0, kept), ", ",
+          double_operand(operands, 1, kept), ")");
+    } else if (operands.are_floats) {
+      compare = cat(double_operand(operands, 1, kept), " ", op, " ", double_operand(operands, 0, kept));
     } else if (!operands.are_smis()) {
       compare = cat("NATIVE_COMPARE_INTS(", smi_check(operands, left, right), ", ", left, ", ", op, ", ", right, ")");
     }

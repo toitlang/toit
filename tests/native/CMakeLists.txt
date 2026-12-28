@@ -25,6 +25,7 @@ set(NATIVE_TESTS
   dispatch-fallback-test
   float-temporary-test
   hash-do-mutation-test
+  mixed-numbers-test
   rpc-reply-oom-tasks-test
   typed-arithmetic-test
   typed-check-test
