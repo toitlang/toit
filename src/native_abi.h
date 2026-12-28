@@ -469,6 +469,25 @@ inline bool native_box_double(NativeContext* c, double value, Object** result) {
   return true;
 }
 
+// Allocates an instance in new space. The number of fields is a constant, so
+// this is only a few instructions. If there is no room, the runtime has to do it.
+inline __attribute__((always_inline)) bool native_allocate(NativeContext* c, intptr_t header, int fields,
+                                                           Object** result) {
+  uintptr_t top = *c->allocation_top;
+  uintptr_t size = (1 + fields) * sizeof(Object*);
+  if (*c->allocation_limit - top <= size) return false;
+  uintptr_t end = top + size;
+  *c->allocation_top = end;
+  // The header of the next object goes here, so it must have the same type.
+  *reinterpret_cast<Object**>(end) = NATIVE_OBJECT(c->chunk_end_sentinel);
+  Object* instance = reinterpret_cast<Object*>(top + NATIVE_HEAP_TAG);
+  *native_word_address(instance, 0) = native_smi(header);
+  Object* null_object = c->null_object;
+  for (int i = 1; i <= fields; i++) *native_word_address(instance, i) = null_object;
+  *result = instance;
+  return true;
+}
+
 // Strings have their content in the object, unless they are very long.
 inline int native_string_length(Object* string) {
   return reinterpret_cast<int32_t*>(native_word_address(string, 1))[1];

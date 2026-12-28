@@ -286,6 +286,7 @@ class NativeGenerator : private NativeCodeWriter {
   int leaf_target(uint8* bcp) const;
   bool emit_inlined_leaf(const MethodInfo& info, uint8* bcp);
   void emit_virtual(uint8* bcp, uint8* next, int stack_offset, int selector_offset);
+  void emit_allocate(uint8* bcp, uint8* next, int class_id);
   void emit_arithmetic(uint8* bcp, uint8* next, Opcode opcode, const char* helper, const char* float_op = null);
   void emit_relational(uint8* bcp, uint8* next, Opcode opcode, const char* op);
   void emit_bit_operation(uint8* bcp, uint8* next, Opcode opcode, const char* op, const char* helper);
@@ -1487,6 +1488,24 @@ void NativeGenerator::emit_runtime_next(const char* helper, uint8* next, word y)
   emit_runtime(helper, address_of(label(next)), y);
 }
 
+// The size and the header of the instance are known here, so allocating it only
+// needs the runtime when new space is full.
+void NativeGenerator::emit_allocate(uint8* bcp, uint8* next, int class_id) {
+  static const int MAX_INLINE_FIELDS = 16;
+  int fields = program_->instance_fields_for(Smi::from(class_id));
+  if (is_hot_site(bcp) && fields <= MAX_INLINE_FIELDS) {
+    word header = (class_id << HeapObject::CLASS_ID_OFFSET) | program_->class_tag_for(Smi::from(class_id));
+    scope([&] {
+      line("Object* result = nullptr;");
+      if_likely(cat("native_allocate(c, ", header, ", ", fields, ", &result)"), [&] {
+        push("result");
+        emit_goto(next);
+      });
+    });
+  }
+  emit_runtime_next("allocate", next, class_id);
+}
+
 void NativeGenerator::emit_virtual(uint8* bcp, uint8* next, int stack_offset, int selector_offset) {
   if (emit_direct_calls(bcp, next, stack_offset, selector_offset)) return;
   // Most receivers cannot be smis, so there is no reason to check for it.
@@ -2456,7 +2475,7 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
       break;
     case ALLOCATE:
     case ALLOCATE_WIDE:
-      emit_runtime_next("allocate", next, arg(ALLOCATE_WIDE));
+      emit_allocate(bcp, next, arg(ALLOCATE_WIDE));
       break;
     case IS_CLASS:
     case IS_CLASS_WIDE:
