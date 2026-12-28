@@ -3507,9 +3507,11 @@ PRIMITIVE(notify_characteristics_value) {
     err = ble_gattc_indicate_custom(subscription->conn_handle(), characteristic->handle(), om);
   }
 
-  if (err == BLE_HS_ENOMEM) {
-    // Resource exhaustion.
-    // This typically happens when notifying/indicating too fast without flushing.
+  if (err == BLE_HS_ENOMEM || err == BLE_HS_EALREADY) {
+    // Resource exhaustion, or the client hasn't confirmed the previous indication yet.
+    // The former typically happens when notifying/indicating too fast without flushing.
+    // The latter is a limit of the protocol: there can only be one outstanding
+    // indication per connection, independent of the characteristic.
     // Use the quota-exceeded to signal that the notify should be retried.
     FAIL(QUOTA_EXCEEDED);
   }
