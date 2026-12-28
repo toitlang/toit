@@ -346,31 +346,37 @@ class EthernetModule_ implements NetworkModule:
     logger_.debug "connected"
 
   wait-for-dhcp-ip-address_ -> none:
-    if not resource-group_: throw "CONNECT_FAILED"
-    resource := ethernet-setup-ip_ resource-group_
-    ip-events := monitor.ResourceState_ resource-group_ resource
+    resource-group := resource-group_
+    if not resource-group: throw "CONNECT_FAILED"
+    resource := ethernet-setup-ip_ resource-group
+    ip-events := monitor.ResourceState_ resource-group resource
     ip-events_ = ip-events
     state := ip-events.wait
-    if (state & ETHERNET-DHCP-SUCCESS) == 0: throw "IP_ASSIGN_FAILED"
+    if (state & ETHERNET-IP-LOST) != 0 or (state & ETHERNET-DHCP-SUCCESS) == 0:
+      throw "IP_ASSIGN_FAILED"
+    // Clear the handled bit and register the callback before anything yields.
     ip-events.clear-state ETHERNET-DHCP-SUCCESS
-    address_ = net.IpAddress (ethernet-get-ip_ resource)
     ip-events.set-callback:: on-ip-event_ it
+    ip := ethernet-get-ip_ resource-group
+    if not ip: throw "IP_ASSIGN_FAILED"
+    address_ = net.IpAddress ip
     logger_.info "network address dynamically assigned through dhcp" --tags={"ip": address_}
 
   on-ethernet-event_ state/int -> none:
     if (state & ETHERNET-DISCONNECTED) == 0: return
-    logger_.info "link lost"
     disconnect
+    logger_.info "link lost"
 
   on-ip-event_ state/int -> none:
     if (state & ETHERNET-IP-LOST) != 0:
       disconnect
     else if (state & ETHERNET-DHCP-SUCCESS) != 0:
       ip-events := ip-events_
-      if not ip-events: return
+      resource-group := resource-group_
+      if not ip-events or not resource-group: return
       ip-events.clear-state ETHERNET-DHCP-SUCCESS
       // The server can assign a different address when the lease is renewed.
-      ip := ethernet-get-ip_ ip-events.resource
+      ip := ethernet-get-ip_ resource-group
       if ip: address_ = net.IpAddress ip
 
 ethernet-init_ mac-chip/int phy-chip/int phy-addr/int phy-reset-num/int mac-mdc-num/int mac-mdio-num/int:
@@ -391,7 +397,7 @@ ethernet-setup-ip_ resource-group:
 ethernet-disconnect_ resource-group resource:
   #primitive.ethernet.disconnect
 
-ethernet-get-ip_ resource:
+ethernet-get-ip_ resource-group -> ByteArray?:
   #primitive.ethernet.get-ip
 
 ethernet-set-hostname_ resource-group hostname:
