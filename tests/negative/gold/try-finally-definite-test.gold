@@ -1,0 +1,34 @@
+tests/negative/try-finally-definite-test.toit:29:7: error: Can't assign to final local multiple times
+    x = 2
+      ^
+tests/negative/try-finally-definite-test.toit:38:5: error: Can't assign to final local
+  x = 2
+    ^
+tests/negative/try-finally-definite-test.toit:46:9: error: Can't assign to final local multiple times
+      x = 1
+        ^
+tests/negative/try-finally-definite-test.toit:47:5: error: Can't assign to final local
+  x = 2
+    ^
+tests/negative/try-finally-definite-test.toit:55:7: error: Can't assign to final local multiple times
+    x = 2
+      ^
+tests/negative/try-finally-definite-test.toit:62:11: error: Local 'x' must be initialized before first use
+    print x
+          ^
+tests/negative/try-finally-definite-test.toit:70:9: error: Local 'x' must be initialized before first use
+  print x
+        ^
+tests/negative/try-finally-definite-test.toit:78:9: error: Local 'x' must be initialized before first use
+  print x
+        ^
+tests/negative/try-finally-definite-test.toit:89:9: error: Local 'x' must be initialized before first use
+  print x
+        ^
+tests/negative/try-finally-definite-test.toit:9:3: error: Field 'x' not initialized on all paths in constructor
+  constructor:
+  ^~~~~~~~~~~
+tests/negative/try-finally-definite-test.toit:22:13: error: Field 'x' must be initialized before first use
+      print x
+            ^
+Compilation failed
