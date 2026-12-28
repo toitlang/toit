@@ -25,8 +25,8 @@ set(TOIT_NATIVE_LINK_FLAGS)
 # depend on. Everything that isn't a target is a flag for the linker.
 function(toit_native_collect item)
   string(REGEX REPLACE "^\\$<LINK_ONLY:(.*)>$" "\\1" item "${item}")
-  # Native executables have no bytecodes to interpret.
-  if ("${item}" STREQUAL "toit_interpreter")
+  # Native executables have no bytecodes to interpret and nothing to compile.
+  if ("${item}" MATCHES "^(toit_interpreter|toit_compiler)$")
     return()
   endif()
   if (NOT TARGET "${item}")
@@ -99,18 +99,45 @@ set(TOIT_NATIVE_COMPILE_FLAGS
 # The system program is native code too. It goes through the same steps as
 # the programs in the executables, so it is only compiled once if we can.
 set(TOIT_NATIVE_SYSTEM_SOURCE "${TOIT_SDK_SOURCE_DIR}/system/extensions/host/toit.run.toit")
-set(TOIT_NATIVE_SYSTEM_CC "${TOIT_NATIVE_DIR}/system.cc")
 set(TOIT_NATIVE_SYSTEM_OBJECT "${TOIT_NATIVE_DIR}/system.o")
+
+# Use the compiler we build with if it is Clang.
+if ("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
+  set(TOIT_NATIVE_SDK_CXX "${CMAKE_CXX_COMPILER}")
+else()
+  find_program(TOIT_NATIVE_SDK_CXX clang++)
+endif()
+if (TOIT_NATIVE_SDK_CXX)
+  # The file has an #error for versions that are too old.
+  execute_process(
+    COMMAND "${TOIT_NATIVE_SDK_CXX}" -std=gnu++11 -w -fsyntax-only -x c++ "${CMAKE_CURRENT_LIST_DIR}/native_abi.h"
+    RESULT_VARIABLE TOIT_NATIVE_SDK_CXX_RESULT
+    ERROR_QUIET
+  )
+  if (NOT "${TOIT_NATIVE_SDK_CXX_RESULT}" STREQUAL "0")
+    set(TOIT_NATIVE_SDK_CXX)
+  endif()
+endif()
+if (TOIT_NATIVE_SDK_CXX)
+  set(TOIT_NATIVE_SYSTEM_CC "${CMAKE_BINARY_DIR}/native/system.cc")
+else()
+  message(WARNING "No clang++ that can compile native code. The system program is compiled again for each native executable, which is slow.")
+  set(TOIT_NATIVE_SYSTEM_CC "${TOIT_NATIVE_DIR}/system.cc")
+endif()
+
+set(TOIT_NATIVE_SYSTEM_DEP "${CMAKE_BINARY_DIR}/native/system.dep")
 add_custom_command(
   OUTPUT "${TOIT_NATIVE_SYSTEM_CC}"
-  DEPENDS toit.compile "${TOIT_NATIVE_SYSTEM_SOURCE}"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${TOIT_NATIVE_DIR}"
+  DEPFILE "${TOIT_NATIVE_SYSTEM_DEP}"
+  DEPENDS "$<TARGET_FILE:toit.compile>" "${TOIT_NATIVE_SYSTEM_SOURCE}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${TOIT_NATIVE_DIR}" "${CMAKE_BINARY_DIR}/native"
   COMMAND "${CMAKE_COMMAND}" -E env
       "TOIT_PACKAGE_CACHE_PATHS=${TOIT_SDK_SOURCE_DIR}/system/extensions/host/.packages-bootstrap"
-      $<TARGET_FILE:toit.compile> --native-boot -o "${TOIT_NATIVE_SYSTEM_CC}" "${TOIT_NATIVE_SYSTEM_SOURCE}"
+      $<TARGET_FILE:toit.compile>
+          --dependency-file "${TOIT_NATIVE_SYSTEM_DEP}" --dependency-format ninja
+          --native-boot -o "${TOIT_NATIVE_SYSTEM_CC}" "${TOIT_NATIVE_SYSTEM_SOURCE}"
   VERBATIM
 )
-find_program(TOIT_NATIVE_SDK_CXX clang++)
 if (TOIT_NATIVE_SDK_CXX)
   set(TOIT_NATIVE_ARCH_FLAGS)
   if (APPLE)
@@ -140,18 +167,35 @@ file(GENERATE
 )
 
 set(TOIT_NATIVE_ARCHIVE_FILES)
+set(TOIT_NATIVE_COPY_ARCHIVES)
 foreach(archive ${TOIT_NATIVE_ARCHIVES})
   list(APPEND TOIT_NATIVE_ARCHIVE_FILES "$<TARGET_FILE:${archive}>")
+  if (TOIT_HAS_FAT_LTO_OBJECTS)
+    # Leave out what is only for link-time optimization. It's big, and only
+    # the compiler that wrote it can read it.
+    list(APPEND TOIT_NATIVE_COPY_ARCHIVES
+      COMMAND "${CMAKE_OBJCOPY}" --wildcard "--remove-section=.gnu.lto_*" "--remove-section=.gnu.debuglto_*"
+          "--remove-section=.llvm.lto" "--strip-symbol=__gnu_lto_v1"
+          "$<TARGET_FILE:${archive}>" "${TOIT_NATIVE_DIR}/lib/$<TARGET_FILE_NAME:${archive}>")
+  else()
+    list(APPEND TOIT_NATIVE_COPY_ARCHIVES
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:${archive}>" "${TOIT_NATIVE_DIR}/lib")
+  endif()
 endforeach()
 
-add_custom_target(
-  build_native_sdk
-  DEPENDS "${TOIT_NATIVE_SYSTEM_OUTPUT}"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${TOIT_NATIVE_DIR}/lib"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${TOIT_NATIVE_ARCHIVE_FILES} "${TOIT_NATIVE_DIR}/lib"
+# What is built with the native SDK can depend on this file. It is newer than
+# everything in there.
+set(TOIT_NATIVE_SDK_TIMESTAMP "${CMAKE_BINARY_DIR}/native/sdk-timestamp" CACHE INTERNAL "")
+add_custom_command(
+  OUTPUT "${TOIT_NATIVE_SDK_TIMESTAMP}"
+  DEPENDS ${TOIT_NATIVE_ARCHIVES} ${TOIT_NATIVE_ARCHIVE_FILES} "${TOIT_NATIVE_SYSTEM_OUTPUT}" "${TOIT_NATIVE_DIR}/native.flags"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${TOIT_NATIVE_DIR}/lib" "${CMAKE_BINARY_DIR}/native"
+  ${TOIT_NATIVE_COPY_ARCHIVES}
+  COMMAND "${CMAKE_COMMAND}" -E touch "${TOIT_NATIVE_SDK_TIMESTAMP}"
   VERBATIM
 )
-add_dependencies(build_native_sdk ${TOIT_NATIVE_ARCHIVES} build_boot_snapshot)
+add_custom_target(build_native_sdk DEPENDS "${TOIT_NATIVE_SDK_TIMESTAMP}")
+add_dependencies(build_native_sdk build_boot_snapshot)
 add_dependencies(build_vessels build_native_sdk)
 
 install(DIRECTORY "${TOIT_NATIVE_DIR}/" DESTINATION lib/toit/native)

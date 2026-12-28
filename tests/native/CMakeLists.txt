@@ -14,8 +14,8 @@ if (DEFINED ENV{TOIT_CHECK_PROPAGATED_TYPES} OR DEFINED ENV{TOIT_OPTIMIZATION_OV
   return()
 endif()
 if (NOT TOIT_NATIVE_CXX)
-  # Don't let CI pass because it silently skipped everything.
-  if (DEFINED ENV{CI})
+  # Don't let our CI pass because it silently skipped everything.
+  if ("$ENV{GITHUB_REPOSITORY}" STREQUAL "toitlang/toit")
     message(FATAL_ERROR "Testing native code needs clang++")
   endif()
   return()
@@ -65,9 +65,10 @@ function(add_native_test name source)
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${NATIVE_DIR}"
     COMMAND "${CMAKE_COMMAND}" -E env "TOIT_CXX=${TOIT_NATIVE_CXX}"
         $<TARGET_FILE:toit.compile> --project-root "${CMAKE_CURRENT_SOURCE_DIR}" ${ARGN} -o "${executable}" "${source}"
-    DEPENDS toit.compile build_native_sdk "${source}"
+    DEPENDS toit.compile "${TOIT_NATIVE_SDK_TIMESTAMP}" "${source}"
   )
   add_custom_target("native-${name}" DEPENDS "${executable}")
+  add_dependencies("native-${name}" build_native_sdk)
   add_dependencies(build_test_assets "native-${name}")
   add_test(
     NAME "tests/native/${name}"
@@ -82,13 +83,45 @@ foreach(test ${NATIVE_TESTS})
 endforeach()
 
 # Tests that only make sense for native code.
-foreach(test missing-primitive-test unsupported-launch-test)
+foreach(test empty-loop-test missing-primitive-test unsupported-launch-test)
   add_native_test("${test}" "${CMAKE_CURRENT_SOURCE_DIR}/${test}.toit" --native)
 endforeach()
 
 foreach(test ${NATIVE_STRIPPED_TESTS})
   add_native_test("${test}-stripped" "${CMAKE_CURRENT_SOURCE_DIR}/../${test}.toit" --native --strip)
 endforeach()
+
+# Blocks are nested in the generated code, but C++ compilers have a limit.
+set(BRANCHES_SOURCE "${NATIVE_DIR}/many-branches-test.toit")
+set(BRANCHES "find x/int -> int:\n")
+foreach(i RANGE 1 1500)
+  string(APPEND BRANCHES "  if x == ${i}: return ${i} + 1\n")
+endforeach()
+string(APPEND BRANCHES "  return -1\n\nmain args:\n")
+string(APPEND BRANCHES "  if (find 1500 + args.size) != -1: throw \"wrong result\"\n")
+string(APPEND BRANCHES "  if (find 1497 + args.size) != 1501: throw \"wrong result\"\n")
+file(CONFIGURE OUTPUT "${BRANCHES_SOURCE}" CONTENT "${BRANCHES}" @ONLY)
+add_native_test(many-branches-test "${BRANCHES_SOURCE}" --native)
+
+# The profiler tests get the program from the command line.
+add_native_test(profiler-input "${CMAKE_CURRENT_SOURCE_DIR}/../profiler/basic-input.toit" --native)
+add_test(
+  NAME "tests/native/profiler-test"
+  COMMAND "$<TARGET_FILE:toit.run>" "${CMAKE_CURRENT_SOURCE_DIR}/../profiler/basic-test.toit"
+      "${NATIVE_DIR}/profiler-input" "unused"
+  CONFIGURATIONS slow
+)
+
+add_test(
+  NAME "tests/native/build-failure-test"
+  COMMAND "${CMAKE_COMMAND}"
+      "-DTOIT_COMPILE=$<TARGET_FILE:toit.compile>"
+      "-DCXX=${TOIT_NATIVE_CXX}"
+      "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/source-input.toit"
+      "-DWORK_DIR=${NATIVE_DIR}/build-failure"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/build-failure-test.cmake"
+  CONFIGURATIONS slow
+)
 
 add_test(
   NAME "tests/native/source-test"
