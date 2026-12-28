@@ -1,0 +1,2 @@
+tests/negative/too-many-locals-test.toit:6:1: error: Too many local variables and temporary values: needs 253 stack slots (maximum 252)
+Compilation failed

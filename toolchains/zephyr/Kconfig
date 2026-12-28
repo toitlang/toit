@@ -9,6 +9,15 @@ config TOIT_CRYPTO
 	  Enables the standard Toit cryptographic operations. Storage uses SHA-1
 	  for UUIDv5 identifiers, so firmware with storage must enable this.
 
+config TOIT_TLS
+	bool "Native TLS and X.509 support"
+	default y
+	depends on TOIT_CRYPTO
+	help
+	  Includes the MbedTLS-based TLS sockets and X.509 certificates behind
+	  the `tls` and `net.x509` libraries. Disable this to reduce firmware
+	  size when only the crypto primitives are needed.
+
 config TOIT_CRYPTO_EXTRA
 	bool "Additional Toit cryptographic primitives"
 	depends on TOIT_CRYPTO

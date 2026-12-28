@@ -328,9 +328,16 @@ static bool is_validation_pending() {
 }
 
 PRIMITIVE(ota_state) {
+  ARGS(int, mask);
   int state = 0;
-  if (esp_ota_check_rollback_is_possible()) state |= OTA_STATE_ROLLBACK_POSSIBLE;
-  if (is_validation_pending()) state |= OTA_STATE_VALIDATION_PENDING;
+  // Checking for a possible rollback verifies the complete image in the other
+  // OTA partition (~0.5s for 2MB on an ESP32), so only do it when asked.
+  if ((mask & OTA_STATE_ROLLBACK_POSSIBLE) != 0 && esp_ota_check_rollback_is_possible()) {
+    state |= OTA_STATE_ROLLBACK_POSSIBLE;
+  }
+  if ((mask & OTA_STATE_VALIDATION_PENDING) != 0 && is_validation_pending()) {
+    state |= OTA_STATE_VALIDATION_PENDING;
+  }
   return Smi::from(state);
 }
 
@@ -787,7 +794,7 @@ PRIMITIVE(pm_lock_new) {
   esp_pm_lock_handle_t handle;
   esp_err_t err = esp_pm_lock_create(lock_type, 0, name, &handle);
   if (err != ESP_OK) return Primitive::os_error(err, process);
-  Defer release_lock { [&] { if (!handed_to_resource) esp_pm_lock_release(handle); } };
+  Defer delete_lock { [&] { if (!handed_to_resource) esp_pm_lock_delete(handle); } };
 
   auto resource = _new PmLockResource(group, handle, const_cast<char*>(name));
   if (resource == null) FAIL(ALLOCATION_FAILED);

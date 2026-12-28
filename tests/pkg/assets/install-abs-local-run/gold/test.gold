@@ -1,0 +1,17 @@
+OK
+[pkg, init]
+==================
+OK
+[pkg, install, --local, <[*WORKING-DIR*]>/foo]
+Package '<[*WORKING-DIR*]>/foo' installed with prefix 'foo'.
+==================
+== package.lock
+prefixes:
+  foo: foo
+packages:
+  foo:
+    path: <[*WORKING-DIR*]>/foo
+==================
+exec main.toit
+hello from foo
+Exit Code: 0

@@ -35,13 +35,6 @@ class MbedTlsResourceGroup;
 class BaseMbedTlsSocket;
 class X509Certificate;
 
-// These numbers must stay in sync with constants in aes.toit.
-enum AeadAlgorithmType {
-  ALGORITHM_AES_GCM = 0,
-  ALGORITHM_CHACHA20_POLY1305 = 1,
-  NUMBER_OF_ALGORITHM_TYPES = 2
-};
-
 Object* tls_error(BaseMbedTlsSocket* group, Process* process, int err);
 bool ensure_handshake_memory();
 
@@ -51,8 +44,6 @@ enum TLS_STATE {
   TLS_WANT_WRITE = 1 << 2,
   TLS_SENT_HELLO_VERIFY = 1 << 3,
 };
-
-bool is_tls_malloc_failure(int err);
 
 const int ISSUER_DETAIL = 0;
 const int SUBJECT_DETAIL = 1;
@@ -69,7 +60,7 @@ class BaseMbedTlsSocket : public TlsSocket {
   virtual bool init() = 0;
   void apply_certs(Process* process);
   void disable_certificate_validation();
-  int add_certificate(X509Certificate* cert, const uint8_t* private_key, size_t private_key_length, const uint8_t* password, int password_length);
+  int add_certificate(X509Certificate* cert, const uint8_t* private_key, size_t private_key_length, const uint8_t* password, size_t password_length);
   int add_root_certificate(X509Certificate* cert);
   void register_root_callback();
   void uninit_certs();
@@ -89,8 +80,13 @@ class BaseMbedTlsSocket : public TlsSocket {
   mbedtls_ssl_config conf_;
 
  private:
+  struct OwnedCert {
+    mbedtls_x509_crt cert;
+    mbedtls_pk_context key;
+    OwnedCert* next = null;
+  };
   mbedtls_x509_crt* root_certs_;
-  mbedtls_pk_context* private_key_;
+  OwnedCert* owned_certs_;
   uint32_t error_flags_;
   char* error_details_[ERROR_DETAILS];
 };

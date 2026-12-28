@@ -130,6 +130,28 @@ class Scheduler {
   // processes in the system.
   void gc(Process* process, bool malloc_failed, bool try_hard);
 
+  // For a thread that is not a scheduler thread and that wants memory: the
+  // NimBLE host's callbacks, the mbedTLS allocation hook on the TLS thread.
+  // Performs gc(null, true, true) (every idle or preempted process, trying
+  // hard), but on a scheduler thread: the caller posts a request, wakes or
+  // preempts the scheduler threads, and waits until a scheduler thread has
+  // run a collection that started after the request (or, if a collection
+  // of every process is under way when it asks, until that one finished).
+  // So the collection needs a scheduler thread's
+  // stack, not the caller's. The wait is bounded: if no scheduler thread
+  // takes the request within GC_HAND_OFF_TAKE_US (all of them busy in
+  // primitives, for example one waiting for a lock that the caller holds),
+  // or the collection hasn't finished within GC_HAND_OFF_TOTAL_US, returns
+  // false without a collection for this caller; the caller's allocation
+  // then fails. On a scheduler thread, collects in place as gc() does and
+  // returns true. When no scheduler thread is running (before the first
+  // starts, or during shutdown), returns false without collecting on the
+  // calling thread's stack. The caller must not hold the scheduler lock or
+  // a lock of a higher level.
+  bool gc_on_scheduler_thread();
+  static const int64 GC_HAND_OFF_TAKE_US = 1000000;
+  static const int64 GC_HAND_OFF_TOTAL_US = 3000000;
+
   // Profiler support.
   void activate_profiler(Process* process) { notify_profiler(1); }
   void deactivate_profiler(Process* process) { notify_profiler(-1); }
@@ -147,6 +169,8 @@ class Scheduler {
   static const int INVALID_PROCESS_ID = -1;
 
   bool is_locked() const { return OS::is_locked(mutex_); }
+  // For tests that create processes. The caller must hold the lock.
+  Mutex* mutex() const { return mutex_; }
   bool is_boot_process(Process* process) const { return boot_process_ == process; }
 
   // Returns the id of the boot process, or INVALID_PROCESS_ID if there is none.
@@ -192,6 +216,16 @@ class Scheduler {
   // waiting transition to the new state.
   void wait_for_any_gc_to_complete(Locker& locker, Process* process, Process::State new_state);
 
+  // Waits for the cross-process GC of another thread (identified by the
+  // [finished] counter snapshot taken when that GC was observed). Unlike in
+  // [wait_for_any_gc_to_complete], the process of this thread keeps running and
+  // isn't collected by the other thread.
+  void wait_for_other_cross_process_gc(Locker& locker, uint32 finished);
+
+  // Runs the collection that gc_on_scheduler_thread requested, on the
+  // calling scheduler thread (between two processes).
+  void serve_gc_request(Locker& locker);
+
   SchedulerThread* start_thread(Locker& locker);
 
   void process_ready(Process* process);
@@ -230,14 +264,29 @@ class Scheduler {
   ConditionVariable* has_threads_;
   ExitState exit_state_;
 
-  // Condition variable used for both gc_cross_processes_ and gc_waiting_for_preemption_.
+  // Condition variable used for gc_cross_processes_, gc_waiting_for_preemption_
+  // and the collections requested by gc_on_scheduler_thread.
   ConditionVariable* gc_condition_;
 
   // Are we currently doing a cross-process GC?
   bool gc_cross_processes_;
 
+  // Number of finished cross-process GCs (wrapping counter).
+  uint32 cross_process_gcs_finished_ = 0;
+
   // Number of OS threads that we're waiting for to be preempted for GC.
   int gc_waiting_for_preemption_;
+
+  // A collection requested by gc_on_scheduler_thread that no scheduler
+  // thread has started yet.
+  bool gc_request_pending_ = false;
+  // A scheduler thread is running a requested collection.
+  bool gc_request_serving_ = false;
+  // Threads waiting in gc_on_scheduler_thread.
+  int gc_request_waiters_ = 0;
+  // Requested collections started / finished (wrapping counters).
+  uint32 gc_requests_started_ = 0;
+  uint32 gc_requests_finished_ = 0;
 
   int num_processes_;
   int next_group_id_;

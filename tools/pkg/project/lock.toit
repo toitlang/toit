@@ -337,7 +337,9 @@ class LockFileBuilder:
         local-prefixes = build-prefixes_ specification.registry-dependencies
         // Local packages are allowed to have local dependencies.
         specification.local-dependencies.do: | prefix/string path/string |
-          dep-path := fs.clean (fs.join absolute-path path)
+          // Resolve the path the same way the visitor does, so that both
+          // agree on the ID. A plain join would mangle absolute paths.
+          dep-path := fs.clean (specification.absolute-path-for-dependency path)
           local-prefixes[prefix] = compute-local-id.call dep-path
       else:
         local-prefixes = {:}

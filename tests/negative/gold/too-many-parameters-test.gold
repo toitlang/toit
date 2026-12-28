@@ -1,0 +1,4 @@
+tests/negative/too-many-parameters-test.toit:6:1: error: Too many parameters: 128, including implicit ones (maximum 127)
+foo
+^~~
+Compilation failed

@@ -10,6 +10,7 @@ main:
   test-little-endian
   test-big-endian
   test-exception
+  test-float-primitives-at-end
 
 expect-throws name [code]:
   expect-equals
@@ -249,3 +250,32 @@ test-either-endian either/ByteOrder array offset:
 
   either.put-float32 array offset float.INFINITY
   expect-equals float.INFINITY (either.float32 array offset)
+
+// The float primitives write into the last 4 (8) bytes of a byte array
+// themselves, without the library's fallback.
+test-float-primitives-at-end:
+  unused := null
+  [4, 5, 12].do: | size |
+    bytes := ByteArray size
+    expect-null (put-float32-primitive unused bytes (size - 4) 1.5)
+    expect-equals 1.5 (LITTLE-ENDIAN.float32 bytes (size - 4))
+    expect-equals "OUT_OF_BOUNDS" (put-float32-primitive unused bytes (size - 3) 1.5)
+  [8, 9, 16].do: | size |
+    bytes := ByteArray size
+    expect-null (put-float64-primitive unused bytes (size - 8) 2.25)
+    expect-equals 2.25 (LITTLE-ENDIAN.float64 bytes (size - 8))
+    expect-equals "OUT_OF_BOUNDS" (put-float64-primitive unused bytes (size - 7) 2.25)
+  // The library writes the exact fit too (with or without the primitive).
+  bytes := ByteArray 12
+  LITTLE-ENDIAN.put-float32 bytes 8 -3.5
+  expect-equals -3.5 (LITTLE-ENDIAN.float32 bytes 8)
+  LITTLE-ENDIAN.put-float64 bytes 4 4.75
+  expect-equals 4.75 (LITTLE-ENDIAN.float64 bytes 4)
+
+put-float32-primitive unused bytes/ByteArray offset/int value/float:
+  #primitive.core.put-float-32-little-endian:
+    return it
+
+put-float64-primitive unused bytes/ByteArray offset/int value/float:
+  #primitive.core.put-float-64-little-endian:
+    return it

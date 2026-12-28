@@ -1129,6 +1129,15 @@ PackageLock PackageLock::read(const std::string& lock_file_path,
       // The entry_path is always with slashes.
       auto entry_path = entry.path.c_str();
       char* localized = FilesystemLocal::to_local_path(entry_path);
+      // The package tool writes absolute Windows paths with a leading
+      // slash ('/c:/foo'), which the local Windows filesystem doesn't
+      // consider absolute. Drop the slash in that case.
+      if (entry_path[0] == '/' &&
+          !fs->is_absolute(localized) &&
+          fs->is_absolute(localized + 1)) {
+        entry_path++;
+        memmove(localized, localized + 1, strlen(localized));
+      }
       if (!fs->is_absolute(localized)) {
         // TODO(florian): this is not correct for Windows paths that are drive-relative: '\foo'.
         builder.add(package_lock_dir);

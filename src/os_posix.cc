@@ -74,6 +74,9 @@ class ConditionVariable {
 
   bool wait_us(int64 us) {
     if (us <= 0LL) return false;
+    // Avoid overflowing the nanosecond computation below. The delay can
+    // come from user code (for example a timer deadline of int.MAX).
+    if (us > OS::MAX_WAIT_US) us = OS::MAX_WAIT_US;
 
     // TODO: We really should use monotonic time here.
     struct timespec deadline = { 0, };
@@ -187,6 +190,15 @@ Thread* Thread::current() {
   Thread* result = unvoid_cast<Thread*>(pthread_getspecific(thread_key));
   if (result == null) FATAL("thread must be present");
   return result;
+}
+
+Thread* Thread::current_or_null() {
+  return unvoid_cast<Thread*>(pthread_getspecific(thread_key));
+}
+
+void Thread::set_current(Thread* thread) {
+  int result = pthread_setspecific(thread_key, void_cast(thread));
+  if (result != 0) FATAL("pthread_setspecific failed");
 }
 
 // Mutex forwarders.

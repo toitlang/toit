@@ -25,6 +25,8 @@
 #include <ctype.h>
 #include <limits.h>
 #include <unistd.h>
+#include <algorithm>
+#include <stdarg.h>
 #include <stdio.h>
 #include <fcntl.h>
 
@@ -62,6 +64,7 @@
 #include "tree.h"
 #include "tree_roots.h"
 #include "type_check.h"
+#include "ulp.h"
 #include "util.h"
 
 #include "../objects_inline.h"
@@ -2145,11 +2148,149 @@ static void drop_abstract_methods(ir::Program* ir_program) {
   }
 }
 
+// Checks architectural bytecode-format limits that are independent of
+// backend code generation and should be reported during analysis as well as
+// compilation:
+// - Method, constructor, block, and lambda arity (including implicit
+//   parameters and lambda-captured variables).
+// - Simultaneously-in-scope local blocks (and nested try/finally unwind
+//   frames), which are stack-bound in the VM and cannot be spilled.
+class MethodLimitChecker : public ir::TraversingVisitor {
+ public:
+  explicit MethodLimitChecker(Diagnostics* diagnostics)
+      : diagnostics_(diagnostics) {}
+
+  void visit_Method(ir::Method* node) {
+    int max_arity = toit::Method::max_arity();
+    int arity = node->resolution_shape().max_arity();
+    if (arity > max_arity) {
+      report_error(node->range(),
+                   "Too many parameters: %d, including implicit ones (maximum %d)",
+                   arity, max_arity);
+    }
+    if (!node->has_body()) return;
+
+    int old_blocks = current_blocks_;
+    int old_max_blocks = max_blocks_;
+    int old_try_slots = current_try_slots_;
+    int old_max_slots = max_slots_;
+    current_blocks_ = 0;
+    max_blocks_ = 0;
+    current_try_slots_ = 0;
+    max_slots_ = 0;
+
+    node->body()->accept(this);
+    check_stack_limits(node->range());
+
+    current_blocks_ = old_blocks;
+    max_blocks_ = old_max_blocks;
+    current_try_slots_ = old_try_slots;
+    max_slots_ = old_max_slots;
+  }
+
+  void visit_Code(ir::Code* node) {
+    int max_arity = toit::Method::max_arity();
+    int arity = node->is_block()
+        ? node->parameters().length() + 1  // Implicit block argument.
+        : node->parameters().length() + node->captured_count();
+    if (arity > max_arity) {
+      bool has_captured = !node->is_block() && node->captured_count() > 0;
+      report_error(node->range(),
+                   has_captured
+                       ? "Too many parameters and captured variables: %d (maximum %d)"
+                       : "Too many parameters: %d, including implicit ones (maximum %d)",
+                   arity, max_arity);
+    }
+
+    int old_blocks = current_blocks_;
+    int old_max_blocks = max_blocks_;
+    int old_try_slots = current_try_slots_;
+    int old_max_slots = max_slots_;
+    current_blocks_ = 0;
+    max_blocks_ = 0;
+    current_try_slots_ = 0;
+    max_slots_ = 0;
+
+    node->body()->accept(this);
+    check_stack_limits(node->range());
+
+    current_blocks_ = old_blocks;
+    max_blocks_ = old_max_blocks;
+    current_try_slots_ = old_try_slots;
+    max_slots_ = old_max_slots;
+  }
+
+  void visit_Sequence(ir::Sequence* node) {
+    int old_blocks = current_blocks_;
+    TraversingVisitor::visit_Sequence(node);
+    current_blocks_ = old_blocks;
+  }
+
+  void visit_AssignmentDefine(ir::AssignmentDefine* node) {
+    node->right()->accept(this);
+    if (node->local()->is_block()) {
+      current_blocks_++;
+      max_blocks_ = std::max(max_blocks_, current_blocks_);
+      max_slots_ = std::max(max_slots_, current_blocks_ + current_try_slots_);
+    }
+  }
+
+  void visit_TryFinally(ir::TryFinally* node) {
+    // The try body is a nested block (ir::Code) with its own stack frame.
+    node->body()->accept(this);
+    // While the finally handler runs, 4 slots remain on the enclosing stack
+    // frame (1 for the try block and 3 for the unwind frame), plus an optional
+    // result slot for `defer` statements evaluated for value.
+    int try_slots = node->is_defer() ? 5 : 4;
+    current_try_slots_ += try_slots;
+    max_slots_ = std::max(max_slots_, current_blocks_ + current_try_slots_);
+    node->handler()->accept(this);
+    current_try_slots_ -= try_slots;
+  }
+
+ private:
+  Diagnostics* diagnostics_;
+  int current_blocks_ = 0;
+  int max_blocks_ = 0;
+  int current_try_slots_ = 0;
+  int max_slots_ = 0;
+
+  void check_stack_limits(Source::Range range) {
+    int max_height = toit::Method::max_encodable_height();
+    if (max_blocks_ > max_height) {
+      report_error(range,
+                   "Too many local blocks: %d (maximum %d)",
+                   max_blocks_, max_height);
+    } else if (max_slots_ > max_height) {
+      report_error(range,
+                   "Too many local blocks and nested finally blocks: "
+                   "needs at least %d stack slots (maximum %d)",
+                   max_slots_, max_height);
+    }
+  }
+
+  void report_error(Source::Range range, const char* format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    if (range.is_valid()) {
+      diagnostics_->report_error(range, format, arguments);
+    } else {
+      diagnostics_->report_error(format, arguments);
+    }
+    va_end(arguments);
+  }
+};
+
+static void check_method_limits(ir::Program* ir_program, Diagnostics* diagnostics) {
+  MethodLimitChecker checker(diagnostics);
+  ir_program->accept(&checker);
+}
+
 toit::Program* construct_program(ir::Program* ir_program,
                                  SourceMapper* source_mapper,
                                  TypeOracle* oracle,
                                  TypeDatabase* propagated_types,
-                                 bool run_optimizations,
+                                 int optimization_level,
                                  MethodSelectorOffsets* method_selector_offsets) {
   source_mapper->register_selectors(ir_program->classes());
 
@@ -2163,7 +2304,7 @@ toit::Program* construct_program(ir::Program* ir_program,
 
   ASSERT(_sorted_by_inheritance(ir_program->classes()));
 
-  if (run_optimizations) optimize(ir_program, oracle);
+  if (optimization_level >= 1) optimize(ir_program, oracle, optimization_level);
   tree_shake(ir_program);
 
   // It is important that we seed and finalize the oracle in the same
@@ -2172,7 +2313,7 @@ toit::Program* construct_program(ir::Program* ir_program,
   // corresponding IR nodes for the fully optimized version.
   if (propagated_types) {
     oracle->finalize(ir_program, propagated_types);
-    optimize(ir_program, oracle);
+    optimize(ir_program, oracle, optimization_level);
     tree_shake(ir_program);
   } else {
     oracle->seed(ir_program);
@@ -2368,6 +2509,7 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
   statistics.switch_phase(PipelineStatistics::RESOLUTION);
   ir::Program* ir_program = resolve(units, ENTRY_UNIT_INDEX, CORE_UNIT_INDEX);
   sort_classes(ir_program->classes());
+  check_method_limits(ir_program, diagnostics());
 
   bool encountered_error_before_type_checks = diagnostics()->encountered_error();
 
@@ -2377,6 +2519,11 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
   check_types_and_deprecations(ir_program);
   post_type_check();
   check_definite_assignments_returns(ir_program, diagnostics());
+
+  // The code for the ULP can only be compiled if the program is correct.
+  if (!diagnostics()->encountered_error()) {
+    compile_ulp(ir_program, source_manager(), diagnostics());
+  }
 
   bool encountered_error = diagnostics()->encountered_error();
   if (configuration_.werror && diagnostics()->encountered_warning()) {
@@ -2414,8 +2561,9 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
 
   // Only optimize the program, if we didn't encounter any errors.
   // If there was an error, we might not be able to trust the type annotations.
-  bool run_optimizations = !diagnostics()->encountered_error() &&
-      configuration_.optimization_level >= 1;
+  int optimization_level = diagnostics()->encountered_error()
+      ? 0
+      : configuration_.optimization_level;
 
   SourceMapper unoptimized_source_mapper(source_manager());
   auto source_mapper = &unoptimized_source_mapper;
@@ -2426,11 +2574,11 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
                                    source_mapper,
                                    &oracle,
                                    null,
-                                   run_optimizations,
+                                   optimization_level,
                                    &method_selector_offsets);
 
   SourceMapper optimized_source_mapper(source_manager());
-  if (run_optimizations && configuration_.optimization_level >= 2) {
+  if (optimization_level >= 2) {
     statistics.switch_phase(PipelineStatistics::OPTIMIZATION);
     bool quiet = true;
     ir_program = resolve(units, ENTRY_UNIT_INDEX, CORE_UNIT_INDEX, quiet);
@@ -2442,6 +2590,7 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
     // types is based on the same IR nodes, so we need the optimizations
     // to behave the same way for the output to be correct.
     check_types_and_deprecations(ir_program, quiet);
+    compile_ulp(ir_program, source_manager(), diagnostics());
     ASSERT(!diagnostics()->encountered_error());
     TypeDatabase* types = TypeDatabase::compute(program, &method_selector_offsets);
     source_mapper = &optimized_source_mapper;
@@ -2450,7 +2599,7 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
                                 source_mapper,
                                 &oracle,
                                 types,
-                                true,
+                                optimization_level,
                                 &method_selector_offsets);
     delete types;
   }

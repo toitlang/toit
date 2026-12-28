@@ -54,15 +54,12 @@ typedef DoubleLinkedList<DiscoveredPeripheral> DiscoveredPeripheralList;
 
 class DiscoveredPeripheral : public DiscoveredPeripheralList::Element {
  public:
-  DiscoveredPeripheral(ble_addr_t addr, int8 rssi, uint8* data, uint8 data_length, uint8 event_type)
+  DiscoveredPeripheral(ble_addr_t addr, int8 rssi, const uint8* data, uint8 data_length, uint8 event_type)
       : addr_(addr)
       , rssi_(rssi)
-      , data_(data)
-      , data_length_(data_length)
-      , event_type_(event_type) {}
-
-  ~DiscoveredPeripheral() {
-    free(data_);
+      , data_length_(data ? Utils::min(data_length, static_cast<uint8>(sizeof(data_))) : 0)
+      , event_type_(event_type) {
+    if (data_length_ > 0) memcpy(data_, data, data_length_);
   }
 
   ble_addr_t addr() { return addr_; }
@@ -74,9 +71,9 @@ class DiscoveredPeripheral : public DiscoveredPeripheralList::Element {
  private:
   ble_addr_t addr_;
   int8 rssi_;
-  uint8* data_;
   uint8 data_length_;
   uint8 event_type_;
+  uint8 data_[BLE_HS_ADV_MAX_SZ];
 };
 
 static const uword kInvalidToken = std::numeric_limits<uword>::max() - 1;
@@ -272,6 +269,7 @@ class BleResourceGroup : public ResourceGroup {
 };
 
 static BleResource* resource_for_token(void* o);
+static int terminate_connection(uint16 handle);
 
 /// A scope for callbacks from the BLE thread.
 /// Automatically takes the BLE mutex and releases it when the scope is destroyed.
@@ -282,8 +280,11 @@ class BleCallbackScope {
 
   // Requests a global GC.
   // A callback is on a different thread and is thus allowed to request a multi-process GC.
+  // The collection runs on a scheduler thread (the NimBLE host task's
+  // stack is small) while this thread waits, holding the BLE lock; the
+  // wait is bounded (Scheduler::gc_on_scheduler_thread).
   void gc() const {
-    VM::current()->scheduler()->gc(null, /* malloc_failed = */ true, /* try_hard = */ true);
+    VM::current()->scheduler()->gc_on_scheduler_thread();
   }
 
   Locker locker;
@@ -340,12 +341,16 @@ class BleCallbackResource : public BleResource {
   }
 
  protected:
-  void delete_token() {
-    Locker locker(group()->mutex());
+  void delete_token_locked() {
     if (token_ != kInvalidToken && token_ != kDeletedToken) {
       group()->token_resource_map.remove(token_);
     }
     token_ = kDeletedToken;
+  }
+
+  void delete_token() {
+    Locker locker(group()->mutex());
+    delete_token_locked();
   }
 
  private:
@@ -888,8 +893,16 @@ class BleCentralManagerResource : public BleCallbackResource {
     return newly_discovered_peripherals_.first();
   }
 
-  DiscoveredPeripheral* remove_discovered_peripheral() {
-    return newly_discovered_peripherals_.remove_first();
+  void delete_discovered_peripheral() {
+    auto peripheral = newly_discovered_peripherals_.remove_first();
+    if (peripheral) {
+      delete peripheral;
+      newly_discovered_peripherals_count_--;
+    }
+  }
+
+  void clear_discovered_peripherals() {
+    while (get_discovered_peripheral()) delete_discovered_peripheral();
   }
 
   static int on_discovery(ble_gap_event* event, void* arg) {
@@ -939,7 +952,11 @@ class BleCentralManagerResource : public BleCallbackResource {
   /// A list of peripherals that have been discovered but that haven't been reported
   /// to the Toit program yet. These peripherals don't have any resources associated with
   /// them yet.
+  /// Advertisements can arrive much faster than the program handles them, so the oldest
+  /// ones are dropped when there are too many.
+  static const int kMaxDiscoveredPeripherals = 64;
   DiscoveredPeripheralList newly_discovered_peripherals_;
+  int newly_discovered_peripherals_count_ = 0;
 };
 
 template <typename T>
@@ -1087,7 +1104,14 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
     BleCallbackScope scope;
     // If the resource has been deleted ignore the callback.
     BleResource* resource = resource_for_token(arg);
-    if (resource == null) return BLE_ERR_OPERATION_CANCELLED;
+    if (resource == null) {
+      if (event->type == BLE_GAP_EVENT_CONNECT && event->connect.status == 0) {
+        // The device was closed while the connection was being established. Nobody
+        // else could end the connection, and the number of connections is limited.
+        terminate_connection(event->connect.conn_handle);
+      }
+      return BLE_ERR_OPERATION_CANCELLED;
+    }
     static_cast<BleRemoteDeviceResource*>(resource)->_on_event(scope, event);
     return BLE_ERR_SUCCESS;
   }
@@ -1122,7 +1146,7 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
 
   int disconnect() {
     // Just try to disconnect, independently of the state we are currently in.
-    int err = ble_gap_terminate(handle_, BLE_ERR_REM_USER_CONN_TERM);
+    int err = terminate_connection(handle_);
     if (err == BLE_HS_ENOTCONN || (err & 0xFF) == BLE_ERR_CMD_DISALLOWED) {
       // We weren't actually connected.
       switch_to_state(DISCONNECTED);
@@ -1141,8 +1165,20 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
   /// Relies on the fact that all children unregister themselves in their destructor.
   /// See 'delete_if_able'.
   void delete_or_mark_for_deletion() override {
-    delete_token();  // From now on, callbacks can't reach this instance.
-    state_ = DELETABLE;
+    {
+      Locker locker(group()->mutex());
+      delete_token_locked();  // From now on, callbacks can't reach this instance.
+      // Without callbacks the state doesn't change anymore. Don't leave a connection or
+      // an attempt to connect behind that nobody can end.
+      // Errors mean that NimBLE is already done with the connection, or that the
+      // callback for it is still coming. See 'on_event' for the latter.
+      if (state_ == CONNECTING) {
+        ble_gap_conn_cancel();
+      } else if (state_ == CONNECTED) {
+        terminate_connection(handle_);
+      }
+      state_ = DELETABLE;
+    }
     // Clears all services that haven't been given to the user yet.
     clear_pending_services();
     delete_if_able();
@@ -1172,6 +1208,7 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
   void _on_event(const BleCallbackScope& scope, ble_gap_event* event);
   void _on_service_discovered(const BleCallbackScope& scope, const ble_gatt_error* error, const ble_gatt_svc* service);
   void handle_mtu_exchange();
+  void handle_security_failure();
 
   void switch_to_state(State new_state) {
     // Once we are marked for deletion, we don't care for any new state transitions anymore.
@@ -1182,6 +1219,7 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
   BleCentralManagerResource* central_manager_;
   uint16 handle_;
   bool secure_connection_;
+  bool encrypted_ = false;
   bool mtu_received_ = false;
   bool mtu_processed_ = false;
   State state_;
@@ -1206,6 +1244,8 @@ class BleAdapterResource : public BleResource, public Thread {
     // background thread that uses structures initialize by the init function.
     nimble_port_init();
 
+    for (uint16& entry : terminating_connections_) entry = BLE_HS_CONN_HANDLE_NONE;
+
     // The adapter creation is guaraded by the BLE pool (which only has one entry).
     // We can thus safely set the instance_ field.
     ASSERT(instance_ == null);
@@ -1218,6 +1258,8 @@ class BleAdapterResource : public BleResource, public Thread {
   /// have been deleted as well.
   ~BleAdapterResource() override {
     // This function is called without the BLE lock being taken.
+    // Thus, the NimBLE thread can still handle events while we wait.
+    wait_for_terminated_connections();
 
     ASSERT(central_manager_ == null && peripheral_manager_ == null);
     group()->token_resource_map.compact();
@@ -1370,6 +1412,26 @@ class BleAdapterResource : public BleResource, public Thread {
     return instance_;
   }
 
+  /// Starts to end the given connection. Returns a NimBLE error code.
+  /// The BLE lock must be held.
+  int terminate_connection(uint16 handle) {
+    int err = ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+    if (err != BLE_ERR_SUCCESS) return err;
+    // There are at most as many connections as entries, so one of them is unused.
+    // Scan the whole array first to avoid inserting duplicate handles.
+    uint16* free_slot = null;
+    for (uint16& entry : terminating_connections_) {
+      if (entry == handle) return err;
+      if (!free_slot &&
+          (entry == BLE_HS_CONN_HANDLE_NONE ||
+           ble_gap_conn_find(entry, null) != BLE_ERR_SUCCESS)) {
+        free_slot = &entry;
+      }
+    }
+    if (free_slot) *free_slot = handle;
+    return err;
+  }
+
  protected:
   void entry() override {
     nimble_port_run();
@@ -1396,7 +1458,39 @@ class BleAdapterResource : public BleResource, public Thread {
   /// Whether the peripheral (GATTS) has been started.
   bool started_ = false;
 
+  /// Connections that we have started to end. They might be gone by now.
+  uint16 terminating_connections_[CONFIG_BT_NIMBLE_MAX_CONNECTIONS];
+
   static BleAdapterResource* instance_;
+
+  /// Waits until the connections of `terminate_connection` are gone.
+  /// When NimBLE stops, it only waits for connections that it ends itself. For all others it
+  /// would switch off the controller, before that has sent the last writes of the program and
+  /// told the other device that the connection has ended.
+  void wait_for_terminated_connections() {
+    const int INTERVAL_MS = 10;
+    const int TIMEOUT_MS = 2000;  // The same as for the connections that NimBLE ends.
+    int waited_ms = 0;
+    while (waited_ms < TIMEOUT_MS) {
+      bool any_active = false;
+      {
+        Locker locker(group()->mutex());
+        for (uint16& handle : terminating_connections_) {
+          if (handle == BLE_HS_CONN_HANDLE_NONE) continue;
+          if (ble_gap_conn_find(handle, null) != BLE_ERR_SUCCESS) {
+            handle = BLE_HS_CONN_HANDLE_NONE;
+            continue;
+          }
+          // The handle might have been reused for a connection that isn't ending yet.
+          ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+          any_active = true;
+        }
+      }
+      if (!any_active) return;
+      vTaskDelay(pdMS_TO_TICKS(INTERVAL_MS));
+      waited_ms += INTERVAL_MS;
+    }
+  }
 
   void delete_if_able() {
     if (state_ == CLOSED && central_manager_ == null && peripheral_manager_ == null) {
@@ -1408,6 +1502,10 @@ class BleAdapterResource : public BleResource, public Thread {
 // There can be only one active BleAdapterResource. This reference will be
 // active when the adapter exists.
 BleAdapterResource* BleAdapterResource::instance_ = null;
+
+static int terminate_connection(uint16 handle) {
+  return BleAdapterResource::instance()->terminate_connection(handle);
+}
 
 static BleResource* resource_for_token(void* o) {
   auto instance = BleAdapterResource::instance();
@@ -1663,6 +1761,9 @@ BleServiceResource::_on_characteristic_discovered(const BleCallbackScope& scope,
       if (has_malloc_error()) {
         clear_pending_characteristics();
         BleEventSource::instance()->on_event(this, kBleMallocFailed);
+      } else if (characteristics_.is_empty()) {
+        set_characteristics_discovered(true);
+        BleEventSource::instance()->on_event(this, kBleCharacteristicsDiscovered);
       } else {
         ble_gattc_disc_all_dscs(device()->handle(),
                                 start_handle(),
@@ -1744,9 +1845,7 @@ BleCentralManagerResource::~BleCentralManagerResource() {
     }
   }
 
-  while (auto peripheral = remove_discovered_peripheral()) {
-    delete peripheral;
-  }
+  clear_discovered_peripherals();
 
   adapter_->remove_central_manager(this);
   group()->token_resource_map.compact();
@@ -1758,35 +1857,21 @@ void BleCentralManagerResource::_on_discovery(const BleCallbackScope& scope, ble
       BleEventSource::instance()->on_event(this, kBleCompleted);
       break;
     case BLE_GAP_EVENT_DISC: {
-      uint8* data = null;
-      uint8 data_length = event->disc.length_data;
-      if (data_length > 0) {
-        data = unvoid_cast<uint8*>(malloc(data_length));
-        if (!data) {
-          // Since this method is called from the BLE event handler and there is no
-          // toit code monitoring the interaction, we resort to calling gc by hand to
-          // try to recover on OOM.
-          scope.gc();
-          data = unvoid_cast<uint8*>(malloc(data_length));
-          if (!data) {
-            set_malloc_error(true);
-            BleEventSource::instance()->on_event(this, kBleMallocFailed);
-            return;
-          }
-        }
-        memmove(data, event->disc.data, data_length);
+      if (newly_discovered_peripherals_count_ >= kMaxDiscoveredPeripherals) {
+        delete_discovered_peripheral();
       }
 
       auto discovered_peripheral = _new DiscoveredPeripheral(
-          event->disc.addr, event->disc.rssi, data, data_length, event->disc.event_type);
+          event->disc.addr, event->disc.rssi, event->disc.data, event->disc.length_data, event->disc.event_type);
 
       if (!discovered_peripheral) {
-        // Same as for the data above: do a GC on the BLE thread.
+        // Since this method is called from the BLE event handler and there is no
+        // toit code monitoring the interaction, we resort to calling gc by hand to
+        // try to recover on OOM.
         scope.gc();
         discovered_peripheral = _new DiscoveredPeripheral(
-            event->disc.addr, event->disc.rssi, data, data_length, event->disc.event_type);
+            event->disc.addr, event->disc.rssi, event->disc.data, event->disc.length_data, event->disc.event_type);
         if (!discovered_peripheral) {
-          if (data) free(data);
           set_malloc_error(true);
           BleEventSource::instance()->on_event(this, kBleMallocFailed);
           return;
@@ -1794,6 +1879,7 @@ void BleCentralManagerResource::_on_discovery(const BleCallbackScope& scope, ble
       }
 
       newly_discovered_peripherals_.append(discovered_peripheral);
+      newly_discovered_peripherals_count_++;
 
       BleEventSource::instance()->on_event(this, kBleDiscovery);
     }
@@ -1859,12 +1945,20 @@ void BleRemoteDeviceResource::_on_event(const BleCallbackScope& scope, ble_gap_e
       mtu_received_ = true;
       handle_mtu_exchange();
       break;
-    case BLE_GAP_EVENT_ENC_CHANGE:
-      if (secure_connection_) {
+    case BLE_GAP_EVENT_ENC_CHANGE: {
+      if (!secure_connection_) break;
+      ble_gap_conn_desc desc;
+      if (event->enc_change.status == BLE_ERR_SUCCESS &&
+          ble_gap_conn_find(handle(), &desc) == BLE_ERR_SUCCESS &&
+          desc.sec_state.encrypted) {
+        encrypted_ = true;
         BleEventSource::instance()->on_event(this, kBleConnected);
         switch_to_state(CONNECTED);
+      } else {
+        handle_security_failure();
       }
       break;
+    }
   }
 }
 
@@ -1874,9 +1968,22 @@ void BleRemoteDeviceResource::handle_mtu_exchange() {
   if (!mtu_received_ || mtu_processed_ || handle() == kInvalidHandle || state_ != CONNECTED) return;
   mtu_processed_ = true;
   if (secure_connection_) {
-    ble_gap_security_initiate(handle());
+    if (encrypted_) return;
+    int err = ble_gap_security_initiate(handle());
+    // The other device can request the pairing as well. In that case it is already
+    // running, and its result is also reported with an event.
+    if (err != BLE_ERR_SUCCESS && err != BLE_HS_EALREADY) handle_security_failure();
   } else {
     BleEventSource::instance()->on_event(this, kBleConnected);
+  }
+}
+
+void BleRemoteDeviceResource::handle_security_failure() {
+  // NimBLE keeps the connection open, but it isn't encrypted. The program asked
+  // for a secure connection, so it must not get this one.
+  BleEventSource::instance()->on_event(this, kBleConnectFailed);
+  if (disconnect() == BLE_ERR_SUCCESS && state_ == CONNECTED) {
+    switch_to_state(DISCONNECTING);
   }
 }
 
@@ -2212,7 +2319,8 @@ BleServiceResource::_on_descriptor_discovered(const BleCallbackScope& scope,
         }
         characteristic = current;
       }
-      if (dsc->handle <= characteristic->handle()) return;
+      // A service doesn't need to have characteristics.
+      if (!characteristic || dsc->handle <= characteristic->handle()) return;
       auto descriptor = characteristic->get_or_create_descriptor(&scope, dsc->uuid, dsc->handle, 0);
       if (!descriptor) {
         set_malloc_error(true);
@@ -2431,11 +2539,18 @@ PRIMITIVE(create_adapter) {
   int id = ble_pool.any();
   if (id == kInvalidBle) FAIL(ALREADY_IN_USE);
 
-  // We can already set the callback, even though the adapter hasn't been created
+  // We can already set the callbacks, even though the adapter hasn't been created
   // yet.
   // The Adapter starts the NimBLE thread, so there won't be any callback before
   // the adapter was created, and its instance_ field has been set.
+  // Configure key storage here (before NimBLE starts) so both central-only
+  // `connect --secure` and peripheral bonding can pair without mutating
+  // `ble_hs_cfg` while the NimBLE thread is running.
   ble_hs_cfg.sync_cb = BleAdapterResource::on_sync;
+  ble_hs_cfg.store_read_cb = ble_store_config_read;
+  ble_hs_cfg.store_write_cb = ble_store_config_write;
+  ble_hs_cfg.store_delete_cb = ble_store_config_delete;
+  ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
 
   auto adapter = _new BleAdapterResource(group, id);
   if (!adapter) {
@@ -2504,13 +2619,6 @@ PRIMITIVE(create_peripheral_manager) {
   }
   ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
 
-  if (bonding | secure_connections) {
-    ble_hs_cfg.store_read_cb = ble_store_config_read;
-    ble_hs_cfg.store_write_cb = ble_store_config_write;
-    ble_hs_cfg.store_delete_cb = ble_store_config_delete;
-    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
-  }
-
   ble_svc_gap_init();
   ble_svc_gatt_init();
 
@@ -2542,6 +2650,9 @@ PRIMITIVE(scan_start) {
   if (!central_manager->ensure_token()) FAIL(ALLOCATION_FAILED);
 
   if (BleCentralManagerResource::is_scanning()) FAIL(ALREADY_EXISTS);
+
+  // Drop any stale advertisements left over from a previous scan.
+  central_manager->clear_discovered_peripherals();
 
   int32 duration_ms = duration_us < 0 ? BLE_HS_FOREVER : static_cast<int>(duration_us / 1000);
 
@@ -2609,16 +2720,15 @@ PRIMITIVE(scan_next) {
   bool is_scan_response = next->event_type() == BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP;
   array->at_put(4, BOOL(is_scan_response));
 
-  central_manager->remove_discovered_peripheral();
-  delete next;
+  central_manager->delete_discovered_peripheral();
 
   return array;
 }
 
 PRIMITIVE(scan_stop) {
-  ARGS(BleResource, resource)
+  ARGS(BleCentralManagerResource, central_manager)
 
-  Locker locker(resource->group()->mutex());
+  Locker locker(central_manager->group()->mutex());
 
   if (BleCentralManagerResource::is_scanning()) {
     int err = ble_gap_disc_cancel();
@@ -2627,8 +2737,12 @@ PRIMITIVE(scan_stop) {
     }
     // If ble_gap_disc_cancel returns without an error, the discovery has stopped and NimBLE will not provide an
     // event. So we fire the event manually.
-    BleEventSource::instance()->on_event(resource, kBleCompleted);
+    BleEventSource::instance()->on_event(central_manager, kBleCompleted);
   }
+
+  // The program isn't interested in the remaining ones, and the next scan must not
+  // report them.
+  central_manager->clear_discovered_peripherals();
 
   return process->null_object();
 }
@@ -2663,7 +2777,9 @@ PRIMITIVE(connect) {
 
   err = device->connect(own_addr_type, &addr);
   if (err != BLE_ERR_SUCCESS) {
-    delete device;
+    // Deleting the device takes the lock.
+    Unlocker unlocker(locker);
+    device->delete_or_mark_for_deletion();
     return nimble_stack_error(process, err);
   }
 

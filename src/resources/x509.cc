@@ -21,10 +21,11 @@
 #include "../resource.h"
 #include "../vm.h"
 
+#include "../mbedtls_common.h"
 #include "tls.h"
 #include "x509.h"
 
-#if !defined(TOIT_EMBEDDED) || CONFIG_TOIT_CRYPTO
+#if !defined(TOIT_EMBEDDED) || defined(CONFIG_TOIT_TLS)
 namespace toit {
 
 // A simple whitespace detector tuned for PEM format that doesn't accept exotic
@@ -77,7 +78,7 @@ Object* X509ResourceGroup::parse(Process* process, const uint8_t* encoded, size_
   }
   if (ret != 0) {
     delete cert;
-    return tls_error(null, process, ret);
+    return mbedtls_error(process, ret);
   }
 
   memcpy(cert->checksum(), checksum, Sha::HASH_LENGTH_256);
@@ -92,6 +93,8 @@ Object* X509Certificate::common_name_or_error(Process* process) {
   while (item) {
     // Find OID that corresponds to the CN (CommonName) field of the subject.
     if (item->oid.len == 3 && strncmp("\x55\x04\x03", char_cast(item->oid.p), 3) == 0) {
+      // Depending on the ASN.1 type, the name might use another encoding.
+      if (!Utils::is_valid_utf_8(item->val.p, item->val.len)) FAIL(ILLEGAL_UTF_8);
       return process->allocate_string_or_error(char_cast(item->val.p), item->val.len);
     }
     item = item->next;
@@ -165,7 +168,7 @@ PRIMITIVE(parse) {
   if (result) return result;  // Error.
   bool in_flash = reinterpret_cast<const HeapObject*>(data)->on_program_heap(process);
   result = resource_group->parse(process, data, length, in_flash);
-  if (needs_delete) delete data;
+  if (needs_delete) delete[] data;
   return result;
 }
 
@@ -185,4 +188,4 @@ PRIMITIVE(close) {
 
 
 } // namespace toit
-#endif // !defined(TOIT_EMBEDDED) || CONFIG_TOIT_CRYPTO
+#endif // !defined(TOIT_EMBEDDED) || defined(CONFIG_TOIT_TLS)

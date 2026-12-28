@@ -28,6 +28,7 @@
 #include <freertos/task.h>
 #include <hal/efuse_hal.h>
 #include <malloc.h>
+#include <sdkconfig.h>
 #include <sys/time.h>
 #include <sys/queue.h>
 
@@ -60,6 +61,12 @@
   #include <esp32s3/rtc.h>
 #else
   #error "Unknown target"
+#endif
+
+#if defined(CONFIG_ESP32_ECO3_CACHE_LOCK_FIX) && !defined(CONFIG_ESP_INT_WDT)
+  // ESP-IDF's runtime check in freertos/app_startup.c uses assert(), which is
+  // compiled out when CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y.
+  #error "CONFIG_ESP32_ECO3_CACHE_LOCK_FIX requires CONFIG_ESP_INT_WDT"
 #endif
 
 #include "uuid.h"
@@ -217,6 +224,9 @@ class ConditionVariable {
 
   bool wait_us(int64 us) {
     if (us <= 0LL) return false;
+    // The esp_timer computes an absolute alarm time from the delay, which
+    // must not overflow.
+    if (us > OS::MAX_WAIT_US) us = OS::MAX_WAIT_US;
 
     if (!mutex_->is_locked()) {
       FATAL("wait on unlocked mutex");
@@ -469,6 +479,21 @@ Thread* Thread::current() {
   return result;
 }
 
+Thread* Thread::current_or_null() {
+  return current_thread_;
+}
+
+void Thread::set_current(Thread* thread) {
+  if (thread == null && prepared_condition_wait_timer_ == null) {
+    // A task the VM did not create leaves its ExternalThreadScope. Without a
+    // Thread it cannot have waited before the scope, so the timed-wait
+    // resources it has were allocated in the scope: release them, so that
+    // they are not lost when the task is deleted.
+    condition_wait_timer_.dispose();
+  }
+  current_thread_ = thread;
+}
+
 void OS::set_up() {
   Thread::ensure_system_thread();
   set_up_mutexes();
@@ -504,12 +529,27 @@ void OS::unlock(Mutex* mutex) { mutex->unlock(); }
 ConditionVariable* OS::allocate_condition_variable(Mutex* mutex) { return _new ConditionVariable(mutex); }
 void OS::wait(ConditionVariable* condition) { condition->wait(); }
 bool OS::wait_us(ConditionVariable* condition, int64 us) { return condition->wait_us(us); }
+bool OS::prepare_timed_wait() { return condition_wait_resources()->initialize(condition_wait_timeout); }
 void OS::signal(ConditionVariable* condition) { condition->signal(); }
 void OS::signal_all(ConditionVariable* condition) { condition->signal_all(); }
 void OS::dispose(ConditionVariable* condition) { delete condition; }
 
+#ifdef CONFIG_TOIT_SYSTEM_HEAP_RESERVE
+static const uword SYSTEM_HEAP_RESERVE = CONFIG_TOIT_SYSTEM_HEAP_RESERVE;
+#else
+static const uword SYSTEM_HEAP_RESERVE = 8 * KB;
+#endif
+
 void* OS::allocate_pages(uword size) {
   size = Utils::round_up(size, TOIT_PAGE_SIZE);
+  // Native code (WiFi, lwIP, Bluetooth) allocates internal memory on demand
+  // and its allocation failures don't make the Toit heap collect garbage.
+  // Refusing the page makes the caller collect garbage and retry, so the
+  // heap does not grow into the memory native code needs.
+  if (SYSTEM_HEAP_RESERVE != 0 && !use_spiram_for_heap()) {
+    uword free = heap_caps_get_free_size(toit_heap_caps_flags_for_heap());
+    if (free < size + SYSTEM_HEAP_RESERVE) return null;
+  }
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + TOIT_HEAP_MALLOC_TAG);
   void* allocation = heap_caps_aligned_alloc(TOIT_PAGE_SIZE, size, toit_heap_caps_flags_for_heap());
   return allocation;

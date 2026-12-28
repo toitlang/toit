@@ -1,0 +1,2 @@
+tests/negative/too-deep-parameter-test.toit:7:1: error: Too many parameters and local variables: a variable is too deep in the stack to be accessed
+Compilation failed

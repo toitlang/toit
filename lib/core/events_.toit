@@ -57,8 +57,16 @@ monitor ResourceState_:
     try:
       resource := resource_
       if resource:
-        state_ |= read-state_ group_ resource
-        if callback_: schedule-callback_
+        bits := read-state-if-open_ group_ resource
+        if bits == null:
+          // The resource was closed in the VM before this state was disposed
+          // (a notification queued before the close arrived after it). Its
+          // waiters see it as disposed. Throwing here instead would end the
+          // process: the message processing runs in whatever task yields.
+          resource_ = null
+        else:
+          state_ |= bits
+          if callback_: schedule-callback_
     finally:
       // Always call the super implementation to avoid getting
       // into a situation, where timeouts might be ignored.
@@ -102,6 +110,12 @@ monitor ResourceState_:
 
 read-state_ module id:
   #primitive.events.read-state
+
+// The state of the resource $id, or null if it was closed (ALREADY_CLOSED).
+read-state-if-open_ module id -> int?:
+  catch --unwind=(: it != "ALREADY_CLOSED"):
+    return read-state_ module id
+  return null
 
 register-monitor-notifier_ monitor/__Monitor__? module id -> none:
   #primitive.events.register-monitor-notifier

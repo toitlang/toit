@@ -1,0 +1,4 @@
+tests/negative/too-many-captured-variables-test.toit:135:13: error: Too many parameters and captured variables: 128 (maximum 127)
+  lambda := ::
+            ^
+Compilation failed

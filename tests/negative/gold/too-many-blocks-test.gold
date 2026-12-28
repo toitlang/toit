@@ -1,0 +1,4 @@
+tests/negative/too-many-blocks-test.toit:6:1: error: Too many local blocks: 253 (maximum 252)
+foo:
+^~~
+Compilation failed

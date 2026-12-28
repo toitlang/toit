@@ -1,0 +1,42 @@
+// Copyright (C) 2026 Toit contributors.
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; version
+// 2.1 only.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// The license can be found in the file `LICENSE` in the top level
+// directory of this repository.
+
+#pragma once
+
+#include "top.h"
+
+namespace toit {
+
+class Object;
+class Process;
+
+// These numbers must stay in sync with constants in aes.toit.
+enum AeadAlgorithmType {
+  ALGORITHM_AES_GCM = 0,
+  ALGORITHM_CHACHA20_POLY1305 = 1,
+  NUMBER_OF_ALGORITHM_TYPES = 2
+};
+
+// Whether an MbedTLS error code reports a failed allocation.
+bool is_mbedtls_malloc_failure(int err);
+
+// Writes a description of the MbedTLS error code to the buffer.
+void mbedtls_error_message(int err, char* buffer, size_t buffer_length);
+
+// The primitive error for an MbedTLS error code: MALLOC_FAILED for failed
+// allocations, otherwise a string describing the error.
+Object* mbedtls_error(Process* process, int err);
+
+}  // namespace toit

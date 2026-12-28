@@ -63,7 +63,7 @@ URL="https://github.com/toitlang/esptool/releases/download/${VERSION}/${ARCHIVE}
 curl --location --fail --output "${TEMP_DIR}/${ARCHIVE}" "${URL}"
 
 if [[ "${ARCHIVE_EXTENSION}" == ".zip" ]]; then
-  unzip -q "${TEMP_DIR}/${ARCHIVE}" -d "${TEMP_DIR}"
+  "$(cygpath --sysdir)/tar.exe" -xf "${TEMP_DIR}/${ARCHIVE}" -C "${TEMP_DIR}"
 else
   tar -xzf "${TEMP_DIR}/${ARCHIVE}" -C "${TEMP_DIR}"
 fi

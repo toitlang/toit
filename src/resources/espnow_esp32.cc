@@ -532,13 +532,18 @@ PRIMITIVE(create) {
     return init_result;
   }
 
-  group->register_resource(resource);
-  proxy->set_external_address(resource);
-
+  // Set the channel before registering the resource: on an error the
+  // resource is deleted, as above. Registered first, a failed call (an
+  // out-of-memory error included, after which the primitive is called
+  // again from the start) left a second resource behind.
   esp_err_t err = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
   if (err != ESP_OK) {
+    delete resource;
     return Primitive::os_error(err, process);
   }
+
+  group->register_resource(resource);
+  proxy->set_external_address(resource);
 
   return proxy;
 }

@@ -187,7 +187,15 @@ void LwipSocket::send_state() {
 
   if (read_buffer_ != null) state |= TCP_READ;
   if (!backlog_.is_empty()) state |= TCP_READ;
-  if (!send_closed_ && tpcb() != null && tcp_sndbuf(tpcb()) > 0) state |= TCP_WRITE;
+  // The tpcb of a listening socket is a 'struct tcp_pcb_listen', which is
+  // smaller than a 'struct tcp_pcb' and has no send buffer. Reading
+  // 'snd_buf' from it would read past the end of the listen pcb.
+  if (kind_ == kConnection &&
+      !send_closed_ &&
+      tpcb() != null &&
+      tcp_sndbuf(tpcb()) > 0) {
+    state |= TCP_WRITE;
+  }
   if (read_closed_) state |= TCP_READ;
   if (error_ != ERR_OK) state |= TCP_ERROR;
   if (needs_gc) state |= TCP_NEEDS_GC;
@@ -252,9 +260,6 @@ PRIMITIVE(listen) {
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
-  LwipSocket* socket = _new LwipSocket(resource_group, LwipSocket::kListening);
-  if (socket == null) FAIL(MALLOC_FAILED);
-
   ip_addr_t bind_address;
   if (address->is_empty() || address->slow_equals("0.0.0.0")) {
     bind_address = *IP_ADDR_ANY;
@@ -264,6 +269,9 @@ PRIMITIVE(listen) {
     // We currently only implement binding to localhost or IN_ADDR_ANY.
     FAIL(UNIMPLEMENTED);
   }
+
+  LwipSocket* socket = _new LwipSocket(resource_group, LwipSocket::kListening);
+  if (socket == null) FAIL(MALLOC_FAILED);
 
   CAPTURE6(
       SocketResourceGroup*, resource_group,

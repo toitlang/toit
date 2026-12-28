@@ -57,6 +57,7 @@ class IndentationStack {
     LITERAL,
     PRIMITIVE,
     TRY,
+    DEFER,
     SEQUENCE,
   };
 
@@ -553,6 +554,8 @@ class Parser {
   ast::Expression* parse_while();
   ast::Expression* parse_for();
   ast::Expression* parse_try_finally();
+  bool at_defer();
+  ast::Expression* parse_defer();
 
   ast::Expression* parse_break_continue(bool allow_colon);
 
