@@ -22,10 +22,19 @@
 namespace toit {
 namespace compiler {
 
+// What the compiler knows about a method, and the program doesn't contain.
+struct MethodSelector {
+  word offset;
+  // The ids of the classes that inherit from the holder of the method. It doesn't matter
+  // whether they override the method. Only set for methods in the dispatch table.
+  int holder_start_id;
+  int holder_end_id;
+};
+
 // Maps runtime method IDs to the full selector offsets used during compilation.
 // The compiler-side type propagator uses this copy for newly emitted programs;
 // runtime method headers also retain the offsets needed by runtime propagation.
-using MethodSelectorOffsets = std::unordered_map<int, word>;
+using MethodSelectorOffsets = std::unordered_map<int, MethodSelector>;
 
 } // namespace toit::compiler
 } // namespace toit

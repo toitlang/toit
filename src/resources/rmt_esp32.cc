@@ -448,7 +448,7 @@ bool RmtResource::receive_event(word* data) {
     } else {
       // Write is finished.
       auto request_timestamp = out()->request_timestamp();
-      auto done_timestamp = out()->request_timestamp();
+      auto done_timestamp = out()->done_timestamp();
       if (is_timestamp_before_or_equal(request_timestamp, done_timestamp)) {
         // This is the event for the current request.
         // In theory it might have been for a previous request and was delayed
@@ -1140,6 +1140,7 @@ PRIMITIVE(sync_manager_new) {
   Defer del_sync { [&] { if (!handed_to_resource) rmt_del_sync_manager(handle); } };
 
   RmtSyncManagerResource* resource = _new RmtSyncManagerResource(group, handle);
+  if (!resource) FAIL(MALLOC_FAILED);
   handed_to_resource = true;
 
   group->register_resource(resource);
