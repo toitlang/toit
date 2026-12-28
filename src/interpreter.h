@@ -232,7 +232,8 @@ class Interpreter {
   // walks stacks.
   static int return_bci(Program* program, uint8* return_address);
 
-  // The same for the method that a process is preempted in.
+  // The bci of the method that a process is preempted in. Only the scheduler
+  // needs it, so it doesn't have a default.
   static int method_bci(Program* program, uint8* method_header);
 
   // The image of a program that is spawned from a snapshot. It is invalid if

@@ -294,6 +294,10 @@ Object* Interpreter::start_address(uint8* bcp) {
   return reinterpret_cast<Object*>(bcp);
 }
 
+int Interpreter::method_bci(Program* program, uint8* method_header) {
+  return program->absolute_bci_from_bcp(method_header);
+}
+
 #ifndef TOIT_EMBEDDED
 ProgramImage Interpreter::spawn_image(const uint8* id, const uint8* snapshot, word length) {
   return Snapshot(snapshot, length).read_image(id);

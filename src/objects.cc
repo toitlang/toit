@@ -322,11 +322,6 @@ __attribute__((weak)) int Interpreter::return_bci(Program* program, uint8* retur
   return program->absolute_bci_from_bcp(return_address);
 }
 
-// The same for the methods that are preempted.
-__attribute__((weak)) int Interpreter::method_bci(Program* program, uint8* method_header) {
-  return program->absolute_bci_from_bcp(method_header);
-}
-
 int Stack::frames_do(Program* program, FrameCallback* cb) {
   word stack_length = _stack_base_addr() - _stack_sp_addr();
   word frame_no = 0;
