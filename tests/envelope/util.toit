@@ -30,6 +30,8 @@ class EnvelopeTest:
     word-size = int.parse arguments[2]
 
     tmp-dir = directory.mkdtemp "/tmp/envelope-test-"
+    // The firmware tool saves the snapshots that stack traces are decoded with.
+    os.env["XDG_STATE_HOME"] = "$tmp-dir/state"
     envelope = "$tmp-dir/firmware.envelope"
     file.copy --source=original-envelope --target=envelope
 
@@ -42,11 +44,11 @@ class EnvelopeTest:
     compile --path=path --source-path=tmp-toit-path
 
   compile --path/string --source-path/string -> none:
-    if fs.is-relative source-path:
-      // Make the path relative to the test.
-      source-path = fs.join (fs.dirname system.program-path) source-path
+    run-program_ [toit-bin, "compile", "--snapshot", "--output", path, absolute-path_ source-path]
 
-    run-program_ [toit-bin, "compile", "--snapshot", "--output", path, source-path]
+  // Relative paths are relative to the test.
+  absolute-path_ path/string -> string:
+    return fs.is-relative path ? (fs.join (fs.dirname system.program-path) path) : path
 
   install --name/string --snapshot-path/string --boot/bool=true --assets/Map?=null -> none:
     trigger := boot ? "boot" : "none"
@@ -71,23 +73,36 @@ class EnvelopeTest:
     file.write-contents --path=tmp-source-path source
     install --name=name --source-path=tmp-source-path --boot=boot
 
-  install --name/string --source-path/string --boot/bool=true --assets/Map?=null -> none:
+  /**
+  Installs the program in the $source-path.
+
+  If $keep-source is true, then the envelope gets the sources, so the container
+    can be combined with the system program.
+  */
+  install --name/string --source-path/string --boot/bool=true --assets/Map?=null --keep-source/bool=false -> none:
+    if keep-source:
+      install --name=name --snapshot-path=(absolute-path_ source-path) --boot=boot --assets=assets
+      return
     tmp-snapshot-path := "$tmp-dir/__tmp__.snapshot"
     compile --path=tmp-snapshot-path --source-path=source-path
     install --name=name --snapshot-path=tmp-snapshot-path --boot=boot --assets=assets
 
-  extract --path/string --format/string="binary" --config/ByteArray?=null -> none:
-    cmd := [toit-bin, "tool", "firmware", "-e", envelope, "extract", "--format", format, "-o", path]
+  // Runs 'toit tool firmware' with the given arguments on the envelope.
+  firmware arguments/List --allow-fail/bool=false -> int:
+    return run-program_ [toit-bin, "tool", "firmware", "-e", envelope] + arguments --allow-fail=allow-fail
+
+  extract --path/string --format/string="binary" --config/ByteArray?=null --flags/List=[] -> none:
+    cmd := [toit-bin, "tool", "firmware", "-e", envelope, "extract", "--format", format, "-o", path] + flags
     if config:
       tmp-config-path := "$tmp-dir/__tmp__.config"
       file.write-contents --path=tmp-config-path config
       cmd.add_all ["--config", tmp-config-path]
     run-program_ cmd
 
-  extract-to-dir --dir-path/string --config/ByteArray?=null -> none:
+  extract-to-dir --dir-path/string --config/ByteArray?=null --flags/List=[] -> none:
     directory.mkdir --recursive dir-path
     tmp-extracted := "$tmp-dir/__extracted__"
-    extract --path=tmp-extracted --format="tar" --config=config
+    extract --path=tmp-extracted --format="tar" --config=config --flags=flags
     run-program_ ["tar", "x", "-f", tmp-extracted, "-C", dir-path]
 
   build-ota --name/string --source/string --output/string -> none:
@@ -95,10 +110,10 @@ class EnvelopeTest:
     file.write-contents --path=tmp-source-path source
     build-ota --name=name --source-path=tmp-source-path --output=output
 
-  build-ota --name/string --source-path/string --output/string -> none:
+  build-ota --name/string --source-path/string --output/string --combine/bool=false -> none:
     with-test [toit-bin, original-envelope, "$word-size"]: | test-other/EnvelopeTest |
-      test-other.install --name=name --source-path=source-path
-      test-other.extract --path=output
+      test-other.install --name=name --source-path=source-path --keep-source=combine
+      test-other.extract --path=output --flags=(combine ? ["--combine"] : [])
 
   backticks ota-active/string --env/Map?=null -> string:
     return backticks --env=env --ota-active=ota-active --ota-inactive="$tmp-dir/__inactive__"

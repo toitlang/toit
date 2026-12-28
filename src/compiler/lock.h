@@ -28,6 +28,8 @@
 #include "sources.h"
 #include "filesystem.h"
 
+#include <vector>
+
 namespace toit {
 namespace compiler {
 
@@ -41,11 +43,29 @@ class PackageLock {
   // Reads the lock-file.
   // If [lock_file_path] is "", assumes the file doesn't exists and creates a
   // default PackageLock, as if the lock-file was empty.
+  // If the sources of the program were unpacked to [unpacked_root], then only
+  // the package caches in there are used.
   static PackageLock read(const std::string& lock_file_path,
                           const char* entry_path,
                           SourceManager* source_manager,
                           Filesystem* fs,
-                          Diagnostics* diagnostics);
+                          Diagnostics* diagnostics,
+                          const std::string& unpacked_root = std::string());
+
+  // The lock of a program that is compiled together with others.
+  struct CombinedLock;
+
+  // Merges the locks of programs that are compiled together. The first one is
+  // the main program. The packages of the other ones get ids of their own,
+  // because two programs can depend on different versions of the same package.
+  // Programs that use the package at the same path share it, so it is an error
+  // if they need different dependencies for it.
+  static PackageLock merge(const std::vector<CombinedLock>& combined, Diagnostics* diagnostics);
+
+  // Returns the lock of a program whose sources were unpacked to the given
+  // root. Its files are shown as if it was the root. Nothing changes if the
+  // root is empty.
+  PackageLock with_unpacked_root(const std::string& unpacked_root) const;
 
   bool has_errors() const { return has_errors_; }
 
@@ -60,11 +80,13 @@ class PackageLock {
 
   void list_sdk_prefixes(const std::function<void (const std::string& candidate)>& callback) const;
 
-  std::string sdk_constraint() const { return sdk_constraint_; }
+  // The SDK constraints of the application, and of the programs that are
+  // compiled together with it.
+  const std::vector<std::string>& sdk_constraints() const { return sdk_constraints_; }
 
  private:
   PackageLock(Source* source,
-              const std::string& sdk_constraint,
+              const std::vector<std::string>& sdk_constraints,
               const Map<std::string, Package>& packages,
               const Set<std::string>& sdk_prefixes,
               bool hasErrors);
@@ -92,8 +114,21 @@ class PackageLock {
   // filled up with new paths when the [package_for] function encounters new ones.
   mutable Map<std::string, std::string> path_to_package_cache_;
 
-  // The SDK constraint for this application.
-  std::string sdk_constraint_;
+  // The package of the files that aren't in the folder of any package.
+  std::string default_package_id_;
+
+  std::vector<std::string> sdk_constraints_;
+};
+
+struct PackageLock::CombinedLock {
+  PackageLock lock;
+  // The files in this folder that aren't in a package belong to the program,
+  // so they resolve their imports through its lock. Can be empty for the main
+  // program, which then has all the files that nothing else has.
+  std::string root_path;
+  // The folder the sources of the program were unpacked to, or empty. Its files
+  // are shown as if it was the root.
+  std::string unpacked_root;
 };
 
 /// Finds the lock-file relative to [source_path] if not null. Otherwise uses the

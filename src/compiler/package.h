@@ -118,6 +118,14 @@ class Package {
       , prefixes_(std::move(prefixes))
       , is_path_package_(is_path_package) {}
 
+  // Shows the files of the package with the paths they had before they were
+  // unpacked to the given folder. Does nothing if the folder is empty.
+  void show_as_unpacked(const std::string& unpacked_root) {
+    if (unpacked_root.empty()) return;
+    absolute_error_path_ = unpacked_root;
+    relative_error_path_ = "/";
+  }
+
   std::string id_ = std::string(INVALID_PACKAGE_ID);
   std::string name_ = std::string("");
   // A user-facing identifier for diagnostics. For packages reachable from the

@@ -57,6 +57,12 @@ class Container:
     image.manager.on-container-stop_ this 0
     resources.do: it.on-container-stop 0
 
+  // Kills the processes of the container, and returns whether there were any.
+  kill-processes_ -> bool:
+    if not pids_ or pids_.is-empty: return false
+    pids_.do: container-kill-pid_ it
+    return true
+
   send-event event/any:
     if not pids_: throw "Not started"
     if pids_.is-empty: return
@@ -157,6 +163,80 @@ abstract class ContainerImage:
   abstract spawn container/Container arguments/any -> int
   abstract stop-all -> none
   abstract delete -> none
+
+/**
+Starts the combined program with the given $index in a container with the given
+  $gid.
+
+Programs can have other programs combined with them. Their main methods are
+  entry points of the program, so they run in processes of their own, like
+  other containers, but they share the code of the program.
+*/
+spawn-combined index/int gid/int arguments/any --id/uuid.Uuid --assets/ByteArray?=null -> int:
+  // The new process starts at the entry for combined programs, which calls
+  // the main method of the program with the given index. The id and the
+  // assets are the ones of the container, because the program is the
+  // system program.
+  return spawn-entry_ gid id.to-byte-array [index, arguments] assets
+
+spawn-entry_ gid/int id/ByteArray arguments/any assets/ByteArray? -> int:
+  #primitive.programs-registry.spawn-entry
+
+/**
+Returns the images of the containers that run programs that are combined
+  with the system program.
+
+The firmware tooling describes them in the "combined" system asset, as a list
+  of maps in the order the programs are combined with the system program. They
+  have the "flags" and the "id" of each container. The id is computed from the
+  snapshot of its program and its assets, like the ids of other images, so the
+  container has the same id as when it runs from its snapshot.
+
+The assets of the containers are system assets of their own, because decoding
+  the system assets doesn't copy them. They stay in flash.
+*/
+combined-images_ manager/ContainerManager -> List:
+  system-assets := assets.decode
+  encoded := system-assets.get "combined"
+  if not encoded: return []
+  described := tison.decode encoded
+  count := combined-count_
+  if described.size != count:
+    throw "The system program has $count combined programs, but the firmware describes $described.size"
+  return List described.size: | index/int |
+    ContainerImageCombined manager index
+        --default-flags=described[index]["flags"]
+        --assets=system-assets.get "combined-assets-$index"
+        --id=uuid.Uuid described[index]["id"]
+
+/**
+A container that runs a program that is combined with the system program.
+  It runs in a container of its own, but it shares the code with the
+  system program.
+
+It is part of the firmware, so uninstalling it only marks it as uninstalled.
+  See $ContainerManager.uninstall-firmware-image.
+*/
+class ContainerImageCombined extends ContainerImage:
+  index/int
+  id/uuid.Uuid
+  default-flags/int
+  assets/ByteArray?
+
+  constructor manager/ContainerManager .index --.default-flags --.assets --.id:
+    super manager
+
+  spawn container/Container arguments/any -> int:
+    return spawn-combined index container.id arguments --id=id --assets=assets
+
+  stop-all -> none:
+    // The processes stop asynchronously, so we wait until they have.
+    while manager.kill-containers_ this: sleep --ms=10
+    manager.on-image-stop-all_ this
+
+  delete -> none:
+    stop-all
+    manager.uninstall-firmware-image this
 
 /**
 A container image that is bundled with the firmware.
@@ -323,6 +403,11 @@ abstract class ContainerServiceProvider extends ServiceProvider
       image-registry.free allocation
       reinstall-firmware-image firmware-image --flags=flags --data=data
       return firmware-image.id
+    if not container-can-run_ allocation.offset:
+      // Native firmware can leave out the bytecode interpreter, and then it
+      // can only run the containers in the firmware.
+      image-registry.free allocation
+      throw "This firmware can only run the containers in it"
     image := add-flash-image allocation
     return image.id
 
@@ -353,7 +438,12 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     duplicates := []
     image-registry.do: | allocation/FlashAllocation |
       if allocation.type == FLASH-ALLOCATION-TYPE-PROGRAM:
-        add-flash-image allocation
+        if container-can-run_ allocation.offset:
+          add-flash-image allocation
+        else:
+          // An earlier firmware could run this container. We keep it, because the
+          // device can go back to that firmware.
+          print_ "[toit] WARN: this firmware can't run installed container image $allocation.id"
       else if is-mark_ allocation:
         // A new mark is written before the old one is freed, so there are two
         // if the device lost its power in between. Any of them will do.
@@ -383,7 +473,12 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
   unregister-image id/uuid.Uuid -> none:
     images_.remove id
 
-  /** Returns the images that are bundled in the VM, except for the system image. */
+  /**
+  Returns the images in the firmware, except for the system image.
+
+  They are the bundled images in the VM and the images of the programs that are
+    combined with the system program.
+  */
   find-firmware-images_ -> List:
     result := []
     // Skip the first bundled image, which is always the system image.
@@ -392,6 +487,7 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     bundled := container-bundled-images_
     for i := 2; i < bundled.size; i += 2:
       result.add (ContainerImageBundled this (FlashAllocation bundled[i]))
+    result.add-all (combined-images_ this)
     return result
 
   /**
@@ -466,6 +562,16 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
   static is-mark_ allocation/FlashAllocation -> bool:
     type := allocation.type
     return type == FLASH-ALLOCATION-TYPE-UNINSTALLED or type == FLASH-ALLOCATION-TYPE-REINSTALLED
+
+  // Kills the processes of the containers that run the $image, and returns
+  // whether there were any.
+  kill-containers_ image/ContainerImage -> bool:
+    containers/Map? := containers-by-image_.get image.id
+    if not containers: return false
+    killed := false
+    containers.do --values: | container/Container |
+      if container.kill-processes_: killed = true
+    return killed
 
   lookup-container id/int -> Container?:
     return containers-by-id_.get id
@@ -582,3 +688,6 @@ container-kill-pid_ pid/int -> bool:
 
 container-bundled-images_ -> Array_:
   #primitive.programs-registry.bundled-images
+
+container-can-run_ offset -> bool:
+  #primitive.programs-registry.can-run

@@ -339,7 +339,7 @@ jobs:
           # setting up the virtual Python environment.
           pip install jsonschema jinja2
           make esp32
-          make ESP32_CHIP=esp32c3 esp32
+          make esp32c3 ESP32_NATIVE_SUPPORT=1
           make ESP32_CHIP=esp32c6 esp32
           make ESP32_CHIP=esp32p4 esp32
           make ESP32_CHIP=esp32s2 esp32
@@ -368,10 +368,18 @@ jobs:
           cd "${QEMU_DIR}"
           grep " ${QEMU_ARCHIVE}$" SHA256SUMS | sha256sum --check
           tar -xf "${QEMU_ARCHIVE}"
-          echo "QEMU_SYSTEM_XTENSA=${QEMU_DIR}/qemu-toit-${QEMU_VERSION}-linux-x86_64/bin/qemu-system-xtensa" >> "${GITHUB_ENV}"
+          QEMU_BIN="${QEMU_DIR}/qemu-toit-${QEMU_VERSION}-linux-x86_64/bin"
+          echo "QEMU_SYSTEM_XTENSA=${QEMU_BIN}/qemu-system-xtensa" >> "${GITHUB_ENV}"
+          echo "QEMU_SYSTEM_RISCV32=${QEMU_BIN}/qemu-system-riscv32" >> "${GITHUB_ENV}"
 
       - name: Test ESP32 flashing and standard streams in QEMU
         run: tests/qemu/run-tests.sh
+
+      - name: Install the compiler for native ESP32 firmware
+        run: python3 third_party/esp-idf/tools/idf_tools.py install esp-clang
+
+      - name: Test combined and native ESP32-C3 firmware in QEMU
+        run: tests/qemu/run-c3-native-tests.sh
 
       - name: Pack firmware artifacts
         shell: bash

@@ -57,12 +57,14 @@ function(toit_native_collect item)
   set(TOIT_NATIVE_LINK_FLAGS "${TOIT_NATIVE_LINK_FLAGS}" PARENT_SCOPE)
 endfunction()
 
-toit_native_collect(toit_native_main)
+toit_native_collect(toit_native_entry)
 
 # The generated code references what it needs, so the
 # linker can leave the rest out. That includes system libraries.
 list(REMOVE_ITEM TOIT_NATIVE_LINK_FLAGS "-Wl,-all_load" "-Wl,--whole-archive" "-Wl,--no-whole-archive")
 if (APPLE)
+  # Clang ignores the flag on macOS, where the C++ library is always dynamic.
+  list(REMOVE_ITEM TOIT_NATIVE_LINK_FLAGS "-static-libstdc++")
   list(APPEND TOIT_NATIVE_LINK_FLAGS "-Wl,-dead_strip_dylibs")
 else()
   list(PREPEND TOIT_NATIVE_LINK_FLAGS "-Wl,--as-needed")
@@ -166,6 +168,10 @@ file(GENERATE
   CONTENT "${TOIT_NATIVE_COMPILE_LINE}\n${TOIT_NATIVE_LINK_LINE}\n"
 )
 
+# The firmware of host envelopes is linked with the bytecode loop instead of
+# the stub that native executables have, so it can also run containers that
+# aren't native code.
+list(APPEND TOIT_NATIVE_ARCHIVES toit_native_bytecodes toit_native_run_image)
 set(TOIT_NATIVE_ARCHIVE_FILES)
 set(TOIT_NATIVE_COPY_ARCHIVES)
 foreach(archive ${TOIT_NATIVE_ARCHIVES})
@@ -188,13 +194,15 @@ endforeach()
 set(TOIT_NATIVE_SDK_TIMESTAMP "${CMAKE_BINARY_DIR}/native/sdk-timestamp" CACHE INTERNAL "")
 add_custom_command(
   OUTPUT "${TOIT_NATIVE_SDK_TIMESTAMP}"
-  DEPENDS ${TOIT_NATIVE_ARCHIVES} ${TOIT_NATIVE_ARCHIVE_FILES} "${TOIT_NATIVE_SYSTEM_OUTPUT}" "${TOIT_NATIVE_DIR}/native.flags"
+  DEPENDS ${TOIT_NATIVE_ARCHIVES} ${TOIT_NATIVE_ARCHIVE_FILES} ${TOIT_NATIVE_SYSTEM_OUTPUT} "${TOIT_NATIVE_DIR}/native.flags"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${TOIT_NATIVE_DIR}/lib" "${CMAKE_BINARY_DIR}/native"
   ${TOIT_NATIVE_COPY_ARCHIVES}
   COMMAND "${CMAKE_COMMAND}" -E touch "${TOIT_NATIVE_SDK_TIMESTAMP}"
   VERBATIM
 )
-add_custom_target(build_native_sdk DEPENDS "${TOIT_NATIVE_SDK_TIMESTAMP}")
+# The default build keeps the native SDK up to date, so native code is never
+# linked with an old runtime.
+add_custom_target(build_native_sdk ALL DEPENDS "${TOIT_NATIVE_SDK_TIMESTAMP}")
 add_dependencies(build_native_sdk build_boot_snapshot)
 add_dependencies(build_vessels build_native_sdk)
 

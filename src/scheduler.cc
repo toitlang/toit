@@ -341,14 +341,15 @@ bool Scheduler::signal_process(Process* sender, int target_id, Process::Signal s
 }
 
 int Scheduler::spawn(Program* program, ProcessGroup* process_group, int priority,
-                     Method method, MessageEncoder* arguments, InitialMemoryManager* initial_memory) {
+                     Method entry, Method method, MessageEncoder* arguments,
+                     InitialMemoryManager* initial_memory, bool is_new_group) {
   Locker locker(mutex_);
 
   SystemMessage* termination = new_process_message(SystemMessage::TERMINATED, process_group->id());
   if (!termination) return INVALID_PROCESS_ID;
 
   // Takes over the initial_memory.
-  Process* process = _new Process(program, process_group, termination, method, initial_memory);
+  Process* process = _new Process(program, process_group, termination, entry, method, initial_memory);
   if (!process) {
     delete termination;
     return INVALID_PROCESS_ID;
@@ -357,10 +358,10 @@ int Scheduler::spawn(Program* program, ProcessGroup* process_group, int priority
 
   SystemMessage* spawned = new_process_message(SystemMessage::SPAWNED, process_group->id());
   if (!spawned) {
-    delete termination;
-    delete process;
+    delete process;  // Owns the termination message.
     return INVALID_PROCESS_ID;
   }
+  if (is_new_group) groups_.append(process_group);
   int pid = process->id();
   spawned->set_pid(pid);
   // Send the SPAWNED message before returning from the call to spawn. This is necessary
@@ -1121,7 +1122,7 @@ void Scheduler::tick(Locker& locker, int64 now) {
       uint8* current_bcp = process->current_bcp();
       Program* program = process->program();  // External processes have null programs.
       if (program) {
-        const uint8* uuid = program->id();
+        const uint8* uuid = process->group()->image_id();
         char uuid_buffer[37];
         snprintf(uuid_buffer, sizeof(uuid_buffer), "%08x-%04x-%04x-%04x-%04x%08x",
             static_cast<int>(Utils::read_unaligned_uint32_be(uuid)),
@@ -1216,7 +1217,7 @@ void Scheduler::iterate_process_chunks(void* context, ProcessChunkCallback* call
       ProcessChunkOwner owner;
       owner.pid = it->id();
       owner.is_boot_process = it == boot_process_;
-      memcpy(owner.program_id, program->id(), UUID_SIZE);
+      memcpy(owner.program_id, group->image_id(), UUID_SIZE);
       ProcessChunkWalk walk = { context, callback, &owner };
       it->object_heap()->iterate_chunks(&walk, forward_process_chunk);
     }

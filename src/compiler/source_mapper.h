@@ -17,6 +17,7 @@
 
 #include <string>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "../top.h"
@@ -96,6 +97,11 @@ class SourceMapper {
 
   explicit SourceMapper(SourceManager* manager) : manager_(manager) {}
 
+  // Write the paths that errors show instead of the absolute paths. For
+  // sources that were unpacked to a temporary folder, the absolute paths
+  // only tell where they were unpacked and where the SDK is.
+  void set_use_error_paths(bool value) { use_error_paths_ = value; }
+
   SourceManager* manager() const { return manager_; }
 
   /// Returns a malloced buffer of the source-map.
@@ -116,6 +122,8 @@ class SourceMapper {
 
   // The ids of all methods.
   std::vector<int> methods() const;
+  // The ids of the methods that are in the given files.
+  std::vector<int> methods_in_files(const std::set<std::string>& absolute_paths) const;
   void add_global_entry(ir::Global* global);
 
   int id_for_class(ir::Class* klass) const {
@@ -189,6 +197,7 @@ class SourceMapper {
 
   friend class MethodMapper;
   SourceManager* manager_;
+  bool use_error_paths_ = false;
 
   MethodMapper register_lambda(int outer_id, ir::Code* code);
   MethodMapper register_block(int outer_id, ir::Code* code);

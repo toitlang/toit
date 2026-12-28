@@ -46,6 +46,12 @@ static void print_usage(int exit_code) {
   printf("  [--strip]                                // Strip the output of debug information.\n");
   printf("  [--native]                               // Compile the executable to native code.\n");
   printf("  [--native-source]                        // Write the program as C++ instead of an executable.\n");
+  printf("  [--native-firmware <snapshot>]           // Write the C++ program for firmware, and its snapshot.\n");
+  printf("  [--native-cold]                          // Optimize all of the native code for size.\n");
+  printf("  [--combine <path>]...                    // Combine a program with the system program.\n");
+  printf("  [--combine-root <dir>]                   // The folder the next combined program was unpacked to.\n");
+  printf("  [--system-root <dir>]                    // The folder of the system program that programs are combined with.\n");
+  printf("  [--source-root <dir>]                    // The folder the program was unpacked to.\n");
   printf("  [--verbose]                              // Print compiler phase timings.\n");
   printf("  [--verbosity-level {debug|info|verbose|quiet|silent}]\n");
   printf("                                            // Set compiler statistics verbosity.\n");
@@ -120,6 +126,14 @@ int main(int argc, char **argv) {
   bool native = false;
   bool native_source = false;
   bool native_boot = false;
+  const char* native_firmware_snapshot = null;
+  // The compiler isn't set up yet, so this can't allocate with new.
+  auto combined = unvoid_cast<const char**>(malloc(argc * sizeof(const char*)));
+  auto combined_roots = unvoid_cast<const char**>(malloc(argc * sizeof(const char*)));
+  int combined_count = 0;
+  const char* combined_root = null;
+  const char* system_root = null;
+  const char* source_root = null;
   int verbosity = 0;
 
   int processed_args = 1;  // The executable name has already been processed.
@@ -266,6 +280,42 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[processed_args], "--native") == 0) {
       native = true;
       processed_args++;
+    } else if (strcmp(argv[processed_args], "--combine") == 0) {
+      processed_args++;
+      if (processed_args == argc) {
+        fprintf(stderr, "Missing argument to '--combine'\n");
+        print_usage(1);
+      }
+      combined_roots[combined_count] = combined_root;
+      combined[combined_count++] = argv[processed_args++];
+      combined_root = null;
+    } else if (strcmp(argv[processed_args], "--source-root") == 0) {
+      // The sources of the program were unpacked to this folder, so their
+      // paths are shown as if it was the root.
+      processed_args++;
+      if (processed_args == argc) {
+        fprintf(stderr, "Missing argument to '--source-root'\n");
+        print_usage(1);
+      }
+      source_root = argv[processed_args++];
+    } else if (strcmp(argv[processed_args], "--combine-root") == 0) {
+      // The sources of the next combined program were unpacked to this
+      // folder, so their paths are shown as if it was the root.
+      processed_args++;
+      if (processed_args == argc) {
+        fprintf(stderr, "Missing argument to '--combine-root'\n");
+        print_usage(1);
+      }
+      combined_root = argv[processed_args++];
+    } else if (strcmp(argv[processed_args], "--system-root") == 0) {
+      // The folder with the sources of the system program, so the compiler can
+      // tell them from the ones of the program that is combined with it.
+      processed_args++;
+      if (processed_args == argc) {
+        fprintf(stderr, "Missing argument to '--system-root'\n");
+        print_usage(1);
+      }
+      system_root = argv[processed_args++];
     } else if (strcmp(argv[processed_args], "--native-boot") == 0) {
       // Used for building the SDK. Not interesting for users. The system
       // program mostly waits for things, so it only has to be small.
@@ -274,10 +324,26 @@ int main(int argc, char **argv) {
       native_boot = true;
       Flags::native_all_cold = true;
       processed_args++;
+    } else if (strcmp(argv[processed_args], "--native-cold") == 0) {
+      // Used by the firmware tool for system programs without other programs
+      // combined with them.
+      Flags::native_all_cold = true;
+      processed_args++;
     } else if (strcmp(argv[processed_args], "--native-source") == 0) {
       native = true;
       native_source = true;
       processed_args++;
+    } else if (strcmp(argv[processed_args], "--native-firmware") == 0) {
+      // The C++ program for firmware, and the snapshot for its envelope.
+      processed_args++;
+      if (processed_args == argc) {
+        fprintf(stderr, "Missing argument to '--native-firmware'\n");
+        print_usage(1);
+      }
+      native = true;
+      native_source = true;
+      native_firmware_snapshot = argv[processed_args++];
+      Flags::native_firmware = true;
     } else if (strcmp(argv[processed_args], "--strip") == 0) {
       should_strip = true;
       processed_args++;
@@ -421,6 +487,10 @@ int main(int argc, char **argv) {
     .print_diagnostics_on_stdout = true,
     .optimization_level = optimization_level,
     .verbosity = for_language_server ? 0 : verbosity,
+    .combined = List<const char*>(combined, combined_count),
+    .combined_roots = List<const char*>(combined_roots, combined_count),
+    .system_root = system_root,
+    .source_root = source_root,
   };
 
   if (for_language_server) {
@@ -444,6 +514,7 @@ int main(int argc, char **argv) {
       compiled = SnapshotBundle::read_from_file(source_path);
     } else {
       if (native && !native_build.prepare(!native_source)) exit(1);
+      if (native_firmware_snapshot != null) native_build.set_firmware_snapshot(native_firmware_snapshot);
       compiled = compiler.compile(source_path,
                                   direct_script,
                                   bundle_filename == null ? exe_filename : bundle_filename,

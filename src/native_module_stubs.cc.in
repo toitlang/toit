@@ -18,9 +18,9 @@
 
 namespace toit {
 
-// Generated native code calls the primitives it uses directly. This is the
-// last library on the link line, so these are only used for the primitives
-// that the platform doesn't have. Calling them throws PRIMITIVE_LOOKUP_FAILED,
+// Generated native code calls the primitives it uses directly. The library with
+// these stubs comes after the ones with the primitives on the link line, so they
+// are only used for the primitives that the platform doesn't have. Calling them throws PRIMITIVE_LOOKUP_FAILED,
 // which is how libraries find out what the platform supports.
 //
 // CMake makes a file like this for each module, because platforms have either

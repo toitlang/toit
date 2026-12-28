@@ -48,14 +48,18 @@ namespace toit {
 #define DROP(n)            (sp += (n))
 #define STACK_AT(n)        (*(sp + (n)))
 #define STACK_AT_PUT(n, o) ({ Object* _o_ = (o); *(sp + (n)) = _o_; })
+#pragma GCC diagnostic ignored "-Wunused-value"
 #define GO(target, x_, y_)                                                                   \
   do {                                                                                       \
     Object* _top_ = POP();                                                                   \
     NATIVE_TAIL reinterpret_cast<NativeFn>(target)(sp, c, x_, y_, _top_);                    \
   } while (false)
 
-// An executable has the native code of its program and of the system program.
-static const int MAX_REGISTERED_PROGRAMS = 4;
+// An executable has the native code of the system program and of its other
+// programs. Firmware can have the native code of many containers.
+// ATTENTION: tools/firmware/native.toit checks this limit too. If it changes, then
+// MAX-NATIVE-PROGRAMS_ must be updated.
+static const int MAX_REGISTERED_PROGRAMS = 32;
 static const NativeProgram* registered_programs[MAX_REGISTERED_PROGRAMS];
 static int registered_count = 0;
 
@@ -73,10 +77,16 @@ static int dispatch_index(NativeContext* c, Object* receiver, word offset) {
 
 const NativeProgram* NativeRuntime::registered_program(bool is_system) {
   for (int i = 0; i < registered_count; i++) {
-    if (registered_programs[i]->is_system == is_system) return registered_programs[i];
+    const NativeProgram* program = registered_programs[i];
+    // The code of containers that run from firmware has no image. They are
+    // started by the system program, and found by the uuid of their image.
+    if (program->image_size == 0) continue;
+    if (program->is_system == is_system) return program;
   }
   return null;
 }
+
+#ifndef TOIT_NATIVE_EMBEDDED
 
 ProgramImage NativeRuntime::load_image(const NativeProgram* program) {
   // The image has one word of relocation bits for each chunk of words.
@@ -119,6 +129,8 @@ ProgramImage NativeRuntime::load_image_with_id(const uint8* id) {
   return ProgramImage::invalid();
 }
 
+#endif  // TOIT_NATIVE_EMBEDDED
+
 static Interpreter::Result& result_of(NativeContext* c) {
   return *reinterpret_cast<Interpreter::Result*>(c->result);
 }
@@ -136,7 +148,7 @@ int NativeRuntime::register_program(const NativeProgram* program) {
   static_assert(Double::SIZE == NATIVE_DOUBLE_SIZE, "double size");
   static_assert(Double::VALUE_OFFSET == WORD_SIZE, "double value");
   static_assert(String::SENTINEL == NATIVE_STRING_LENGTH_SENTINEL, "string sentinel");
-  static_assert(String::INTERNAL_LENGTH_OFFSET == WORD_SIZE + 4, "string length");
+  static_assert(String::INTERNAL_LENGTH_OFFSET == WORD_SIZE + WORD_SIZE / 2, "string length");
   static_assert(String::INTERNAL_HEADER_SIZE == 2 * WORD_SIZE, "string content");
   static_assert(INSTANCE_TAG == NATIVE_INSTANCE_TAG, "instance tag");
   static_assert(DOUBLE_TAG == NATIVE_DOUBLE_TAG, "double tag");
@@ -174,6 +186,10 @@ static const NativeProgram* native_program_for(Program* program) {
     }
   }
   return null;
+}
+
+bool is_native_program(Program* program) {
+  return native_program_for(program) != null;
 }
 
 // The compiler has replaced the code of the methods with their original
@@ -1006,6 +1022,47 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
     "ldp x1, x2, [sp], #16\n"                    \
     "ldp x29, x30, [sp], #16\n"                  \
     "ret\n")
+#elif defined(__riscv)
+#define STUB_BODY(name, target)                  \
+  __asm__(                                       \
+    ".text\n"                                    \
+    ".globl " name "\n"                          \
+    ".p2align 1\n"                               \
+    name ":\n"                                   \
+    "addi sp, sp, -64\n"                         \
+    "sw ra, 60(sp)\n"                            \
+    "sw a1, 56(sp)\n"                            \
+    "sw a2, 52(sp)\n"                            \
+    "sw a3, 48(sp)\n"                            \
+    "sw a4, 44(sp)\n"                            \
+    "sw a5, 40(sp)\n"                            \
+    "sw a6, 36(sp)\n"                            \
+    "sw a7, 32(sp)\n"                            \
+    "sw t0, 28(sp)\n"                            \
+    "sw t1, 24(sp)\n"                            \
+    "sw t2, 20(sp)\n"                            \
+    "sw t3, 16(sp)\n"                            \
+    "sw t4, 12(sp)\n"                            \
+    "sw t5, 8(sp)\n"                             \
+    "sw t6, 4(sp)\n"                             \
+    "call " target "\n"                          \
+    "lw t6, 4(sp)\n"                             \
+    "lw t5, 8(sp)\n"                             \
+    "lw t4, 12(sp)\n"                            \
+    "lw t3, 16(sp)\n"                            \
+    "lw t2, 20(sp)\n"                            \
+    "lw t1, 24(sp)\n"                            \
+    "lw t0, 28(sp)\n"                            \
+    "lw a7, 32(sp)\n"                            \
+    "lw a6, 36(sp)\n"                            \
+    "lw a5, 40(sp)\n"                            \
+    "lw a4, 44(sp)\n"                            \
+    "lw a3, 48(sp)\n"                            \
+    "lw a2, 52(sp)\n"                            \
+    "lw a1, 56(sp)\n"                            \
+    "lw ra, 60(sp)\n"                            \
+    "addi sp, sp, 64\n"                          \
+    "ret\n")
 #elif defined(__x86_64__)
 #define SAVE_XMM(n, offset) "movups %xmm" #n ", " #offset "(%rsp)\n"
 #define LOAD_XMM(n, offset) "movups " #offset "(%rsp), %xmm" #n "\n"
@@ -1047,6 +1104,8 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
     "popq %rcx\n"                                \
     "popq %rbp\n"                                \
     "ret\n")
+#else
+#error "Native code isn't supported on this architecture"
 #endif
 
 STUB(toit_native_int_stub, toit_native_int_arithmetic);

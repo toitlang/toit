@@ -81,11 +81,17 @@ static const char* cxx_compiler() {
   return (compiler != null && compiler[0] != '\0') ? compiler : "clang++";
 }
 
-static void add_flags(const std::string& line, const std::string& sdk_folder, std::vector<std::string>* result) {
+// The system program of the SDK is linked in, unless the program is a system
+// program itself.
+static const char* SYSTEM_OBJECTS[] = { "@SDK@/system.o", "@SDK@/system.cc" };
+
+static void add_flags(const std::string& line, const std::string& sdk_folder,
+                      std::vector<std::string>* result, bool has_system = false) {
   std::istringstream stream(line);
   std::string flag;
   size_t prefix_length = strlen(SDK_PREFIX);
   while (stream >> flag) {
+    if (has_system && (flag == SYSTEM_OBJECTS[0] || flag == SYSTEM_OBJECTS[1])) continue;
     if (flag.compare(0, prefix_length, SDK_PREFIX) == 0) {
       flag = sdk_folder + "/" + flag.substr(prefix_length);
     }
@@ -266,13 +272,24 @@ bool NativeBuild::add_program(SnapshotBundle bundle, bool is_system) {
   }
   fprintf(file, "\nnamespace {\nextern const bool native_is_system;\nconst bool native_is_system = %s;\n}  // namespace\n",
           is_system ? "true" : "false");
+  // Firmware has the program in flash, so all it needs here is the code.
+  bool is_firmware = firmware_snapshot_path_ != null;
+  if (is_firmware) {
+    words.clear();
+    ranges.clear();
+    if (!bundle.write_to_file(firmware_snapshot_path_)) return false;
+  }
   write_bytes(file, "native_uuid", id, UUID_SIZE, false);
   write_bytes(file, "native_image", reinterpret_cast<const uint8*>(words.data()), words.size() * WORD_SIZE, false);
   write_bytes(file, "native_image_ranges", reinterpret_cast<const uint8*>(ranges.data()), ranges.size() * sizeof(int32), true);
   fprintf(file, "\nnamespace {\nextern const int native_image_words;\nconst int native_image_words = %d;\n}  // namespace\n", total_words);
-  SnapshotBundle traces = bundle.without_snapshot();
-  write_bytes(file, "native_bundle", traces.buffer(), traces.size(), true);
-  free(traces.buffer());
+  if (is_firmware) {
+    write_bytes(file, "native_bundle", null, 0, true);
+  } else {
+    SnapshotBundle traces = bundle.without_snapshot();
+    write_bytes(file, "native_bundle", traces.buffer(), traces.size(), true);
+    free(traces.buffer());
+  }
   bool is_written = ferror(file) == 0;
   is_written = fclose(file) == 0 && is_written;
   if (!is_written) fprintf(stderr, "Unable to write '%s'. The disk may be full.\n", code_path_.c_str());
@@ -280,7 +297,7 @@ bool NativeBuild::add_program(SnapshotBundle bundle, bool is_system) {
 }
 
 int NativeBuild::write_source(const char* out_path, SnapshotBundle bundle, bool is_boot) {
-  if (!add_program(bundle, is_boot)) return -1;
+  if (!add_program(bundle, is_boot || bundle.is_boot())) return -1;
   std::ifstream source(code_path_, std::ios::binary);
   std::ofstream output(out_path, std::ios::binary);
   output << source.rdbuf();
@@ -294,7 +311,10 @@ int NativeBuild::write_source(const char* out_path, SnapshotBundle bundle, bool 
 
 int NativeBuild::create_executable(const char* out_path, SnapshotBundle bundle) {
   if (!prepare_output(out_path)) return -1;
-  if (!add_program(bundle, false)) return -1;
+  // A system program with the applications compiled into it replaces the one
+  // from the SDK.
+  bool is_system = bundle.is_boot();
+  if (!add_program(bundle, is_system)) return -1;
   std::ifstream flags_file(sdk_folder_ + "/" + FLAGS_FILE);
   std::string compile_flags;
   std::string link_flags;
@@ -311,7 +331,7 @@ int NativeBuild::create_executable(const char* out_path, SnapshotBundle bundle) 
   command.push_back(code_path_);
   command.push_back("-o");
   command.push_back(output_path_);
-  add_flags(link_flags, sdk_folder_, &command);
+  add_flags(link_flags, sdk_folder_, &command, is_system);
 
   int status = 0;
   if (!run_command(command, &status)) {
