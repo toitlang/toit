@@ -156,8 +156,8 @@ foo tests/type_propagation/block-local-test.toit
 [block] in foo tests/type_propagation/block-local-test.toit
  - argument 0: [block]
   0[016] - load local 2
-  1[005] - load outer S1 // {String_|Null_}
-  3[053] - invoke static id tests/type_propagation/block-local-test.toit // [{String_|Null_}] -> {String_|Null_}
+  1[005] - load outer S1 // {Null_}
+  3[053] - invoke static id tests/type_propagation/block-local-test.toit // [{Null_}] -> {Null_}
   6[002] - pop, load local S2
   8[020] - load literal hest
  10[006] - store outer S1
