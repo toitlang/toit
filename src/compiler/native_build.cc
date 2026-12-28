@@ -33,6 +33,8 @@
 #include "util.h"
 
 #ifndef TOIT_WINDOWS
+#include <errno.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -91,22 +93,40 @@ static void add_flags(const std::string& line, const std::string& sdk_folder, st
   }
 }
 
-// Returns the exit code of the command or -1.
-static int run_command(const std::vector<std::string>& command) {
+// Returns whether the command could be started. The status is from waitpid.
+static bool run_command(const std::vector<std::string>& command, int* status) {
   std::vector<char*> argv;
   for (auto& argument : command) argv.push_back(const_cast<char*>(argument.c_str()));
   argv.push_back(null);
+  // Ctrl-C goes to both processes. We ignore it while we wait, like the
+  // 'system' function does, so we get to remove the temporary files.
+  struct sigaction ignore;
+  struct sigaction old;
+  memset(&ignore, 0, sizeof(ignore));
+  ignore.sa_handler = SIG_IGN;
+  sigaction(SIGINT, &ignore, &old);
+  sigset_t defaults;
+  sigemptyset(&defaults);
+  if (old.sa_handler != SIG_IGN) sigaddset(&defaults, SIGINT);
+  posix_spawnattr_t attributes;
+  posix_spawnattr_init(&attributes);
+  posix_spawnattr_setsigdefault(&attributes, &defaults);
+  posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF);
   pid_t pid;
-  if (posix_spawnp(&pid, argv[0], null, null, argv.data(), environ) != 0) return -1;
-  int status = 0;
-  do {
-    if (waitpid(pid, &status, 0) == -1) return -1;
-  } while (!WIFEXITED(status) && !WIFSIGNALED(status));
-  if (!WIFEXITED(status)) return -1;
+  int error = posix_spawnp(&pid, argv[0], null, &attributes, argv.data(), environ);
+  posix_spawnattr_destroy(&attributes);
+  if (error == 0) {
+    while (waitpid(pid, status, 0) == -1) {
+      if (errno == EINTR) continue;
+      error = errno;
+      break;
+    }
+  }
+  sigaction(SIGINT, &old, null);
+  if (error != 0) return false;
   // The shell convention for commands that weren't found. A
   // 'posix_spawnp' implementation is allowed to report it this way.
-  if (WEXITSTATUS(status) == 127) return -1;
-  return WEXITSTATUS(status);
+  return !(WIFEXITED(*status) && WEXITSTATUS(*status) == 127);
 }
 
 NativeBuild::~NativeBuild() {
@@ -115,10 +135,38 @@ NativeBuild::~NativeBuild() {
 }
 
 void NativeBuild::remove_temp_folder() {
+  if (!output_folder_.empty()) {
+    unlink(output_path_.c_str());
+    rmdir(output_folder_.c_str());
+    output_folder_.clear();
+  }
   if (temp_folder_.empty()) return;
   unlink(code_path_.c_str());
   rmdir(temp_folder_.c_str());
   temp_folder_.clear();
+}
+
+// The executable is built in a folder next to where it goes, and moved when it
+// is done. That way, a failure leaves an existing file alone, and we find out
+// that we can't write there before we spend time on compiling.
+bool NativeBuild::prepare_output(const char* out_path) {
+  struct stat info;
+  if (stat(out_path, &info) == 0 && S_ISDIR(info.st_mode)) {
+    fprintf(stderr, "Unable to write '%s': It is a folder\n", out_path);
+    return false;
+  }
+  std::string pattern = std::string(out_path) + "-XXXXXX";
+  std::vector<char> buffer(pattern.begin(), pattern.end());
+  buffer.push_back('\0');
+  if (mkdtemp(buffer.data()) == null) {
+    fprintf(stderr, "Unable to write '%s': %s\n", out_path, strerror(errno));
+    return false;
+  }
+  output_folder_ = buffer.data();
+  // The name of the file can end up in its signature on macOS.
+  const char* separator = strrchr(out_path, '/');
+  output_path_ = output_folder_ + "/" + (separator == null ? out_path : separator + 1);
+  return true;
 }
 
 void NativeBuild::remove_active_temp_folder() {
@@ -225,7 +273,10 @@ bool NativeBuild::add_program(SnapshotBundle bundle, bool is_system) {
   SnapshotBundle traces = bundle.without_snapshot();
   write_bytes(file, "native_bundle", traces.buffer(), traces.size(), true);
   free(traces.buffer());
-  return fclose(file) == 0;
+  bool is_written = ferror(file) == 0;
+  is_written = fclose(file) == 0 && is_written;
+  if (!is_written) fprintf(stderr, "Unable to write '%s'. The disk may be full.\n", code_path_.c_str());
+  return is_written;
 }
 
 int NativeBuild::write_source(const char* out_path, SnapshotBundle bundle, bool is_boot) {
@@ -242,6 +293,7 @@ int NativeBuild::write_source(const char* out_path, SnapshotBundle bundle, bool 
 }
 
 int NativeBuild::create_executable(const char* out_path, SnapshotBundle bundle) {
+  if (!prepare_output(out_path)) return -1;
   if (!add_program(bundle, false)) return -1;
   std::ifstream flags_file(sdk_folder_ + "/" + FLAGS_FILE);
   std::string compile_flags;
@@ -258,15 +310,30 @@ int NativeBuild::create_executable(const char* out_path, SnapshotBundle bundle) 
   command.push_back("-O2");
   command.push_back(code_path_);
   command.push_back("-o");
-  command.push_back(out_path);
+  command.push_back(output_path_);
   add_flags(link_flags, sdk_folder_, &command);
 
-  int result = run_command(command);
-  if (result == 0) return 0;
-  unlink(out_path);
-  fprintf(stderr, "Unable to build native code with '%s'. It needs a compiler with guaranteed tail\n"
-                  "calls, like a recent clang. Use TOIT_CXX to select one.\n", cxx_compiler());
-  return result == -1 ? 1 : result;
+  int status = 0;
+  if (!run_command(command, &status)) {
+    fprintf(stderr, "Unable to run '%s'. Native code is compiled with Clang. Install it, or set\n"
+                    "TOIT_CXX to the path of the compiler.\n", cxx_compiler());
+    return 1;
+  }
+  if (WIFSIGNALED(status) && WTERMSIG(status) == SIGINT) {
+    // The user has stopped us, so we stop like we would have done without the
+    // compiler.
+    remove_temp_folder();
+    raise(SIGINT);
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    fprintf(stderr, "Unable to build native code. The errors above are from '%s'.\n", cxx_compiler());
+    return 1;
+  }
+  if (rename(output_path_.c_str(), out_path) != 0) {
+    fprintf(stderr, "Unable to write '%s': %s\n", out_path, strerror(errno));
+    return 1;
+  }
+  return 0;
 }
 
 #endif  // TOIT_WINDOWS

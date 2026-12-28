@@ -48,6 +48,7 @@ class NativeBuild {
   int write_source(const char* out_path, SnapshotBundle bundle, bool is_boot);
 
  private:
+  bool prepare_output(const char* out_path);
   bool add_program(SnapshotBundle bundle, bool is_system);
   void remove_temp_folder();
   static void remove_active_temp_folder();
@@ -55,6 +56,8 @@ class NativeBuild {
   std::string sdk_folder_;
   std::string temp_folder_;
   std::string code_path_;
+  std::string output_folder_;
+  std::string output_path_;
 };
 
 } // namespace toit::compiler

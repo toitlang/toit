@@ -213,7 +213,10 @@ main args/List:
         cli.Flag "strip"
             --help="Strip the output of debug information.",
         cli.Flag "native"
-            --help="Compile the binary to native code. Needs clang++, or TOIT_CXX set to a similar compiler.",
+            --help="""
+              Compile the binary to native code. This always optimizes with -O2, so asserts
+                are disabled unless '--enable-asserts' is used.
+              Needs clang++. Set TOIT_CXX to the path of a specific version.""",
         cli.Flag "native-source"
             --help="Write the program as a self-contained C++ file instead of a binary.",
         cli.Option "os"
