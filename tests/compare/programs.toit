@@ -8,11 +8,25 @@ Generates random programs.
 The programs mix blocks, loops, try-finally, exceptions, and local and
   non-local branches, and trace what they do. The compiler has to keep track
   of the types of the variables through all of that.
+
+They also compute with numbers and call methods on objects. The numbers include
+  the ones where small integers and 64-bit integers end.
 */
 
-VALUES_ ::= ["1", "\"s\"", "3.5", "true", "null"]
-TYPES_ ::= ["string", "int", "float", "bool"]
+SIMPLE-VALUES_ ::= ["1", "\"s\"", "3.5", "true", "null"]
+INTEGERS_ ::= [
+  "0", "2", "-1", "7", "31", "64", "1000",
+  "0x3fff_ffff", "0x4000_0000", "-1_073_741_824", "-1_073_741_825",
+  "0x3fff_ffff_ffff_ffff", "0x4000_0000_0000_0000", "-4_611_686_018_427_387_904",
+  "int.MAX", "int.MIN",
+]
+FLOATS_ ::= ["0.0", "-0.0", "0.1", "-2.0", "1e300", "float.INFINITY", "float.NAN"]
+OBJECTS_ ::= ["(A x)", "(B y)", "(C x)", "(B 1)", "(C 2)"]
+TYPES_ ::= ["string", "int", "float", "bool", "num", "A", "B"]
 VARIABLES_ ::= ["x", "y"]
+COMPARISONS_ ::= ["<", "<=", ">", ">=", "==", "!="]
+INT-OPERATORS_ ::= ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"]
+FLOAT-OPERATORS_ ::= ["+", "-", "*", "/"]
 METHODS_ ::= 4
 MAX-DEPTH_ ::= 8
 
@@ -22,10 +36,12 @@ SIMPLE_ ::= [
   "trace", "trace", "trace",
   "type-check", "type-check",
   "return", "throw",
+  "compute", "compute", "compute", "typed-compute", "typed-compute", "compare",
+  "method", "method", "typed-call", "lambda",
 ]
 NESTED_ ::= [
   "if", "if", "try", "try", "try-parameters", "run", "run-try", "stop",
-  "catch", "two", "two-fin", "while", "while", "block",
+  "catch", "two", "two-fin", "while", "while", "block", "parameter",
 ]
 IN-LOOP_ ::= ["break", "continue", "continue"]
 IN-LABELED-BLOCK_ ::= ["continue-label", "continue-label"]
@@ -40,8 +56,45 @@ PRELUDE_ ::= """
     budget_--
     return budget_ > 0
   trace tag v:
-    name := v is string ? "s" : v is int ? "i" : v is float ? "f" : v == null ? "n" : v == true ? "t" : v == false ? "F" : "?"
-    print "\$tag:\$name"
+    print "\$tag: \$v"
+  // Returns the result of the block, or what it throws.
+  // Limits what the program can build in a loop.
+  attempt [b]:
+    result := null
+    error := catch: result = b.call
+    if error: return "error"
+    if result is string and result.size > 20: return "long"
+    if result is A and result.depth > 3: return "deep"
+    return result
+  class A:
+    value/any := ?
+    constructor .value:
+    name: return "A"
+    depth: return value is A ? 1 + value.depth : 1
+    get other: return value
+    operator + other: return A other
+    operator < other: return other is A
+    operator [] index: return index == 0 ? value : name
+    operator == other: return other is A and other.name == name
+    stringify: return "\$name(\$value)"
+  class B extends A:
+    count/int := 0
+    constructor value: super value
+    name: return "B" + super
+    get other:
+      count++
+      return count > 1 ? other : super other
+    operator + other: return B (super other)
+  class C extends B:
+    constructor value: super (value is int ? value + 1 : value)
+    name: return "C" + super
+    operator [] index: return index is int ? index * 2 : super index
+  untyped v -> any: return v
+  sum a/int b/int -> int: return a + b
+  half a/num -> float: return a / 2.0
+  choose a/any b/any --first/bool=false -> any: return first ? a : b
+  apply v [b]: return b.call v
+  with-both v w [b] -> none: b.call w v
   run [b]: b.call
   run-try [b]:
     try:
@@ -107,12 +160,12 @@ class Generator_:
     lines_ = ["rnd_ := $(random_.next 1 << 30)", PRELUDE_]
     METHODS_.repeat:
       emit_ 0 "m$it:"
-      VARIABLES_.do: | variable | emit_ 1 "$variable/any := $(random_.pick VALUES_)"
+      VARIABLES_.do: | variable | emit_ 1 "$variable/any := $(random_.pick SIMPLE-VALUES_)"
       body_ 1 --in-loop=false --labels=[]
       VARIABLES_.do: | variable | emit_ 1 "trace $new-tag_ $variable"
     emit_ 0 "main:"
     METHODS_.repeat:
-      emit_ 1 "catch: m$it"
+      emit_ 1 "print (catch: m$it)"
       emit_ 1 "budget_ = 40"
     return (lines_.join "\n") + "\n"
 
@@ -123,7 +176,21 @@ class Generator_:
     return ++tags_
 
   value_ -> string:
-    return random_.pick ((random_.next 100) < 65 ? VALUES_ : VARIABLES_)
+    kind := random_.next 100
+    if kind < 30: return random_.pick SIMPLE-VALUES_
+    if kind < 50: return random_.pick INTEGERS_
+    if kind < 58: return random_.pick FLOATS_
+    if kind < 68: return random_.pick OBJECTS_
+    return random_.pick VARIABLES_
+
+  /** Returns a $value_ that the compiler accepts everywhere, also if using it throws. */
+  untyped-value_ -> string:
+    value := value_
+    return (VARIABLES_.contains value) ? value : "(untyped $value)"
+
+  /** Adds a statement that stores the $expression, which may throw, in a variable. */
+  attempt_ depth/int expression/string -> none:
+    emit_ depth "$(random_.pick VARIABLES_) = attempt: $expression"
 
   /**
   Adds a few statements.
@@ -149,6 +216,47 @@ class Generator_:
       variable := random_.pick VARIABLES_
       emit_ depth "if $variable is $(random_.pick TYPES_): trace $new-tag_ $variable"
       emit_ depth "else: trace $new-tag_ $variable"
+    else if kind == "compute":
+      attempt_ depth "$untyped-value_ $(random_.pick INT-OPERATORS_) $untyped-value_"
+    else if kind == "compare":
+      attempt_ depth "$untyped-value_ $(random_.pick COMPARISONS_) $untyped-value_"
+    else if kind == "typed-compute":
+      is-int := (random_.next 3) > 0
+      type := is-int ? "int" : "float"
+      operator := random_.pick (is-int ? INT-OPERATORS_ : FLOAT-OPERATORS_)
+      other := random_.pick (is-int ? INTEGERS_ : FLOATS_)
+      emit_ depth "if x is $type:"
+      attempt_ depth + 1 "x $operator $other"
+      emit_ depth "if x is $type and y is $type:"
+      attempt_ depth + 1 "(y $operator x) $(random_.pick COMPARISONS_) $other"
+    else if kind == "method":
+      call := random_.pick [
+        "x.name", "y.name", "x.get y", "y.get x", "x[0]", "y[y]",
+        "x.depth", "x.count", "-x", "~y", "y.stringify",
+      ]
+      attempt_ depth call
+    else if kind == "typed-call":
+      call := random_.pick [
+        "sum x y", "half x", "choose x y",
+        "choose x $value_ --first", "choose y (sum 1 $untyped-value_) --first=pick",
+      ]
+      attempt_ depth call
+    else if kind == "lambda":
+      name := "lambda$new-tag_"
+      emit_ depth "$name := :: | a | attempt: a $(random_.pick INT-OPERATORS_) $(random_.pick VARIABLES_)"
+      emit_ depth "$(random_.pick VARIABLES_) = $value_"
+      emit_ depth "$(random_.pick VARIABLES_) = $(name).call $value_"
+    else if kind == "parameter":
+      parameter := "p$new-tag_"
+      if (random_.next 2) == 0:
+        emit_ depth "$(random_.pick VARIABLES_) = apply $value_: | $parameter |"
+        body_ depth + 1 --in-loop=in-loop --labels=labels
+        emit_ depth + 1 "$parameter is string ? $(random_.pick VARIABLES_) : $parameter"
+      else:
+        emit_ depth "with-both $value_ $value_: | $parameter/any q$parameter |"
+        body_ depth + 1 --in-loop=in-loop --labels=labels
+        emit_ depth + 1 "trace $new-tag_ $parameter"
+        emit_ depth + 1 "$(random_.pick VARIABLES_) = q$parameter"
     else if kind == "if":
       emit_ depth "if pick:"
       body_ depth + 1 --in-loop=in-loop --labels=labels
