@@ -192,6 +192,15 @@ Thread* Thread::current() {
   return result;
 }
 
+Thread* Thread::current_or_null() {
+  return unvoid_cast<Thread*>(pthread_getspecific(thread_key));
+}
+
+void Thread::set_current(Thread* thread) {
+  int result = pthread_setspecific(thread_key, void_cast(thread));
+  if (result != 0) FATAL("pthread_setspecific failed");
+}
+
 // Mutex forwarders.
 Mutex* OS::allocate_mutex(int level, const char* title) { return _new Mutex(level, title); }
 void OS::dispose(Mutex* mutex) { delete mutex; }
