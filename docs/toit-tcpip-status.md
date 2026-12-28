@@ -292,14 +292,17 @@ continued to work after closing the additional interfaces.
 
 A new connection is refused if the memory doesn't suffice for it: `connect`
 throws `RESOURCE_EXHAUSTED`, and the SYN of a peer is dropped, so that the
-peer tries again. Beyond the first three, a connection needs 4 KiB for itself,
-4 KiB for each open connection (less what it has already buffered), and 12 KiB
-that stay free for garbage and the driver. The first three need 4, 8 and
-12 KiB of free memory. Before a connection is refused, garbage is collected,
-and connections are dropped that the application has closed but that still
-wait for the peer. The memory below the limit for the heap of the system
-process counts with 8 KiB more, because that limit already leaves memory for
-the driver and the applications.
+peer tries again. A warning is logged once when a connection is refused or
+dropped for low memory. Beyond the first three, a connection needs 4 KiB for
+itself, 4 KiB for each open connection (less what it has already buffered),
+and 12 KiB that stay free for garbage and the driver. The first three need 4,
+8 and 12 KiB of free memory. Before a local `connect` is refused, garbage is
+collected first; if memory is still short, connections are dropped that the
+application has closed but that still wait on an unresponsive peer, and
+garbage is collected again. Incoming peer SYNs only check the current free
+memory without forcing garbage collection. The memory below the limit for the
+heap of the system process counts with 8 KiB more, because that limit already
+leaves memory for the driver and the applications.
 
 A dropped connection whose data wasn't acknowledged is reset, so that the peer
 notices it. Garbage is also collected before a retransmission if less than

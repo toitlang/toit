@@ -1364,7 +1364,10 @@ class Stack:
     $TCP-FULL-CONNECTIONS_ connections need less, so that small programs can
     use almost all memory.
 
-  If $local, then a program of this device opens the connection.
+  If $local, then a program of this device opens the connection and garbage
+    collection (and reaping stuck closed connections if memory is still short)
+    is allowed. Remote connection requests only check the current free memory
+    so unauthenticated SYNs cannot force stop-the-world collections.
   */
   has-memory-for-connection_ now-us/int effects/Effects --local/bool=false -> bool:
     if not memory.probe: return true
@@ -1380,17 +1383,24 @@ class Stack:
     size := count < TCP-FULL-CONNECTIONS_
         ? (count + 1) * TCP-CONNECTION-MEMORY_
         : TCP-CONNECTION-MEMORY_ + missing + TCP-MEMORY-RESERVE_
-    return memory.has size now-us --local=local: release-closed-connections_ now-us effects
+    if (memory.has size now-us --collect=local --local=local: release-closed-connections_ now-us effects):
+      return true
+    memory.warn-low-memory_
+    return false
 
   /**
   Drops connections that the application has closed, and that only wait for a
     peer that doesn't close its side, or doesn't accept the last data.
+
+  Returns whether any connection was dropped.
   */
-  release-closed-connections_ now-us/int effects/Effects -> none:
+  release-closed-connections_ now-us/int effects/Effects -> bool:
     stuck := tcp-connections_.filter: | connection/TcpConnection | connection.is-closed-and-stuck_
+    if stuck.is-empty: return false
     stuck.do: | connection/TcpConnection |
       connection.give-up_ now-us effects
       finish-tcp_ connection now-us effects
+    return true
 
   tcp-connection-count -> int: return tcp-connections_.size
   tcp-listener-count -> int: return tcp-listeners_.size

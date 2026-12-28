@@ -546,11 +546,14 @@ class TcpConnection:
     keepalive-probes-sent_ = 0
     keepalive-deadline-us_ = value ? now-us + policy.keepalive-idle-us : null
 
+  /** Retransmissions before a closed connection is considered stuck. */
+  static STUCK-RETRANSMISSIONS_ ::= 5
+
   /** Whether the application has closed the connection, but the peer lets it wait. */
   is-closed-and-stuck_ -> bool:
     if not reader-closed_: return false
     return state == STATE-FIN-WAIT-2 or unanswered-probes_ > 0 or
-        (flights_.size > 0 and (flights_.first as Flight_).retransmissions >= 2)
+        (flights_.size > 0 and (flights_.first as Flight_).retransmissions >= STUCK-RETRANSMISSIONS_)
 
   smoothed-rtt-us -> int?: return rto_.smoothed-rtt-us
   send-mss -> int: return send-mss_
@@ -748,7 +751,7 @@ class TcpConnection:
     all tasks wait for the network, nobody else collects garbage.
   */
   ensure-memory-for-answer_ now-us/int -> none:
-    stack_.memory.has MemoryGuard.RESERVE now-us: null
+    stack_.memory.has MemoryGuard.RESERVE now-us
 
   handle-retransmit-timeout_ now-us/int effects/Effects -> none:
     if flights_.size == 0: return
