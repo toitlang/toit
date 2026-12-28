@@ -53,6 +53,15 @@ class HasEq:
   eq/Eq ::= Eq
   is-null -> bool: return eq == null
 
+mixin NullCheckMixin1:
+  is-null -> bool: return this == null
+
+mixin NullCheckMixin2 extends NullCheckMixin1:
+  is-null -> bool: return super
+
+class MixinEq extends Object with NullCheckMixin2:
+  operator == other: throw "CALLED"
+
 confuse x/any -> any: return x
 
 maybe x/A? -> A?: return x
@@ -299,6 +308,8 @@ test-inline:
   expect-equals 0 a.typed-value
   expect-throw "AS_CHECK_FAILED": (A --value="str").typed-value
   expect-not (HasEq).is-null
+  expect-not (MixinEq).is-null
+  expect-not (confuse MixinEq).is-null
 
   expect-equals "Abstract" (Concrete).super-value
   expect-equals "Abstract" (Concrete).forwarding

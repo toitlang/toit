@@ -90,7 +90,9 @@ class InlinedBody {
         arguments = ListBuilder<Expression*>::build(zone_new<LiteralNull>(range_));
       }
       auto dot = zone_new<Dot>(build(call->receiver()), call->selector());
-      return inliner_->optimize_virtual(zone_new<CallVirtual>(dot, call->shape(), arguments, range_));
+      auto copy = zone_new<CallVirtual>(dot, call->shape(), arguments, range_);
+      copy->set_opcode(call->opcode());
+      return inliner_->optimize_virtual(copy);
     }
     ASSERT(is_simple_static_call(node));
     auto call = node->as_CallStatic();
