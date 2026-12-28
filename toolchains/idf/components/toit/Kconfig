@@ -313,4 +313,16 @@ menu "Toit"
                 section does not increase more than this padding.
 
     endmenu
+
+    # ESP32 Rev 3 (ECO3) with dual-core and PSRAM enabled suffers from a
+    # hardware cache livelock bug (ESP32_ECO3_CACHE_LOCK_FIX) that ESP-IDF
+    # recovers from using the interrupt watchdog. Force ESP_INT_WDT on
+    # automatically in that configuration even when sdkconfig.defaults sets
+    # CONFIG_ESP_INT_WDT=n, without paying its IRAM cost on non-PSRAM esp32
+    # or other targets.
+    config TOIT_ESP32_ECO3_CACHE_LOCK_INT_WDT
+        bool
+        default y
+        depends on IDF_TARGET_ESP32 && ESP32_ECO3_CACHE_LOCK_FIX
+        select ESP_INT_WDT
 endmenu
