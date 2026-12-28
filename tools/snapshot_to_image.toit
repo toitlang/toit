@@ -118,16 +118,16 @@ snapshot-to-image invocation/cli.Invocation:
       // to round up to full "flash" pages.
       assets-size := ByteArray 4
       LITTLE-ENDIAN.put-uint32 assets-size 0 assets.size
-      assets = pad (assets-size + assets) 4096
+      padded-assets := pad (assets-size + assets) 4096
       // Encode the assets with dummy relocation information for
       // every chunk. The assets do not need relocation, but it
       // is simpler to just use the same image format for the
       // asset pages.
       chunk-size := word-size * 8 * word-size
       no-relocation := ByteArray word-size
-      List.chunk-up 0 assets.size chunk-size: | from to |
+      List.chunk-up 0 padded-assets.size chunk-size: | from to |
         buffer.write no-relocation
-        buffer.write assets[from..to]
+        buffer.write padded-assets[from..to]
     images := output.get "images" --init=: []
     machine := "-m$(word-size * 8)"
     images.add { "flags": [machine], "bytes": buffer.bytes }

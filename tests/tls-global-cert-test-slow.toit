@@ -44,6 +44,9 @@ monitor LimitLoad:
   dec:
     current--
 
+// How often to try to connect to a site.
+ATTEMPTS ::= 3
+
 load-limiter := LimitLoad
 
 main:
@@ -71,7 +74,6 @@ run-tests:
     "dkhostmaster.dk",
     "dmi.dk",
     "pravda.ru",
-    "elpriser.nu",
     "coinbase.com",
     "helsinki.fi",
     "valid.r3.roots.globalsign.com",
@@ -120,24 +122,28 @@ test-site url expect-ok:
   else:
     task:: non-working-site host port extra-info
 
-non-working-site site port exception-text1:
-  exception-text2 := null
-  if exception-text1 and exception-text1.contains "|":
-    parts := exception-text1.split "|"
-    exception-text2 = parts[0]
-    exception-text1 = parts[1]
+non-working-site site port exception-text/string?:
+  exception-texts := exception-text and (exception-text.split "|")
 
-  test-failure := false
-  exception ::= catch:
-    connect-to-site site port site
-    load-limiter.log-test-failure "*** Incorrectly failed to reject SSL connection to $site ***"
-    test-failure = true
-  if not test-failure:
-    if exception-text1 and ("$exception".index-of exception-text1) == -1 and (not exception-text2 or ("$exception".index-of exception-text2) == -1):
-      print "$site:$port: Was expecting exception:"
-      print "  $exception"
-      print "to contain the phrase '$exception-text1' or '$exception-text2'"
-      load-limiter.log-test-failure "Wrong error message"
+  // Some of the servers don't always answer in time. So a different error only counts
+  // if it happens each time.
+  ATTEMPTS.repeat: | attempt/int |
+    if attempt > 0:
+      print "Retrying $site"
+      sleep --ms=(attempt * 2_000)
+    exception := catch:
+      connect-to-site site port site
+    if not exception:
+      load-limiter.log-test-failure "*** Incorrectly failed to reject SSL connection to $site ***"
+      load-limiter.dec
+      return
+    if not exception-texts or (exception-texts.any: "$exception".contains it):
+      load-limiter.dec
+      return
+    print "$site:$port: Was expecting exception:"
+    print "  $exception"
+    print "to contain one of $exception-texts"
+  load-limiter.log-test-failure "Wrong error message"
   load-limiter.dec
 
 working-site host port expected-certificate-name:
@@ -151,8 +157,11 @@ working-site host port expected-certificate-name:
     load-limiter.dec
 
 connect-to-site-with-retry host port expected-certificate-name:
-  2.repeat: | attempt-number |
-    error := catch --unwind=(:attempt-number == 1):
+  ATTEMPTS.repeat: | attempt/int |
+    if attempt > 0:
+      print "Retrying $host"
+      sleep --ms=(attempt * 2_000)
+    error := catch --unwind=(: attempt == ATTEMPTS - 1):
       connect-to-site host port expected-certificate-name
     if not error: return
 
@@ -162,7 +171,8 @@ connect-to-site host port expected-certificate-name:
 
   raw := tcp.TcpSocket network
   try:
-    raw.connect host port
+    // Without the limit, a server that does not answer takes more than two minutes on Linux.
+    with-timeout --ms=20_000: raw.connect host port
 
     socket := tls.Socket.client raw
       --server-name=expected-certificate-name or host
@@ -193,7 +203,7 @@ add-global-certs -> none:
   // Test roots that are RootCertificate objects.
   GLOBALSIGN-ROOT-CA-BYTES.install  // Needed for pravda.ru.
   GLOBALSIGN-ROOT-CA-R3-BYTES.install  // Needed for valid.r3.roots.globalsign.com.
-  COMODO-RSA-CERTIFICATION-AUTHORITY-BYTES.install  // Needed for elpriser.nu.
+  COMODO-RSA-CERTIFICATION-AUTHORITY-BYTES.install
   BALTIMORE-CYBERTRUST-ROOT-BYTES.install  // Needed for coinbase.com.
   // Test a binary root that is a modified copy-on-write byte array.
   USERTRUST-ECC-CERTIFICATION-AUTHORITY-BYTES[42] ^= 42

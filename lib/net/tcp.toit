@@ -41,5 +41,15 @@ interface Socket implements reader.Reader:
 
 interface ServerSocket:
   local-address -> SocketAddress
-  accept -> Socket?
+
+  /**
+  Accepts the next incoming connection.
+
+  Blocks until a client has connected, and returns the new connection.
+
+  Never returns null. Throws if the server socket is closed (also when it is
+    closed while waiting for a connection) or if an error occurs.
+  */
+  accept -> Socket
+
   close

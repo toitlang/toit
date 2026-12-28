@@ -103,19 +103,15 @@ class OpenOcd:
       if process.exit-code != 0: throw "OpenOCD failed; see $log-path"
 
   with-debugger log-path/string --variables/List=[] [block]:
-    reserved := (net.open).tcp-listen 0
-    port := reserved.local-address.port
-    reserved.close
-    command := arguments_ (variables + ["set TOIT_TCL_PORT $port"])
+    // Let OpenOCD choose the port. A port that was free when this program chose it
+    // could be in use by the time OpenOCD has started.
+    command := arguments_ (variables + ["set TOIT_TCL_PORT 0"])
     return with-process_ command log-path: |process/pipe.Process|
       debug/TclDebugger? := null
       try:
         failure := catch:
           with-timeout --ms=10_000:
-            ready := "Listening on port $port for tcl connections"
-            while not (file.read-contents log-path).to-string.contains ready:
-              sleep --ms=50
-            debug = TclDebugger.connect port
+            debug = TclDebugger.connect (wait-for-tcl-port_ process log-path)
         if failure: throw "OpenOCD Tcl connection failed; see $log-path ($failure)"
         return block.call debug
       finally:
@@ -123,6 +119,36 @@ class OpenOcd:
           critical-do --no-respect-deadline:
             catch: debug.shutdown
             catch: debug.close
+
+  /** Waits until OpenOCD has written the port of its Tcl server to the log. */
+  static wait-for-tcl-port_ process/pipe.Process log-path/string -> int:
+    while true:
+      log := (file.read-contents log-path).to-string-non-throwing
+      if port := parse-tcl-port_ log: return port
+      stopped := not catch --unwind=(: it != DEADLINE-EXCEEDED-ERROR):
+        with-timeout --ms=10: process.wait
+      if stopped:
+        if code := process.exit-code:
+          throw "OpenOCD stopped with exit code $code"
+        signal := process.exit-signal
+        throw "OpenOCD stopped with signal $(pipe.signal-to-string signal)"
+      // Also stops the loop when the deadline of the caller has expired. The
+      // 'catch' above ignores that exception.
+      sleep --ms=50
+
+  /** Parses the Tcl server port from an OpenOCD log, or returns null if absent. */
+  static parse-tcl-port_ log/string -> int?:
+    prefix := "Listening on port "
+    suffix := " for tcl connections"
+    log.split "\n": | line/string |
+      trimmed := line.trim
+      end := trimmed.index-of suffix
+      if end < 0: continue.split
+      start := trimmed.index-of --last prefix 0 end
+      if start < 0: continue.split
+      port := int.parse trimmed[start + prefix.size..end] --if-error=: null
+      if port and 1 <= port <= 65535: return port
+    return null
 
   with-process_ command/List log-path/string [block]:
     log := file.Stream.for-write log-path

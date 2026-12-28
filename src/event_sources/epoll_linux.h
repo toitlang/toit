@@ -33,7 +33,8 @@ class EpollEventSourceBase : public EventSource, public Thread {
   /// Called when the file descriptor was removed from the epoll.
   /// This happens during unregistering of the resource, and is a good
   /// time to close the file descriptor and release any associated resources.
-  virtual void on_removed(int fd) = 0;
+  /// Must be the last thing the caller does with the lock.
+  virtual void on_removed(Locker& locker, Resource* resource) = 0;
   /// Finds the resource object for the given file descriptor.
   virtual Resource* find_resource_for_fd(Locker& locker, int fd) = 0;
   /// Returns the file descriptor for the given resource.
@@ -62,7 +63,7 @@ class EpollEventSource : public EpollEventSourceBase {
 
  protected:
   /// Closes the file descriptor.
-  void on_removed(int fd) override;
+  void on_removed(Locker& locker, Resource* resource) override;
   /// Uses `find_resource_by_id`, assuming that resources are `IntResource` instances.
   Resource* find_resource_for_fd(Locker& locker, int fd) override;
   /// Returns the id of the resource. Assumes that the resource is an `IntResource`.
