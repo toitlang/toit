@@ -150,7 +150,7 @@ PRIMITIVE(open) {
   if ((flags & FILE_APPEND) != 0) os_flags |= O_APPEND;
   if ((flags & FILE_CREAT) != 0) os_flags |= O_CREAT;
   if ((flags & FILE_TRUNC) != 0) os_flags |= O_TRUNC;
-#ifndef TOIT_FREERTOS
+#ifdef TOIT_POSIX
   // Opening a FIFO or a device can block until there is another end.  We only
   // reject these after opening them.  The flag has no effect on regular files.
   os_flags |= O_NONBLOCK;
