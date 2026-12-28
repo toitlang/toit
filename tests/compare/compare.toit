@@ -20,12 +20,13 @@ import .programs
 /**
 The arguments for 'toit compile'.
 
-Asserts are off, because the optimization level must be the only difference.
+Asserts are off, because they would be another difference between the modes.
 */
 MODES ::= {
   "O0": ["-O0", "--no-enable-asserts"],
   "O1": ["-O1", "--no-enable-asserts"],
   "O2": ["-O2", "--no-enable-asserts"],
+  "native": ["--native", "-O2", "--no-enable-asserts"],
 }
 DEFAULT-MODES ::= ["O0", "O2"]
 

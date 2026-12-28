@@ -158,6 +158,13 @@ runs:
       run: |
         build/host/sdk/bin/toit run tests/compare/compare.toit -- random 0 199
 
+    - name: Compare native code to bytecodes
+      if: env.DO_MORE_TESTS == 'true' && runner.os == 'Linux' && inputs.shard == '1'
+      shell: bash
+      run: |
+        build/host/sdk/bin/toit run tests/compare/compare.toit -- --modes O2,native tests tests
+        build/host/sdk/bin/toit run tests/compare/compare.toit -- --modes O2,native random 0 49
+
     - name: Test type propagator
       if: env.DO_MORE_TESTS == 'true' && runner.os == 'Linux'
       shell: bash
