@@ -76,9 +76,13 @@ static NativeBuild* active_build = null;
 // The compiler can do its work in a forked process, which must leave the folder alone.
 static pid_t active_build_pid = 0;
 
-static const char* cxx_compiler() {
+// The compilers to try. The user can choose a specific one. Otherwise it is Clang, or
+// GCC if there is no Clang. GCC works since version 15, and the generated code
+// has a check for that.
+static std::vector<std::string> cxx_compilers() {
   const char* compiler = getenv("TOIT_CXX");
-  return (compiler != null && compiler[0] != '\0') ? compiler : "clang++";
+  if (compiler != null && compiler[0] != '\0') return { compiler };
+  return { "clang++", "g++" };
 }
 
 // The system program of the SDK is linked in, unless the program is a system
@@ -324,7 +328,7 @@ int NativeBuild::create_executable(const char* out_path, SnapshotBundle bundle) 
   }
 
   std::vector<std::string> command;
-  command.push_back(cxx_compiler());
+  command.push_back("");  // The compiler.
   add_flags(compile_flags, sdk_folder_, &command);
   // The generated code marks everything but the hot code as optimize-for-size.
   command.push_back("-O2");
@@ -334,9 +338,17 @@ int NativeBuild::create_executable(const char* out_path, SnapshotBundle bundle) 
   add_flags(link_flags, sdk_folder_, &command, is_system);
 
   int status = 0;
-  if (!run_command(command, &status)) {
-    fprintf(stderr, "Unable to run '%s'. Native code is compiled with Clang. Install it, or set\n"
-                    "TOIT_CXX to the path of the compiler.\n", cxx_compiler());
+  bool is_started = false;
+  std::vector<std::string> compilers = cxx_compilers();
+  for (auto& compiler : compilers) {
+    command[0] = compiler;
+    is_started = run_command(command, &status);
+    if (is_started) break;
+  }
+  if (!is_started) {
+    fprintf(stderr, "Unable to run '%s'. Native code is compiled with Clang, or with GCC 15 or\n"
+                    "later. Install one of them, or set TOIT_CXX to the path of the compiler.\n",
+            compilers[0].c_str());
     return 1;
   }
   if (WIFSIGNALED(status) && WTERMSIG(status) == SIGINT) {
@@ -346,7 +358,7 @@ int NativeBuild::create_executable(const char* out_path, SnapshotBundle bundle) 
     raise(SIGINT);
   }
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    fprintf(stderr, "Unable to build native code. The errors above are from '%s'.\n", cxx_compiler());
+    fprintf(stderr, "Unable to build native code. The errors above are from '%s'.\n", command[0].c_str());
     return 1;
   }
   if (rename(output_path_.c_str(), out_path) != 0) {

@@ -20,8 +20,9 @@ enabled with `--enable-asserts`. Native executables can't run or launch
 programs from snapshots, because they have no interpreter.
 
 The C++ compiler has to guarantee tail calls, which Clang does since version 13,
-and for 32-bit ARM since version 20. `TOIT_CXX` is the path of the compiler to
-use. Linking also needs zlib and, on Linux, a static libstdc++.
+and for 32-bit ARM since version 20. GCC does it since version 15, and we use it if
+there is no Clang. `TOIT_CXX` is the path of the compiler to use. Linking also needs
+zlib and, on Linux, a static libstdc++.
 
 Native code is supported for release builds on Linux and macOS, on x86, x86-64,
 ARM, ARM64 and RISC-V, and on the ESP32-C3 and the ESP32-C6. It isn't supported

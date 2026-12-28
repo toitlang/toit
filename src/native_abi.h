@@ -84,8 +84,12 @@ typedef void (*NativeFn)(NATIVE_PARAMS);
 #define NATIVE_CHECK_LOOP_BLOCK 0xff
 
 // Most code runs rarely, so it is optimized for size. Hot code is left alone.
+// GCC can only do that by treating the code as if it never runs. That makes some
+// programs a lot slower, so it's only done where space is scarce.
 #if defined(__clang__)
 #define NATIVE_COLD __attribute__((minsize, noinline))
+#elif defined(NATIVE_FIRMWARE)
+#define NATIVE_COLD __attribute__((cold, noinline))
 #else
 #define NATIVE_COLD
 #endif

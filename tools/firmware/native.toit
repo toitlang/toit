@@ -60,7 +60,8 @@ The generated code is linked with the native support of the envelope. The
   envelope, but only in memory.
 
 The compiler is esp-clang from the ESP-IDF tools, a clang++ in the PATH that
-  can compile for RISC-V, or the one that TOIT_CXX gives. The linker is
+  can compile for RISC-V, version 15 or later of the GCC of ESP-IDF, or the one
+  that TOIT_CXX gives. The linker is
   the one of the RISC-V toolchain of ESP-IDF, or the one that
   TOIT_NATIVE_LINKER gives.
 */
@@ -76,6 +77,8 @@ build-native-esp32-firmware envelope/Envelope plan/ContainerPlan -> NativeEsp32F
   // Find the tools before doing any of the work.
   cxx := find-riscv-compiler_ --ui=ui
   linker := find-riscv-linker_ --version=recipe["toolchain"] --ui=ui
+  compile-flags := recipe["compile"]
+  if not is-clang_ cxx: compile-flags = without-clang-flags compile-flags
   if not esptool:
     ui.abort "Native firmware needs esptool. Install it, or set ESPTOOL_PATH."
 
@@ -83,7 +86,7 @@ build-native-esp32-firmware envelope/Envelope plan/ContainerPlan -> NativeEsp32F
     elf := "$tmp-dir/firmware.elf"
     bin := "$tmp-dir/firmware.bin"
     objects := compile-native-code_ envelope plan
-        --compiler=[cxx] + recipe["compile"]
+        --compiler=[cxx] + compile-flags
         --tmp-dir=tmp-dir
         --ui=ui
 
@@ -240,10 +243,30 @@ find-riscv-compiler_ --ui/cli.Ui -> string:
   // Other builds of clang work too, if they can compile for RISC-V.
   catch:
     if (pipe.backticks "clang++" "--print-targets").contains "riscv32": return "clang++"
+  // The code is larger than with clang.
+  if path := find-idf-tool_ "riscv32-esp-elf" NATIVE-LINKER:
+    if is-new-gcc_ path: return path
+  if is-new-gcc_ NATIVE-LINKER: return NATIVE-LINKER
   ui.abort """
-      Native firmware needs a clang++ that can compile for RISC-V.
+      Native firmware needs a clang++ that can compile for RISC-V, or GCC 15 or later from ESP-IDF.
       Install LLVM, or run 'idf_tools.py install esp-clang' from ESP-IDF, or set TOIT_CXX."""
   unreachable
+
+/** Whether the $compiler is a GCC that guarantees tail calls. */
+is-new-gcc_ compiler/string -> bool:
+  catch:
+    version := (pipe.backticks compiler "-dumpversion").trim
+    return (int.parse (version.split ".").first) >= 15
+  return false
+
+/**
+Whether the $compiler is a clang.
+
+If it can't run, we find out when we compile with it.
+*/
+is-clang_ compiler/string -> bool:
+  catch: return (pipe.backticks compiler "--version").contains "clang"
+  return true
 
 /**
 Finds the linker of the RISC-V toolchain with the given $version.

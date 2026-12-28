@@ -55,6 +55,24 @@ COMPILE-PREFIXES_ ::= [
 // has to match.
 FORCED-ATOMICS_ ::= ["-Xclang", "-target-feature", "-Xclang", "+forced-atomics"]
 
+/**
+Removes the compiler $flags that only clang has.
+
+GCC is built for a single target, and it always uses plain loads and stores for the
+  atomic operations of generated code.
+*/
+without-clang-flags flags/List -> List:
+  result := []
+  i := 0
+  while i < flags.size:
+    end := i + FORCED-ATOMICS_.size
+    if end <= flags.size and flags[i..end] == FORCED-ATOMICS_:
+      i = end
+      continue
+    flag/string := flags[i++]
+    if not flag.starts-with "--target=": result.add flag
+  return result
+
 LINK-FLAGS_ ::= {
   "{native}",
   "--specs=nosys.specs",
