@@ -752,71 +752,118 @@ void MethodResolver::resolve_fill_constructor() {
   // If there is an explicit `super` call, then the section before the call is
   // `static`. Otherwise, it's in limbo state (depending on the expressions we compile).
   resolution_mode_ = super_position == -1 ? CONSTRUCTOR_LIMBO_STATIC : CONSTRUCTOR_STATIC;
-  for (int i = 0; i < expressions.length(); i++) {
-    auto expr = expressions[i];
-    if (i == super_position) {
-      ASSERT(resolution_mode_ == CONSTRUCTOR_STATIC);
-      resolution_mode_ = CONSTRUCTOR_SUPER;
-      auto super_call = resolve_statement(expr, null);
-      bool is_explicit = true;
-      bool is_at_end = false;
-      compiled_expressions.add(zone_new<ir::Super>(super_call, is_explicit, is_at_end, expr->selection_range()));
-      has_emitted_super_invocation = true;
-      resolution_mode_ = CONSTRUCTOR_INSTANCE;
-      continue;
-    }
 
-    auto old_mode = resolution_mode_;
-    auto ir_expression = resolve_statement(expr, null);
-
-    // If necessary, add a synthetic `super` before the expression we just
-    // compiled.
-    if (old_mode == CONSTRUCTOR_LIMBO_STATIC &&
-        resolution_mode_ == CONSTRUCTOR_LIMBO_INSTANCE) {
-
-      // For later error reporting.
-      super_forcing_expression_ = expr;
-
-      // If we can insert a synthetic `super` call, we will do that before this line.
-      // We need to make sure that the compiled expression does not contain
-      // instructions that would require static access (like setting final fields).
-      FindFinalFieldStoreVisitor visitor;
-      ir_expression->accept(&visitor);
-      if (visitor.field_store() != null) {
-        diagnostics()->start_group();
-        report_error(expr, "Expression assigns to final field but accesses 'this'");
-        report_note(visitor.field_store(),
-                     "Assignment to final field '%s'", visitor.field_store()->field()->name().c_str());
-        diagnostics()->end_group();
-      }
-      if (!has_emitted_super_invocation) {
-        if (needs_super_invocation) {
-          auto super_call = build_synthetic_super();
-          bool is_explicit = false;
-          bool is_at_end = false;
-          compiled_expressions.add(zone_new<ir::Super>(super_call, is_explicit, is_at_end, expr->selection_range()));
-        } else {
-          bool is_at_end = false;
-          compiled_expressions.add(zone_new<ir::Super>(is_at_end, expr->selection_range()));
-        }
-        has_emitted_super_invocation = true;
-      }
-    }
-    compiled_expressions.add(ir_expression);
-  }
-
-  // Add the trailing `super` invocation if none was added so far.
-  if (!has_emitted_super_invocation) {
+  // Adds the synthetic `super` before the code of the given expression.
+  auto add_synthetic_super = [&](ast::Expression* expr, ListBuilder<ir::Expression*>* builder) {
+    if (has_emitted_super_invocation) return;
     if (needs_super_invocation) {
       auto super_call = build_synthetic_super();
       bool is_explicit = false;
-      bool is_at_end = true;
-      compiled_expressions.add(zone_new<ir::Super>(super_call, is_explicit, is_at_end, method_->range()));
+      bool is_at_end = false;
+      builder->add(zone_new<ir::Super>(super_call, is_explicit, is_at_end, expr->selection_range()));
     } else {
-      bool is_at_end = true;
-      compiled_expressions.add(zone_new<ir::Super>(is_at_end, method_->range()));
+      bool is_at_end = false;
+      builder->add(zone_new<ir::Super>(is_at_end, expr->selection_range()));
     }
-  }
+    has_emitted_super_invocation = true;
+  };
+
+  // Resolves the expressions starting at the given index.
+  // The expressions that follow a `defer` are nested in the expression that
+  // is created for the `defer`, but are still considered to be at the
+  // top-level of the constructor.
+  std::function<void (int, ListBuilder<ir::Expression*>*)> resolve_expressions;
+  resolve_expressions = [&](int start, ListBuilder<ir::Expression*>* builder) {
+    for (int i = start; i < expressions.length(); i++) {
+      auto expr = expressions[i];
+      if (i == super_position) {
+        ASSERT(resolution_mode_ == CONSTRUCTOR_STATIC);
+        resolution_mode_ = CONSTRUCTOR_SUPER;
+        auto super_call = resolve_statement(expr, null);
+        bool is_explicit = true;
+        bool is_at_end = false;
+        builder->add(zone_new<ir::Super>(super_call, is_explicit, is_at_end, expr->selection_range()));
+        has_emitted_super_invocation = true;
+        resolution_mode_ = CONSTRUCTOR_INSTANCE;
+        continue;
+      }
+
+      auto old_mode = resolution_mode_;
+      ir::Expression* ir_expression = null;
+      DeferCleanup cleanup;
+      if (expr->is_Defer()) {
+        cleanup = _resolve_defer_cleanup(expr->as_Defer());
+      } else {
+        ir_expression = resolve_statement(expr, null);
+      }
+
+      // If necessary, add a synthetic `super` before the expression we just
+      // compiled.
+      if (old_mode == CONSTRUCTOR_LIMBO_STATIC &&
+          resolution_mode_ == CONSTRUCTOR_LIMBO_INSTANCE) {
+
+        // For later error reporting.
+        super_forcing_expression_ = expr;
+
+        // If we can insert a synthetic `super` call, we will do that before this line.
+        // We need to make sure that the compiled expression does not contain
+        // instructions that would require static access (like setting final fields).
+        // The body of a `defer` never has static access.
+        if (ir_expression != null) {
+          FindFinalFieldStoreVisitor visitor;
+          ir_expression->accept(&visitor);
+          if (visitor.field_store() != null) {
+            diagnostics()->start_group();
+            report_error(expr, "Expression assigns to final field but accesses 'this'");
+            report_note(visitor.field_store(),
+                         "Assignment to final field '%s'", visitor.field_store()->field()->name().c_str());
+            diagnostics()->end_group();
+          }
+        }
+        add_synthetic_super(expr, builder);
+      }
+
+      if (ir_expression != null) {
+        builder->add(ir_expression);
+        continue;
+      }
+
+      auto defer = expr->as_Defer();
+      bool has_trailing_super = !has_emitted_super_invocation &&
+          (needs_super_invocation || !klass->mixins().is_empty() || klass->is_mixin());
+      bool has_protected_code = (i + 1 < expressions.length()) || has_trailing_super;
+      builder->add(_create_defer(defer, cleanup, has_protected_code, [&]() {
+        LocalScope rest_scope(scope_);
+        scope_ = &rest_scope;
+        ListBuilder<ir::Expression*> rest;
+        resolve_expressions(i + 1, &rest);
+        // Constructor `defer` blocks are never evaluated for value; append
+        // `null` so a block-valued last statement doesn't return a block from
+        // the try-block.
+        rest.add(zone_new<ir::LiteralNull>(defer->selection_range()));
+        scope_ = rest_scope.outer();
+        return zone_new<ir::Sequence>(rest.build(), defer->selection_range());
+      }));
+      // The remaining expressions (including any trailing implicit `super`)
+      // have been handled as part of the `defer`.
+      return;
+    }
+
+    // Add the trailing `super` invocation if none was added so far.
+    if (!has_emitted_super_invocation) {
+      if (needs_super_invocation) {
+        auto super_call = build_synthetic_super();
+        bool is_explicit = false;
+        bool is_at_end = true;
+        builder->add(zone_new<ir::Super>(super_call, is_explicit, is_at_end, method_->range()));
+      } else {
+        bool is_at_end = true;
+        builder->add(zone_new<ir::Super>(is_at_end, method_->range()));
+      }
+      has_emitted_super_invocation = true;
+    }
+  };
+  resolve_expressions(0, &compiled_expressions);
 
   auto this_ref = zone_new<ir::ReferenceLocal>(method_->parameters()[0], 0, method_->range());
   compiled_expressions.add(zone_new<ir::Return>(this_ref, false, method_->range()));
@@ -867,6 +914,15 @@ void MethodResolver::resolve_fill_global() {
                          list_of(id_call),
                          range);
   } else {
+    auto global = method_->as_Global();
+    if (global->has_explicit_type() && global->return_type().is_class()) {
+      auto type = global->return_type();
+      initial_value = zone_new<ir::Typecheck>(ir::Typecheck::GLOBAL_AS_CHECK,
+                                              initial_value,
+                                              type,
+                                              type.klass()->name(),
+                                              range);
+    }
     body = zone_new<ir::Return>(initial_value, false, range);
   }
   method_->set_body(zone_new<ir::Sequence>(list_of(body), range));
@@ -1021,10 +1077,7 @@ void MethodResolver::resolve_fill_method() {
   auto ast_body = ast_node->body();
   if (ast_body != null) {
     auto method_range = method_->range();
-    visit_Sequence(ast_body);
-    auto ir_node = pop();
-    ASSERT(ir_node->is_Sequence());
-    ir::Sequence* ir_body = ir_node->as_Sequence();
+    ir::Sequence* ir_body = _resolve_sequence(ast_body, true);
     // Inject the 'return null' expressions into the body sequence to avoid
     // leaving the body sequence (this popping locals) before the return.
     ListBuilder<ir::Expression*> extended;
@@ -1573,12 +1626,19 @@ ir::Expression* MethodResolver::_create_lambda(ast::Lambda* node, Symbol label) 
   ast::Node* old_lambda = current_lambda_;
   current_lambda_ = node;
 
+  // The body of the lambda isn't part of a surrounding `defer` anymore.
+  auto old_defer = current_defer_;
+  current_defer_ = null;
+
   auto code = _create_code(node,
                            node->parameters(),
-                           node->body(),
+                           [&]() {
+                             return resolve_expression(node->body(), "Can't return a block from a lambda");
+                           },
                            false,  // Not a block.
                            true,   // May have an implicit 'it' parameter.
                            label);
+  current_defer_ = old_defer;
   current_lambda_ = old_lambda;
 
   auto captured_depths = lambda_scope.captured_depths();
@@ -1626,37 +1686,136 @@ ir::Expression* MethodResolver::_create_lambda(ast::Lambda* node, Symbol label) 
 }
 
 void MethodResolver::visit_Sequence(ast::Sequence* node) {
+  push(_resolve_sequence(node, false));
+}
+
+ir::Sequence* MethodResolver::_resolve_sequence(ast::Sequence* node, bool is_for_effect) {
   LocalScope scope(scope_);
   scope_ = &scope;
 
-  List<ast::Expression*> expressions = node->expressions();
-  ListBuilder<ir::Expression*> ir_expressions;
-  for (auto expression : expressions) {
-    ir_expressions.add(resolve_statement(expression, null));
-  }
-  push(zone_new<ir::Sequence>(ir_expressions.build(), node->selection_range()));
+  auto result = zone_new<ir::Sequence>(_resolve_statements(node->expressions(), is_for_effect),
+                                       node->selection_range());
 
-  ASSERT(scope_ = &scope);
+  ASSERT(scope_ == &scope);
   scope_ = scope.outer();
+  return result;
+}
+
+List<ir::Expression*> MethodResolver::_resolve_statements(List<ast::Expression*> expressions,
+                                                          bool is_for_effect) {
+  ListBuilder<ir::Expression*> result;
+  for (int i = 0; i < expressions.length(); i++) {
+    auto expression = expressions[i];
+    if (!expression->is_Defer()) {
+      result.add(resolve_statement(expression, null));
+      continue;
+    }
+    // The remaining expressions become the body of a try block.
+    auto defer = expression->as_Defer();
+    auto cleanup = _resolve_defer_cleanup(defer);
+    ast::Sequence rest(expressions.sublist(i + 1, expressions.length()));
+    rest.set_range(defer->selection_range());
+    bool has_protected_code = !rest.expressions().is_empty();
+    result.add(_create_defer(defer, cleanup, has_protected_code, [&]() -> ir::Expression* {
+      if (is_for_effect) {
+        auto ir_rest = _resolve_sequence(&rest, true);
+        if (ir_rest->is_block()) {
+          return zone_new<ir::Sequence>(
+              list_of(ir_rest, zone_new<ir::LiteralNull>(defer->selection_range())),
+              defer->selection_range());
+        }
+        return ir_rest;
+      }
+      return resolve_expression(&rest, "Can't return a block from a block");
+    }));
+    break;
+  }
+  return result.build();
+}
+
+void MethodResolver::visit_Defer(ast::Defer* node) {
+  // The parser only creates `defer` nodes as elements of a sequence, where
+  // they are handled together with the statements that follow them.
+  UNREACHABLE();
+}
+
+MethodResolver::DeferCleanup MethodResolver::_resolve_defer_cleanup(ast::Defer* node) {
+  auto range = node->selection_range();
+
+  LocalScope handler_scope(scope_);
+  scope_ = &handler_scope;
+
+  ListBuilder<ir::Expression*> handler_expressions;
+  auto handler_parameters = _resolve_handler_parameters(node->parameters(),
+                                                        range,
+                                                        &handler_expressions);
+
+  // It isn't possible to leave the body with a `return`, `break`, or `continue`.
+  auto old_defer = current_defer_;
+  auto old_label_boundary = defer_label_boundary_;
+  auto old_loop_status = loop_status_;
+  auto old_loop_block_depth = loop_block_depth_;
+  // In constructors, we don't know whether the object has already escaped when
+  // the cleanup is run. As such, it can't have direct access to the fields.
+  auto old_has_direct_access = block_has_direct_field_access_;
+  current_defer_ = node;
+  defer_label_boundary_ = break_continue_label_stack_.size();
+  if (loop_status_ != NO_LOOP) loop_status_ = IN_DEFER_LOOP;
+  block_has_direct_field_access_ = false;
+
+  ir::Sequence* ir_handler = _resolve_sequence(node->body(), true);
+
+  block_has_direct_field_access_ = old_has_direct_access;
+  loop_block_depth_ = old_loop_block_depth;
+  loop_status_ = old_loop_status;
+  defer_label_boundary_ = old_label_boundary;
+  current_defer_ = old_defer;
+
+  if (!handler_expressions.is_empty()) {
+    handler_expressions.add(ir_handler);
+    ir_handler = zone_new<ir::Sequence>(handler_expressions.build(), range);
+  }
+
+  scope_ = handler_scope.outer();
+
+  return {
+    .handler_parameters = handler_parameters,
+    .handler = ir_handler,
+  };
+}
+
+ir::Expression* MethodResolver::_create_defer(ast::Defer* node,
+                                              const DeferCleanup& cleanup,
+                                              bool has_protected_code,
+                                              ResolveBody& resolve_protected_code) {
+  auto range = node->selection_range();
+  if (!has_protected_code) {
+    diagnostics()->report_warning(range,
+                                  "This 'defer' runs immediately, as there is no code after it in the same block");
+  }
+
+  bool has_implicit_it_parameter;
+  bool may_mutate_final;  // Assuming we are in the static part of a constructor.
+  auto body = _create_block(node,
+                            List<ast::Parameter*>(),
+                            resolve_protected_code,
+                            has_implicit_it_parameter=false,
+                            may_mutate_final=true,
+                            Symbol::invalid());
+  return zone_new<ir::TryFinally>(ir::TryFinally::DEFER,
+                                  body,
+                                  cleanup.handler_parameters,
+                                  cleanup.handler,
+                                  range);
 }
 
 void MethodResolver::visit_DeclarationLocal(ast::DeclarationLocal* node) {
   push(_define(node));
 }
 
-void MethodResolver::visit_TryFinally(ast::TryFinally* node) {
-  ast::Block ast_block(node->body(), List<ast::Parameter*>());
-  ast_block.set_range(node->selection_range());
-  bool has_implicit_it_parameter;
-  bool may_mutate_final;  // Assuming we are in the static part of a constructor.
-  auto ir_body = _create_block(&ast_block, // Create a block from the sequence.
-                               has_implicit_it_parameter=false,
-                               may_mutate_final=true,
-                               Symbol::invalid());
-  LocalScope handler_scope(scope_);
-  scope_ = &handler_scope;
-
-  auto handler_parameters = node->handler_parameters();
+List<ir::Local*> MethodResolver::_resolve_handler_parameters(List<ast::Parameter*> handler_parameters,
+                                                             Source::Range handler_range,
+                                                             ListBuilder<ir::Expression*>* handler_expressions) {
   int parameter_count = handler_parameters.length();
   if (parameter_count != 0 && parameter_count != 2) {
     report_error(handler_parameters[0], "There must be either 0 or 2 handler parameters");
@@ -1664,7 +1823,6 @@ void MethodResolver::visit_TryFinally(ast::TryFinally* node) {
 
   // The handler parameters are mapped to locals.
   auto ir_handler_parameters = ListBuilder<ir::Local*>::allocate(parameter_count);
-  ListBuilder<ir::Expression*> handler_expressions;
   auto first_name = Symbol::invalid();
   ir::Local* reason_local = null;
   for (int i = 0; i < parameter_count; i++) {
@@ -1732,7 +1890,7 @@ void MethodResolver::visit_TryFinally(ast::TryFinally* node) {
       comparison.set_range(range);
       auto ir_comparison = _binary_operator(&comparison, throw_value, reason_ref);
       auto assig = zone_new<ir::AssignmentDefine>(local, ir_comparison, range);
-      handler_expressions.add(assig);
+      handler_expressions->add(assig);
     } else if (i == 1) {
       // Depending on whether we are in a throw we need to either use the value
       // from the stack, or assign `null`.
@@ -1750,16 +1908,16 @@ void MethodResolver::visit_TryFinally(ast::TryFinally* node) {
                                                 is_throw,
                                                 ir::Type::any(),
                                                 Symbols::any,
-                                                node->selection_range()),
+                                                handler_range),
                              exception_ref,
                              null_val,
                              range);
       auto exception_assig = zone_new<ir::AssignmentDefine>(local, iff, range);
-      handler_expressions.add(exception_assig);
+      handler_expressions->add(exception_assig);
     }
 
     if (type.is_class()) {
-      handler_expressions.add(zone_new<ir::Typecheck>(ir::Typecheck::Kind::PARAMETER_AS_CHECK,
+      handler_expressions->add(zone_new<ir::Typecheck>(ir::Typecheck::Kind::PARAMETER_AS_CHECK,
                                                  zone_new<ir::ReferenceLocal>(local, 0, range),
                                                  type,
                                                  type.klass()->name(),
@@ -1768,20 +1926,38 @@ void MethodResolver::visit_TryFinally(ast::TryFinally* node) {
     scope_->add(local->name(), ResolutionEntry(local));
     ir_handler_parameters[i] = ir_handler_parameter;
   }
+  return ir_handler_parameters;
+}
 
-  visit(node->handler());
-  auto ir_handler = pop();
-  ASSERT(ir_handler->is_Sequence());
+void MethodResolver::visit_TryFinally(ast::TryFinally* node) {
+  ast::Block ast_block(node->body(), List<ast::Parameter*>());
+  ast_block.set_range(node->selection_range());
+  bool has_implicit_it_parameter;
+  bool may_mutate_final;  // Assuming we are in the static part of a constructor.
+  auto ir_body = _create_block(&ast_block, // Create a block from the sequence.
+                               has_implicit_it_parameter=false,
+                               may_mutate_final=true,
+                               Symbol::invalid());
+  LocalScope handler_scope(scope_);
+  scope_ = &handler_scope;
+
+  ListBuilder<ir::Expression*> handler_expressions;
+  auto ir_handler_parameters = _resolve_handler_parameters(node->handler_parameters(),
+                                                           node->selection_range(),
+                                                           &handler_expressions);
+
+  ir::Sequence* ir_handler = _resolve_sequence(node->handler(), true);
   if (!handler_expressions.is_empty()) {
-    handler_expressions.add(ir_handler->as_Sequence());
+    handler_expressions.add(ir_handler);
     ir_handler = zone_new<ir::Sequence>(handler_expressions.build(), node->selection_range());
   }
 
   scope_ = handler_scope.outer();
 
-  auto try_ = zone_new<ir::TryFinally>(ir_body,
+  auto try_ = zone_new<ir::TryFinally>(ir::TryFinally::TRY,
+                                  ir_body,
                                   ir_handler_parameters,
-                                  ir_handler->as_Sequence(),
+                                  ir_handler,
                                   node->selection_range());
   push(try_);
 }
@@ -1924,7 +2100,9 @@ void MethodResolver::visit_loop(ast::Node* node,
   loop_status_ = IN_LOOP;
   loop_block_depth_ = 0;
 
-  auto ir_body = resolve_expression(ast_body, null);
+  ir::Expression* ir_body = ast_body->is_Sequence()
+      ? _resolve_sequence(ast_body->as_Sequence(), true)
+      : resolve_expression(ast_body, null);
 
   loop_status_ = old_status;
   loop_block_depth_ = old_loop_depth;
@@ -1987,6 +2165,11 @@ void MethodResolver::visit_BreakContinue(ast::BreakContinue* node) {
       push(zone_new<ir::Error>(node->selection_range()));
       break;
 
+    case IN_DEFER_LOOP:
+      report_error(node, "'%s' can't leave the body of a 'defer'", kind);
+      push(zone_new<ir::Error>(node->selection_range()));
+      break;
+
     case IN_LOOP:
     case IN_BLOCKED_LOOP:
       push(zone_new<ir::LoopBranch>(node->is_break(), loop_block_depth_, node->selection_range()));
@@ -1996,7 +2179,7 @@ void MethodResolver::visit_BreakContinue(ast::BreakContinue* node) {
 ir::Code* MethodResolver::_create_code(
     ast::Node* node,
     List<ast::Parameter*> parameters,
-    ast::Sequence* body,
+    ResolveBody& resolve_body,
     bool is_block,
     bool has_implicit_it_parameter,
     Symbol label) {
@@ -2012,6 +2195,7 @@ ir::Code* MethodResolver::_create_code(
       loop_status_ = is_block ? IN_BLOCKED_LOOP : IN_LAMBDA_LOOP;
       break;
     case IN_LAMBDA_LOOP:
+    case IN_DEFER_LOOP:
       break;
   }
   if (loop_status_ == IN_BLOCKED_LOOP) loop_block_depth_++;
@@ -2072,10 +2256,7 @@ ir::Code* MethodResolver::_create_code(
     scope_->add(ir_parameter->name(), ResolutionEntry(ir_parameter));
   }
 
-  auto error_message = is_block
-      ? "Can't return a block from a block"
-      : "Can't return a block from a lambda";
-  auto ir_body = resolve_expression(body, error_message);
+  auto ir_body = resolve_body();
 
   scope_ = old_scope;
 
@@ -2109,6 +2290,22 @@ ir::Code* MethodResolver::_create_block(ast::Block* node,
                                         bool has_implicit_it_parameter,
                                         bool may_mutate_final,
                                         Symbol label) {
+  return _create_block(node,
+                       node->parameters(),
+                       [&]() {
+                         return resolve_expression(node->body(), "Can't return a block from a block");
+                       },
+                       has_implicit_it_parameter,
+                       may_mutate_final,
+                       label);
+}
+
+ir::Code* MethodResolver::_create_block(ast::Node* node,
+                                        List<ast::Parameter*> parameters,
+                                        ResolveBody& resolve_body,
+                                        bool has_implicit_it_parameter,
+                                        bool may_mutate_final,
+                                        Symbol label) {
   BlockScope block_scope(scope_);
   scope_ = &block_scope;
 
@@ -2116,8 +2313,8 @@ ir::Code* MethodResolver::_create_block(ast::Block* node,
   block_has_direct_field_access_ = old_has_direct_access && may_mutate_final;
 
   auto result = _create_code(node,
-                             node->parameters(),
-                             node->body(),
+                             parameters,
+                             resolve_body,
                              true,  // Has an implicit block parameter.
                              has_implicit_it_parameter,
                              label);
@@ -2476,7 +2673,12 @@ ir::Node* MethodResolver::_resolve_call_target(ast::Node* target_node,
   ast::Node* error_node = target_node;
   if (error_node->is_Dot()) error_node = error_node->as_Dot()->name();
   if (candidate_nodes.is_empty()) {
+    diagnostics()->start_group();
     report_error(error_node, "Unresolved identifier: '%s'", name.c_str());
+    if (name == Symbols::defer) {
+      report_note(error_node, "A 'defer' must be a statement followed by ':'");
+    }
+    diagnostics()->end_group();
   } else {
     Selector<CallShape> selector(name, shape_without_implicit_this);
     report_no_such_static_method(candidate_nodes, selector, error_node->selection_range(), diagnostics());
@@ -3279,13 +3481,19 @@ void MethodResolver::visit_labeled_break_continue(ast::BreakContinue* node) {
     }
   }
   if (node->label()->is_LspSelection()) {
-    lsp_->selection_handler()->return_label(node, label_index, break_continue_label_stack_);
+    lsp_->selection_handler()->return_label(node,
+                                            label_index,
+                                            break_continue_label_stack_,
+                                            defer_label_boundary_);
   }
 
   if (label_index == -1) {
     report_error(node->label(), "Unresolved label '%s'", label.c_str());
   } else if (crosses_lambda_boundary) {
     report_error(node->label(), "Can't return out of lambda");
+  } else if (label_index < defer_label_boundary_) {
+    const char* kind = node->is_break() ? "break" : "continue";
+    report_error(node, "'%s.%s' can't leave the body of a 'defer'", kind, label.c_str());
   }
   ir::Expression* return_value = null;
   if (node->value()) {
@@ -3334,7 +3542,10 @@ void MethodResolver::visit_Return(ast::Return* node) {
       return_value = zone_new<ir::LiteralNull>(node->selection_range());
     }
   }
-  if (current_lambda_ != null) {
+  if (current_defer_ != null) {
+    report_error(node, "'return' can't leave the body of a 'defer'");
+    push(zone_new<ir::Error>(node->selection_range(), list_of(return_value)));
+  } else if (current_lambda_ != null) {
     report_error(node, "Can't explicitly return from within a lambda");
     push(zone_new<ir::Error>(node->selection_range(), list_of(return_value)));
   } else {
@@ -5085,6 +5296,20 @@ void MethodResolver::visit_call_primitive(ast::Call* node) {
   bool encountered_error = false;
   int module = 0;
   int index = 0;
+
+  // Primitives need the stack frame of the method, and return directly on
+  // success. Neither works with `defer`.
+  if (current_defer_ != null) {
+    report_error(node, "Primitive calls can't be combined with 'defer'");
+    push(zone_new<ir::Error>(node->selection_range()));
+    return;
+  }
+  for (auto& entry : break_continue_label_stack_) {
+    if (!entry.second->is_Defer()) continue;
+    report_error(node, "Primitive calls can't be combined with 'defer'");
+    push(zone_new<ir::Error>(node->selection_range()));
+    return;
+  }
 
   if (!target->is_Dot()) {
     report_error(node, "Missing library name");

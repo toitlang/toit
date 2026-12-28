@@ -42,7 +42,6 @@ main:
   print "uart-bridge-esp32: $network.address:$PORT <-> uart $BAUD (rx IO$RX / tx IO$TX)"
   while true:
     socket := server.accept
-    if not socket: continue
     socket.no-delay = true
     print "uart-bridge-esp32: client connected"
     done := monitor.Latch

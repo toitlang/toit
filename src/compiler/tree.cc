@@ -124,9 +124,13 @@ class GrowerVisitor : protected TraversingVisitor {
   void visit_CallStatic(CallStatic* node) {
     auto target = node->target()->target();
     if (target->is_instance()) {
-      if (is_super_call(node) || target->holder()->is_mixin()) {
+      if (is_super_call(node) ||
+          target->holder()->is_mixin() ||
+          current_method_->is_AdapterStub()) {
         // For super calls or mixins we don't need to ensure that the
         // holder class is actually instantiated and its method isn't shadowed.
+        // An adapter stub always calls the method it was created for, even if
+        // a subclass inherits the stub, but shadows the method.
         found_methods_.insert(target);
       } else {
         CallSelector selector(target->name(), node->shape());
