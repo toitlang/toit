@@ -29,7 +29,7 @@ import system.api.sandbox-i2c show SandboxI2cService
 import system.api.sandbox-network show network-policy-list
 import uuid
 import ...services.sandbox_gpio.gpio_service show SandboxGpioProvider MockGpioHardware PinGrant
-import ...services.sandbox_i2c.i2c_service show SandboxI2cProvider MockI2cHardware MAX-DEVICES-PER-CLIENT
+import ...services.sandbox_i2c.i2c_service show SandboxI2cProvider MockI2cHardware MAX-DEVICES-PER-CONTAINER
 import ...services.sandbox_network.core show SandboxNetworkCore
 
 identity name/string -> ContainerIdentity:
@@ -173,9 +173,9 @@ test-i2c-bounds-and-revocation:
       --hardware=hardware
       --policies={id-of "relay": {0: [0x76, 0x44]}}
       --identity-lookup=(:: | gid | BOOT-1.get gid)
-  handles := List MAX-DEVICES-PER-CLIENT: i2c-open provider 3 0 0x76
+  handles := List MAX-DEVICES-PER-CONTAINER: i2c-open provider 3 0 0x76
   expect-throw "QUOTA_EXCEEDED": i2c-open provider 3 0 0x44
-  expect-equals MAX-DEVICES-PER-CLIENT hardware.open-count
+  expect-equals MAX-DEVICES-PER-CONTAINER hardware.open-count
   (provider.resource 3 handles[0]).close
   handles[0] = i2c-open provider 3 0 0x44
   // Revoking 0x76 closes the devices at that address, not the other one.

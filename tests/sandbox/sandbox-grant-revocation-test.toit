@@ -2,7 +2,8 @@
 // Use of this source code is governed by a Zero-Clause BSD license that can
 // be found in the tests/LICENSE file.
 
-// A grant that is narrowed takes away what an open handle uses.
+// A grant that is narrowed takes away what an open handle uses, and the
+// handles a container holds are bounded.
 //
 // GPIO: a pin opened with a pull-up (or open drain) stayed open with it
 //   after `set-policy` took the pull-up (open drain) away: the provider
@@ -12,8 +13,10 @@
 import expect show *
 import system.containers show ContainerIdentity
 import system.api.sandbox-gpio show SandboxGpioService
+import system.api.sandbox-i2c show SandboxI2cService
 import uuid
 import ...services.sandbox_gpio.gpio_service show SandboxGpioProvider MockGpioHardware PinGrant
+import ...services.sandbox_i2c.i2c_service show SandboxI2cProvider MockI2cHardware MAX-DEVICES-PER-CONTAINER MAX-DEVICES
 
 RELAY ::= ContainerIdentity
     --id=(uuid.Uuid.uuid5 "sandbox-grant-revocation-test" "relay")
@@ -23,6 +26,7 @@ RELAY-ID ::= RELAY.stringify
 main:
   test-gpio-pull-revoked
   test-gpio-release-state
+  test-i2c-devices-per-container
   print "sandbox-grant-revocation-test OK"
 
 open-pin gpio/SandboxGpioProvider num/int
@@ -100,3 +104,35 @@ test-gpio-release-state:
   gpio.clear-policy RELAY-ID
   expect-not (hardware.is-open 5)
   expect-throw "INVALID_ARGUMENT": PinGrant.from-mode "w,release=sideways"
+
+/**
+I2C: the bound of open devices was per service client, and a container
+  may open many clients (32 to one provider): 5 clients of one container
+  held 20 devices. Now at most MAX-DEVICES-PER-CONTAINER per container
+  (group id), and MAX-DEVICES for the provider.
+*/
+test-i2c-devices-per-container:
+  others := List 8: ContainerIdentity
+      --id=(uuid.Uuid.uuid5 "sandbox-grant-revocation-test" "other-$it")
+      --stamp=(ByteArray 16)
+  policies := {RELAY-ID: {0: [0x76]}}
+  others.do: | other/ContainerIdentity | policies[other.stringify] = {0: [0x76]}
+  i2c := SandboxI2cProvider
+      --hardware=MockI2cHardware
+      --policies=policies
+      --identity-lookup=(:: | gid | gid == 3 ? RELAY : others[gid - 10])
+  opened := 0
+  5.repeat: | client |
+    MAX-DEVICES-PER-CONTAINER.repeat:
+      exception := catch:
+        i2c.handle SandboxI2cService.OPEN-INDEX [0, 0x76] --gid=3 --client=100 + client
+      if not exception: opened++
+  print "i2c: devices one container holds through 5 clients: $opened"
+  expect-equals MAX-DEVICES-PER-CONTAINER opened
+  // Other containers: up to the provider's bound.
+  others.size.repeat: | i |
+    MAX-DEVICES-PER-CONTAINER.repeat:
+      exception := catch:
+        i2c.handle SandboxI2cService.OPEN-INDEX [0, 0x76] --gid=10 + i --client=200 + i
+      if not exception: opened++
+  expect-equals MAX-DEVICES opened

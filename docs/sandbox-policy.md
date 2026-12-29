@@ -1580,8 +1580,9 @@ session or ends, when `set-policy` or `clear-policy` takes away what it
 uses, and at its next use when a policy lookup no longer grants it.
 
 **I2C.** Pairs of a bus and a 7-bit address (0x08 to 0x77) per image id.
-Transfers are at most 256 bytes, a client has at most 4 devices open, a
-device is closed when its grant is revoked (as for GPIO). Buses, their pins
+Transfers are at most 256 bytes; a container has at most 4 devices open
+(through all its clients; a sandbox may open 32 clients to one provider)
+and the provider at most 16; a device is closed when its grant is revoked (as for GPIO). Buses, their pins
 and frequency are the provider's configuration.
 
 **Gaps.**

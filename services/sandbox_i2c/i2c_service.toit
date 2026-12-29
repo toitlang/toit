@@ -23,10 +23,12 @@ Grants `(bus, address)` pairs to images: the policies map the id of an image
   group id is a per-boot counter in load order, so it can't name a
   container in a configuration.
 
-Bounds the transfer sizes (`MAX-I2C-TRANSFER-BYTES`) and the devices a
-  client may have open at once (-DEVICES-PER-CLIENT). Every transfer is
-  checked against the current grant: a device whose address the grant of
-  its image no longer allows is closed (see .set-policy).
+Bounds the transfer sizes (`MAX-I2C-TRANSFER-BYTES`), the devices a
+  container may have open at once ($MAX-DEVICES-PER-CONTAINER, through
+  all its clients) and the devices open in the provider ($MAX-DEVICES).
+  Every transfer is checked against the current grant: a device whose
+  address the grant of its image no longer allows is closed (see
+  $SandboxI2cProvider.set-policy).
   The bus frequency and pins are the provider's configuration; a client
   can't change them. A client that may use an address may send it any
   bytes (up to the transfer size), including commands that change the
@@ -146,12 +148,25 @@ class MockI2cDevice_ implements I2cDeviceBackend:
     closed = true
     hw_.open-count--
 
-/** The most devices a client may have open at once. */
-MAX-DEVICES-PER-CLIENT ::= 4
+/**
+The most devices a container (a group id: a sandbox is one process) may
+  have open at once, through all its service clients. Counted per
+  container rather than per image: the devices are released when the
+  container's clients close, and two containers of one image don't take
+  each other's devices.
+*/
+MAX-DEVICES-PER-CONTAINER ::= 4
+
+/**
+The most devices open in the provider at once: each is a driver handle in
+  the provider, which has no heap quota of its own.
+*/
+MAX-DEVICES ::= 16
 
 class I2cDeviceResource_ extends ServiceResource:
   provider_/SandboxI2cProvider
   client/int
+  gid/int
   identity/ContainerIdentity
   bus/int
   address/int
@@ -160,7 +175,7 @@ class I2cDeviceResource_ extends ServiceResource:
   hash-code/int ::= (hash-code-next_++ & 0x1fff_ffff)
   static hash-code-next_/int := 0
 
-  constructor .provider_ .client .identity .bus .address .backend_:
+  constructor .provider_ .client .gid .identity .bus .address .backend_:
     super provider_ client
 
   // Closes the device and throws PERMISSION_DENIED if the grant of its
@@ -207,7 +222,7 @@ class SandboxI2cProvider extends ServiceProvider implements ServiceHandler:
   // Map<string, Map<int, Set>> mapping image id -> bus -> allowed 7-bit addresses.
   policies_/Map ::= {:}
   devices_/Set ::= {}          // The open I2cDeviceResource_ objects.
-  devices-by-client_/Map ::= {:}  // Map<int, int>: open devices per client.
+  devices-by-gid_/Map ::= {:}  // Map<int, int>: open devices per container.
 
   /**
   Creates the provider.
@@ -297,11 +312,11 @@ class SandboxI2cProvider extends ServiceProvider implements ServiceHandler:
 
   device-closed_ res/I2cDeviceResource_ -> none:
     devices_.remove res
-    count := (devices-by-client_.get res.client) or 0
+    count := (devices-by-gid_.get res.gid) or 0
     if count <= 1:
-      devices-by-client_.remove res.client
+      devices-by-gid_.remove res.gid
     else:
-      devices-by-client_[res.client] = count - 1
+      devices-by-gid_[res.gid] = count - 1
 
   device-resource_ client/int handle/any -> I2cDeviceResource_:
     if handle is not int: throw "WRONG_OBJECT_TYPE"
@@ -320,13 +335,14 @@ class SandboxI2cProvider extends ServiceProvider implements ServiceHandler:
       if bus is not int or address is not int: throw "WRONG_OBJECT_TYPE"
       identity := identities_.get gid
       check-allowed_ identity (bus as int) (address as int)
-      if ((devices-by-client_.get client) or 0) >= MAX-DEVICES-PER-CLIENT: throw "QUOTA_EXCEEDED"
+      if ((devices-by-gid_.get gid) or 0) >= MAX-DEVICES-PER-CONTAINER: throw "QUOTA_EXCEEDED"
+      if devices_.size >= MAX-DEVICES: throw "QUOTA_EXCEEDED"
       backend := hardware_.open-device (bus as int) (address as int)
       res/I2cDeviceResource_? := null
       try:
-        res = I2cDeviceResource_ this client identity (bus as int) (address as int) backend
+        res = I2cDeviceResource_ this client gid identity (bus as int) (address as int) backend
         devices_.add res
-        devices-by-client_[client] = ((devices-by-client_.get client) or 0) + 1
+        devices-by-gid_[gid] = ((devices-by-gid_.get gid) or 0) + 1
         return res.serialize-for-rpc
       finally: | is-exception _ |
         if is-exception:
