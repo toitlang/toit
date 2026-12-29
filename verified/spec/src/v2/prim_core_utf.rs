@@ -27,8 +27,6 @@ use crate::v2::types::*;
 use crate::v2::prim::*;
 use crate::v2::prim_core::*;
 use crate::v2::prim_core_blob::*;
-use crate::v2::prim_core_format::R_WRONG_BYTES_TYPE;
-use crate::v2::sound::utf8_ok;
 
 verus! {
 
@@ -156,7 +154,7 @@ pub open spec fn crc_contract(p: Program2, args: Seq<Value>, h: Seq<HeapObj>, h2
                 // (A blob longer than i64::MAX bytes, which no memory holds, is left
                 // open: the port compares `to` with the length cast to `i64`.)
                 Some(s) => s.len() <= 0x7fff_ffff_ffff_ffff ==> crc_on(p, args, h, h2, r, acc, width, s),
-                None => fails(p, h, h2, r, R_WRONG_BYTES_TYPE) || crc_on(p, args, h, h2, r, acc, width, Seq::empty()),
+                None => fails(p, h, h2, r, crate::v2::prim_core_format::R_WRONG_BYTES_TYPE) || crc_on(p, args, h, h2, r, acc, width, Seq::empty()),
             },
         },
     }
@@ -180,8 +178,8 @@ pub open spec fn utf8_check_on(p: Program2, convert: bool, args: Seq<Value>,
             None => fails(p, h, h2, r, int32_error(h, args[2])),
             Some(end) => if !(0 <= start <= end <= s.len()) { fails(p, h, h2, r, R_OUT_OF_BOUNDS) } else {
                 let t = s.subrange(start as int, end as int);
-                if !convert { h2 == h && r == PrimRet::Success(bool_val(p, utf8_ok(t))) }
-                else if !utf8_ok(t) { fails(p, h, h2, r, R_ILLEGAL_UTF_8) }
+                if !convert { h2 == h && r == PrimRet::Success(bool_val(p, crate::v2::sound::utf8_ok(t))) }
+                else if !crate::v2::sound::utf8_ok(t) { fails(p, h, h2, r, R_ILLEGAL_UTF_8) }
                 else { string_result(p, h, h2, r, t) }
             },
         },
@@ -195,7 +193,7 @@ pub open spec fn utf8_check_contract(p: Program2, convert: bool, args: Seq<Value
 {
     args.len() == 3 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => utf8_check_on(p, convert, args, h, h2, r, s),
-        None => fails(p, h, h2, r, R_WRONG_BYTES_TYPE) || utf8_check_on(p, convert, args, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, crate::v2::prim_core_format::R_WRONG_BYTES_TYPE) || utf8_check_on(p, convert, args, h, h2, r, Seq::empty()),
     }
 }
 
@@ -236,7 +234,7 @@ pub open spec fn utf8_char_len(s: Seq<u8>, i: int) -> int {
 /// The code point `Utils::utf_8_to_16` reads at `i`: the ASCII byte, the
 /// replacement character U+FFFD for a byte that does not start a
 /// 2..4-byte sequence that fits, else the sequence's bits.
-pub open spec fn utf8_char_at(s: Seq<u8>, i: int) -> int {
+pub open spec fn utf8_to_16_cp_at(s: Seq<u8>, i: int) -> int {
     let b = s[i];
     let n = utf8_lead_count(b);
     if b <= 0x7f { b as int }
@@ -249,7 +247,7 @@ pub open spec fn utf8_decode_from(s: Seq<u8>, i: int) -> Seq<int>
     decreases s.len() - i,
 {
     if i < 0 || i >= s.len() { Seq::empty() }
-    else { seq![utf8_char_at(s, i)] + utf8_decode_from(s, i + utf8_char_len(s, i)) }
+    else { seq![utf8_to_16_cp_at(s, i)] + utf8_decode_from(s, i + utf8_char_len(s, i)) }
 }
 
 /// The UTF-16 code units of a code point (a surrogate pair above U+FFFF).
@@ -374,7 +372,7 @@ pub open spec fn utf_16_to_string_contract(p: Program2, args: Seq<Value>,
 {
     args.len() == 1 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => utf_16_to_string_on(p, h, h2, r, s),
-        None => fails(p, h, h2, r, R_WRONG_BYTES_TYPE) || utf_16_to_string_on(p, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, crate::v2::prim_core_format::R_WRONG_BYTES_TYPE) || utf_16_to_string_on(p, h, h2, r, Seq::empty()),
     }
 }
 

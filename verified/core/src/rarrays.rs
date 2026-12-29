@@ -1201,9 +1201,24 @@ enum RustPrim {
     Fallback,
 }
 
-/// Collects garbage and retries a Rust primitive (`prims::call`) up to two
-/// collections (`alloc::gc_collect`, steps 1 and 2), throwing
-/// `ROOT_ALLOCATION_FAILED` if memory still does not fit on the third try.
+/// Collects garbage and retries a Rust primitive (`prims::call`) whose first
+/// call (`rust_primitive_r`) gave `NeedsGc`, with the discipline of the C++
+/// primitives (`v2_primitive_failed` in src/interpreter_v2.cc, as format 1's
+/// `Interpreter::run`): a scavenge (`alloc::gc_collect` step 1) and a retry;
+/// a full/cross-process collection (step 2, which leaves the heap in the
+/// retry state: the rest of the primitive uses the hard heap limit only) and
+/// a retry; then a final retry without a collection (attempt 3); only if that
+/// gives `NeedsGc` too is `ROOT_ALLOCATION_FAILED` thrown. Four calls and two
+/// collections in all. The final call can succeed when other processes,
+/// which run on other threads, freed memory in the meantime.
+///
+/// The one deliberate difference from the C++: C++ reports the allocation
+/// failure (its third `v2_gc`, which does not collect) before the final
+/// call, here the report (`gc_collect` step 3) comes after the final call
+/// has failed too. Step 3 also calls `leave_primitive` (`toit_v2_collect`),
+/// so reporting first would drop the retry state of step 2 before the final
+/// call. Between the third and the fourth call nothing runs: the machine,
+/// the heap and the epoch are the ones the third call's `NeedsGc` left.
 #[inline(never)]
 fn retry_rust_primitive_r(m: &mut Machine, r: Regs, env: &Env, index: u16, arity: usize, ab: &mut Abound) -> (res: (Regs, Ctl))
     requires
@@ -1241,10 +1256,12 @@ fn retry_rust_primitive_r(m: &mut Machine, r: Regs, env: &Env, index: u16, arity
     }
     let al = env.rt.allocator();
     let ghost mut gc = g0;
+    // The attempt: 1 and 2 collect (`gc_collect` step 1 and 2) before the
+    // call, 3 calls again on the machine the second retry left.
     let mut step: usize = 1;
-    while step <= 2
+    while step <= 3
         invariant
-            1 <= step <= 2,
+            1 <= step <= 3,
             p == &env.p, ap == p.ap@, m0 == *old(m),
             abound_ok(p, *ab),
             rinv(p, m0, r),
@@ -1263,14 +1280,21 @@ fn retry_rust_primitive_r(m: &mut Machine, r: Regs, env: &Env, index: u16, arity
             crate::alloc::saved(ms.with(r)),
             toit_spec::v2::gc::gc_steps(ap, g0, gc),
             reloaded(*m, gc).refines(p),
-        decreases 3 - step,
+            step == 3 ==> *m == reloaded(*m, gc),
+        decreases 4 - step,
     {
-        crate::alloc::gc_collect(m, env, step, Ghost(gc));
-        let ghost g2 = choose|g2: State2| #[trigger] crate::alloc::collect_post(p, *m, gc, g2, step);
-        reload(m, p, Ghost(g2));
+        if step <= 2 {
+            crate::alloc::gc_collect(m, env, step, Ghost(gc));
+            let ghost gn = choose|gn: State2| #[trigger] crate::alloc::collect_post(p, *m, gc, gn, step);
+            reload(m, p, Ghost(gn));
+            proof {
+                toit_spec::v2::gc::lemma_gc_steps_trans(ap, g0, gc, gn);
+                gc = gn;
+            }
+        }
+        let ghost g2 = gc;
         let ghost mc = *m;
         proof {
-            toit_spec::v2::gc::lemma_gc_steps_trans(ap, g0, gc, g2);
             lemma_inv_gc(p, w0, mc);
             toit_spec::v2::gc::lemma_gc_step_primitive(ap, g0, g2, 0, index);
             mc.lemma_frame(p);
@@ -1317,7 +1341,7 @@ fn retry_rust_primitive_r(m: &mut Machine, r: Regs, env: &Env, index: u16, arity
                 return cxx_primitive_rest(m, Ghost(r), env, V2_PRIMITIVE_FAILURE, w, true, 0, index, Ghost(m0), Ghost(ms), ab);
             },
             _ => {
-                if step == 2 {
+                if step == 3 {
                     let ghost err_v = ap.roots[ROOT_ALLOCATION_FAILED as int];
                     proof {
                         assert(*m == mc);
@@ -1338,10 +1362,11 @@ fn retry_rust_primitive_r(m: &mut Machine, r: Regs, env: &Env, index: u16, arity
                     let w_err = p.roots.at(ROOT_ALLOCATION_FAILED);
                     return cxx_primitive_rest(m, Ghost(r), env, V2_PRIMITIVE_THROW, w_err, true, 0, index, Ghost(m0), Ghost(ms), ab);
                 }
+                // The next attempt: after step 1 the full collection, after
+                // step 2 the final call on this machine and heap.
                 proof {
                     assert(*m == mc);
                     lemma_saved(p, *m);
-                    gc = g2;
                 }
                 step += 1;
             },

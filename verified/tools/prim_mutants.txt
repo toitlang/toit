@@ -1,0 +1,46 @@
+# Proof mutants of the primitive contracts (verified/tools/prim_mutants.sh).
+# NAME<TAB>FILE<TAB>MODULE<TAB>OLD<TAB>NEW; OLD occurs exactly once; \n is a newline.
+# Integer formatting (prim_core_format::format_contract; the deleted VeriFast
+# mutants format-integer-letter, -sign, -unsigned, -radix, -quotient; the
+# review's two Verus mutants of 2026-12-29).
+format-integer-letter	src/prims/blob.rs	prims::blob	(b'a' as u64 + (digit - 10))	(b'b' as u64 + (digit - 10))
+format-integer-copy-short	src/prims/blob.rs	prims::blob	    while k < n\n        invariant\n            heap_post(c.p, &h0, heap), content_ok(heap, &dst), dst.writable(), dst.slen() == n,\n            k <= n, start + n == 66	    while k + 1 < n\n        invariant\n            heap_post(c.p, &h0, heap), content_ok(heap, &dst), dst.writable(), dst.slen() == n,\n            k <= n, start + n == 66
+format-integer-sign	src/prims/blob.rs	prims::blob	if start < 66 { buf[start] = b'-'; }	if start < 66 { buf[start] = b'+'; }
+format-integer-unsigned	src/prims/blob.rs	prims::blob	if negative { complement + 1 } else { u64::MAX - complement }	if negative { complement + 1 } else { complement + 1 }
+format-integer-quotient	src/prims/blob.rs	prims::blob	remaining.checked_div(base)	remaining.checked_div(base + 1)
+format-integer-radix-error	src/prims/blob.rs	prims::blob	if base < 2 || base > 36 { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if base < 2 || base > 36 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+printf-style-radix-set	src/prims/blob.rs	prims::blob	if base != 2 && base != 8 && base != 16	if base != 2 && base != 8 && base != 10
+uint64-to-string-signed	src/prims/blob.rs	prims::blob	format_integer_impl(heap, c, value, 10, true)	format_integer_impl(heap, c, value, 10, false)
+# int_parse (prim_core_format::int_parse_contract; the deleted int-parse-digit,
+# -separator, -length, -boxed-value).
+int-parse-digit	src/prims/blob.rs	prims::blob	magnitude = magnitude * 10 + (ch - b'0') as i64;	magnitude = magnitude * 8 + (ch - b'0') as i64;
+int-parse-separator	src/prims/blob.rs	prims::blob	if idx == first || idx == slice_len - 1 {	if idx == first {
+int-parse-length	src/prims/blob.rs	prims::blob	if slice_len > 18 {	if slice_len > 19 {
+int-parse-sign	src/prims/blob.rs	prims::blob	let value: i64 = if negative { -magnitude } else { magnitude };	let value: i64 = if negative { magnitude } else { magnitude };
+int-parse-range	src/prims/blob.rs	prims::blob	if from < 0 || from >= to || to as usize > len {	if from < 0 || from > to || to as usize > len {
+# string_length (prim_core::string_length_contract, restored to every string).
+string-length-long-error	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+# Blob arguments (prim_core_blob::blob_bytes, through int_parse).
+blob-slice-length	src/prims/blob.rs	prims::blob	len = (t - f) as usize;	len = (t - f) as usize / 2;
+# word_size, float_add..float_mod, byte_array_new, string_from_rune
+# (prim_core_misc::misc_contract; the deleted word-size-*, string-from-rune-*).
+word-size-value	src/prims/ints.rs	prims::ints	smi_res(heap, WORD_SIZE as i64)	smi_res(heap, 4)
+float-binop-second-error	src/prims/float.rs	prims::float	        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),\n    };\n    double_res(heap, c, fp::binop(op, x, y))	        None => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),\n    };\n    double_res(heap, c, fp::binop(op, x, y))
+byte-array-new-filler	src/prims/blob.rs	prims::blob	    if filler != 0 {	    if filler == 0 {
+string-from-rune-continuation	src/prims/blob.rs	prims::blob	let byte: u8 = if k > 0 { (0x80 | (bits & 0x3f)) as u8 }	let byte: u8 = if k > 0 { (0xc0 | (bits & 0x3f)) as u8 }
+string-from-rune-surrogate	src/prims/blob.rs	prims::blob	(0xd800 <= rune && rune <= 0xdfff)	(0xd800 <= rune && rune < 0xdfff)
+# string_add, string_slice, concat_strings, string_at, string_raw_at,
+# blob_hash_code (prim_core_string::string_family_contract; the deleted
+# string-add-bound, concat-strings-bound, string-slice-copy-long, ...).
+string-add-content	src/prims/blob.rs	prims::blob	copy_into(heap, c, &dst, x.len, &y, 0, y.len, Ghost(h0));	copy_into(heap, c, &dst, 0, &y, 0, y.len, Ghost(h0));
+string-add-bound	src/prims/blob.rs	prims::blob	y.len > (MAX_SMI as usize) - x.len {	y.len > (MAX_SMI as usize) - x.len + 1 {
+concat-strings-content	src/prims/blob.rs	prims::blob	copy_into(heap, c, &dst, pos, &b, 0, b.len, Ghost(h0));	copy_into(heap, c, &dst, 0, &b, 0, b.len, Ghost(h0));
+concat-strings-bound-error	src/prims/blob.rs	prims::blob	            return fail(p, heap, ROOT_OUT_OF_RANGE);	            return fail(p, heap, ROOT_OUT_OF_BOUNDS);
+concat-strings-check-first	src/prims/blob.rs	prims::blob	    let mut j: usize = 0;\n    while j < n\n	    let mut j: usize = 0;\n    while j < 0\n
+string-slice-copy-start	src/prims/blob.rs	prims::blob	copy_into(heap, c, &dst, 0, &s, f, t - f, Ghost(h0));	copy_into(heap, c, &dst, 0, &s, 0, t - f, Ghost(h0));
+string-slice-utf8-end	src/prims/blob.rs	prims::blob	if t != f && t != len && blob_at(heap, &s, t) & 0xc0 == 0x80	if t != f && t != len && blob_at(heap, &s, t) & 0xc0 == 0xc0
+string-at-payload	src/prims/blob.rs	prims::blob	let mask: u8 = if n == 2 { 0x1f }	let mask: u8 = if n == 2 { 0x3f }
+string-at-continuation	src/prims/blob.rs	prims::blob	    if x < 0xc0 {	    if x < 0xbf {
+string-raw-at-byte	src/prims/blob.rs	prims::blob	if raw || x <= 0x7f {	if x <= 0x7f {
+blob-hash-no-hash-code	src/prims/blob.rs	prims::blob	if hash != STRING_NO_HASH_CODE { hash } else { 0 }	if hash != STRING_NO_HASH_CODE { hash } else { 1 }
+blob-hash-initial	src/prims/blob.rs	prims::blob	let mut hash: u16 = (n & 0xffff) as u16;	let mut hash: u16 = (n & 0xff) as u16;
