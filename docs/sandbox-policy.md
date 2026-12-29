@@ -1169,7 +1169,11 @@ process):
   can't set them), parses the response head with bounds (32 headers, 4
   KB), limits the response body and the request time, and follows no
   redirects (the client gets the 3xx; a request to the location is checked
-  like any other). One request per connection.
+  like any other). A connection is kept alive after a complete response and
+  reused for the next request of the same group to the same destination
+  (and roots): at most 4 idle connections in the provider, each for at most
+  15 s, holding a connection slot of its group until it is reused, expires,
+  its client closes, or a new connection needs the slot.
 
 **Opt-in, at no cost otherwise.** The provider is not part of the firmware:
 it is installed like any container on devices whose sandboxes need the
@@ -1188,16 +1192,19 @@ selectors. Without them (the default) it doesn't discover the provider,
 and the VM refuses its messages to the provider's pid (only discovery
 issues that grant).
 
-**One policy for all sandboxes.** The policy is the provider's
-configuration and applies to every client; its limits are kept per client
-container. Every service call carries the group id of its sender, filled
-in by the VM (`--gid` of `ServiceHandler.handle`), which a sandbox can't
-choose and which is never reused while the device runs; the provider keeps
-a grant (the parsed policy and the limiter state) per group (at most 32
-groups without connections). Its policy lookup, group id -> policy, is
-where policies per container could come back (an earlier version had the
-system process keep one per container; it cost a 4 KB page of the system
-image).
+**Policies per image.** The provider's policy (its configuration) applies
+to every client whose image has no policy of its own; the configuration
+key "policies" maps image ids to policies. Every service call carries the
+group id of its sender, filled in by the VM (`--gid` of
+`ServiceHandler.handle`), which a sandbox can't choose and which is not
+reused during a boot. A group id is a counter of the boot in load order,
+so it can't name a container in a configuration: the provider asks the
+system process for the image of the group (see "Who a service call comes
+from" below) and keeps a grant (the parsed policy of the image and the
+limiter state) per group (at most 32 groups without connections): the
+limits are kept per running container, and a restarted container starts
+with fresh ones. A configuration keyed by group ids is refused.
+A changed policy applies to new connections; open connections stay.
 
 **Policies.** Without a policy the provider allows nothing. One word gives
 the common cases:
@@ -1495,7 +1502,7 @@ a leak or a death of the client (a client that can grow to 3 pages: about
 7 % of the requests fail with `OUT_OF_MEMORY` and are counted, the
 provider never holds more than one connection; to 4 pages: 1 % or none).
 
-Open: policies per container (the provider's lookup is the seam), UDP
+Open: UDP
 and listening sockets as separate grants, connection reuse for variant H,
 and bundling the provider (run-boot) and its heap quota on devices that
 ship sandboxes. Both variants stay (owner's decision). For TLS on a classic
@@ -1505,6 +1512,91 @@ fails on the device, and a TLS record of 16 KB from a server that ignores
 the maximum fragment length (the provider's record layer buffers a whole
 record; with the 24 KB quota such a record fails the connection; the test
 servers send 4 KB records, the public page was smaller than a record).
+
+## Capability services (experimental)
+
+Three more installable trusted providers offer hardware and storage to
+sandboxes: `services/sandbox_storage` (key-value storage),
+`services/sandbox_gpio` (pins) and `services/sandbox_i2c` (I2C devices).
+Like the network provider they accept sandboxed clients, and a sandbox
+reaches one only when its launch policy lists the service (or "all").
+Their configuration comes from their arguments or from an asset ("storage",
+"gpio", "i2c").
+
+**Who a service call comes from.** Every call carries the group id of its
+sender, filled in by the VM. A group id is a counter of the boot, handed
+out in load order: after a reboot with another set or order of containers
+it names another container, so nothing that outlives the boot (stored
+data, grants in a configuration) may be keyed by it. The providers ask
+the system process for the identity of the caller's container
+(`containers.identity-of`, the container service's `container-identity`):
+the id of its image and the image's install stamp. The system process
+answers trusted callers only (sandboxes don't discover the container
+service, and its handler refuses them too) and only for a running
+container; group ids are not reused during a boot, so the providers cache
+the answers (8 per provider). The image id is in the image's header: it
+is derived from the program and its assets when the image is built, but an
+image's author can write any id there. So the system process refuses to
+install an image with the id of an installed one (`ALREADY_INSTALLED`)
+and ignores a second one it finds at boot: one id names one installed
+image. The install stamp (the first 16 bytes of the SHA-256 of the id, the
+allocation's offset and the program pages, computed once per image and
+boot) tells two installations of one id apart; it is all zeros for images
+in the firmware. All containers of one installed image are the same
+client for these providers.
+
+**Storage.** A namespace per image id, holding the stamp of the image that
+wrote it. It survives restarts and reboots. It is deleted when its image
+is uninstalled (at the provider's first request after it starts, and when
+a limit is reached) and when a container of another installation of the
+same id calls (another stamp). An update of an application is a new image
+with a new id and starts empty: the provider only knows image ids, not
+which images are versions of one application. Limits: per namespace bytes
+(keys and values, 16 KB by default), keys (64), key size (64 bytes) and
+value size (4 KB); for all namespaces together 24 KB (plus 64 bytes per
+namespace) and 16 namespaces; flash writes 64 KB per hour for all
+namespaces and 32 KB per hour per namespace (token buckets that start
+full, `STORAGE_RATE_EXCEEDED`; a change is charged the size of the record
+it writes). Every change rewrites the namespace's record. The backing is
+the flash bucket "sandbox-storage" (on an ESP32 the NVS partition, 64 KB,
+shared with every flash bucket of the device; the layout of other buckets
+is unchanged). The provider handles one request at a time, keeps at most 4
+KB of entries in RAM, and keeps a change only after its write succeeded.
+
+**GPIO.** Pins per image id, each with its permissions: read, write,
+pull-up, pull-down, open drain (mode strings such as `"rw,pull,open-drain"`).
+Opening, every configuration and every read or write are checked against
+the current grant; a pin is owned by one client at a time. A pin is closed
+(on an ESP32: disabled, no pulls) when its client closes it, closes its
+session or ends, when `set-policy` or `clear-policy` takes away what it
+uses, and at its next use when a policy lookup no longer grants it.
+
+**I2C.** Pairs of a bus and a 7-bit address (0x08 to 0x77) per image id.
+Transfers are at most 256 bytes, a client has at most 4 devices open, a
+device is closed when its grant is revoked (as for GPIO). Buses, their pins
+and frequency are the provider's configuration.
+
+**Gaps.**
+- Grants name image ids, which an image's author chooses: when an image is
+  uninstalled and its id stays in a provider's configuration, the next
+  image installed with that id gets its grants. Remove an image's grants
+  when it is uninstalled. (Stored data is protected by the stamp, except
+  for the same bytes at the same place in flash.)
+- The write budgets start full at every boot: a device that reboots often
+  writes up to 64 KB per boot.
+- Raw I2C access to a granted address includes the device's own commands
+  (changing its address, programming it).
+- A changed network policy applies to new connections; open ones stay.
+  The network limits (for example bytes per day) are kept per running
+  container: a container its owner restarts starts with fresh ones.
+- The providers have no heap quota of their own. The storage provider's
+  memory is its cache (4 KB), its bookkeeping (under 2 KB) and one
+  namespace being changed (up to about twice its quota while it is
+  encoded: about 36 KB with the default 16 KB quota).
+- Records of the first version of the storage provider (named by group
+  id) stay in its bucket; nothing reads or deletes them.
+- Not measured on a device: the time of the stamp (one SHA-256 over the
+  program pages per image and boot) and the code size.
 
 ## Tests
 
@@ -1553,13 +1645,15 @@ device's RAM budget rather than tuning collector heuristics to squeeze
 TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
 
 - **Tier A — Multi-sandbox + TLS** (ESP32-S3, ESP32-C6, or PSRAM-equipped
-  boards with >= 256 KB free heap): run `Profile.NORMAL` (default
-  128 KB heap quota) with multiple concurrent untrusted containers and
-  trusted capability providers (`services/sandbox_network` with per-gid
-  policies, shared default CA roots, and HTTP/1.1 keep-alive pooling;
-  `services/sandbox_storage` for namespaced quota-bounded KV persistence;
-  `services/sandbox_gpio` and `services/sandbox_i2c` for exclusive pin and
-  bus/address hardware grants).
+  boards with >= 256 KB free heap): run the network provider with
+  `Profile.NORMAL` (8 connections; no heap quota on the provider) with
+  multiple concurrent untrusted containers and trusted capability
+  providers (`services/sandbox_network` with policies per image, shared
+  default CA roots, and HTTP/1.1 keep-alive pooling;
+  `services/sandbox_storage` for key-value persistence per image with
+  per-image and device-wide limits; `services/sandbox_gpio` and
+  `services/sandbox_i2c` for exclusive pin and bus/address grants per
+  image; see "Capability services").
 - **Tier B — Constrained no-PSRAM** (classic ESP32 without PSRAM, EC618):
   use `Profile.SMALL` (`heap=24 KB`, 1–2 connections) with a single
   untrusted worker or non-TLS HTTP/local IPC. Device Kconfig defaults
@@ -1652,6 +1746,11 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   primitives of the untrusted set are audited to be bounded by their
   quota-bounded arguments (docs/sandbox-primitive-audit.md); the Rust ports
   are proven safe, not bounded in time.
+- The capability services (storage, GPIO, I2C, network policies per
+  image) have the gaps listed in "Capability services": grants of an
+  uninstalled image go to the next image installed with its id, the
+  storage write budgets restart at every boot, raw I2C access, no heap
+  quota on the providers.
 
 ## Resolved design questions (historical)
 
@@ -1712,5 +1811,7 @@ and must be updated when the gap is closed.
 | Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes`, `net/tls-policy` (on a classic ESP32 too) | holds (experimental provider) | |
 | Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
 | Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and CR/ESC sanitization with `[sandbox <gid>] ` prefixing on leading-`[` lines | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
-| Capability-scoped storage, GPIO, and I2C providers | per-gid isolation, quotas, exclusive pin/address grants, cleanup on exit | `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | holds | |
+| Read, overwrite or clear another container's stored data; take its pins, bus addresses or network policy (after a reboot with another set or order of containers, by a group id that named another container before) | data and grants go to the installed image they belong to | `sandbox-storage-identity`, `sandbox-grant-identity`, `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | fixed (branch fix/service-identity): the providers keyed namespaces and grants by group id (a per-boot counter in load order); a container started first after a reboot read the data of the one that had its group id before. Now keyed by image id, with the install stamp for stored data | an image's author chooses its id: grants and data of an uninstalled image whose id is still configured go to the next image installed with that id (data: only if it is the same bytes at the same place); see "Capability services" |
+| Fill or wear out the flash partition behind the sandbox storage provider; grow the provider's memory | bounded for all namespaces together; deleted with the image | `sandbox-storage-limits`, `sandbox-storage-identity` | fixed (branch fix/service-identity): only a per-namespace quota; 128 KB stored in 8 namespaces, 78 MB written in a loop, every namespace cached, a failed write still served. Now 24 KB and 16 namespaces in all, 64 KB of writes per hour (32 KB per namespace), 4 KB cache, namespaces of uninstalled images deleted | the budgets restart full at every boot |
+| Configure a granted GPIO pin beyond its grant (pulls, open drain); keep pins or devices after the grant is revoked; open many I2C devices | refused; closed; bounded | `sandbox-grant-identity`, `sandbox-hardware-services` | fixed (branch fix/service-identity) | raw I2C writes to a granted address can reprogram the device |
 | Timing and counting side channels | | | accepted: `Time.monotonic-us` shows the load of the machine; the own pid tells how many processes were created since boot | |

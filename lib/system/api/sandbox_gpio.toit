@@ -7,9 +7,11 @@ Capability-scoped GPIO service for sandboxed containers (experimental).
 
 A sandboxed container cannot open raw physical GPIO pins directly. This
   service is provided by a trusted container (`services/sandbox_gpio/`)
-  that enforces per-container (`--gid`) pin allowlists, read/write mode
-  grants, and exclusive physical pin ownership (automatically releasing
-  pins when the sandbox closes them or terminates).
+  that grants pins to images (by image id; the provider maps the
+  VM-reported `--gid` of a call to the caller's image through the system
+  process): read, write, pull-up, pull-down and open-drain permissions per
+  pin, and exclusive physical pin ownership (releasing pins when the
+  sandbox closes them or terminates, or its grant is revoked).
 */
 
 import system.services show ServiceSelector ServiceClient
