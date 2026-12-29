@@ -193,6 +193,22 @@ main args:
       print result.output
       expect (result.output.contains "verifier: rejected (shipped certificate)")
       expect (result.output.contains "commit failed: VERIFICATION_FAILED")
+
+    // A relocation bit on a header word: the VM reads the program's size
+    // from the header after relocation, so one content id would give a
+    // size (and a place of the assets) that depends on the install address.
+    // Refused for every header word, not only the id's, before anything is
+    // verified: here the word with the size and the last header word (48
+    // bytes, src/flash_allocation.h).
+    word-size := system.BYTES-PER-WORD
+    [30 / word-size, 47 / word-size].do: | header-word/int |
+      relocated := image-bytes.copy
+      relocated[header-word / 8] |= 1 << (header-word % 8)
+      relocated-path := "$dir/relocated-$(header-word).image"
+      file.write-contents --path=relocated-path (with-content-id relocated)
+      result = run-process ["setarch", "-R", run, installer, "install", relocated-path] --environment=environment --timeout-ms=120_000
+      print result.output
+      expect (result.output.contains "commit failed: INVALID_IMAGE_ID")
   print "install-verdict-test OK"
 
 build-image toit/string compiler/string dir/string name/string source/string bits/int

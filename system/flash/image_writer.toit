@@ -137,8 +137,10 @@ class ContainerImageWriter extends ServiceResource:
     every byte is written. The content id is the first 16 bytes of the
     SHA-256 of every byte written, with the 16 bytes of the id zeroed (the
     tool that builds images computes the same, see `content-id` in
-    tools/snapshot_to_image.toit). The words that hold the id must not be
-    relocated, so the id in the header is the id that was digested.
+    tools/snapshot_to_image.toit). No word of the header may be
+    relocated: the id in the header is then the id that was digested, and
+    the program's size, which the VM reads from the header after
+    relocation, doesn't depend on the address the image is installed at.
 
   An untrusted image's author can't choose its id this way: the services
     that key stored data and grants by image id (see `ContainerIdentity` in
@@ -152,10 +154,8 @@ class ContainerImageWriter extends ServiceResource:
     bits := IMAGE-WORD-SIZE == 4
         ? LITTLE-ENDIAN.uint32 first-relocation-bits_ 0
         : LITTLE-ENDIAN.int64 first-relocation-bits_ 0
-    first-word := FLASH-ALLOCATION-HEADER-ID-OFFSET / IMAGE-WORD-SIZE
-    last-word := (FLASH-ALLOCATION-HEADER-ID-OFFSET + FLASH-ALLOCATION-HEADER-ID-SIZE - 1) / IMAGE-WORD-SIZE
-    for word := first-word; word <= last-word; word++:
-      if (bits >> word) & 1 != 0: return null
+    header-words := (FLASH-ALLOCATION-HEADER-SIZE + IMAGE-WORD-SIZE - 1) / IMAGE-WORD-SIZE
+    if bits & ((1 << header-words) - 1) != 0: return null
     if written_ < IMAGE-ID-TO_ or expected != stream-id_: return null
     content-id_ = uuid.Uuid expected
     return content-id_

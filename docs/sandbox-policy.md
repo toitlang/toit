@@ -1544,7 +1544,7 @@ untrusted must carry its content id: the first 16 bytes of the SHA-256
 of the bytes given to the image writer (relocation bits, program, assets,
 certificate) with the id's 16 bytes zeroed. The image writer in the
 system process computes it while the image is written; the commit
-refuses another id, or relocation bits on the id's words, with
+refuses another id, or relocation bits on any header word, with
 `INVALID_IMAGE_ID` before anything is verified or written. `toit tool
 snapshot-to-image --untrusted` writes that id (it differs between word
 sizes, so its UBJSON output gives every image its own "id"; without
