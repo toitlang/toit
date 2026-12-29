@@ -490,7 +490,12 @@ PRIMITIVE(region_write) {
     uword region = offset - 1;
     uword destination = region + from;
     const uint8* source = bytes.address();
-    if (esp_flash_write(NULL, source, destination, size) != ESP_OK) {
+    // The partition may be the flash registry's: no verdict of the bytes
+    // before the write may stay in the cache (FlashRegistry::is_verified).
+    FlashRegistry::clear_verified_flash_range(destination, size);
+    esp_err_t result = esp_flash_write(NULL, source, destination, size);
+    FlashRegistry::clear_verified_flash_range(destination, size);
+    if (result != ESP_OK) {
       FAIL(HARDWARE_ERROR);
     }
 #else
@@ -554,7 +559,11 @@ PRIMITIVE(region_erase) {
 #ifdef TOIT_ESP32
     uword region = offset - 1;
     uword destination = region + from;
-    if (esp_flash_erase_region(NULL, destination, size) != ESP_OK) {
+    // As in region_write.
+    FlashRegistry::clear_verified_flash_range(destination, size);
+    esp_err_t result = esp_flash_erase_region(NULL, destination, size);
+    FlashRegistry::clear_verified_flash_range(destination, size);
+    if (result != ESP_OK) {
       FAIL(HARDWARE_ERROR);
     }
 #else

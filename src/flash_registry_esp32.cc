@@ -105,6 +105,18 @@ bool FlashRegistry::write_chunk(const void* chunk, word offset, word size) {
   return result == ESP_OK;
 }
 
+void FlashRegistry::clear_verified_flash_range(uword address, uword size) {
+  if (allocations_partition == null || size == 0) return;
+  uword start = allocations_partition->address;
+  uword end = start + allocations_partition->size;
+  uword max = static_cast<uword>(-1);
+  uword to = (address > max - size) ? max : address + size;
+  if (to <= start || address >= end) return;
+  uword from = Utils::max(address, start);
+  to = Utils::min(to, end);
+  clear_verified(static_cast<word>(from - start), static_cast<word>(to - from));
+}
+
 bool FlashRegistry::erase_flash_registry() {
   ASSERT(allocations_partition != null);
   clear_verified(0, static_cast<word>(allocations_partition->size));

@@ -185,11 +185,19 @@ Every untrusted launch, before any bytecode runs:
   snapshot-to-image` and the host envelope's bundled images (`toit tool
   firmware`, `extract-host`) carry the block; images embedded in device
   firmware (DROM) are trusted and do not.
-- Verdict cache (host only, images without the flag started untrusted):
-  `programs_registry.spawn` remembers accepted flash allocations
-  (`FlashRegistry::is_verified`, 32 entries); every
-  `write_chunk`/`erase_chunk` overlapping an entry clears it. Devices
-  verify such starts every time.
+- Verdict cache (images without the flag started untrusted, and images
+  verified again after a firmware update changed the verification epoch):
+  `programs_registry.spawn` remembers accepted flash allocations for the
+  boot (`FlashRegistry::is_verified`, 32 entries in RAM, on every
+  platform), keyed by the allocation's range and its header checksum. Every
+  write or erase of the registry's flash clears the entries it overlaps:
+  `write_chunk`, `erase_chunk`, `erase_flash_registry`, and the ESP32's
+  partition-region primitives, which write any partition by flash address
+  (`clear_verified_flash_range`, before and after the write); a verdict
+  computed while the flash was written is not recorded
+  (`verified_generation`). Test: tests/ctest/verdict-cache-test.cc. Devices
+  refuse images without the flag started untrusted (no certificate to
+  verify them with), so there the cache holds only re-verifications.
 - `toit.run --verify` uses the same verifier for format 2;
   `--emit-canonical=FILE` writes the canonical form.
 - The shipped certificate: `snapshot.launch` gets the bundle's

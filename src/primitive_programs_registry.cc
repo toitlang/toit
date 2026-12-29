@@ -51,6 +51,10 @@ PRIMITIVE(spawn) {
   if (!allocation) FAIL(OUT_OF_BOUNDS);
   if (allocation->type() != FLASH_ALLOCATION_TYPE_PROGRAM) FAIL(INVALID_ARGUMENT);
   Program* program = const_cast<Program*>(static_cast<const Program*>(allocation));
+  // Taken before the program's bytes are read for a verdict: a verdict is
+  // cached only if no flash write cleared cache entries since
+  // (FlashRegistry::set_verified).
+  uword generation = FlashRegistry::verified_generation();
 
   // A container in a format this VM cannot run is refused here, before
   // anything is allocated. Without the check a format-2 container on a
@@ -131,7 +135,7 @@ PRIMITIVE(spawn) {
           if (error == null) FAIL(ALLOCATION_FAILED);
           return Error::from(error);
         }
-        FlashRegistry::set_verified(allocation);
+        FlashRegistry::set_verified(allocation, generation);
       }
     }
   }
@@ -198,9 +202,10 @@ PRIMITIVE(spawn) {
     // install-time checks, is no verdict). An image flagged untrusted
     // without a verdict never starts; it stays installed until it is
     // reinstalled or removed. Images without the flag that are started
-    // untrusted (the caller's choice) are verified now; the host remembers
-    // that verdict until the allocation is written again
-    // (FlashRegistry::is_verified).
+    // untrusted (the caller's choice) are verified now (hosts only: a
+    // device has no certificate for them and refuses them); the verdict
+    // cache remembers that verdict for this boot until the allocation is
+    // written again (FlashRegistry::is_verified).
     bool recorded = program->is_format2() &&
         (allocation->program_verified() ||
          (allocation->program_has_verdict_bit() &&
@@ -229,7 +234,7 @@ PRIMITIVE(spawn) {
       return Error::from(error);
     }
     if (cached) V2Verifier::accept_recorded(v2_methods);
-    if (!cached && program->is_format2()) FlashRegistry::set_verified(allocation);
+    if (!cached && program->is_format2()) FlashRegistry::set_verified(allocation, generation);
   }
 
   // Takes over the policy and the method table, also on failure.

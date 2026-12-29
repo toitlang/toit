@@ -104,6 +104,10 @@ class FlashAllocation {
   // Get the full size of the allocation. For programs, this includes the assets.
   word size() const;
 
+  // The header's checksum (the verdict cache's binding to the header,
+  // FlashRegistry::is_verified).
+  uint32 header_checksum() const { return header_.checksum_; }
+
   // Check if the allocation is valid.
   bool is_valid() const { return header_.is_valid(false); }
   bool is_valid_embedded() const { return header_.is_valid(true); }

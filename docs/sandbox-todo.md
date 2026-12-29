@@ -295,6 +295,19 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     `verified/tools/verification-epoch-self-test.cmake`. A new epoch no
     longer costs a reinstall for images that kept their certificate
     (item 3). The recorded epoch went from 7655c51e to 1ce4adbe.
+  - **Correction (2026-12-29, same branch, review finding 5):** the verdict
+    cache of item 3 was keyed by `(offset, size)`, not `(offset, image_crc)`
+    (no `image_crc` exists). Its soundness rests on every flash write
+    clearing the entries it overlaps; the ESP32's partition-region
+    primitives (`region_write`/`region_erase` on a partition found by
+    `partition_find`, which may be the registry's own) wrote with
+    `esp_flash_write` and did not. Now they clear the overlapping entries
+    before and after the write (`FlashRegistry::clear_verified_flash_range`),
+    an entry is also bound to the allocation's header checksum, and a
+    verdict computed while the flash was written is not recorded
+    (`FlashRegistry::verified_generation`);
+    `tests/ctest/verdict-cache-test.cc` swaps an image at the same offset
+    and size past the write paths (the old key accepted it).
 
 - [x] **T2.4 — Sender-attributed outbound mailbox quotas**
   - **Problem:** `restricted_count_` and `restricted_bytes_` (`src/process.cc`)
