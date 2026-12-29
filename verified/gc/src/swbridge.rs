@@ -19,6 +19,8 @@
 //! `sweepst::collect_sw` and `sweepst::sw_fl_done` of the free-list sweep
 //! `freelist::collect_sw_fl` (every page kept, `tn = nf`). Before this lemma
 //! the composition was read, not checked (review finding F8).
+//! The conclusion keeps the heap `hf` the statement fixes (its word clauses
+//! travel with the bridge's conclusion).
 
 use vstd::prelude::*;
 use crate::*;
@@ -42,7 +44,10 @@ use toit_verified_core::gcbridge;
 verus! {
 
 /// The bridge theorem's conclusion for the heap `hf` the collection ends
-/// with and the collector's state `st`.
+/// with and the collector's state `st` (`bridge::lemma_spec_collection_core_ip_w`):
+/// the weak step `s1` is the spec's `zapped`, each object of `s1` is
+/// represented by the same object of `hf` (`rep`), and `s1` renumbered to the
+/// survivors is a spec `collection` with the survivors' addresses.
 pub open spec fn sw_spec(ap: Program2, cb: Seq<u16>, c: Ctx, s: State2, h: H, hf: H, st: St) -> bool {
     let s1 = fin_state_w(ap, c, saved(s), h, hf);
     let lv = live_seq(hf, st);
@@ -51,10 +56,20 @@ pub open spec fn sw_spec(ap: Program2, cb: Seq<u16>, c: Ctx, s: State2, h: H, hf
     let s2 = renamed(s1, ren, back);
     let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
     &&& zapped(ap, saved(s), s1)
+    &&& rep(s1.heap, hf, cb)
     &&& collection(ap, saved(s), s2)
     &&& heap_model_ok(s2.heap, a2, cb)
     &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
     &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+}
+
+/// What the free-list sweep's statement says of its final heap `hf` beyond
+/// the bridge's premises: the model's addresses are the old ones, every page
+/// is region-swept up to its new top, and the recorded runs are dead gaps.
+pub open spec fn sw_fl_words(c: Ctx, h: H, hf: H, st: St, mk: Mk, runs: Seq<crate::freelist::FreeRun>) -> bool {
+    &&& hf.loc == h.loc && hf.addr == h.addr
+    &&& forall|p: int| 0 <= p < c.nf ==> #[trigger] crate::freelist::rswept(c, hf, mk, st.tp, p, st.tus[p])
+    &&& crate::freelist::runs_swept(c, hf, mk, st.tp, st.tus, runs)
 }
 
 /// THE SWEEPING COLLECTIONS ARE SPEC COLLECTIONS: from the statement of
@@ -65,6 +80,14 @@ pub open spec fn sw_spec(ap: Program2, cb: Seq<u16>, c: Ctx, s: State2, h: H, hf
 /// holds for the heap the sweep ends with. The two statements differ only
 /// in what lies between the survivors below the new tops, which the bridge
 /// does not read.
+///
+/// The conclusion is about ONE heap `hf`, the one the statement fixes: it
+/// also carries the statement's word clauses for it (`ip_collected`: the
+/// survivors' and the roots' words; `fin_done`: the node words; for the
+/// free-list sweep `sw_fl_words`: the old addresses, the region-swept
+/// pages, the dead runs). With `sw_spec`'s `rep`, the memory and the spec
+/// state the conclusion names are related through that same `hf` (a
+/// single predicate "the words encode `s2`" is not stated).
 pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
                            rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
                            tused: *mut usize, mk: Mk, lw: int, runs: Seq<crate::freelist::FreeRun>)
@@ -87,20 +110,14 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
         null2(ap) == Value::Obj(c.nullid@ as usize),
         weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
     ensures
-        exists|hf: H| heap_ok(c, hf) && #[trigger] sw_spec(ap, cb, c, s, h, hf, st),
-{
-    let (hs, nodes2, hw, nodesw, hf, main) = if sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw) {
-        choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
-            #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
-            hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
-            && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+        exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
+            #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st)
             && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
             && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
-            && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
-                && nodesw[q].kind == nodes[q].kind)
-            && (forall|p: int| 0 <= p < c.nf ==> #[trigger] crate::sweep::swept(c, hf, mk, st.tp, p, st.tus[p]))
-            && lw == crate::swlive::tlive(hf, mk, c.pw as int, c.nf as int)
-    } else {
+            && (sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs) ==> sw_fl_words(c, h, hf, st, mk, runs)),
+{
+    let (hs, nodes2, hw, nodesw, hf, main) = if sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs) {
         choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
             #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
             hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
@@ -114,6 +131,17 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
             && mbk_ok(hf, mk)
             && crate::freelist::runs_swept(c, hf, mk, st.tp, st.tus, runs)
             && hf.loc == h.loc && hf.addr == h.addr
+    } else {
+        choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+            #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+            hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+            && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+            && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
+            && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+            && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+                && nodesw[q].kind == nodes[q].kind)
+            && (forall|p: int| 0 <= p < c.nf ==> #[trigger] crate::sweep::swept(c, hf, mk, st.tp, p, st.tus[p]))
+            && lw == crate::swlive::tlive(hf, mk, c.pw as int, c.nf as int)
     };
     assert(hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
         && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
@@ -125,6 +153,10 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
     lemma_spec_collection_core_ip_w(ap, cb, s, n0, c, h, hs, hw, hf, st, rptr, rv, nodes, nodes2, nodesw, nm, ncb, nn, main,
                                     tused, c.nf as int);
     assert(sw_spec(ap, cb, c, s, h, hf, st));
+    if sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs) {
+        assert(sw_fl_words(c, h, hf, st, mk, runs));
+    }
+    assert(fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main));
 }
 
 } // verus!
