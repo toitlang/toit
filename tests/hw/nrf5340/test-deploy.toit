@@ -164,5 +164,12 @@ test-debugger executable/string -> none:
       expect (not debug.healthy)
       expect-throw "OpenOCD connection is unusable after a transport failure":
         debug.call "resume"
+
+    file.write-contents "no-such-command\n" --path=config
+    start := Time.monotonic-us
+    error := catch: openocd.with-debugger "$out/failed.log": unreachable
+    expect ("$error".contains "OpenOCD stopped with exit code 1")
+    // Doesn't wait until the 10 seconds for the start of OpenOCD have passed.
+    expect (Time.monotonic-us - start) < 5_000_000
   finally:
     directory.rmdir --recursive out
