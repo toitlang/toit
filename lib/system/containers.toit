@@ -163,6 +163,8 @@ identity-of gid/int -> ContainerIdentity?:
   return ContainerIdentity
       --id=(uuid.Uuid result[0])
       --stamp=result[1]
+      --sandboxed=(result.size > 2 ? result[2] : true)
+      --id-checked=(result.size > 3 ? result[3] : false)
 
 /**
 The identity of a container: the $id of its image, which stays the same
@@ -189,16 +191,37 @@ The $stamp tells two installations of an id apart: it is the first 16
   program does. The stamp is the same across reboots and differs when the
   image is uninstalled and an image with the same id is installed in its
   place, unless the new one has the same program and assets and lands at
-  the same offset (then it is the same image). Images that are part of the firmware have the stamp
-  $FIRMWARE-STAMP.
+  the same offset (then it is the same image). Images that are part of the
+  firmware have the stamp $FIRMWARE-STAMP.
+
+Whether the $id can be trusted for a sandbox: $id-checked holds for an
+  image whose id the system checked at its install (installed untrusted by
+  a firmware with the check) and for images that are part of the firmware;
+  not for images installed trusted, whose id their installer chose, nor
+  for images installed by an earlier firmware. A container started
+  sandboxed ($sandboxed) from an image whose id is not checked could carry
+  the id of another application, so the providers serve it by its id only
+  if $id-usable (see $ContainerIdentityCache.get): such a sandbox gets no
+  grants and no storage.
 */
 class ContainerIdentity:
   static FIRMWARE-STAMP ::= ByteArray 16
 
   id/uuid.Uuid
   stamp/ByteArray
+  /** Whether the container runs sandboxed (with the untrusted policy). */
+  sandboxed/bool
+  /** Whether the image's id is bound to its bytes (see above). */
+  id-checked/bool
 
-  constructor --.id --.stamp:
+  constructor --.id --.stamp --.sandboxed/bool=false --.id-checked/bool=false:
+
+  /**
+  Whether a provider may serve the container by its image id: a trusted
+    container may, a sandboxed one only if the image's id is checked.
+  */
+  id-usable -> bool:
+    return not sandboxed or id-checked
 
   operator == other -> bool:
     return other is ContainerIdentity and id == other.id and stamp == other.stamp
@@ -231,12 +254,14 @@ class ContainerIdentityCache:
 
   /**
   The identity of the container of $gid; throws PERMISSION_DENIED if no
-    container with that group id runs.
+    container with that group id runs, or if it runs sandboxed from an
+    image whose id is not checked (see $ContainerIdentity.id-usable).
   */
   get gid/int -> ContainerIdentity:
     entries_.get gid --if-present=: return it
     identity := lookup_.call gid
     if identity is not ContainerIdentity: throw "PERMISSION_DENIED"
+    if not identity.id-usable: throw "PERMISSION_DENIED"
     if entries_.size >= capacity:
       oldest := entries_.first
       entries_.remove oldest

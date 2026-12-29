@@ -82,9 +82,10 @@ interface ContainerService:
 
   /**
   The identity of the running container with the group id $gid: a list of
-    the id of its image (16 bytes) and the image's install stamp (16
-    bytes, see `identity-of` in the system.containers library), or null if
-    no container with that group id runs. Refused (PERMISSION_DENIED) for
+    the id of its image (16 bytes), the image's install stamp (16 bytes),
+    whether the container runs sandboxed and whether the image's id is
+    checked (see `identity-of` in the system.containers library), or null
+    if no container with that group id runs. Refused (PERMISSION_DENIED) for
     sandboxed callers.
   */
   container-identity gid/int -> List?

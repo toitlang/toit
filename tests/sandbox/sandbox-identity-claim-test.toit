@@ -24,6 +24,12 @@
 //   its configuration (a server, a role) from its assets ran with the
 //   attacker's configuration on the victim's data.
 //
+// E. An image installed trusted keeps the id its installer wrote, unchecked:
+//   H1 with V's id, installed trusted, started sandboxed, got V's pin. A
+//   sandbox from an image whose id the system didn't check (the header
+//   flag the system sets at an untrusted commit) gets no grants and no
+//   storage; an installer can't set that flag.
+//
 // S. The stamp where two images can still have one id: a trusted installer
 //   installs H2 (V's id in its header, not checked on that path) at V's old
 //   offset and runs it. It gets another stamp (the stamp covers the
@@ -116,6 +122,18 @@ main args:
     expect (output.contains "installed $patched-h1: $id-v")
     output = boot.call "c.registry" ["install", image-v]
     expect (output.contains "install failed $image-v: ALREADY_INSTALLED")
+
+    // E. H1 with V's id, installed trusted (also with the checked flag
+    // among its installer's flags), run sandboxed: no pin, no storage.
+    ["install-trusted", "install-flagged"].do: | install/string |
+      output = boot.call "e.registry" [install, patched-h1]
+      expect (output.contains "installed $patched-h1: $id-v")
+      output = boot.call "e.registry" ["gpio", id-v, id-v]
+      expect (output.contains "hostile-1 pin 5: PERMISSION_DENIED")
+      output = boot.call "e.registry" ["run", id-v]
+      expect-not (output.contains "hostile-1 sees")
+      expect (output.contains "PERMISSION_DENIED")
+      boot.call "e.registry" ["uninstall", id-v]
 
     // The hostile author writes V's id into H2's header.
     patched-h2 := patch-id image-h2 id-h2 id-v

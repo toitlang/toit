@@ -7,6 +7,9 @@
 // driver is one boot of a device.
 //   install IMAGE...: installs each IMAGE flagged untrusted and prints its id.
 //   install-trusted IMAGE...: the same, without the untrusted flag.
+//   install-flagged IMAGE...: as install-trusted, through the container
+//     service directly, with the flags 1 << 3 (the system's "content id
+//     checked" header flag, which no installer may set).
 //   run ID...: runs the sandbox storage provider as its production main
 //     (services/sandbox_storage/main.toit) builds it, on the flash bucket
 //     "sandbox-storage", then starts each image ID in turn as a sandbox that
@@ -24,6 +27,7 @@ import system.containers
 import system.storage
 import system.containers show ContainerIdentity
 import uuid
+import system.api.containers show ContainerServiceClient
 import system.api.sandbox-gpio show SandboxGpioService
 import system.api.sandbox-storage show SandboxStorageService
 import ...services.sandbox_gpio.gpio_service show SandboxGpioProvider MockGpioHardware
@@ -55,6 +59,18 @@ main args:
         id := writer.commit --untrusted=(command == "install")
         print "installed $path: $id"
       if exception: print "install failed $path: $exception"
+  else if command == "install-flagged":
+    client := ContainerServiceClient
+    client.open
+    args[1..].do: | path/string |
+      bytes := file.read-contents path
+      handle := client.image-writer-open bytes.size
+      client.image-writer-write handle bytes
+      exception := catch:
+        id := client.image-writer-commit handle (1 << 3) 0
+        print "installed $path: $id"
+      if exception: print "install failed $path: $exception"
+    client.close
   else if command == "peek":
     // Whether the provider's bucket holds a record for the namespace of
     // the image ID (named by the image id; "gid-N" before).

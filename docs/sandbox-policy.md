@@ -1554,7 +1554,16 @@ a grant or a namespace keyed by an id is bound to the image's bytes, and
 an image can't take the id of an application a configuration names.
 Images installed trusted and images in the firmware keep the id their
 trusted builder gave them (the installer and the firmware build are
-trusted). The system process refuses to install an image with the id of
+trusted). At an untrusted commit the system process sets a header flag
+(bit 3 of the first metadata byte: "content id checked"), which it clears
+from the flags of every other commit, so no installer can set it; images
+in the firmware count as checked. The system reports the flag and
+whether the caller runs sandboxed with the identity, and the providers
+serve a sandboxed container by its image id only if the flag is set: a
+sandbox started from an image installed trusted, or installed untrusted
+by an earlier firmware (without the flag), gets no grants, no storage
+and no network (`PERMISSION_DENIED`, `NETWORK_DENIED`); such an image
+must be uninstalled and installed again untrusted. The system process refuses to install an image with the id of
 an installed one (`ALREADY_INSTALLED`), except the same untrusted image
 with the same flags and data, which succeeds and changes nothing. At
 boot, of two installed images with one id (left by an older firmware)
@@ -1617,7 +1626,9 @@ provider's configuration.
 **Gaps.**
 - Images installed trusted keep the id their installer gave them: a
   trusted installer that installs an untrusted author's image without the
-  untrusted flag gives that author the choice of the id (and much more).
+  untrusted flag gives that author the choice of the id. Run sandboxed,
+  such an image gets nothing by that id (see "Image ids"); run trusted,
+  it runs with every right of a trusted container.
 - Grants stay in a provider's configuration when an image is uninstalled:
   an image installed later with the same id is the same bytes (content
   ids), so it gets them as intended; remove the grants of an application

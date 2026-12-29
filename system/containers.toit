@@ -286,6 +286,15 @@ abstract class ContainerImage:
   stamp -> ByteArray:
     return system-containers.ContainerIdentity.FIRMWARE-STAMP
 
+  /**
+  Whether the id of this image is bound to its bytes: images that are part
+    of the firmware were built by the firmware's trusted build; an installed
+    image only if the system checked at its install that its id is its
+    content id (see $FLASH-PROGRAM-CONTENT-ID-MASK).
+  */
+  id-checked -> bool:
+    return true
+
   default-arguments -> any:
     // TODO(kasper): For now, the default arguments passed
     // to a container on start is an empty list. We could
@@ -309,6 +318,9 @@ class ContainerImageFlash extends ContainerImage:
 
   is-bundled -> bool:
     return bundled_
+
+  id-checked -> bool:
+    return bundled_ or (allocation_.metadata[0] & FLASH-PROGRAM-CONTENT-ID-MASK) != 0
 
   /**
   The first 16 bytes of the SHA-256 of the image's id, the offset of its
@@ -522,7 +534,7 @@ abstract class ContainerServiceProvider extends ServiceProvider
   static same-install_ image/ContainerImage flags/int data/int -> bool:
     if image is not ContainerImageFlash: return false
     flash := image as ContainerImageFlash
-    if flash.is-bundled: return false
+    if flash.is-bundled or not flash.id-checked: return false
     requested := ContainerService.FLAG-RUN-BOOT | ContainerService.FLAG-RUN-CRITICAL | ContainerService.FLAG-UNTRUSTED
     return (flash.flags & requested) == (flags & requested) and flash.data == data
 
@@ -721,7 +733,8 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     if container: container.send-event [event-kind, event-value]
 
   /**
-  The identity of the running container of group $gid: [image id, stamp]
+  The identity of the running container of group $gid: [image id, stamp,
+    whether the container is sandboxed, whether the image's id is checked]
     (see `ContainerIdentity` in the system.containers library), or null.
 
   A group id is handed out once per boot (programs-registry.next-group-id)
@@ -732,7 +745,7 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     container/Container? := lookup-container gid
     if not container: return null
     image/ContainerImage := container.image
-    return [image.id.to-byte-array, image.stamp]
+    return [image.id.to-byte-array, image.stamp, container.is-sandboxed, image.id-checked]
 
 trace-using-print message/ByteArray --from=0 --to=message.size:
   // Print a trace message on output so that that you can easily decode.

@@ -35,6 +35,20 @@ COMMIT-OUT-OF-MEMORY-RETRIES_ ::= 3
 // word) and the header's marker and checksum.
 IMAGE-ID-FROM_ ::= IMAGE-WORD-SIZE + FLASH-ALLOCATION-HEADER-ID-OFFSET
 IMAGE-ID-TO_   ::= IMAGE-ID-FROM_ + FLASH-ALLOCATION-HEADER-ID-SIZE
+
+/**
+The header flag (first metadata byte) of an image whose id the system
+  checked to be its content id when it was committed: set only here, at
+  the commit of an image flagged untrusted, and cleared from the flags of
+  every other commit. Images installed trusted, and images installed by a
+  firmware without this check, don't have it: their id is what their
+  installer or their author wrote (see `ContainerIdentity` in the
+  system.containers library). Bit 3: bits 0 to 2 are the installer's
+  flags (lib/system/api/containers.toit), bits 4 to 7 the VM's
+  (src/flash_allocation.h; bit 4 is taken by the verdict log of another
+  change).
+*/
+FLASH-PROGRAM-CONTENT-ID-MASK ::= 1 << 3
 COMMIT-OUT-OF-MEMORY-DELAY-MS_ ::= 250
 
 class ContainerImageWriter extends ServiceResource:
@@ -81,7 +95,10 @@ class ContainerImageWriter extends ServiceResource:
   commit --flags/int --data/int -> FlashAllocation:
     try:
       if partial-chunk-fill_ > 0: throw "Incomplete image"
-      if flags & ContainerService.FLAG-UNTRUSTED != 0 and not content-id: throw "INVALID_IMAGE_ID"
+      flags &= ~FLASH-PROGRAM-CONTENT-ID-MASK
+      if flags & ContainerService.FLAG-UNTRUSTED != 0:
+        if not content-id: throw "INVALID_IMAGE_ID"
+        flags |= FLASH-PROGRAM-CONTENT-ID-MASK
       metadata := #[flags, 0, 0, 0, 0]
       LITTLE-ENDIAN.put-uint32 metadata 1 data
       // The install-time verification of an untrusted image may run out
