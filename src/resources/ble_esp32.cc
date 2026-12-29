@@ -17,6 +17,7 @@
 
 #if defined(TOIT_ESP32) && CONFIG_BT_ENABLED && CONFIG_BT_NIMBLE_ENABLED
 
+#include <atomic>
 #include <limits>
 
 #include "../resource.h"
@@ -1311,6 +1312,8 @@ class BleAdapterResource : public BleResource, public Thread {
     group()->token_resource_map.compact();
 
     if (running_) {
+      wait_until_synced();
+
       // Stopping will potentially post an event on the toit-thread. However,
       // contrary to all other callbacks, it will wait for that callback to
       // finish. This means, that we are not allowed to hold the BLE lock when
@@ -1459,6 +1462,12 @@ class BleAdapterResource : public BleResource, public Thread {
   /// to use a static instance_ variable to deliver the event.
   static void on_sync();
 
+  /// Marks the start of the NimBLE host as finished.
+  /// The adapter may be deleted as soon as this function has been called.
+  void set_synced() {
+    synced_ = true;
+  }
+
   static BleAdapterResource* instance() {
     return instance_;
   }
@@ -1520,6 +1529,9 @@ class BleAdapterResource : public BleResource, public Thread {
   SemaphoreHandle_t stopped_ = xSemaphoreCreateBinaryStatic(&stopped_storage_);
   ble_hs_stop_listener stop_listener_{};
   ble_npl_event stop_event_{};
+  /// Whether the NimBLE host has finished its start.
+  /// Set by the NimBLE thread, and read without a lock.
+  std::atomic<bool> synced_{false};
 
   /// Connections that we have started to end. They might be gone by now.
   uint16 terminating_connections_[CONFIG_BT_NIMBLE_MAX_CONNECTIONS];
@@ -1542,6 +1554,21 @@ class BleAdapterResource : public BleResource, public Thread {
     xSemaphoreTake(stopped_, portMAX_DELAY);
     ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &stop_event_);
     xSemaphoreTake(stopped_, portMAX_DELAY);
+  }
+
+  /// Waits until the NimBLE host has finished its start.
+  /// The host can't be stopped earlier. Before its thread has handled the start event,
+  /// `nimble_port_stop` fails. While the host still talks to the controller,
+  /// `nimble_port_stop` blocks for so long that the scheduler reports a deadlock: a
+  /// host that is stopping drops the answers of the controller.
+  void wait_until_synced() {
+    const int INTERVAL_MS = 10;
+    // Normally the start takes well below a second. After a timeout (2 seconds) of the
+    // controller the host tries again.
+    const int TIMEOUT_MS = 5000;
+    for (int waited_ms = 0; !synced_ && waited_ms < TIMEOUT_MS; waited_ms += INTERVAL_MS) {
+      vTaskDelay(pdMS_TO_TICKS(INTERVAL_MS));
+    }
   }
 
   /// Waits until the connections of `terminate_connection` are gone.
@@ -2574,8 +2601,11 @@ void BleAdapterResource::on_sync() {
     FATAL("error setting address; rc=%d", rc)
   }
   if (instance_) {
-    BleCallbackScope scope;
-    instance_->on_sync(scope);
+    {
+      BleCallbackScope scope;
+      instance_->on_sync(scope);
+    }
+    instance_->set_synced();
   }
 }
 
@@ -3598,9 +3628,11 @@ PRIMITIVE(notify_characteristics_value) {
     err = ble_gattc_indicate_custom(subscription->conn_handle(), characteristic->handle(), om);
   }
 
-  if (err == BLE_HS_ENOMEM) {
-    // Resource exhaustion.
-    // This typically happens when notifying/indicating too fast without flushing.
+  if (err == BLE_HS_ENOMEM || err == BLE_HS_EALREADY) {
+    // Resource exhaustion, or the client hasn't confirmed the previous indication yet.
+    // The former typically happens when notifying/indicating too fast without flushing.
+    // The latter is a limit of the protocol: there can only be one outstanding
+    // indication per connection, independent of the characteristic.
     // Use the quota-exceeded to signal that the notify should be retried.
     FAIL(QUOTA_EXCEEDED);
   }

@@ -765,11 +765,13 @@ class ServiceManager_ implements SystemMessageHandler_:
     if not provider: throw "Unknown service:$id"
     service := provider._validate_ uuid major minor
 
-    clients/Set ::= clients-by-pid_.get pid --init=(: {})
-    if clients.is-empty and pid != Process.current.id:
+    if pid != Process.current.id and not clients-by-pid_.contains pid:
       // From this point forward, we need to be told if the client
       // process goes away so we can clean up.
       _client_.watch pid
+    // Other requests of the client process may have been handled while we waited.
+    // They can have added the set, or removed it again, so only look it up now.
+    clients/Set ::= clients-by-pid_.get pid --init=(: {})
 
     client ::= assign-id_ null clients_ pid
     clients.add client
