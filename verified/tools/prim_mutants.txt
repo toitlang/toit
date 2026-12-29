@@ -22,3 +22,10 @@ int-parse-range	src/prims/blob.rs	prims::blob	if from < 0 || from >= to || to as
 string-length-long-error	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
 # Blob arguments (prim_core_blob::blob_bytes, through int_parse).
 blob-slice-length	src/prims/blob.rs	prims::blob	len = (t - f) as usize;	len = (t - f) as usize / 2;
+# word_size, float_add..float_mod, byte_array_new, string_from_rune
+# (prim_core_misc::misc_contract; the deleted word-size-*, string-from-rune-*).
+word-size-value	src/prims/ints.rs	prims::ints	smi_res(heap, WORD_SIZE as i64)	smi_res(heap, 4)
+float-binop-second-error	src/prims/float.rs	prims::float	        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),\n    };\n    double_res(heap, c, fp::binop(op, x, y))	        None => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),\n    };\n    double_res(heap, c, fp::binop(op, x, y))
+byte-array-new-filler	src/prims/blob.rs	prims::blob	    if filler != 0 {	    if filler == 0 {
+string-from-rune-continuation	src/prims/blob.rs	prims::blob	let byte: u8 = if k > 0 { (0x80 | (bits & 0x3f)) as u8 }	let byte: u8 = if k > 0 { (0xc0 | (bits & 0x3f)) as u8 }
+string-from-rune-surrogate	src/prims/blob.rs	prims::blob	(0xd800 <= rune && rune <= 0xdfff)	(0xd800 <= rune && rune < 0xdfff)
