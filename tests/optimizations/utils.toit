@@ -8,6 +8,7 @@ import host.directory
 import host.file
 import host.pipe
 import encoding.base64 as base64
+import expect show *
 
 run args/List --entry-path/string sources/Map={:} -> SnapshotBundle:
   toit/string := args[0]
@@ -25,6 +26,22 @@ run args/List --entry-path/string sources/Map={:} -> SnapshotBundle:
     result := SnapshotBundle (base64.decode snapshot-bundle["snapshot_bundle"])
     return result
   unreachable
+
+/** Compiles the $source with the given $optimization-level. */
+compile args/List --optimization-level/int source/string -> SnapshotBundle:
+  toit/string := args[0]
+  dir := directory.mkdtemp "/tmp/toit-optimizations-"
+  try:
+    source-path := "$dir/test.toit"
+    snapshot-path := "$dir/test.snapshot"
+    file.write-contents --path=source-path source
+    exit-code := pipe.run-program [
+      toit, "compile", "--snapshot", "-O$optimization-level", "-o", snapshot-path, source-path,
+    ]
+    expect-equals 0 exit-code
+    return SnapshotBundle.from-file snapshot-path
+  finally:
+    directory.rmdir --recursive dir
 
 extract-methods program/Program method-names/List -> Map:
   result := {:}
