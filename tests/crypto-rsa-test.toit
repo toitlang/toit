@@ -55,6 +55,7 @@ main:
   test-rsa
   test-sha1
   test-digest-length
+  test-encrypted-pem
 
 test-rsa:
   priv := rsa.RsaKey.parse-private PRIVATE-KEY
@@ -133,3 +134,47 @@ test-digest-length:
   priv.sign-digest digest1 --hash=rsa.RsaKey.SHA-1
 
   print "RSA Tests Passed"
+
+// The PRIVATE-KEY in the traditional PEM format, encrypted with the password
+// "secret". The key derivation of this format uses MD5.
+ENCRYPTED-PRIVATE-KEY ::= """
+-----BEGIN RSA PRIVATE KEY-----
+Proc-Type: 4,ENCRYPTED
+DEK-Info: AES-128-CBC,F8981C7D9FDD8EFB04E26E89C051973F
+
+xsF9xAE+DY+4sN9bMfELTWTulbX2dfINADgGzBReM0UYk1cCRlELDphA+vuvTidj
+wTYeA/GDnjNZHjb2I7QOm0we6ljhgl5UE4iDmD6C6vxtlO0U6NOzsFV9QhS095nD
+Yzd+OAZn9cxCHrrVdclN7vkHpL7yZz5aze/tDQHSiGBNWKignDr4vulntz0DrzfG
+V33CWi9prS7e6qnkYEK7lMo7ZXNwtMauEO3ZOiXGWInHyA4eyDBOcjWw9ATe8TTU
+IjZsy5I4y9MFhN2Xc4YKYcKYmfnXCMb27a+fsclBWwCMR2USzM0Tx3O/Bo3DbLiO
+eVc7VUdS6rMN9gWMO3cLijPXiv7zt1zisxgG0iLZpHnnCl1n4JxmzNF1FBfzerRL
++XsPYoRugSe7oIdykv0hKG1VKDZbx0fj9Wy5p72lqucJPN1hIGETLN6G1xqoFV1h
+mKLDTmeNkZJlpOWZYZM79V2hKuY7b73lYifFlNclQWdwrxMEl7OVKFdL+WWKEiG8
+0E3/FP0MZIQH4T5N42t06nLUCYhPJUpnRiZgEGxqdRZg7fAWt/cOQhtZsA7+AttE
+bnRG44Ecp/gSRKkc7fHW2KTrjt1OeqUubcTjtdyXpV6xciKCsYxjXYhimBO9pZta
+ysqivbnSKvuPKvX+au/qUqKLcskGOKlPDSYcYnrx4Y4wO9r4of3ouT2DrouyW1e1
+5sB3neykoAuctA4EFOj5LvqrT1nSup/+eCRzB3oGv/ucQdIq6vR4KrDf8yfHRtXb
+YZ/DOCa8xRFiJ0EjoMNtCZNfksTzLp/C9squ8Den2E2zU/sgpTVILv13O9vG8cTp
+UFvAAKTpSohHoep/nVA1Wd0BK6v7Cyxe2JJufpL9fX889JTzkMc2llrQHJ2CCU9Z
+0KSoZvKtFiOI/XyFZWnQuMGoUV42QzjnY155G4cKb/5D6rn9uhZn+4JQHX5ZMU0y
+KOGBHFrJbPZH0bBq09upjNK2wOkuhnbK+Yq89Gqf+oCrVeo0cOttOLTuQ91Gf0WG
+GLwebZK3Cl5hdppv0ZgT8+y9sy2TnZ6q/TP/3cei38kgBdcJEOM+p6Nfg2DbjdAZ
+uepWAwqR/oYynOXvVs+jW2rNINpz1ZxA1r+vMqxCwZrs/AL6wgTQzl5Rjt0otHVh
+PfXQ9U6rXqsobHAff36O0dHvhAFT+1f4UpOM7AYQSS9EeTBcsXs6LmFzOa70nXdD
+JsmGlvoLzprSFgZAQquWxRbPqooIuiF/enpMEbXqMEeD5CeyU10MLaOMLKT6AXb6
+XbdQXWkBedwLumh737dQX8xylfPS7iu8I4WvvonPjnNqiGo3N7MRlrKaeiQjst4I
+LQ+GuEOewnn1Ie6rMMHSuc3hVY5xdUSQm423ePA+4ilhUtv1G4O7vZqxhJNyuwNU
++CY1MSHffArMv7QejdpQPoXhp+OBkmUorVHiOl3Wpba3Gy7JzPU/9D1C2qq20Eyf
+5qSY8cWsYv6vHkEYAejk7HIkE/1r8eZE3rpwZyN6HSkjXuO0Lz0yFLVdb5cqoYhn
+QWPoj6eZd7+U+MylBmFNsOa2OYknzOupuZBvDyrpnT2lSLtrXNMenBBs6JMFk2KX
+-----END RSA PRIVATE KEY-----
+"""
+
+test-encrypted-pem:
+  private-key := rsa.RsaKey.parse-private ENCRYPTED-PRIVATE-KEY --password="secret"
+  public-key := rsa.RsaKey.parse-public PUBLIC-KEY
+  message := "Hello Toit RSA!"
+  expect (public-key.verify message (private-key.sign message))
+  // A wrong or missing password must not give a key.
+  expect-not-null (catch: rsa.RsaKey.parse-private ENCRYPTED-PRIVATE-KEY --password="wrong")
+  expect-not-null (catch: rsa.RsaKey.parse-private ENCRYPTED-PRIVATE-KEY)
