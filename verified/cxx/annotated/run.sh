@@ -3825,6 +3825,10 @@ mutant ffi-exception-leak-buffer ffi/interpreter_v2.render src/interpreter_v2.cc
 # Exception allocation: storing the trace in slot 0 violates value preservation.
 mutant ffi-exception-wrong-slot ffi/interpreter_v2.render src/interpreter_v2.cc "Cannot prove o2 ==|Cannot prove condition|nth.*o_words" "$FFI_OPTS" \
   "  instance->at_put(0, *value_root.slot());" "  instance->at_put(0, *trace_root.slot());"
+# Exception allocation: the trace copied one byte beyond the byte array
+# (v2_copy_byte_array_content, proved since fix/hardening-dec26).
+mutant ffi-exception-copy-overrun ffi/interpreter_v2.render src/interpreter_v2.cc "Pointer may be out of bounds|No matching heap chunks" "$FFI_OPTS" \
+  "  memcpy(content.address(), source, size);" "  memcpy(content.address() + 1, source, size);"
 # The core's string allocation with wave 6's check (lengths up to
 # INTPTR_MAX, at which Process::allocate_string's `length + 1` overflowed):
 # the check's own conversion fails first (a length above INTPTR_MAX as a

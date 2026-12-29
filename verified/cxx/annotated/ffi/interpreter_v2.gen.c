@@ -506,6 +506,16 @@ predicate exception_alloc_post(Process *p, Program *prog, vmv a, int n, vmv b, i
      in_program_heap(p, r) == false &*&
      nth(0, o_words(v_obj(b, r))) == val &*&
      good(v_objs(b), nth(1, o_words(v_obj(b, r)))) == true);
+// The message words of an exception (toit_v2_allocate_exception): unless
+// they are integers (`integers`: kind TOIT_V2_MESSAGE_PRIMITIVE) each
+// word is a value of the heap: v2_encode_exception_trace's encoder reads
+// them as objects (the Verus side's msg_ok).
+fixpoint bool msg_words_good(list<void *> objs, bool integers, list<uintptr_t> ws) {
+  switch (ws) {
+    case nil: return true;
+    case cons(w, rest): return (integers || good(objs, (void *)w)) && msg_words_good(objs, integers, rest);
+  }
+}
 
 lemma void vm_open_field(Process *p, vmv b, int nb, void *inst, int index)
   requires vm(p, b, nb) &*& mem(inst, v_objs(b)) == true &*& has_tag(v_H(b), inst, INSTANCE_TAG) == true &*&
@@ -808,6 +818,7 @@ bool v2_encode_exception_trace(Process *process, Object *value, uword message_ki
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& vm(process, ?a, ?n) &*&
              good(v_objs(a), value) == true &*& count <= 4 &*&
              [?fw]uintptrs((uword *)words, count, ?ws) &*&
+             msg_words_good(v_objs(a), message_kind == TOIT_V2_MESSAGE_PRIMITIVE, ws) == true &*&
              *out_buffer |-> _ &*& *out_size |-> _; @*/
 /*@ ensures [fp]process(process, prog, ids) &*& vm(process, a, n) &*&
             [fw]uintptrs((uword *)words, count, ws) &*&
@@ -817,7 +828,7 @@ bool v2_encode_exception_trace(Process *process, Object *value, uword message_ki
                malloc_block(buf, ?cap) &*& sz <= cap &*& uchars(buf, cap, _) :
                *out_buffer |-> _ &*& *out_size |-> _); @*/
 
-// C++: src/interpreter_v2.cc v2_copy_byte_array_content (trusted: contract only)
+// C++: src/interpreter_v2.cc v2_copy_byte_array_content
 void v2_copy_byte_array_content(ByteArray *array, uint8 *source, word size);
 /*@ requires [?fp]process(?p, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              mem(array, objs) == true &*& has_tag(H, array, BYTE_ARRAY_TAG) == true &*&
@@ -851,7 +862,8 @@ uword toit_v2_allocate_exception(void *raw_process, uword raw_value, uword messa
              class_tag(exception_cid(prog)) == INSTANCE_TAG &*& class_fields(exception_cid(prog)) == 2 &*&
              good(v_objs(a), (Object *)raw_value) == true &*&
              (is_smi_w(raw_value) || in_program_heap((Process *)raw_process, (Object *)raw_value) == true) &*&
-             count <= 4 &*& [?fw]uintptrs((uword *)words, count, ?ws); @*/
+             count <= 4 &*& [?fw]uintptrs((uword *)words, count, ?ws) &*&
+             msg_words_good(v_objs(a), message_kind == TOIT_V2_MESSAGE_PRIMITIVE, ws) == true; @*/
 /*@ ensures [fp]process((Process *)raw_process, prog, ids) &*& [fw]uintptrs((uword *)words, count, ws) &*&
             vm((Process *)raw_process, ?b, ?n2) &*&
             exception_alloc_post((Process *)raw_process, prog, a, n, b, n2, (Object *)raw_value, ?r) &*& result == (uword)r; @*/
@@ -1445,6 +1457,26 @@ Object **HeapRoot_slot(HeapRoot *self)
   return &self->obj_;
 }
 
+// C++: src/interpreter_v2.cc v2_copy_byte_array_content
+void v2_copy_byte_array_content(ByteArray *array, uint8 *source, word size)
+/*@ requires [?fp]process(?p, ?prog, ?ids) &*& heap(?objs, ?H) &*&
+             mem(array, objs) == true &*& has_tag(H, array, BYTE_ARRAY_TAG) == true &*&
+             blob_ok(H, array, STRINGS_OR_BYTE_ARRAYS) == true &*& blob_len(H, array) == size &*&
+             in_program_heap(p, array) == false &*& 0 <= size &*&
+             [?fs]uchars((uint8 *)source, size, ?bs); @*/
+/*@ ensures [fp]process(p, prog, ids) &*& heap(objs, H) &*&
+            [fs]uchars((uint8 *)source, size, bs); @*/
+{
+  ByteArray_Bytes content;
+  ByteArray_Bytes_ctor(&content, array);
+  //@ ro_obj_process(p, array);
+  //@ heap_holes_open();
+  //@ blob_take(array);
+  memcpy((void *)ByteArray_Bytes_address(&content), (void *)source, (size_t)size);
+  //@ blob_give(array);
+  //@ heap_holes_close();
+}
+
 // C++: src/interpreter_v2.cc v2_allocate
 HeapObject *v2_allocate__v2_allocate_byte_array_lambda1(Process *process, char *reason, struct v2_allocate_byte_array_lambda1 *allocate)
 /*@ requires [?fc]allocate->process |-> process &*& [fc]allocate->size |-> ?sz &*& [?fp]process(process, ?prog, ?ids) &*&
@@ -1530,7 +1562,8 @@ uword toit_v2_allocate_exception(void *raw_process, uword raw_value, uword messa
              class_tag(exception_cid(prog)) == INSTANCE_TAG &*& class_fields(exception_cid(prog)) == 2 &*&
              good(v_objs(a), (Object *)raw_value) == true &*&
              (is_smi_w(raw_value) || in_program_heap((Process *)raw_process, (Object *)raw_value) == true) &*&
-             count <= 4 &*& [?fw]uintptrs((uword *)words, count, ?ws); @*/
+             count <= 4 &*& [?fw]uintptrs((uword *)words, count, ?ws) &*&
+             msg_words_good(v_objs(a), message_kind == TOIT_V2_MESSAGE_PRIMITIVE, ws) == true; @*/
 /*@ ensures [fp]process((Process *)raw_process, prog, ids) &*& [fw]uintptrs((uword *)words, count, ws) &*&
             vm((Process *)raw_process, ?b, ?n2) &*&
             exception_alloc_post((Process *)raw_process, prog, a, n, b, n2, (Object *)raw_value, ?r) &*& result == (uword)r; @*/

@@ -378,7 +378,7 @@ contract = "gc_allocate_exception"
 side = "requires"
 name = "message"
 verus = "msg_ok(old(m).addr(), kind, ws@, vs)"
-verifast = "[?fw]uintptrs((uword *)words, count, ?ws)"
+verifast = "[?fw]uintptrs((uword *)words, count, ?ws) &*& msg_words_good(v_objs(a), message_kind == TOIT_V2_MESSAGE_PRIMITIVE, ws) == true"
 
 [[clause]]
 contract = "gc_allocate_exception"

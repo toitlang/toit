@@ -341,6 +341,13 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     `551 statements verified`, `0 failures`), `check.sh --only contracts`
     (`gc_allocate_exception: verified (VeriFast, LP64 and ILP32)`), and
     `mutation-check.sh --self-test` all **PASSED**.
+  - **Corrected (2026-12-29, branch fix/hardening-dec26):** the two extracted
+    helpers were `@render ... trusted` without an entry in the trusted lists,
+    and the encoder's precondition did not cover the message words it
+    dereferences. `v2_copy_byte_array_content` is now proved;
+    `v2_encode_exception_trace` stays trusted with `msg_words_good` in its
+    precondition (and in `toit_v2_allocate_exception`'s, CONTRACTS.toml);
+    the trusted-list entries are proposals (fix-hardening-dec26/TEXT-CHANGE.md).
 
 ---
 
