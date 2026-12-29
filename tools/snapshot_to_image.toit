@@ -60,9 +60,10 @@ build-command -> cli.Command:
 
         The binary format produces a single relocatable image.
         The UBJSON format produces a dictionary with the following entries:
-          - 'id': The image ID (with --untrusted only with one machine flag).
+          - 'id': The image ID (for an untrusted image only with one machine
+            flag).
           - 'images': A list of images, each with the following entries:
-            - 'id': The image ID (only with --untrusted).
+            - 'id': The image ID (only for an untrusted image).
             - 'flags': A list of flags used to build the image. Either `-m32` or `-m64`.
             - 'bytes': The image bytes as a byte array.
 
@@ -72,13 +73,14 @@ build-command -> cli.Command:
         18-shipped-certificate.md) is appended after the program and the
         assets as a trailing block that is not part of the installed
         allocation (the installer verifies the program with it and may then
-        drop it); --no-certificate leaves it out. It is not part of the
-        image ID, unless --untrusted is given.
+        drop it); --no-certificate leaves it out.
 
-        With --untrusted the image is built to be installed untrusted: its
-        ID is its content ID, the first 16 bytes of the SHA-256 of the image
-        (the relocatable bytes, with the assets and the certificate) with
-        the 16 bytes of the ID zeroed. The system refuses to install an
+        An image with a certificate (from a snapshot compiled with
+        `toit compile --untrusted`), or any image with --untrusted, is built
+        to be installed untrusted: its ID is its content ID, the first 16
+        bytes of the SHA-256 of the image (the relocatable bytes, with the
+        assets and the certificate) with the 16 bytes of the ID zeroed.
+        The system refuses to install an
         untrusted image whose ID is not its content ID, so an untrusted
         image's ID names its bytes. The ID differs between word sizes, so
         each image in the UBJSON output has its own 'id'.
@@ -91,7 +93,7 @@ build-command -> cli.Command:
           cli.Option OUTPUT-OPTION --short-name="o" --required --help="Output file.",
           cli.Option ASSETS-OPTION --help="Path to assets file.",
           cli.Flag CERTIFICATE-FLAG --default=true --help="Include the shipped certificate of a format-2 snapshot.",
-          cli.Flag UNTRUSTED-FLAG --default=false --help="Build an image to install untrusted: its ID is its content ID.",
+          cli.Flag UNTRUSTED-FLAG --default=false --help="Build an image to install untrusted (implied by a certificate): its ID is its content ID.",
         ]
       --run=:: snapshot-to-image it
   return cmd
@@ -127,7 +129,11 @@ snapshot-to-image invocation/cli.Invocation:
   certificate := (invocation[CERTIFICATE-FLAG] and snapshot-bundle.certificate)
       ? snapshot-bundle.certificate.bytes
       : null
-  untrusted := invocation[UNTRUSTED-FLAG]
+  // An image built to be installed untrusted: the certificate is what a
+  //   device needs to install an untrusted image, and only a snapshot
+  //   compiled for an untrusted container has one. Other images keep the
+  //   ID derived from the snapshot, as they always had.
+  untrusted := invocation[UNTRUSTED-FLAG] or certificate != null
   // The ID of an untrusted image is its content ID, written into the image
   //   after it is built with a zero ID.
   id := untrusted
