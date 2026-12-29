@@ -77,14 +77,17 @@ class FlashRegistry {
   // untrusted rules since its memory was last written or erased. In RAM, so
   // for this boot only; on every platform.
   //
-  // An entry is the allocation's range (offset, size()) and its header
-  // checksum. Every path that writes or erases the registry's flash clears
-  // the entries that overlap what it writes: write_chunk and erase_chunk
+  // An entry is the allocation's range (offset, size()) and the checksum
+  // of the bytes the verdict is about (FlashAllocation::verdict_checksum:
+  // header and program). Every path that writes or erases the registry's
+  // flash clears the entries that overlap what it writes: write_chunk and erase_chunk
   // (install, uninstall, the registry's region primitives), erase_flash_registry,
   // and the ESP32's partition-region primitives, which write any partition by
   // its flash address (clear_verified_flash_range). The checksum is defense in
-  // depth: a header that differs (another image at the same place) misses the
-  // entry even if a write went past the clearing.
+  // depth: another header or program at the same place (another image)
+  // misses the entry even if a write went past the clearing (up to CRC32
+  // collisions, which the writer of the bytes could choose: the clearing is
+  // the protection).
   //
   // A verdict is computed on the flash bytes while another process may write
   // them (the partition-region primitives run in the client's process): take

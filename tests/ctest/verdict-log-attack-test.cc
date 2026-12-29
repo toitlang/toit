@@ -19,6 +19,10 @@
 //     use up another slot. (Not an attack: the review's case 3.)
 //   * A verdict computed while the flash was written is kept nowhere: not in
 //     the log either.
+//   * The verdict cache's binding for an image without the verdict bit (an
+//     image started untrusted without the flag): another program with the
+//     same header at the same place, written past the cache's clearing,
+//     does not take the entry. (Defense in depth: every write path clears.)
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -197,6 +201,24 @@ static void test_write_during_verification() {
   EXPECT(!FlashRegistry::is_verified(x));
 }
 
+static void test_cache_binds_program() {
+  write_image(100);
+  uint8 metadata[FlashAllocation::Header::METADATA_SIZE] = { 0, 0, 0, 0, 0 };
+  FlashAllocation::Header header(memory(), FLASH_ALLOCATION_TYPE_PROGRAM, ID, PROGRAM, metadata);
+  EXPECT(FlashAllocation::commit(memory(), PROGRAM, &header));
+  const FlashAllocation* a = FlashRegistry::allocation(0);
+  uint32 first = a->header_checksum();
+  EXPECT(FlashRegistry::set_verified(a, FlashRegistry::verified_generation()));
+  EXPECT(FlashRegistry::is_verified(a));
+  // Another program with the same header at the same place, written past
+  // the clearing (here: the memory directly).
+  memory()[PROGRAM - 1] ^= 0xff;
+  memory()[sizeof(FlashAllocation::Header) + 5] ^= 0xff;
+  EXPECT(a->is_valid());
+  EXPECT(a->header_checksum() == first);
+  attack("cache: another program, same header, no verdict bit", FlashRegistry::is_verified(a));
+}
+
 }  // namespace toit
 
 int main(int argc, char** argv) {
@@ -207,6 +229,7 @@ int main(int argc, char** argv) {
   toit::test_downgrade();
   toit::test_failed_write();
   toit::test_write_during_verification();
+  toit::test_cache_binds_program();
   toit::FlashRegistry::tear_down();
   if (toit::failures != 0) {
     printf("verdict-log-attack-test: %d failures\n", toit::failures);

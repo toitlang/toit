@@ -107,13 +107,13 @@ static bool has_entry(word offset, word size, uint32 checksum, bool accepted) {
 bool FlashRegistry::is_verified(const FlashAllocation* allocation) {
   word offset, size;
   if (!allocation_range(allocation, &offset, &size)) return false;
-  return has_entry(offset, size, allocation->header_checksum(), true);
+  return has_entry(offset, size, allocation->verdict_checksum(), true);
 }
 
 bool FlashRegistry::is_rejected(const FlashAllocation* allocation) {
   word offset, size;
   if (!allocation_range(allocation, &offset, &size)) return false;
-  return has_entry(offset, size, allocation->header_checksum(), false);
+  return has_entry(offset, size, allocation->verdict_checksum(), false);
 }
 
 uword FlashRegistry::verified_generation() {
@@ -146,13 +146,13 @@ static bool set_entry(word offset, word size, uint32 checksum, bool accepted, uw
 bool FlashRegistry::set_verified(const FlashAllocation* allocation, uword generation) {
   word offset, size;
   if (!allocation_range(allocation, &offset, &size)) return false;
-  return set_entry(offset, size, allocation->header_checksum(), true, generation);
+  return set_entry(offset, size, allocation->verdict_checksum(), true, generation);
 }
 
 bool FlashRegistry::set_rejected(const FlashAllocation* allocation, uword generation) {
   word offset, size;
   if (!allocation_range(allocation, &offset, &size)) return false;
-  return set_entry(offset, size, allocation->header_checksum(), false, generation);
+  return set_entry(offset, size, allocation->verdict_checksum(), false, generation);
 }
 
 #ifndef TOIT_ESP32

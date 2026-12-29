@@ -86,6 +86,12 @@ FlashAllocation::Header::Header(const void* memory,
   checksum_ = compute_checksum(memory);
 }
 
+uint32 FlashAllocation::verdict_checksum() const {
+  if (header_.has_verdict_bit()) return header_.checksum_;
+  return Utils::crc32(Header::FORMAT_MARKER, reinterpret_cast<const uint8*>(this),
+                      static_cast<size_t>(size_no_assets()));
+}
+
 word FlashAllocation::size() const {
   word size = size_no_assets();
   if (is_program()) {
