@@ -336,8 +336,9 @@ verification-epoch bump or slow-tier ESBMC re-runs.
 - [x] **T3.1 — Redesign Proved GC around Stateful Rust Heap Ownership & Object-Granular Scavenging**
   - **Correction (reviews of 2026-12-26, verified/gc/TRUSTED.md sections
     10 to 12, docs/sandbox-guarantee.md section 2.8):** of the entries
-    below, (1) `collect_sw_fl` and (3) `scavenge_minor` are proved
-    memory-safe only, not to be spec collections [after gc/sweep-fl-proof] [after gc/scavenger-fixes]; the minor
+    below, (1) `collect_sw_fl` is proved to be a spec collection
+    (`gc_equiv_trans` (2)) and (3) `scavenge_minor` is proved memory-safe
+    only, not to be a spec collection [after gc/scavenger-fixes]; the minor
     collection's derivation point `entry::derive_scavenge` assumes no heap
     well-formedness, no tiling (`rtiled`) and no remembered-set invariant
     [after gc/scavenger-fixes];

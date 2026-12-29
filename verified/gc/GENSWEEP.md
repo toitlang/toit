@@ -4,9 +4,9 @@
 
 The commit of 2026-12-26 (ce4e03ced) replaced both collections this
 document combines and removed the evacuation; the combined mode
-`rust-minor-sweep[-all]` now combines `scav_run::scavenge_minor` with
-`freelist::collect_sw_fl`, both proved memory-safe only
-(docs/sandbox-guarantee.md section 2.8). For this document, per section:
+`rust-minor-sweep[-all]` now combines `scav_run::scavenge_minor`, proved
+memory-safe only, with `freelist::collect_sw_fl`, proved to be a spec
+collection (docs/sandbox-guarantee.md section 2.8). For this document, per section:
 
 - Section 3 (the handover proofs, `gsweep::theorem_sw_next_minor`,
   `gnext::theorem_chain_after_sweep` and the others): the proofs still

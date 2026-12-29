@@ -1,7 +1,7 @@
 # Trusted base of the proved collector (verified/gc)
 
-A sentence tagged `[after BRANCH]` (here `[after gc/scavenger-fixes]` or
-`[after gc/sweep-fl-proof]`) describes the code without that branch and
+A sentence tagged `[after BRANCH]` (here `[after gc/scavenger-fixes]`)
+describes the code without that branch and
 changes when it is merged (docs/sandbox-guarantee.md section 2.8).
 
 Everything the collector's proof relies on without proving it. The
@@ -27,7 +27,7 @@ only shrink.
 | The C++ root obligation (section 5) | `sandbox_gc_roots`: the root array and the finalizer nodes are every reference the C++ holds into the process heap | one statement about the C++ runtime (a CONTRACTS.toml `[[assumption]]`: approved; the sweep's and minor collection's wording rewritten for the code of 2026-12-26); tested by `TOIT_SANDBOX_GC_VERIFY` (after every collection every root and every reference slot of a kept object is an object start on a kept page; nothing is poisoned) |
 | The finalizer pass (section 6) | the C++ acts on the verdicts; `weak_keys_maps`; the null object | the node array is what the C++ lists hold; the C++ unlinks, queues and frees as the verdicts say; weak-map keys are maps; `Ctx::null` is the program's null |
 | The tail bound and stack shrinking (section 7) | `tail::tiled` when `Ctx::tail`; `Ctx::smin`; `stack_copy_equiv` | the C++ gives each from-space page's used words and they are tiled by objects and one-word fillers; `smin` only decides how much a stack shrinks (any value is safe); the core reads a shrunk stack as the same state (the existing CONTRACTS.toml assumption) |
-| The VM's entry (section 10) | `entry::derive` (`external_body`, 18 `assume_new`): the crate's first derivation point, for both full collections; `toit_gc_collect_inplace` and, in the hosts' sweeping build, `toit_gc_collect_sweep` (plain Rust forwarders, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml; `sandbox_gc_sweep_verdicts` after a sweep, section 12). Only the compacting collection is proved to be a spec collection; the sweep is proved memory-safe only (section 12) |
+| The VM's entry (section 10) | `entry::derive` (`external_body`, 18 `assume_new`): the crate's first derivation point, for both full collections; `toit_gc_collect_inplace` and, in the hosts' sweeping build, `toit_gc_collect_sweep` (plain Rust forwarders, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml; `sandbox_gc_sweep_verdicts` after a sweep, section 12). The compacting collection and the sweep are proved to be spec collections (sections 10 and 12) |
 | The minor entry (section 11) | `entry::derive_scavenge` (`external_body`, 24 `assume_new`), `toit_gc_collect_minor`: the minor collection's derivation point, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts, default off) | the C++ hands over permissions satisfying `entry::entry_scav_ok` (S1-S5): no heap model; the minor collection is proved memory-safe only; what the C++ does with the results is `sandbox_gc_minor_verdicts` (verified/CONTRACTS.toml), known to be false after the fallback from `OutOfOldSpace` (D1, docs/sandbox-guarantee.md section 2.8) [after gc/scavenger-fixes] |
 | Not verified | `nopanic/` (C entry points for size measurements: `unsafe` extern calls, `assume_new` for the ghost arguments), `tests/` | measurement and tests only; nothing in the VM |
 
@@ -546,12 +546,14 @@ noted):
   TOIT_SANDBOX_RUST_GC_GEN the old pages also hold the objects minor
   collections promoted into such gaps and into their tails; the collector
   reads no word outside an object: `from_ok` constrains object words only,
-  and trace, places, update and slide go by mark bits; that the heap is
-  well formed after a sweep or a minor collection is not proved, since
-  neither is proved to be a spec collection, and after a minor
-  collection's fallback from `OutOfOldSpace` it is false (D1,
-  docs/sandbox-guarantee.md section 2.8) [after gc/scavenger-fixes]
-  [after gc/sweep-fl-proof]); `ctab` is `program->class_bits`, `sw` is
+  and trace, places, update and slide go by mark bits; after a sweep,
+  `sweepst::sw_fl_done` proves the swept heap well formed (`heap_ok`) and
+  its pages tiled up to their new tops (`freelist::rswept`), but E1 of the
+  next collection is assumed again (no derivation point takes it from the
+  previous result); that the heap is well formed after a minor collection
+  is not proved, since it is not proved to be a spec collection, and after
+  its fallback from `OutOfOldSpace` it is false (D1,
+  docs/sandbox-guarantee.md section 2.8) [after gc/scavenger-fixes]); `ctab` is `program->class_bits`, `sw` is
   `Stack::v2_array_word()`, `null` the program's null object, `smin` the
   C++ shrink room (the sweeping entry passes `usize::MAX`
   itself: no stack shrinks), `map_cid`, `list_cid`, `tomb_cid`, `large_cid` the
@@ -587,12 +589,37 @@ noted):
   is part of `sandbox_gc_roots`;
 - **E5, the new tops.** `nf >= 1` (a heap without pages is not collected:
   the glue gives it its first page), the `tused` table (`nf` words);
-- **E6, the sweep's FreeRun output buffer** (a sweep only; two of the 18
-  `assume_new`): if `runs_cap > 0`, at most `MAX_FREE_RUNS` (256) runs,
-  the permissions of `3 * runs_cap` words at `runs_out` and of the count
-  word `run_cnt_out`. The glue takes `3 * 256` words of its tables for it
-  (`rust_gc_words`), reviewed; no model-checker job covers it since the
-  `gc-rebuild` jobs were removed on 2026-12-26.
+- **E6, the free-run output buffer** (the sweeping entry only:
+  `entry::collect_inplace` passes `runs_cap = 0`, for which E6 says
+  nothing). If `runs_cap > 0`: `runs_out` is the address of `3 * runs_cap`
+  words and `run_cnt_out` the address of one word, both word-aligned, each
+  ending below the top of the address space, which the collection may
+  write (it never reads them, so their contents do not matter); the C++
+  owns them for the duration of the call, and they are distinct from each
+  other and from every other word E1-E5 describe (the heap's pages, the
+  mark and line words, the root and node arrays, the class table, the page,
+  mark, line and new-top tables); E3's exclusivity covers them. That the proof holds
+  separate permissions for these words is how it states this. `runs_cap <=
+  MAX_FREE_RUNS` (256) is part of E6 as well, but the verified caller
+  establishes it: `entry::collect_sweep` clamps the C++'s `runs_cap` to
+  `MAX_FREE_RUNS` before it calls `derive`.
+
+  The glue (src/sandbox_gc.cc): `runs_out` is `runs_buf = take(3 * 256)`
+  (l.1108), a slice of the heap's table block `TwoSpaceHeap::
+  rust_gc_tables_` (one `malloc`, `rust_gc_reserve`, l.507-521), which
+  `rust_gc_words` sizes with `3 * 256 + pages` words more under
+  TOIT_SANDBOX_RUST_GC_SWEEP (l.502-504: the run buffer and `kmap`);
+  `take` hands out consecutive slices of that block (l.1097), so the
+  buffer is distinct from the other tables, and, being `malloc`ed, from
+  the heap's chunks, their metadata, the class table and the C++'s root
+  and node structures. `runs_cap` is the constant 256 (l.1156).
+  `run_cnt_out` is `&run_cnt`, a local `uword` of
+  `SandboxRustCollector::collect` (l.1147), on the C++ stack and so
+  distinct from all of the above. After the call, in a VM built with
+  TOIT_SANDBOX_RUST_GC_GEN, `TwoSpaceHeap::rust_gen_after_full` reads
+  `run_cnt` and the first `3 * run_cnt` words (`runs_out_`, `run_cnt_`,
+  l.1229-1230; l.784-798); without that option they are not read. What the C++ does with
+  them is part of the assumption `sandbox_gc_sweep_verdicts`.
 
 **What the C++ does with the results**, the assumption
 **`sandbox_gc_verdicts`** (verified/CONTRACTS.toml): it writes every root
@@ -788,18 +815,27 @@ knobs were removed on 2026-12-26; their texts (SWEEP.md 6.1, EVACUATE.md
 | The entry | `entry::collect_sweep` (verified; it calls `entry::derive` with `smin = usize::MAX` and `runs_cap` clamped to 256), the forwarder `toit_gc_collect_sweep` (a plain Rust item, verified/TRUSTED.toml) | no new derivation point: `entry::derive`'s E1-E6 (section 10) |
 | After a sweep | `sandbox_gc_sweep_verdicts` (verified/CONTRACTS.toml) | what the C++ does with a sweep's results: the roots and verdicts as for `sandbox_gc_verdicts`, the pages with a non-zero new top kept, at most one page of top 0 kept, the others freed, mark bits cleared, the window and the waste updated, the FreeRuns recorded for the minor collection |
 
-**What is proved.** `freelist::collect_sw_fl` is proved memory-safe (as
-section 11 says of the minor collection) and its ensures bound the live
-words and the run count only. Inside, `sweep_pages_fl` proves
-`rswept_all`, `lw == tlive` and `free_run_valid` of every run it emits,
-but `collect_sw_fl` drops the trace's results and exports none of this,
-and `entry::collect_sweep`'s proof blocks are about its output loop
-only. No theorem has its result
-as a premise: `swbridge::lemma_sw_spec` requires `sweepst::sw_done`, which
-only `sweepst::collect_sw` ensures, and no product code calls
-`collect_sw`. The sweep is therefore not proved to be a spec collection
-(CONTRACTS.toml `gc_equiv_trans` (2); plan: docs/sandbox-guarantee.md
-section 2.8, U1) [after gc/sweep-fl-proof].
+**What is proved.** `freelist::collect_sw_fl` is proved memory-safe and
+functionally: its ensures is `sweepst::sw_fl_done` (every survivor at
+its address with the words of the heap the trace's weak-map and
+finalizer passes leave; the roots and finalizer nodes with
+`fin::fate`'s verdicts; the new tops with their zero sentinels; every
+page tiled up to its new top by the survivors, one-word fillers and
+FreeListRegions, `freelist::rswept`; the recorded FreeRuns dead gaps of
+at least 8 words below their page's new top, in (page, offset) order,
+`freelist::runs_swept`). `entry::collect_sweep`'s proof block obtains
+it and proves that the C++'s `runs_out[0..3 * *run_cnt_out)` holds the
+first `*run_cnt_out` of those runs (`entry::run_out`);
+`swbridge::lemma_sw_spec` turns `sw_fl_done` into the spec's
+collection, through the compaction's bridge
+(`bridge::lemma_spec_collection_core_ip_w`; CONTRACTS.toml
+`gc_equiv_trans` (2)). As for the compaction, this composition is read,
+not one checked theorem: the entry's C ABI ensures bounds only its
+result, and the bridge's spec-side premises come from the core.
+`sweepst::lemma_sw_fl_old` restates the runs for a following minor
+collection (`freelist::runs_free`, `runs_regions`, `rtiled`), for the
+page numbering of the call; the minor collection's entry does not
+require it yet.
 
 **The glue** (`sandbox_gc_sweep_verdicts`, the policy
 `rust_sweep_decide`, `rust_gen_after_full`) is reviewed and tested

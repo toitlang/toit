@@ -124,6 +124,14 @@ pub open spec fn entry_ok(d: Derived, rptr: *mut usize, rlen: usize, nptr: *mut 
             && wperm_ok(d.rcntp@, 0, run_cnt_out, 0))
 }
 
+/// Words `3 * k .. 3 * k + 3` of the free-run output buffer hold run `r` as
+/// `(page, off, len)`.
+pub open spec fn run_out(runp: Map<int, PointsTo<usize>>, k: int, r: FreeRun) -> bool {
+    &&& runp[3 * k].is_init() && runp[3 * k].value() == r.page
+    &&& runp[3 * k + 1].is_init() && runp[3 * k + 1].value() == r.off
+    &&& runp[3 * k + 2].is_init() && runp[3 * k + 2].value() == r.len
+}
+
 /// TRUSTED (derivation point 1 of 2): hands over a process heap satisfying
 /// `entry_ok` for a full collection (`collect_inplace` or `collect_sweep`).
 #[verifier::external_body]
@@ -231,6 +239,16 @@ pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
                         d.h, d.rv, d.nodes, Tracked(&mut st), Tracked(&ro),
                         Tracked(&mtp), d.mb, Tracked(&mut nm), Tracked(&mut tup)) {
         Some((lw, _mk)) => {
+            // THE STATEMENT (`sweepst::sw_fl_done`): every survivor in place
+            // with its contents, the finalizer and weak-map verdicts, the new
+            // tops, the pages region-swept, and the recorded runs dead gaps in
+            // (page, offset) order; `swbridge::lemma_sw_spec` takes it to the
+            // spec's `collection`.
+            let ghost runs_rec = runs_buf@.subrange(0, run_cnt as int);
+            proof {
+                assert(crate::sweepst::sw_fl_done(d.c, d.h@, crate::sweepst::sw_st(d.c, d.h@, _mk@, st.fp, st.rp, tup), rptr, d.rv@,
+                    d.nodes@, nm, ncb as int, nn as int, tused, _mk@, lw as int, runs_rec));
+            }
             if cap_clamped > 0 {
                 proof { lemma_w(); }
                 let out_n = if run_cnt <= cap_clamped { run_cnt } else { cap_clamped };
@@ -238,8 +256,11 @@ pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
                 while i < out_n
                     invariant
                         i <= out_n, out_n <= cap_clamped, cap_clamped <= MAX_FREE_RUNS,
+                        out_n <= run_cnt, run_cnt <= MAX_FREE_RUNS, runs_rec == runs_buf@.subrange(0, run_cnt as int),
                         runs_out@.addr + 3 * cap_clamped * W <= usize::MAX,
                         forall|k: int| 0 <= k < 3 * cap_clamped ==> #[trigger] wperm_ok(runp, k, runs_out, k),
+                        // The words written so far are the first `i` recorded runs.
+                        forall|k: int| 0 <= k < i ==> #[trigger] run_out(runp, k, runs_rec[k]),
                     decreases out_n - i,
                 {
                     let idx = 3 * i;
@@ -258,11 +279,25 @@ pub fn collect_sweep(base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, c
                         assert forall|k: int| 0 <= k < 3 * cap_clamped implies #[trigger] wperm_ok(runp, k, runs_out, k) by {
                             assert(wperm_ok(rp0, k, runs_out, k));
                         }
+                        assert(runs_buf@[i as int] == runs_rec[i as int]);
+                        assert forall|k: int| 0 <= k < i + 1 implies #[trigger] run_out(runp, k, runs_rec[k]) by {
+                            if k < i {
+                                assert(run_out(rp0, k, runs_rec[k]));
+                                assert(3 * k + 2 < idx);
+                            }
+                        }
                     }
                     i = i + 1;
                 }
                 proof { assert(wperm_ok(rcntp, 0, run_cnt_out, 0)); }
                 wr(run_cnt_out, 0, out_n, Ghost(0int), Tracked(&mut rcntp));
+                proof {
+                    // The runs handed to the C++ (`runs_out[0..3 * out_n)`, `*run_cnt_out`):
+                    // the first `out_n` recorded runs, themselves dead gaps of the swept
+                    // heap in (page, offset) order.
+                    assert(rcntp[0].is_init() && rcntp[0].value() == out_n);
+                    assert forall|k: int| 0 <= k < out_n implies #[trigger] run_out(runp, k, runs_rec[k]) by {}
+                }
             }
             lw + 1
         },

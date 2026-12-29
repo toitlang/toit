@@ -45,8 +45,6 @@ verified/gc/EVACUATE.md	toit_gc_collect_evacuate	The evacuating collection was r
 verified/gc/EVACUATE.md	TOIT_SANDBOX_RUST_GC_EVACUATE	The evacuating collection was removed from the VM on 2026-12-26
 # Status block: "The evacuating collection was removed from the VM on 2026-12-26 (commit ce4e03ced): <the removed parts>"; the list follows the colon.
 verified/gc/EVACUATE.md	collect_evacuate	The evacuating collection was removed from the VM on 2026-12-26
-# Status block: collect_sw is named as the replaced sweep; "proved memory-safe only" is about collect_sw_fl.
-verified/gc/SWEEP.md	collect_sw	replaced the sweep this document describes (`sweepst::collect_sw`
 # Load notes: "(no verdict in 1,800 s, a job removed on 2026-12-26)", 7 words after the name.
 verified/cxx/annotated/README.md	gc-rebuild	the retry would not have rescued `gc-rebuild-empty/LP64`
 # Load notes: the first of two mentions has no marker; the second has "(removed on 2026-12-26)".

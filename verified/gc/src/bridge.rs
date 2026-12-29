@@ -1433,7 +1433,9 @@ pub proof fn lemma_fin_rep_w(ap: Program2, cb: Seq<u16>, s: State2, c: Ctx, h: H
 /// and the globals and the process heap in the VM's layout representing the
 /// saved state, the collector's result renumbered is a collection of the
 /// spec from the saved state; its weak processing (reset maps, zapped
-/// arrays) is the spec's `zapped`.
+/// arrays) is the spec's `zapped`, and every object of the spec state after
+/// that step is represented by the same object of `hf` (`rep`: each word of
+/// the spec object is the word of `hf`'s object, under any address map).
 pub proof fn lemma_spec_collection_core_w(ap: Program2, cb: Seq<u16>, s: State2, n0: int,
                                           c: Ctx, h: H, hs: H, hw: H, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>,
                                           nodes: Seq<Node>, nodes2: Seq<Node>, nodesw: Seq<Node>, nm: Map<int, PointsTo<usize>>,
@@ -1466,6 +1468,7 @@ pub proof fn lemma_spec_collection_core_w(ap: Program2, cb: Seq<u16>, s: State2,
         let s2 = renamed(s1, ren, back);
         let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
         &&& zapped(ap, saved(s), s1)
+        &&& rep(s1.heap, hf, cb)
         &&& collection(ap, saved(s), s2)
         &&& heap_model_ok(s2.heap, a2, cb)
         &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
@@ -1545,6 +1548,7 @@ pub proof fn lemma_spec_collection_core_ip_w(ap: Program2, cb: Seq<u16>, s: Stat
         let s2 = renamed(s1, ren, back);
         let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
         &&& zapped(ap, saved(s), s1)
+        &&& rep(s1.heap, hf, cb)
         &&& collection(ap, saved(s), s2)
         &&& heap_model_ok(s2.heap, a2, cb)
         &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
