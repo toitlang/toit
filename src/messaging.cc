@@ -75,6 +75,12 @@ SystemMessage::SystemMessage(int type, int gid, int pid, MessageEncoder* encoder
     , pid_(pid)
     , data_(encoder->take_buffer()) {}
 
+SystemMessage::SystemMessage(int type, int gid, int pid, uint8* data)
+    : type_(type)
+    , gid_(gid)
+    , pid_(pid)
+    , data_(data) {}
+
 void SystemMessage::free_data_and_externals() {
   MessageDecoder::deallocate(data_);
   data_ = null;

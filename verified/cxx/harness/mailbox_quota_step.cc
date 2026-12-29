@@ -6,14 +6,15 @@
 // The invariant of a receiver's mailbox (mailbox_quota.h):
 //   * its counters are the charges of the queued messages: mailbox_count_
 //     and mailbox_bytes_ the number and the sizes of the system messages,
-//     restricted_count_ and restricted_bytes_ those of the messages from
-//     messaging-restricted senders; every queued system message has a
-//     nonnegative size (`charges_of`, `charges_ok`);
-//   * the restricted part is within the restricted quotas: at most qc
-//     messages and qb bytes, where every restricted message carries quotas
-//     0 < max_count <= qc, 0 < max_bytes <= qb (`quota_ok`; the
-//     hypothesis: process_send sets them from the sender's policy, whose
-//     untrusted defaults are positive);
+//     the share of each messaging-restricted sender group (shares_, one
+//     SenderShare per group with queued messages, here gids 1 and 2) those
+//     of the group's messages; every queued system message has a
+//     nonnegative size (`charges_of`, `charges_ok`, `shares_ok`);
+//   * each share is within its group's quotas: at most qc messages and qb
+//     bytes, where every restricted message carries quotas 0 < max_count
+//     <= qc, 0 < max_bytes <= qb (the hypothesis: process_send sets them
+//     from the sender's policy, whose untrusted defaults are positive), and
+//     at most the receiver's quotas where it has them (`quota_ok`);
 //   * the whole mailbox is within the receiver's quotas times
 //     RECEIVER_FACTOR plus the error replies' allowance, when the quota is
 //     positive and that bound representable (`total_ok`): at most
@@ -93,6 +94,11 @@ bool MessageDecoder::decode_rpc_reply_id(const uint8* message, int* id) {
   *id = value;
   return true;
 }
+SystemMessage::SystemMessage(int type, int gid, int pid, uint8* data)
+    : type_(type)
+    , gid_(gid)
+    , pid_(pid)
+    , data_(data) {}
 void SystemMessage::free_data_and_externals() { data_ = null; }
 #endif
 
@@ -106,7 +112,7 @@ static Message* queued_message() {
     notify->mark_queued();
     return notify;
   }
-  auto* system = new SystemMessage(SYSTEM_RPC_REQUEST, 1, 2, static_cast<uint8*>(nullptr));
+  auto* system = new SystemMessage(SYSTEM_RPC_REQUEST, nondet_bool() ? 1 : 2, 2, static_cast<uint8*>(nullptr));
   CXXV_ASSUME(system != nullptr);
   word size = nondet_word();
   CXXV_ASSUME(size >= 0);
@@ -163,7 +169,7 @@ int main() {
   receiver.messages_.tail_ = &receiver.messages_.anchor_;
   bool empty = nondet_bool();
   Message* head = nullptr;
-  Charges rest = {0, 0, 0, 0};
+  Charges rest = no_charges();
   ObjectNotifyMessage last(nullptr);
   if (!empty) {
     head = queued_message();
@@ -171,8 +177,10 @@ int main() {
     if (nondet_bool()) {
       rest.count = nondet_word();
       rest.bytes = nondet_word();
-      rest.restricted_count = nondet_word();
-      rest.restricted_bytes = nondet_word();
+      for (int k = 0; k < SHARE_GIDS; k++) {
+        rest.share_count[k] = nondet_word();
+        rest.share_bytes[k] = nondet_word();
+      }
       CXXV_ASSUME(charges_ok(rest));
       last.mark_queued();
       head->next_ = arbitrary_link();
@@ -182,11 +190,10 @@ int main() {
   Charges head_charges = charges_of(head);
   CXXV_ASSUME(sum_fits(head_charges, rest));
   Charges before = sum(head_charges, rest);
-  CXXV_ASSUME(quota_ok(before, qc, qb) && total_ok(before, count_quota, bytes_quota));
+  CXXV_ASSUME(quota_ok(before, qc, qb, count_quota, bytes_quota) && total_ok(before, count_quota, bytes_quota));
   receiver.mailbox_count_ = before.count;
   receiver.mailbox_bytes_ = before.bytes;
-  receiver.restricted_count_ = before.restricted_count;
-  receiver.restricted_bytes_ = before.restricted_bytes;
+  install_shares(receiver, before);
 
   // One operation.
   MessageFIFO::Element* old_tail = receiver.messages_.tail_;
@@ -225,8 +232,9 @@ int main() {
   } else {
     after = before;
   }
-  CXXV_ASSERT(same(counters(receiver), after), "the counters are the charges of the queued messages");
-  CXXV_ASSERT(quota_ok(counters(receiver), qc, qb),
+  CXXV_ASSERT(shares_ok(receiver) && same(counters(receiver), after),
+              "the counters are the charges of the queued messages");
+  CXXV_ASSERT(quota_ok(counters(receiver), qc, qb, count_quota, bytes_quota),
               "the restricted senders' messages stay within the restricted quotas");
   CXXV_ASSERT(total_ok(counters(receiver), count_quota, bytes_quota),
               "the mailbox stays within the receiver's quotas and the error replies' allowance");

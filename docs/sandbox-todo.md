@@ -302,6 +302,12 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     64-bit/32-bit `mailbox-quota-scope-test.toit`,
     `mailbox-flood-provider-test.toit`, and `rpc-reply-full-mailbox-test.toit`
     all **PASSED**.
+  - **Superseded (2026-12-29, branch fix/hardening-dec26):** the budget over
+    all receivers let a receiver that never drains take away everything a
+    sandbox could send (its prints, its service discovery, a provider's
+    replies to other clients). Replaced by one share per sender group and
+    receiver inside the receiver's bound (`SenderShare`,
+    docs/sandbox-policy.md, "Mailbox shares").
 
 - [x] **T2.5 — Verify `toit_v2_allocate_exception` in VeriFast (closing the last unrendered FFI contract)**
   - **Problem:** `gc_allocate_exception` (`src/interpreter_v2.cc`,

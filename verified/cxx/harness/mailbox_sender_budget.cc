@@ -1,12 +1,16 @@
 // Copyright (C) 2026 Toit contributors.
 
-// Sender-attributed outbound mailbox budgets (`MailboxBudget`):
-// 1. Outbound count and byte quotas of a messaging-restricted sender group are
-//    enforced cumulatively across distinct receivers, while a second restricted
-//    sender group's own budget is admitted independently at the same receiver.
-// 2. Releasing the sender group's reference while messages remain queued keeps
-//    the MailboxBudget live until the last queued message is removed, then
-//    frees it cleanly (--memory-leak-check).
+// The shares of messaging-restricted senders across receivers and sender
+// groups (Process::shares_, SenderShare):
+// 1. A sender group's quota is per receiver: sender A's message to
+//    receiver r2 is admitted against A's share of r2, whatever A has queued
+//    at r1 (a receiver that doesn't process its messages holds only A's
+//    share of its own mailbox), and a second sender group B is admitted at
+//    r1 against its own share, whatever A has queued there (no lockout).
+//    A second message of A to r1 is admitted against A's share of r1.
+// 2. Every share is freed with its group's last queued message: once the
+//    receivers drained their mailboxes they have no shares
+//    (--memory-leak-check: nothing allocated is left).
 
 #include "prelude.h"
 #ifdef CXXV_ESP32_CONFIG
@@ -38,21 +42,24 @@ static bool fits_sender(word used, word added, word limit) {
   return limit <= 0 || used + added <= limit;
 }
 
-static SystemMessage* make_restricted(int gid, int pid, word size, word max_count, word max_bytes,
-                                      MailboxBudget* budget) {
+static SystemMessage* make_restricted(int gid, int pid, word size, word max_count, word max_bytes) {
   auto* msg = new SystemMessage(SYSTEM_RPC_REQUEST, gid, pid, static_cast<uint8*>(nullptr));
   CXXV_ASSUME(msg != nullptr);
   msg->set_size(size);
   msg->set_restricted(max_count, max_bytes);
-  msg->set_sender_budget(budget);
   return msg;
+}
+
+static SenderShare* share_of(Process& p, int gid) {
+  SenderShare* share = p.shares_;
+  if (share != nullptr && share->gid != gid) share = share->next;
+  return share != nullptr && share->gid == gid ? share : nullptr;
 }
 
 int main() {
 #ifdef CXXV_ESP32_CONFIG
   cxxv_esp32_setup();
-  // Ensure the device floor permits the bounded test messages so we isolate
-  // sender-budget accounting across receivers.
+  // A floor that admits the messages: the subject here is the shares.
   CXXV_ASSUME(cxxv_sandbox_heap_floor_kb == 0);
 #else
   Flags::sandbox_heap_floor = 0;
@@ -62,6 +69,8 @@ int main() {
   static_assert(WORD_BIT_SIZE == CXXV_WORD_BITS, "counter width");
   vm.scheduler_ = &scheduler;
 
+  // Trusted receivers without mailbox quotas (the system process, a trusted
+  // provider): only the senders' quotas apply.
   PrimitivePolicy receiver_policy;
   receiver_policy.kind_ = PrimitivePolicy::TRUSTED;
   receiver_policy.quotas_.max_mailbox_messages = 0;
@@ -74,70 +83,61 @@ int main() {
   r1.messages_.tail_ = &r1.messages_.anchor_;
   r2.messages_.anchor_.next_ = nullptr;
   r2.messages_.tail_ = &r2.messages_.anchor_;
-
-  auto* budget_a = new MailboxBudget();
-  auto* budget_b = new MailboxBudget();
-  CXXV_ASSUME(budget_a != nullptr && budget_b != nullptr);
+  r1.shares_ = nullptr;
+  r2.shares_ = nullptr;
 
   word qa_count = nondet_word(), qa_bytes = nondet_word();
   word qb_count = nondet_word(), qb_bytes = nondet_word();
   CXXV_ASSUME(qa_count > 0 && qa_bytes > 0 && qb_count > 0 && qb_bytes > 0);
 
-  word s1 = nondet_word(), s2 = nondet_word(), sb = nondet_word();
-  CXXV_ASSUME(0 <= s1 && s1 <= 0x0fffffff && 0 <= s2 && s2 <= 0x0fffffff && 0 <= sb && sb <= 0x0fffffff);
+  word s1 = nondet_word(), s2 = nondet_word(), s3 = nondet_word(), sb = nondet_word();
+  CXXV_ASSUME(0 <= s1 && s1 <= 0x0fffffff && 0 <= s2 && s2 <= 0x0fffffff &&
+              0 <= s3 && s3 <= 0x0fffffff && 0 <= sb && sb <= 0x0fffffff);
 
-  SystemMessage* m1 = make_restricted(1, 11, s1, qa_count, qa_bytes, budget_a);
+  // Sender A (gid 1) to r1.
+  SystemMessage* m1 = make_restricted(1, 11, s1, qa_count, qa_bytes);
   bool ok1 = r1._append_message(m1, -1);
   bool exp1 = fits_sender(0, 1, qa_count) && fits_sender(0, s1, qa_bytes);
   if (!ok1) delete m1;
 
-  word used_count_a = ok1 ? 1 : 0;
-  word used_bytes_a = ok1 ? s1 : 0;
-
-  // Second message from sender A goes to a DIFFERENT receiver r2: still
-  // checked against sender A's cumulative outbound budget!
-  SystemMessage* m2 = make_restricted(1, 11, s2, qa_count, qa_bytes, budget_a);
+  // Sender A to a DIFFERENT receiver r2: its share of r2 is empty, whatever
+  // it queued at r1.
+  SystemMessage* m2 = make_restricted(1, 11, s2, qa_count, qa_bytes);
   bool ok2 = r2._append_message(m2, -1);
-  bool exp2 = fits_sender(used_count_a, 1, qa_count) && fits_sender(used_bytes_a, s2, qa_bytes);
+  bool exp2 = fits_sender(0, 1, qa_count) && fits_sender(0, s2, qa_bytes);
   if (!ok2) delete m2;
 
-  // Sender B sends to r1: checked against B's own budget, never starved by A!
-  SystemMessage* mb = make_restricted(2, 22, sb, qb_count, qb_bytes, budget_b);
+  // Sender B (gid 2) to r1: its own share, whatever A queued there.
+  SystemMessage* mb = make_restricted(2, 22, sb, qb_count, qb_bytes);
   bool okb = r1._append_message(mb, -1);
   bool expb = fits_sender(0, 1, qb_count) && fits_sender(0, sb, qb_bytes);
   if (!okb) delete mb;
 
-  word final_count_a = used_count_a + (ok2 ? 1 : 0);
-  word final_bytes_a = used_bytes_a + (ok2 ? s2 : 0);
-  CXXV_ASSERT(ok1 == exp1 && ok2 == exp2 && okb == expb &&
-              budget_a->count() == final_count_a && budget_a->bytes() == final_bytes_a &&
-              budget_b->count() == (okb ? 1 : 0) && budget_b->bytes() == (okb ? sb : 0),
-              "enforce sender outbound budget across all receivers without cross-sender starvation");
+  // Sender A to r1 again: against what A already has queued there.
+  word used_count_a = ok1 ? 1 : 0;
+  word used_bytes_a = ok1 ? s1 : 0;
+  SystemMessage* m3 = make_restricted(1, 11, s3, qa_count, qa_bytes);
+  bool ok3 = r1._append_message(m3, -1);
+  bool exp3 = fits_sender(used_count_a, 1, qa_count) && fits_sender(used_bytes_a, s3, qa_bytes);
+  if (!ok3) delete m3;
 
-  // Exercise both lifetime orders symbolically:
-  // - sender_exits_first == true: sender groups release their references while
-  //   messages remain queued in r1/r2 (no use-after-free, freed on last drain).
-  // - sender_exits_first == false: receivers drain first (sender budgets return
-  //   to zero), then sender groups release their references.
-  bool sender_exits_first = nondet_bool();
-  if (sender_exits_first) {
-    budget_a->release();
-    budget_b->release();
-  }
+  SenderShare* a1 = share_of(r1, 1);
+  SenderShare* a2 = share_of(r2, 1);
+  SenderShare* b1 = share_of(r1, 2);
+  word a1_count = (ok1 ? 1 : 0) + (ok3 ? 1 : 0);
+  word a1_bytes = (ok1 ? s1 : 0) + (ok3 ? s3 : 0);
+  CXXV_ASSERT(ok1 == exp1 && ok2 == exp2 && okb == expb && ok3 == exp3 &&
+              (a1_count == 0 ? a1 == nullptr : a1 != nullptr && a1->count == a1_count && a1->bytes == a1_bytes) &&
+              (ok2 ? a2 != nullptr && a2->count == 1 && a2->bytes == s2 : a2 == nullptr) &&
+              (okb ? b1 != nullptr && b1->count == 1 && b1->bytes == sb : b1 == nullptr),
+              "admit each sender group against its own share of each receiver");
 
+  // The receivers drain their mailboxes, in FIFO order.
   if (ok1) r1.remove_first_message();
   if (okb) r1.remove_first_message();
+  if (ok3) r1.remove_first_message();
   if (ok2) r2.remove_first_message();
 
-  CXXV_ASSERT(!r1.has_messages() && !r2.has_messages() &&
-              r1.restricted_count_ == 0 && r1.restricted_bytes_ == 0 &&
-              r2.restricted_count_ == 0 && r2.restricted_bytes_ == 0 &&
-              (sender_exits_first || (budget_a->count() == 0 && budget_a->bytes() == 0 &&
-                                      budget_b->count() == 0 && budget_b->bytes() == 0)),
-              "refund and release sender budgets as queued messages drain");
-
-  if (!sender_exits_first) {
-    budget_a->release();
-    budget_b->release();
-  }
+  CXXV_ASSERT(!r1.has_messages() && !r2.has_messages() && r1.shares_ == nullptr && r2.shares_ == nullptr,
+              "refund and free the shares as queued messages drain");
 }

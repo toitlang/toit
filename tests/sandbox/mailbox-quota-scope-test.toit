@@ -3,15 +3,22 @@
 // be found in the tests/LICENSE file.
 
 /**
-Verifies sender-attributed outbound mailbox quotas (`MailboxBudget`):
+The scope of the mailbox quotas of a sandbox (see "Quotas" and "Threats
+  tested" in docs/sandbox-policy.md): a messaging-restricted sender has a
+  share of each mailbox it may send to, counted per sender group and
+  receiver.
 
-1. A sandbox's mailbox quota (`max_mailbox_messages`, `max_mailbox_bytes`) is
-   a single outbound budget across ALL receivers (providers and the system
-   process): once sandbox A fills provider 0 with QUOTA messages, its total
-   outbound budget is exhausted and it can send 0 messages to provider 1.
-2. Each sandbox has its own `MailboxBudget`: sandbox A filling its outbound
-   quota at provider 0 does NOT starve sandbox B from sending its own QUOTA
-   messages to provider 0.
+1. A receiver that doesn't process its messages holds only the share of
+  the senders in its own mailbox: sandbox A fills two providers that
+  don't process their messages, each up to the quota, and can then still
+  print and use service discovery (both go to the system process). With
+  one budget per sender over all receivers (8d4f22061) the first stuck
+  provider held all of A's budget: A got nothing into the second provider,
+  and its print and its discovery threw QUOTA_EXCEEDED.
+2. One sender can't lock others out of a receiver: after A filled the
+  providers, sandbox B still gets its own quota into each of them. With
+  one count per receiver over all sandboxed senders (before 8d4f22061) B
+  got nothing in.
 */
 
 import expect show *
@@ -49,10 +56,8 @@ main arguments:
       (StuckProvider).install
       // Never process another message.
       while true: null
-    else if role == "a":
-      run-a
-    else if role == "b":
-      run-b
+    else if role == "a" or role == "b":
+      run-sandbox role
     else:
       throw "Unknown role: $role"
     return
@@ -93,14 +98,13 @@ fill pid/int -> int:
   expect-equals "QUOTA_EXCEEDED" exception
   return sent
 
-run-a:
-  // Outbound budget is shared across all receivers: filling the first
-  // provider exhausts our QUOTA, leaving 0 for the second provider.
+run-sandbox role/string:
+  // Each stuck provider takes our quota: the share of one receiver.
   counts := provider-pids.map: fill it
-  expect-equals [QUOTA, 0] counts
-
-run-b:
-  // Sandbox A's queued messages are charged to A's budget, not ours: we still
-  // get our full QUOTA across the providers.
-  counts := provider-pids.map: fill it
-  expect-equals [QUOTA, 0] counts
+  expect-equals [QUOTA, QUOTA] counts
+  // The stuck providers hold nothing of our share of the system process:
+  // printing and service discovery still work.
+  print "$role: printing after filling both providers"
+  discovery := ServiceDiscoveryServiceClient
+  discovery.open
+  discovery.close

@@ -128,41 +128,6 @@ class Message : public MessageFIFO::Element {
   bool is_system() const { return message_type() == MESSAGE_SYSTEM; }
 };
 
-// Refcounted sender-attributed outbound mailbox budget shared by a
-// messaging-restricted ProcessGroup and all of its in-flight SystemMessages
-// across every receiver's mailbox. All counter and refcount updates run under
-// OS::process_mutex().
-class MailboxBudget {
- public:
-  MailboxBudget() {}
-
-  word count() const { return count_; }
-  word bytes() const { return bytes_; }
-
-  void charge_and_retain(word size) {
-    refs_++;
-    count_++;
-    bytes_ += size;
-  }
-
-  void refund_and_release(word size) {
-    ASSERT(count_ > 0 && bytes_ >= size && refs_ > 0);
-    count_--;
-    bytes_ -= size;
-    release();
-  }
-
-  void release() {
-    ASSERT(refs_ > 0);
-    if (--refs_ == 0) delete this;
-  }
-
- private:
-  word refs_ = 1;
-  word count_ = 0;
-  word bytes_ = 0;
-};
-
 class SystemMessage : public Message {
  public:
   // Some system messages that are created from within the VM.
@@ -177,8 +142,7 @@ class SystemMessage : public Message {
   // the VM. No process may send them, whatever its policy.
   static bool is_scheduler_type(int type) { return type == TERMINATED || type == SPAWNED; }
 
-  SystemMessage(int type, int gid, int pid, uint8* data)
-      : type_(type), gid_(gid), pid_(pid), data_(data) {}
+  SystemMessage(int type, int gid, int pid, uint8* data);
   SystemMessage(int type, int gid, int pid, MessageEncoder* encoder);
   SystemMessage(int type, int gid, int pid) : type_(type), gid_(gid), pid_(pid), data_(null) {}
   virtual ~SystemMessage() override { free_data_and_externals(); }
@@ -206,8 +170,6 @@ class SystemMessage : public Message {
     restricted_max_count_ = max_count;
     restricted_max_bytes_ = max_bytes;
   }
-  MailboxBudget* sender_budget() const { return sender_budget_; }
-  void set_sender_budget(MailboxBudget* budget) { sender_budget_ = budget; }
 
   // Free the encoded buffer and but keep any external memory areas that it references.
   // This is used after succesfully decoding a message and thus taking ownership of such
@@ -229,7 +191,6 @@ class SystemMessage : public Message {
   bool restricted_ = false;
   word restricted_max_count_ = 0;
   word restricted_max_bytes_ = 0;
-  MailboxBudget* sender_budget_ = null;
 };
 
 class ObjectNotifyMessage : public Message {

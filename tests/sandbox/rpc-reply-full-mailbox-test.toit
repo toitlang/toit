@@ -6,16 +6,19 @@
 A sandbox can't make the reply of a sandboxed provider fail and with it
   take the provider down (see "Threats tested" in docs/sandbox-policy.md).
 
-With sender-attributed outbound mailbox quotas, each sandboxed sender has
-  its own outbound budget, so X filling X's budget never starves Y at an
-  unlimited receiver. A receiver with a bounded mailbox quota (4x its
-  `mailbox-messages` policy quota), however, can still have its total
-  receiver mailbox filled while it is not draining messages. While client
-  T spins without processing messages, X fills T's receiver mailbox up to
-  T's total receiver capacity, and then Y answers a request of T. Y's
-  reply hits T's full receiver mailbox and fails with QUOTA_EXCEEDED.
-  Before the fix, the exception escaped the RPC processing task of Y's
-  broker and terminated Y, so X took Y's service away from T.
+Sandboxes X and Y both provide a service (their launch policy grants it)
+  to the trusted client T, so both may send to T. Each messaging-restricted
+  sender group has its own share of T's mailbox: at most its own quota
+  and, since T has a mailbox quota, at most T's quota (a quarter of T's
+  mailbox, which holds 4 x T's quota). While T doesn't process its
+  messages (it spins), X fills its share of T's mailbox; that takes
+  nothing from Y's share (before the shares, one count over all sandboxed
+  senders, X locked Y out). Y then fills its own share and answers a
+  request of T: Y's reply doesn't fit and fails with QUOTA_EXCEEDED.
+  Before the broker caught that, the exception escaped the RPC processing
+  task of Y's broker and terminated Y, so X could take Y's service away
+  from T (when X's messages filled the mailbox that all sandboxed senders
+  shared).
 
 Now Y's broker retries the reply (it is a sandbox, so it is slowed down,
   not T): Y keeps serving the driver, and when T processes its messages
@@ -35,10 +38,8 @@ import system.services show ServiceSelector ServiceProvider ServiceHandler Servi
 
 ROLE-KEY ::= "role"
 USER-MESSAGE-TYPE ::= 100
-// T's total receiver mailbox capacity is RECEIVER_FACTOR (4) * T-QUOTA = 16.
-// X and Y have SENDER-QUOTA = 32 so X can queue 16 messages in T and still
-// send its RPC reply back to the driver without exhausting X's own outbound
-// budget.
+// T's mailbox holds RECEIVER_FACTOR (4) x T-QUOTA messages; the share of
+// each of X and Y is min(SENDER-QUOTA, T-QUOTA) = T-QUOTA of them.
 T-QUOTA ::= 4
 RECEIVER-CAPACITY ::= 16
 SENDER-QUOTA ::= 32
@@ -179,9 +180,9 @@ run-t dir/string -> none:
   while not file.is-file "$dir/continue": null
   expect-null (with-timeout --ms=20_000: done.get)
   expect-equals ANSWER result
-  // The messages of X. The message Y tried to send before it replied
+  // The messages of X and Y. The message Y tried to send before it replied
   // didn't fit.
-  expect-equals RECEIVER-CAPACITY sink.received
+  expect-equals (2 * T-QUOTA) sink.received
   print "T got the reply"
 
 wait-for path/string -> none:
@@ -211,8 +212,10 @@ run-driver:
     t := containers.start containers.current {ROLE-KEY: "t", "dir": dir}
         --quotas=T-QUOTAS
     wait-for "$dir/spinning"
-    // T doesn't process its messages: X fills T's receiver mailbox.
-    expect-equals RECEIVER-CAPACITY x.fill
+    // T doesn't process its messages: X fills its share of T's mailbox,
+    // which leaves Y's share alone. Y fills its own share.
+    expect-equals T-QUOTA x.fill
+    expect-equals T-QUOTA y.fill
     // Y answers T's pending request. Its reply doesn't fit.
     expect-equals "QUOTA_EXCEEDED" y.release
     // Y is still alive and serves other clients.

@@ -5,26 +5,49 @@
 
 #pragma once
 
-// What a message charges to its receiver's counters.
+// The messaging-restricted sender groups of these harnesses: gids 1 and 2
+// (SHARE_GIDS), so that a mailbox holds up to two shares.
+static const int SHARE_GIDS = 2;
+
+// What a message charges to its receiver's counters: one message and its
+// size to the whole mailbox, and, from a messaging-restricted sender, the
+// same to the share of the sender's group (share_count[gid - 1],
+// share_bytes[gid - 1]).
 struct Charges {
-  word count, bytes, restricted_count, restricted_bytes;
+  word count, bytes;
+  word share_count[SHARE_GIDS], share_bytes[SHARE_GIDS];
 };
 
-static Charges charges_of(Message* message) {
-  Charges none = {0, 0, 0, 0};
-  if (message == nullptr || !message->is_system()) return none;
-  auto* system = static_cast<SystemMessage*>(message);
-  word size = system->size();
-  bool restricted = system->is_restricted();
-  Charges result = {1, size, restricted ? 1 : 0, restricted ? size : 0};
+static Charges no_charges() {
+  Charges result = {0, 0, {0, 0}, {0, 0}};
   return result;
 }
 
-// The charges of any part of a mailbox: nonnegative, the restricted part
-// inside the whole.
+static Charges charges_of(Message* message) {
+  Charges result = no_charges();
+  if (message == nullptr || !message->is_system()) return result;
+  auto* system = static_cast<SystemMessage*>(message);
+  word size = system->size();
+  result.count = 1;
+  result.bytes = size;
+  if (system->is_restricted()) {
+    // The harnesses' restricted messages come from gid 1 or 2.
+    int k = system->gid() == 1 ? 0 : 1;
+    result.share_count[k] = 1;
+    result.share_bytes[k] = size;
+  }
+  return result;
+}
+
+// The charges of any part of a mailbox: nonnegative, the shares inside
+// the whole, a share without messages empty.
 static bool charges_ok(Charges c) {
-  return 0 <= c.restricted_count && c.restricted_count <= c.count &&
-         0 <= c.restricted_bytes && c.restricted_bytes <= c.bytes;
+  if (c.count < 0 || c.bytes < 0) return false;
+  for (int k = 0; k < SHARE_GIDS; k++) {
+    if (c.share_count[k] < 0 || c.share_bytes[k] < 0) return false;
+    if (c.share_count[k] == 0 && c.share_bytes[k] != 0) return false;
+  }
+  return c.share_count[0] <= c.count - c.share_count[1] && c.share_bytes[0] <= c.bytes - c.share_bytes[1];
 }
 
 static bool sum_fits(Charges a, Charges b) {
@@ -33,23 +56,93 @@ static bool sum_fits(Charges a, Charges b) {
 
 static Charges sum(Charges a, Charges b) {
   Charges result = {a.count + b.count, a.bytes + b.bytes,
-                    a.restricted_count + b.restricted_count, a.restricted_bytes + b.restricted_bytes};
+                    {a.share_count[0] + b.share_count[0], a.share_count[1] + b.share_count[1]},
+                    {a.share_bytes[0] + b.share_bytes[0], a.share_bytes[1] + b.share_bytes[1]}};
   return result;
 }
 
 static bool same(Charges a, Charges b) {
   return a.count == b.count && a.bytes == b.bytes &&
-         a.restricted_count == b.restricted_count && a.restricted_bytes == b.restricted_bytes;
+         a.share_count[0] == b.share_count[0] && a.share_bytes[0] == b.share_bytes[0] &&
+         a.share_count[1] == b.share_count[1] && a.share_bytes[1] == b.share_bytes[1];
 }
 
+// The list of shares of a mailbox: at most one share per group of gid 1
+// or 2, each with a queued message (a share is freed with its group's last
+// message).
+static bool shares_ok(Process& p) {
+  bool seen[SHARE_GIDS] = {false, false};
+  SenderShare* share = p.shares_;
+  for (int i = 0; i <= SHARE_GIDS; i++) {
+    if (share == nullptr) return true;
+    if (share->gid != 1 && share->gid != 2) return false;
+    int k = share->gid - 1;
+    if (seen[k] || share->count <= 0) return false;
+    seen[k] = true;
+    share = share->next;
+  }
+  return false;
+}
+
+static SenderShare* share_of(Process& p, int gid) {
+  SenderShare* share = p.shares_;
+  for (int i = 0; i < SHARE_GIDS; i++) {
+    if (share == nullptr || share->gid == gid) return share;
+    share = share->next;
+  }
+  return share != nullptr && share->gid == gid ? share : nullptr;
+}
+
+// The counters of a mailbox whose shares are shares_ok.
 static Charges counters(Process& p) {
-  Charges result = {p.mailbox_count_, p.mailbox_bytes_, p.restricted_count_, p.restricted_bytes_};
+  Charges result = no_charges();
+  result.count = p.mailbox_count_;
+  result.bytes = p.mailbox_bytes_;
+  for (int k = 0; k < SHARE_GIDS; k++) {
+    SenderShare* share = share_of(p, k + 1);
+    if (share != nullptr) {
+      result.share_count[k] = share->count;
+      result.share_bytes[k] = share->bytes;
+    }
+  }
   return result;
 }
 
-// The restricted part within the restricted quotas.
-static bool quota_ok(Charges c, word qc, word qb) {
-  return charges_ok(c) && c.restricted_count <= qc && c.restricted_bytes <= qb;
+// The shares as a mailbox with charges [c] has them, in either order.
+static void install_shares(Process& p, Charges c) {
+  SenderShare* shares[SHARE_GIDS] = {nullptr, nullptr};
+  for (int k = 0; k < SHARE_GIDS; k++) {
+    if (c.share_count[k] == 0) continue;
+    shares[k] = new SenderShare();
+    CXXV_ASSUME(shares[k] != nullptr);
+    shares[k]->gid = k + 1;
+    shares[k]->count = c.share_count[k];
+    shares[k]->bytes = c.share_bytes[k];
+    shares[k]->next = nullptr;
+  }
+  bool second_first = nondet_bool();
+  SenderShare* first = shares[second_first ? 1 : 0];
+  SenderShare* second = shares[second_first ? 0 : 1];
+  if (first == nullptr) {
+    p.shares_ = second;
+  } else {
+    first->next = second;
+    p.shares_ = first;
+  }
+}
+
+// Each share within its group's quotas (every restricted message carries
+// quotas 0 < max_count <= qc, 0 < max_bytes <= qb) and within the
+// receiver's quotas when it has them: one group takes at most a
+// RECEIVER_FACTOR-th of a bounded mailbox.
+static bool quota_ok(Charges c, word qc, word qb, word count_quota, word bytes_quota) {
+  if (!charges_ok(c)) return false;
+  for (int k = 0; k < SHARE_GIDS; k++) {
+    if (c.share_count[k] > qc || c.share_bytes[k] > qb) return false;
+    if (count_quota > 0 && c.share_count[k] > count_quota) return false;
+    if (bytes_quota > 0 && c.share_bytes[k] > bytes_quota) return false;
+  }
+  return true;
 }
 
 // The whole mailbox within the receiver's quotas and the error replies'
@@ -65,12 +158,12 @@ static bool total_ok(Charges c, word count_quota, word bytes_quota) {
 }
 
 // A system message as a sender sends it: a request, or a reply, of any
-// size; from a messaging-restricted sender it carries that sender's quotas
-// (the hypothesis: positive, at most qc and qb). With CXXV_REPLY_NOTICE a
-// reply whose id the receiver decodes (encoded by the VM's encoder; any
-// id: the quotas do not depend on it), so that its refusal makes an error
-// reply; otherwise its data is null (queue_reply_notice_locked returns at
-// its data check).
+// size; from a messaging-restricted sender (of gid 1 or 2) it carries that
+// sender's quotas (the hypothesis: positive, at most qc and qb). With
+// CXXV_REPLY_NOTICE a reply whose id the receiver decodes (encoded by the
+// VM's encoder; any id: the quotas do not depend on it), so that its
+// refusal makes an error reply; otherwise its data is null
+// (queue_reply_notice_locked returns at its data check).
 static SystemMessage* incoming_message(word qc, word qb) {
   bool reply = nondet_bool();
   uint8* data = nullptr;
@@ -79,7 +172,8 @@ static SystemMessage* incoming_message(word qc, word qb) {
   word encoded = 0;
   data = MessageEncoder::encode_rpc_error_reply(7, "", &encoded);
 #endif
-  auto* message = new SystemMessage(reply ? SYSTEM_RPC_REPLY : SYSTEM_RPC_REQUEST, 1, 2, data);
+  int gid = nondet_bool() ? 1 : 2;
+  auto* message = new SystemMessage(reply ? SYSTEM_RPC_REPLY : SYSTEM_RPC_REQUEST, gid, 2, data);
   CXXV_ASSUME(message != nullptr);
   message->set_size(nondet_word());
   if (nondet_bool()) {
