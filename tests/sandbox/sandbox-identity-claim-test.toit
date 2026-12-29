@@ -24,6 +24,12 @@
 //   its configuration (a server, a role) from its assets ran with the
 //   attacker's configuration on the victim's data.
 //
+// S. The stamp where two images can still have one id: a trusted installer
+//   installs H2 (V's id in its header, not checked on that path) at V's old
+//   offset and runs it. It gets another stamp (the stamp covers the
+//   assets), so not V's stored data. (Part B no longer reaches the stamp:
+//   H2 is refused at the install.)
+//
 // Runs the driver storage-identity-driver.toit in child VMs, each run a
 // boot on a flash registry file, without address-space randomization
 // (setarch -R), as sandbox-storage-identity-test.toit.
@@ -135,6 +141,28 @@ main args:
       // id): H2 can't run under V's id at all.
       expect (output.contains "install failed $patched-h2: INVALID_IMAGE_ID")
     expect-not (output.contains "secret-of-victim")
+
+    // S. The same through the trusted install path, run trusted.
+    output = boot.call "s.registry" ["install", image-v]
+    offset-v := header-offset "$dir/s.registry" id-v
+    output = boot.call "s.registry" ["run", id-v]
+    expect (output.contains "victim wrote the secret")
+    stamp-v = stamp-of output id-v
+    boot.call "s.registry" ["uninstall", id-v]
+    // The registry picks a random suitable hole (V's old place or the
+    // space after the provider's bucket): installed again until H2 is at
+    // V's old offset.
+    attempts := 0
+    while true:
+      output = boot.call "s.registry" ["install-trusted", patched-h2]
+      expect (output.contains "installed $patched-h2: $id-v")
+      if (header-offset "$dir/s.registry" id-v) == offset-v: break
+      expect ++attempts < 20
+      boot.call "s.registry" ["uninstall", id-v]
+    output = boot.call "s.registry" ["run-trusted", id-v]
+    expect-not-equals stamp-v (stamp-of output id-v)
+    expect (output.contains "attack sees: token=null")
+    expect-not (output.contains "secret-of-victim")
   print "sandbox-identity-claim-test OK"
 
 installed-id output/string image/string -> string:
@@ -142,6 +170,19 @@ installed-id output/string image/string -> string:
 
 stamp-of output/string id/string -> string:
   return ((output.split "stamp $id: ")[1].split "\n")[0].trim
+
+/**
+The offset of the allocation whose header holds the image id $id in the
+  flash registry file $path (a header starts a flash page; the id follows
+  the marker and the checksum).
+*/
+header-offset path/string id/string -> int:
+  bytes := file.read-contents path
+  needle := uuid-bytes id
+  for page := 0; page + 4096 <= bytes.size; page += 4096:
+    if bytes[page..page + 4] == #[0xce, 0xfa, 0xad, 0xde] and bytes[page + 8..page + 24] == needle:
+      return page
+  throw "no allocation with id $id"
 
 uuid-bytes id/string -> ByteArray:
   hex := id.replace --all "-" ""

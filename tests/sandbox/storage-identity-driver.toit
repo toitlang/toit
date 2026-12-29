@@ -12,6 +12,8 @@
 //     "sandbox-storage", then starts each image ID in turn as a sandbox that
 //     may use the service, and prints its group id, its install stamp (if
 //     it still runs when asked) and its exit code.
+//   run-trusted ID...: the same, but starts the images trusted (images
+//     installed trusted only).
 //   uninstall ID: uninstalls the image.
 //   gpio GRANTED ID...: runs the GPIO provider (mock hardware) with pin 5
 //     granted to the image GRANTED, then starts each image ID in turn.
@@ -31,10 +33,12 @@ import ...services.sandbox_storage.storage_service show
 hex bytes/ByteArray -> string:
   return (List bytes.size: "$(%02x bytes[it])").join ""
 
-start-and-report id/string arguments/List services/List -> none:
-  container := containers.start (uuid.Uuid.parse id) arguments
-      --untrusted
-      --services=services
+start-and-report id/string arguments/List services/List --trusted/bool=false -> none:
+  container := trusted
+      ? containers.start (uuid.Uuid.parse id) arguments
+      : containers.start (uuid.Uuid.parse id) arguments
+          --untrusted
+          --services=services
   print "gid $id: $container.gid"
   identity/ContainerIdentity? := containers.identity-of container.gid
   if identity: print "stamp $id: $(hex identity.stamp)"
@@ -60,7 +64,7 @@ main args:
   else if command == "uninstall":
     containers.uninstall (uuid.Uuid.parse args[1])
     print "uninstalled $args[1]"
-  else if command == "run":
+  else if command == "run" or command == "run-trusted":
     // As services/sandbox_storage/main.toit does without a configuration.
     backing := BucketStorageBacking (storage.Bucket.open --scheme="flash" --path="sandbox-storage")
     provider := SandboxStorageProvider --backing=backing --default-quota=StorageQuota
@@ -68,6 +72,7 @@ main args:
     try:
       args[1..].do: | id/string |
         start-and-report id [] [SandboxStorageService.SELECTOR.uuid]
+            --trusted=(command == "run-trusted")
     finally:
       provider.uninstall
   else if command == "gpio":
