@@ -42,7 +42,9 @@
 #               mutants removed fail; a stale entry fails; a missing group
 #               entry fails; a mutant whose options match no job fails; no
 #               ledger fails; run.sh --list fails for a model-checker mutant
-#               whose text does not apply once.
+#               whose text does not apply once;
+#               a model-checker mutant that changes nothing its job
+#               compiles fails.
 # Exit status: 0 when the coverage is complete (and the self-tests detect
 # what they must); 1 otherwise.
 
@@ -207,5 +209,24 @@ list_self_test() {  # NAME FROM EXPECTED-STATUS EXPECTED-TEXT
 list_self_test list-applies '#include "entry_points.h"' 0 "^list-self-test/LP64"$'\t'"fast"$'\t'"mutant"
 list_self_test list-dropped '#include "' 1 "^FAIL  run.sh --list: selected but not listed: list-self-test/LP64$"
 rm -rf "$planted"
+# A mutant that changes nothing that its job compiles (a comment's text) must
+# fail before the checker runs (run.sh's mutant_changes; RUN_PLANTED_MUTANT
+# plants it, RUN_MUTANT_INPUTS=1 makes the listing compare and record the
+# answer). It is then not listed: the listing drops what a job prints, the
+# refusal's FAIL line too (a run prints it). A real mutant of the same job
+# changes its input and is listed.
+noop_self_test() {  # NAME FILTER EXPECTED-ANSWER LISTED(0|1)
+  ACXX_WORK="$WORK/noop-$1" RUN_PLANTED_MUTANT=1 RUN_MUTANT_INPUTS=1 "$ANNOTATED_DIR/run.sh" --list "$2" > "$WORK/self-$1.log" 2>&1
+  local listed=0
+  grep -qP "^\Q$2\E\t" "$WORK/self-$1.log" && listed=1
+  if grep -qxF "$2"$'\t'"$3" "$WORK/noop-$1/list/mutant-inputs.tsv" && [ $listed = "$4" ]; then
+    echo "self-test ok    mutation-coverage: $1"
+  else
+    echo "self-test FAIL  mutation-coverage: $1 (expected $2 $3, listed: $4; see $WORK/self-$1.log)"
+    self_failures=$((self_failures + 1))
+  fi
+}
+noop_self_test noop-refused planted-mutant-changes-nothing/LP64 unchanged 0
+noop_self_test noop-compared fresh-stack-old-tag/LP64 changed 1
 [ $self_failures -eq 0 ] || status=1
 exit $status

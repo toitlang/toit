@@ -522,6 +522,7 @@ if [ $LIST = 1 ]; then
   # (fields tab-separated; a tab or newline inside a field as \t, \n).
   VF_LIST="$ACXX_WORK/verifast.tsv"
   MC_MUTANT_LIST="$ACXX_WORK/mutants.tsv"
+  : > "$ACXX_WORK/mutant-inputs.tsv"
   : > "$VF_LIST"
   : > "$MC_MUTANT_LIST"
   list_fields() {
@@ -1012,6 +1013,46 @@ cpp_equivalence() {
   fi
   return $status
 }
+# mutant_input COMMAND...: the hash of what the checker reads for this ESBMC
+# command line: its harness preprocessed (with Clang, as ESBMC does) with the
+# command's own options, without line numbers (a mutant that removes a line
+# would otherwise differ in the messages of the assertions below it).
+mutant_input() {
+  local w harness="" options=() text
+  for w in "$@"; do
+    case "$w" in
+      ../harness/*) harness="$w" ;;
+      -I*|-D*|-W*|-funsigned-char) options+=("$w") ;;
+      --32) options+=(-m32) ;;
+    esac
+  done
+  [ -n "$harness" ] || return 1
+  text=$(clang++ -x c++ -std=c++11 -E -P -w -Wno-builtin-macro-redefined "${options[@]}" -D__LINE__=0 "$harness" 2> /dev/null) || return 1
+  sha256sum <<< "$text" | cut -c1-16
+}
+# mutant_changes NAME PLAIN MUTATED: whether a mutant changes what its job
+# checks: its input (mutant_input) against the same job's on the unmutated
+# source, prepared in the same directories. A mutation of text that the job's
+# options compile out (or of a comment) leaves the input as it was: such a
+# mutant can not be killed, whatever the job checks, and FAILs here (without
+# a run of the checker). Every run of a mutant asks; --list asks with
+# RUN_MUTANT_INPUTS=1 (every mutant, also of the slow tiers) and records the
+# answers in $ACXX_WORK/list/mutant-inputs.tsv: NAME, and changed, unchanged
+# or unknown.
+MUTANT_INPUTS=1
+[ $LIST = 1 ] && MUTANT_INPUTS="${RUN_MUTANT_INPUTS:-0}"
+mutant_changes() {
+  local name="$1" result=changed
+  if [ -z "$2" ] || [ -z "$3" ]; then
+    result=unknown
+    printf 'FAIL  %-40s %s\n' "$name" "its input does not preprocess, so whether the mutant changes it is not known"
+  elif [ "$2" = "$3" ]; then
+    result=unchanged
+    printf 'FAIL  %-40s %s\n' "$name" "the mutant changes nothing: its input is the unmutated job's (the mutated text is not compiled with these options)"
+  fi
+  [ $LIST = 1 ] && printf '%s\t%s\n' "$name" "$result" >> "$ACXX_WORK/mutant-inputs.tsv"
+  [ $result = changed ]
+}
 # cpp_violation NAME ABI BITS HARNESS FILE PROPERTY FROM TO [ESBMC OPTIONS...]:
 # a mutant of a model-checker job. Runs HARNESS on a copy of src/ (links,
 # under $ACXX_WORK/mutant-src) in which FILE (relative to src/) has its one
@@ -1033,20 +1074,36 @@ cpp_violation() {
   local src="$ACXX_WORK/mutant-src/$job-$tag"
   rm -rf "$src"
   mkdir -p "$src" && cp -rs "$REPO_ROOT/src" "$src/src" && rm "$src/src/$file" || return 1
-  FROM="$from" TO="$to" perl -0pe '$n = s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 1) }' \
-    "$REPO_ROOT/src/$file" > "$src/src/$file" || { echo "FAIL  $name: the mutation does not apply once to src/$file"; return 1; }
-  # MUTANT_PREPARE: a command (words; {SRC} stands for the mutated copy of
-  # src/) that makes the job's other inputs from the mutated sources.
-  if [ -n "${MUTANT_PREPARE:-}" ]; then
-    local word prepare=()
-    for word in $MUTANT_PREPARE; do prepare+=("${word//\{SRC\}/$src/src}"); done
-    "${prepare[@]}" || { echo "FAIL  $name: $MUTANT_PREPARE failed"; return 1; }
-  fi
   local CXXV_SRC="$src/src"
   source ../env.sh
   local log="$ACXX_WORK/logs/$job-$tag.log"
   local command=("$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE
     "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@")
+  # MUTANT_PREPARE: a command (words; {SRC} stands for the mutated copy of
+  # src/) that makes the job's other inputs from the mutated sources;
+  # MUTANT_PREPARE_PLAIN: the same for the unmutated ones, when it differs.
+  local word prepare=() prepare_plain=()
+  for word in ${MUTANT_PREPARE:-}; do prepare+=("${word//\{SRC\}/$src/src}"); done
+  for word in ${MUTANT_PREPARE_PLAIN:-${MUTANT_PREPARE:-}}; do prepare_plain+=("${word//\{SRC\}/$src/src}"); done
+  # First the unmutated input, in the same directories (mutant_changes); a
+  # preparation may change the copy of src/, so the mutant gets a new one.
+  local plain=""
+  if [ "$MUTANT_INPUTS" = 1 ]; then
+    cp "$REPO_ROOT/src/$file" "$src/src/$file" || return 1
+    if [ ${#prepare_plain[@]} -eq 0 ] || "${prepare_plain[@]}"; then
+      plain=$(mutant_input "${command[@]}")
+    else
+      echo "${prepare_plain[*]} failed on the unmutated source" >&2
+    fi
+    rm -rf "$src"
+    mkdir -p "$src" && cp -rs "$REPO_ROOT/src" "$src/src" && rm "$src/src/$file" || return 1
+  fi
+  FROM="$from" TO="$to" perl -0pe '$n = s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 1) }' \
+    "$REPO_ROOT/src/$file" > "$src/src/$file" || { echo "FAIL  $name: the mutation does not apply once to src/$file"; return 1; }
+  if [ ${#prepare[@]} -gt 0 ]; then "${prepare[@]}" || { echo "FAIL  $name: $MUTANT_PREPARE failed"; return 1; }; fi
+  if [ "$MUTANT_INPUTS" = 1 ]; then
+    mutant_changes "$name" "$plain" "$(mutant_input "${command[@]}")" || return 1
+  fi
   mc_run "$name" "$log" "${command[@]}"
   local detail=""
   if [ "$MC_VERDICT" = pass ]; then
@@ -1994,6 +2051,13 @@ spawn cpp_violation fresh-stack-old-tag ILP32 32 fresh_stack program.h \
   "initialize all slots on every successful format-2 reservation" \
   "bytecodes.data()[2] == 'C' && bytecodes.data()[3] == '3';" "bytecodes.data()[2] == 'C' && bytecodes.data()[3] == '2';" \
   --unwind 10
+# (mutation-check.sh --self-test only, RUN_PLANTED_MUTANT: a mutant of a
+# comment, which changes nothing that the job compiles. The runner must
+# refuse it, mutant_changes.)
+[ -z "${RUN_PLANTED_MUTANT:-}" ] || spawn cpp_violation planted-mutant-changes-nothing LP64 64 fresh_stack program.h \
+  "initialize all slots on every successful format-2 reservation" \
+  "// The reflective structure of a program." "// The reflective structure of a planted program." \
+  --unwind 10
 spawn instance_allocation instance-allocation LP64 64 instance_allocation
 spawn instance_allocation instance-allocation ILP32 32 instance_allocation
 spawn instance_allocation task-all-fields LP64 64 allocate_task -DCXXV_SYMBOLIC_FIELDS --unwind 10
@@ -2702,7 +2766,8 @@ spawn monitor_notifier_oom ILP32 32
 monitor_notifier_oom_mutant() {
   local inc="$ACXX_WORK/monitor-notifier-oom-keeps-$2"
   rm -rf "$inc"
-  MUTANT_PREPARE="monitor_notifier_oom_inc {SRC} $inc 1" cpp_violation monitor-notifier-oom-keeps "$1" "$2" monitor_notifier_oom resource.cc \
+  MUTANT_PREPARE_PLAIN="monitor_notifier_oom_inc {SRC} $inc" MUTANT_PREPARE="monitor_notifier_oom_inc {SRC} $inc 1" \
+    cpp_violation monitor-notifier-oom-keeps "$1" "$2" monitor_notifier_oom resource.cc \
     "oom_clean: the caller's notifiers and mailbox are unchanged" \
     $'    if (message == null) {\n      delete notifier;\n      return false;\n    }' $'    if (message == null) {\n      return false;\n    }' \
     "-I$inc" --unwind 3
