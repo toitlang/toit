@@ -402,6 +402,8 @@ word Process::system_free_bytes() {
   // from (heap pages, malloc).
   return static_cast<word>(heap_caps_get_free_size(MALLOC_CAP_8BIT));
 #elif defined(TOIT_EC618)
+  // The cmpctmalloc heap (toolchains/ec618/project/src/heap_7.c) that
+  // malloc and so the heap pages (OS::allocate_pages) come from.
   return static_cast<word>(xPortGetFreeHeapSize());
 #elif defined(TOIT_FREERTOS)
   return 0;
