@@ -69,9 +69,34 @@ class State {
     does_return_ = does_return_ && other.does_return();
   }
 
+  /// Updates this state with the effects of code that ran afterwards.
+  ///
+  /// The [later] state must be the result of analyzing that code with an entry
+  ///   state that is at least as undefined as this one. A variable is only
+  ///   undefined if neither this state nor the later code defined it.
+  void then(State later) {
+    ASSERT(is_valid() && later.is_valid());
+    UnorderedMap<Node*, UndefinedKind> new_map;
+    for (auto& p : map_.underlying_map()) {
+      auto probe = later.map_.find(p.first);
+      if (probe == later.map_.end()) continue;
+      bool is_undefined = p.second == UNDEFINED && probe->second == UNDEFINED;
+      new_map.add(p.first, is_undefined ? UNDEFINED : PARTIALLY_DEFINED);
+    }
+    map_ = new_map;
+    does_return_ = does_return_ || later.does_return_;
+  }
+
   void mark_undefined(Node* variable) {
     ASSERT(is_valid());
     map_[variable] = UNDEFINED;
+  }
+
+  /// Marks the [variable] as partially defined, unless it is already defined.
+  void mark_partially_defined(Node* variable) {
+    ASSERT(is_valid());
+    auto probe = map_.find(variable);
+    if (probe != map_.end()) probe->second = PARTIALLY_DEFINED;
   }
 
   void mark_all_as_partially_defined(Local* loop_variable = null) {
@@ -123,11 +148,6 @@ class State {
   void mark_return() {
     ASSERT(is_valid());
     does_return_ = true;
-  }
-
-  void set_does_return(bool new_val) {
-    ASSERT(is_valid());
-    does_return_ = new_val;
   }
 
  private:
@@ -184,18 +204,48 @@ class DefiniteChecker : public Visitor {
   }
 
   void visit_TryFinally(TryFinally* node) {
-    auto old_state = state_;
+    auto entry_state = state_;
+    // Collect the breaks and continues of the body separately, as they run the
+    //   handler before they reach their target.
+    auto old_loop_state = loop_state_;
+    loop_state_ = LoopState(old_loop_state.loop);
+    size_t assigned_start = assigned_.size();
+
     // Note that we shortcut the `visit_Code` which would reset the
     //   fields (in particular the `does_return_`), as it can't know
     //   that the body is unconditionally executed.
     visit(node->body()->body());
-    bool does_return = state_.does_return();
-    state_ = old_state;
+
+    auto body_state = state_;
+    auto body_loop_state = loop_state_;
+    loop_state_ = old_loop_state;
+
+    // The body can be interrupted at any point. When the handler runs, any
+    //   assignment of the body may or may not have happened.
+    state_ = entry_state;
+    for (size_t i = assigned_start; i < assigned_.size(); i++) {
+      state_.mark_partially_defined(assigned_[i]);
+    }
     visit(node->handler());
-    // If the body returns or the finally returns, then
-    //   we know that the try/finally returns (or throws).
-    if (does_return) {
-      state_.set_does_return(does_return);
+    auto handler_state = state_;
+
+    // The code after the try/finally is only reached if the body and the
+    //   handler ran to completion. If one of them returns (or throws), then the
+    //   whole try/finally does.
+    state_ = body_state;
+    state_.then(handler_state);
+
+    // If the handler returns, then the breaks and continues of the body never
+    //   reach their targets.
+    if (!handler_state.does_return()) {
+      if (body_loop_state.break_state.is_valid()) {
+        body_loop_state.break_state.then(handler_state);
+        loop_state_.break_state.merge(body_loop_state.break_state);
+      }
+      if (body_loop_state.continue_state.is_valid()) {
+        body_loop_state.continue_state.then(handler_state);
+        loop_state_.continue_state.merge(body_loop_state.continue_state);
+      }
     }
   }
 
@@ -294,6 +344,7 @@ class DefiniteChecker : public Visitor {
     if (!node->has_body()) return;
     method_ = node;
     state_.reset();
+    assigned_.clear();
     has_seen_return_ = false;
     loop_state_ = LoopState::invalid();
 
@@ -498,6 +549,9 @@ class DefiniteChecker : public Visitor {
   // The list of undefined locals that is leaves the scope when we
   //   leave the current sequence.
   std::vector<Local*> current_locals_;
+  // All variables that have been assigned in the current method, in the order in
+  //   which the assignments were visited. May contain duplicates.
+  std::vector<Node*> assigned_;
   State state_;
   LoopState loop_state_;
   // Only used for nicer error messages. The `state_` tracks flow-sensitive
@@ -508,7 +562,10 @@ class DefiniteChecker : public Visitor {
 
   Diagnostics* diagnostics() const { return diagnostics_; }
 
-  void kill(Node* variable) { state_.remove(variable); }
+  void kill(Node* variable) {
+    state_.remove(variable);
+    assigned_.push_back(variable);
+  }
 
   void use(Field* field, Source::Range range) {
     if (state_.is_undefined(field)) {
