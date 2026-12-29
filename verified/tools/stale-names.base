@@ -1,0 +1,7 @@
+# The recorded base of verified/tools/stale_name_check.sh --recorded: the
+# head of the last round whose texts were accepted with the stale-name gate.
+# Every name removed since this commit must be in stale-names.txt. The
+# integrator advances it when a round is accepted (procedure: the header of
+# stale_name_check.sh). b94da5f3e: the last gated head before the collector
+# redesign of 2026-12-26.
+b94da5f3ec8d1901495c4d363d30054fafb51ef9

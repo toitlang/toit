@@ -586,25 +586,25 @@ sec_no_python() {
 
 # The in-force texts (verified/tools/in-force-texts.txt) name no removed
 # function, job, option, knob, mode or harness (verified/tools/stale-names.txt)
-# except as removed or in a part marked historical, and claim no proof by an
-# exec entry point of verified/gc that nothing calls; every such name that
-# the last commit removed from the code is listed (STALE_NAMES_BASE, default
-# HEAD~1, against HEAD). A few seconds. It sees names, not meanings: it does
-# not replace the review of a "proved" sentence. Its self-test (a name next
-# to an unrelated "removed", a short name in a table cell, an unlisted
-# removal, ...) runs with --tests.
+# except next to a marker that says it is gone or in a part marked
+# historical, and claim no proof by an exec entry point of verified/gc that
+# nothing calls; every such name removed since the recorded base
+# (verified/tools/stale-names.base, advanced by the integrator when a round
+# is accepted) is listed. If the base cannot be resolved (a shallow clone) or
+# is not an ancestor of HEAD, the section fails; it never skips. The texts
+# take a few seconds; the jobs come from run.sh --list on an export of the
+# base and of HEAD, about two minutes each, cached per commit id
+# (STALE_NAMES_CACHE, default ~/.cache/toit-stale-names). It sees names and
+# words, not meanings: it does not replace the review of a "proved"
+# sentence. Its self-test (the reviewers' defeats, the pending marks, the
+# recorded base, an unlisted removal of each kind, ...) runs with --tests.
 sec_stale_names() {
   section "Stale names in the in-force texts (verified/tools/stale_name_check.sh)"
   if ! "$VERIFIED/tools/stale_name_check.sh" "$REPO"; then
     fail "stale names or proof claims about uncalled code in the in-force texts (see above)"
   fi
-  local base=${STALE_NAMES_BASE:-HEAD~1}
-  if git -C "$REPO" rev-parse -q --verify "$base^{commit}" > /dev/null 2>&1; then
-    if ! "$VERIFIED/tools/stale_name_check.sh" --removed "$base" HEAD "$REPO"; then
-      fail "names removed since $base are not in verified/tools/stale-names.txt (see above)"
-    fi
-  else
-    skip "stale names: no revision $base to compare with"
+  if ! "$VERIFIED/tools/stale_name_check.sh" --recorded "$REPO"; then
+    fail "names removed since the recorded base (verified/tools/stale-names.base) are not in verified/tools/stale-names.txt, or the base cannot be used (see above)"
   fi
 }
 

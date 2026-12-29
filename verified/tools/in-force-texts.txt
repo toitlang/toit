@@ -6,7 +6,8 @@
 #
 # A line `PATH pending BRANCH` names a file whose stale names BRANCH
 # removes: its hits are printed but do not fail the check. When BRANCH is
-# merged, drop the `pending` part in the same commit.
+# merged (BRANCH or origin/BRANCH is an ancestor of HEAD), the mark fails:
+# drop the `pending` part in the merge commit.
 docs/sandbox-guarantee.md
 docs/sandbox-todo.md
 verified/CONTRACTS.toml
@@ -22,6 +23,9 @@ verified/gc/DEVICE-GEN.md
 verified/gc/DENSE.md
 verified/cxx/annotated/README.md
 verified/check.sh
+# Documentation, not a trusted text, checked because it names the collector's
+# removed parts.
+verified/gc/README.md
 verified/CMakeLists.txt
 src/CMakeLists.txt pending gc/scavenger-fixes
 toolchains/idf/components/toit/Kconfig pending gc/scavenger-fixes

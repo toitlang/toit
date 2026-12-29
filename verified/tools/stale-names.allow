@@ -1,0 +1,53 @@
+# Accepted hits of verified/tools/stale_name_check.sh that do not meet its
+# proximity rule. One line per hit: PATH<TAB>NAME<TAB>FRAGMENT (a piece of the
+# sentence, cell or part that holds the hit), with a comment above that says
+# why. Each sentence listed here needs a wording pass; an entry that no
+# longer matches fails the check, so the list shrinks with the texts.
+# 1.2: the jobs are listed in a parenthesis; "were removed" follows the list.
+docs/sandbox-guarantee.md	gc-rebuild	that checked it for heaps of up to two pages were removed
+# Same sentence: the harness name in that list.
+docs/sandbox-guarantee.md	gc_rebuild	that checked it for heaps of up to two pages were removed
+# 2.8 intro: the removed texts listed in a parenthesis, "removed" after it.
+docs/sandbox-guarantee.md	derive_minor	describe code that the commit of 2026-12-26 (ce4e03ced) removed
+# 2.8 builds: "The removed modes ... no longer exist" (the adjective is no marker; "no longer" ends the list).
+docs/sandbox-guarantee.md	rust-evacuate	The removed modes `rust-evacuate[-all]`
+# Same sentence.
+docs/sandbox-guarantee.md	rust-inplace-gen	The removed modes `rust-evacuate[-all]`
+# Same sentence.
+docs/sandbox-guarantee.md	rust-minor-evacuate	The removed modes `rust-evacuate[-all]`
+# Roadmap: a list of texts "in force from that day until 2026-12-26".
+docs/sandbox-guarantee.md	derive_minor	were in force from that day until 2026-12-26 by independent review
+# Same sentence: the CMake options listed after the marker.
+docs/sandbox-guarantee.md	_EVACUATE	were in force from that day until 2026-12-26 by independent review
+# sandbox_gc_minor_verdicts: the jobs' list in a parenthesis, "were removed" after it.
+verified/CONTRACTS.toml	gen-glue	the gen-glue-* jobs (relinking, young table
+# Section 10: the jobs listed in a parenthesis, "were removed" after it.
+verified/gc/TRUSTED.md	gc-rebuild	Its jobs (`gc-rebuild-empty`, `gc-rebuild`, `gc-rebuild-two`
+# Section 11: the removed parts listed in a parenthesis, "was removed on 2026-12-26" after it.
+verified/gc/TRUSTED.md	derive_minor	The minor collection of 2026-12-19 (`entry::derive_minor`
+# Section 12: two parentheses of removed parts, "were removed on 2026-12-26" after them.
+verified/gc/TRUSTED.md	toit_gc_collect_evacuate	The sweep of 2026-12-19 (`sweepst::collect_sw`), the evacuation
+# Same sentence.
+verified/gc/TRUSTED.md	TOIT_SANDBOX_RUST_GC_EVACUATE	The sweep of 2026-12-19 (`sweepst::collect_sw`), the evacuation
+# Same sentence.
+verified/gc/TRUSTED.md	collect_evacuate	The sweep of 2026-12-19 (`sweepst::collect_sw`), the evacuation
+# Status block: "The evacuating collection was removed from the VM on 2026-12-26 (commit ce4e03ced): <the removed parts>"; the list follows the colon.
+verified/gc/EVACUATE.md	gc-rebuild	The evacuating collection was removed from the VM on 2026-12-26
+# Status block: "The evacuating collection was removed from the VM on 2026-12-26 (commit ce4e03ced): <the removed parts>"; the list follows the colon.
+verified/gc/EVACUATE.md	heap-quota-rust-evac	The evacuating collection was removed from the VM on 2026-12-26
+# Status block: "The evacuating collection was removed from the VM on 2026-12-26 (commit ce4e03ced): <the removed parts>"; the list follows the colon.
+verified/gc/EVACUATE.md	rust-evacuate	The evacuating collection was removed from the VM on 2026-12-26
+# Status block: "The evacuating collection was removed from the VM on 2026-12-26 (commit ce4e03ced): <the removed parts>"; the list follows the colon.
+verified/gc/EVACUATE.md	rust-minor-evacuate	The evacuating collection was removed from the VM on 2026-12-26
+# Status block: "The evacuating collection was removed from the VM on 2026-12-26 (commit ce4e03ced): <the removed parts>"; the list follows the colon.
+verified/gc/EVACUATE.md	toit_gc_collect_evacuate	The evacuating collection was removed from the VM on 2026-12-26
+# Status block: "The evacuating collection was removed from the VM on 2026-12-26 (commit ce4e03ced): <the removed parts>"; the list follows the colon.
+verified/gc/EVACUATE.md	TOIT_SANDBOX_RUST_GC_EVACUATE	The evacuating collection was removed from the VM on 2026-12-26
+# Status block: "The evacuating collection was removed from the VM on 2026-12-26 (commit ce4e03ced): <the removed parts>"; the list follows the colon.
+verified/gc/EVACUATE.md	collect_evacuate	The evacuating collection was removed from the VM on 2026-12-26
+# Status block: collect_sw is named as the replaced sweep; "proved memory-safe only" is about collect_sw_fl.
+verified/gc/SWEEP.md	collect_sw	replaced the sweep this document describes (`sweepst::collect_sw`
+# Load notes: "(no verdict in 1,800 s, a job removed on 2026-12-26)", 7 words after the name.
+verified/cxx/annotated/README.md	gc-rebuild	the retry would not have rescued `gc-rebuild-empty/LP64`
+# Load notes: the first of two mentions has no marker; the second has "(removed on 2026-12-26)".
+verified/cxx/annotated/README.md	gc-rebuild	gc-rebuild-empty/LP64 7103 and 5560
