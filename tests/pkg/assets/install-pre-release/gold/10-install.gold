@@ -1,0 +1,54 @@
+OK
+[pkg, init]
+==================
+OK
+[pkg, registry, add, test-reg, --local, registry-pre]
+==================
+// Uses the highest version that is released.
+==================
+OK
+[pkg, install, stable]
+Package 'localhost:<[*PORT*]>/pkg/stable@2.1.0' installed with prefix 'stable'.
+==================
+// There are only pre-releases.
+==================
+OK
+[pkg, install, early]
+Package 'localhost:<[*PORT*]>/pkg/early@1.0.0-alpha.2' installed with prefix 'early'.
+==================
+// An explicit pre-release.
+==================
+OK
+[pkg, install, stable@3.0.0-rc.1, --prefix=candidate]
+Package 'localhost:<[*PORT*]>/pkg/stable@3.0.0-rc.1' installed with prefix 'candidate'.
+==================
+== package.yaml
+dependencies:
+  stable:
+    url: localhost:<[*PORT*]>/pkg/stable
+    version: ^2.1.0
+  early:
+    url: localhost:<[*PORT*]>/pkg/early
+    version: ^1.0.0-alpha.2
+  candidate:
+    url: localhost:<[*PORT*]>/pkg/stable
+    version: =3.0.0-rc.1
+==================
+== package.lock
+prefixes:
+  candidate: localhost_<[*PORT*]>/pkg/stable-3
+  early: localhost_<[*PORT*]>/pkg/early-1
+  stable: localhost_<[*PORT*]>/pkg/stable-2
+packages:
+  localhost_<[*PORT*]>/pkg/early-1:
+    hash: <[*HASH*]>
+    url: localhost:<[*PORT*]>/pkg/early
+    version: 1.0.0-alpha.2
+  localhost_<[*PORT*]>/pkg/stable-2:
+    hash: <[*HASH*]>
+    url: localhost:<[*PORT*]>/pkg/stable
+    version: 2.1.0
+  localhost_<[*PORT*]>/pkg/stable-3:
+    hash: <[*HASH*]>
+    url: localhost:<[*PORT*]>/pkg/stable
+    version: 3.0.0-rc.1
