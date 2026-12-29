@@ -342,10 +342,15 @@ abstract class Registry:
     return list-all-descriptions.filter: | description/Description |
       description.matches-free-text search-string
 
+  /**
+  Returns the description with the highest version.
+
+  Only returns a pre-release if there is no other version.
+  */
   static highest-version_ descriptions/List -> Description:
-    highest/Description := descriptions[0]
-    if descriptions.size == 1: return highest
-    descriptions[1..].do: | next/Description |
-      if highest.version < next.version: highest = next
-    return highest
+    released := descriptions.filter: | description/Description |
+      description.version.pre-releases.is-empty
+    candidates := released.is-empty ? descriptions : released
+    return candidates.reduce: | a/Description b/Description |
+      a.version < b.version ? b : a
 
