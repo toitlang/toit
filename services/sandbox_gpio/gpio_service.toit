@@ -16,21 +16,42 @@
 /**
 Trusted provider for $SandboxGpioService (experimental).
 
-Enforces per-container (`--gid`) GPIO pin allowlists, read/write permissions,
-  and exclusive pin ownership. Releases physical pins automatically when a
-  sandbox closes its pin resource, disconnects, or terminates.
+Grants pins to images: the policies map the id of an image (see
+  `ContainerIdentity` in the system.containers library) to its pins. The
+  provider learns the group id of every request from the VM and asks the
+  system process for the image of that group; a group id is a per-boot
+  counter in load order, so it can't name a container in a configuration.
+
+Every operation and every configuration is checked against the current
+  grant: input needs read, output needs write, a pull-up, a pull-down or
+  open drain each need their own permission. Pins are owned exclusively. A
+  pin is closed (on a device: disabled, without pulls, high impedance) when
+  its client closes it, closes the session or ends, and when the grant of
+  its image no longer allows it (see $SandboxGpioProvider.set-policy).
 */
 
 import gpio
+import uuid
+import system.containers show ContainerIdentity ContainerIdentityCache
 import system.services show ServiceProvider ServiceHandler ServiceResource
 import system.api.sandbox-gpio show *
 
-/** Permissions granted to a container for one GPIO pin. */
+/**
+Permissions granted to an image for one GPIO pin.
+
+A mode string (see $from-mode) names them: "r" (or "in", "input"), "w"
+  ("out", "output") or "rw" ("inout", "read-write"), optionally followed
+  by ",pull-up", ",pull-down", ",pull" (both) and ",open-drain".
+*/
 class PinGrant:
   read/bool
   write/bool
+  pull-up/bool
+  pull-down/bool
+  open-drain/bool
 
-  constructor --.read/bool=false --.write/bool=false:
+  constructor --.read/bool=false --.write/bool=false
+      --.pull-up/bool=false --.pull-down/bool=false --.open-drain/bool=false:
 
   static input -> PinGrant:
     return PinGrant --read=true --write=false
@@ -42,10 +63,44 @@ class PinGrant:
     return PinGrant --read=true --write=true
 
   static from-mode mode/string -> PinGrant:
-    if mode == "r" or mode == "in" or mode == "input": return input
-    if mode == "w" or mode == "out" or mode == "output": return output
-    if mode == "rw" or mode == "inout" or mode == "read-write": return read-write
-    throw "INVALID_ARGUMENT"
+    parts := mode.split ","
+    base := parts[0].trim
+    read := false
+    write := false
+    if base == "r" or base == "in" or base == "input":
+      read = true
+    else if base == "w" or base == "out" or base == "output":
+      write = true
+    else if base == "rw" or base == "inout" or base == "read-write":
+      read = write = true
+    else:
+      throw "INVALID_ARGUMENT"
+    pull-up := false
+    pull-down := false
+    open-drain := false
+    parts[1..].do: | raw/string |
+      part := raw.trim
+      if part == "pull-up": pull-up = true
+      else if part == "pull-down": pull-down = true
+      else if part == "pull": pull-up = pull-down = true
+      else if part == "open-drain": open-drain = true
+      else: throw "INVALID_ARGUMENT"
+    return PinGrant
+        --read=read
+        --write=write
+        --pull-up=pull-up
+        --pull-down=pull-down
+        --open-drain=open-drain
+
+  /**
+  Throws PERMISSION_DENIED unless this grant allows the configuration.
+  */
+  check --input/bool --output/bool --pull-up/bool --pull-down/bool --open-drain/bool -> none:
+    if input and not read: throw "PERMISSION_DENIED"
+    if output and not write: throw "PERMISSION_DENIED"
+    if pull-up and not this.pull-up: throw "PERMISSION_DENIED"
+    if pull-down and not this.pull-down: throw "PERMISSION_DENIED"
+    if open-drain and not this.open-drain: throw "PERMISSION_DENIED"
 
 /** Backend handle for a single opened GPIO pin. */
 interface GpioPinBackend:
@@ -151,31 +206,48 @@ class MockGpioPin_ implements GpioPinBackend:
 class GpioPinResource_ extends ServiceResource:
   provider_/SandboxGpioProvider
   num/int
-  grant/PinGrant
+  // The image whose grant allows the pin.
+  identity/ContainerIdentity
   backend_/GpioPinBackend? := null
   input_/bool := false
   output_/bool := false
 
-  constructor .provider_ client/int .num .grant .backend_ --input/bool --output/bool:
+  constructor .provider_ client/int .num .identity .backend_ --input/bool --output/bool:
     input_ = input
     output_ = output
     super provider_ client
 
-  get -> int:
+  /**
+  The current grant of the pin's image; closes the pin and throws
+    PERMISSION_DENIED if it no longer has one.
+  */
+  grant_ -> PinGrant:
     if not backend_: throw "ALREADY_CLOSED"
+    grant := provider_.current-grant_ identity num
+    if not grant:
+      close
+      throw "PERMISSION_DENIED"
+    return grant
+
+  get -> int:
+    grant := grant_
     if not grant.read or not input_: throw "PERMISSION_DENIED"
     return backend_.get
 
   set value/int -> none:
-    if not backend_: throw "ALREADY_CLOSED"
+    grant := grant_
     if not grant.write or not output_: throw "PERMISSION_DENIED"
     if value != 0 and value != 1: throw "INVALID_ARGUMENT"
     backend_.set value
 
   configure --input/bool --output/bool --pull-up/bool --pull-down/bool --open-drain/bool --value/int? -> none:
-    if not backend_: throw "ALREADY_CLOSED"
-    if input and not grant.read: throw "PERMISSION_DENIED"
-    if output and not grant.write: throw "PERMISSION_DENIED"
+    grant := grant_
+    grant.check
+        --input=input
+        --output=output
+        --pull-up=pull-up
+        --pull-down=pull-down
+        --open-drain=open-drain
     if value != null and value != 0 and value != 1: throw "INVALID_ARGUMENT"
     backend_.configure
         --input=input
@@ -187,54 +259,107 @@ class GpioPinResource_ extends ServiceResource:
     input_ = input
     output_ = output
 
+  /** Whether the current grant of the pin's image still allows how it is configured. */
+  allowed-by grant/PinGrant? -> bool:
+    if not grant: return false
+    if input_ and not grant.read: return false
+    if output_ and not grant.write: return false
+    return true
+
   on-closed -> none:
     backend := backend_
     backend_ = null
     if backend:
+      // Closing a physical pin disables it, without pulls (high impedance).
       catch: backend.close
       provider_.release-pin_ num this
 
 class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
   hardware_/GpioHardware
   policy-lookup_/Lambda?
-  policies_/Map ::= {:}      // Map<int, Map<int, PinGrant>>
+  identities_/ContainerIdentityCache
+  policies_/Map ::= {:}      // Map<string, Map<int, PinGrant>>, by image id.
   active-pins_/Map ::= {:}   // Map<int, GpioPinResource_>
 
+  /**
+  Creates the provider.
+
+  The $policies map image ids (strings, see `ContainerIdentity` in the
+    system.containers library) to maps from pin numbers to $PinGrant
+    objects or mode strings (see $PinGrant.from-mode). The $policy-lookup
+    is called with the image id (a string) of a caller without an entry in
+    $policies and returns such a map or null. The $identity-lookup maps a
+    group id to the identity of its container (default: the system
+    process); tests give their own.
+  */
   constructor
       --hardware/GpioHardware=(PhysicalGpioHardware)
       --policies/Map?=null
-      --policy-lookup/Lambda?=null:
+      --policy-lookup/Lambda?=null
+      --identity-lookup/Lambda?=null:
     hardware_ = hardware
     policy-lookup_ = policy-lookup
+    identities_ = ContainerIdentityCache --lookup=identity-lookup
     super "system/sandbox-gpio" --major=0 --minor=1
     if policies:
-      policies.do: | gid grants |
-        if gid is not int or grants is not Map: throw "INVALID_ARGUMENT"
-        policies_[gid] = grants
+      policies.do: | id grants |
+        policies_[check-id_ id] = normalize-grants_ grants
     provides SandboxGpioService.SELECTOR --handler=this
 
   accepts-untrusted-clients -> bool:
     return true
 
-  /** Sets or replaces the pin grant map (`Map<int, PinGrant>`) for container $gid. */
-  set-policy gid/int grants/Map -> none:
-    policies_[gid] = grants
+  /**
+  Sets or replaces the pin grants (`Map<int, PinGrant or mode string>`) of
+    the image with the given $id. Pins of that image that the new grants
+    don't allow (as they are configured) are closed.
+  */
+  set-policy id/string grants/Map -> none:
+    policies_[check-id_ id] = normalize-grants_ grants
+    revoke_ id
 
-  clear-policy gid/int -> none:
-    policies_.remove gid
+  /** Removes the grants of the image with the given $id and closes its pins. */
+  clear-policy id/string -> none:
+    policies_.remove (check-id_ id)
+    revoke_ id
 
-  grant-for_ gid/int pin/int -> PinGrant:
-    grants/Map? := null
-    if policies_.contains gid:
-      grants = policies_[gid]
-    else if policy-lookup_:
-      looked := policy-lookup_.call gid
-      if looked is Map: grants = looked as Map
-    if not grants or not grants.contains pin: throw "PERMISSION_DENIED"
-    entry := grants[pin]
-    if entry is PinGrant: return entry as PinGrant
-    if entry is string: return PinGrant.from-mode (entry as string)
-    throw "INVALID_ARGUMENT"
+  /** The image id, in its canonical form; throws INVALID_ARGUMENT for anything else. */
+  static check-id_ id -> string:
+    if id is not string: throw "INVALID_ARGUMENT"
+    parsed := null
+    catch: parsed = uuid.Uuid.parse id
+    if not parsed: throw "INVALID_ARGUMENT"
+    return parsed.stringify
+
+  static normalize-grants_ grants -> Map:
+    if grants is not Map: throw "INVALID_ARGUMENT"
+    result := {:}
+    (grants as Map).do: | pin entry |
+      if pin is not int: throw "INVALID_ARGUMENT"
+      if entry is PinGrant: result[pin] = entry
+      else if entry is string: result[pin] = PinGrant.from-mode entry
+      else: throw "INVALID_ARGUMENT"
+    return result
+
+  revoke_ id/string -> none:
+    active-pins_.values.do: | res/GpioPinResource_ |
+      if res.identity.stringify == id and not (res.allowed-by (current-grant_ res.identity res.num)):
+        res.close
+
+  /** The current grant of $identity for $pin, or null. */
+  current-grant_ identity/ContainerIdentity pin/int -> PinGrant?:
+    id := identity.stringify
+    grants/Map? := policies_.get id
+    if not grants and policy-lookup_:
+      looked := policy-lookup_.call id
+      if looked is Map: grants = normalize-grants_ looked
+    if not grants: return null
+    return grants.get pin
+
+  grant-for_ identity/ContainerIdentity pin/int -> PinGrant:
+    grant := current-grant_ identity pin
+    if not grant: throw "PERMISSION_DENIED"
+    return grant
 
   release-pin_ num/int res/GpioPinResource_ -> none:
     if (active-pins_.get num) == res:
@@ -242,7 +367,10 @@ class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
 
   pin-resource_ client/int handle/any -> GpioPinResource_:
     if handle is not int: throw "WRONG_OBJECT_TYPE"
-    res := resource client (handle as int)
+    res := null
+    // A closed (for example revoked) pin is no longer registered.
+    catch: res = resource client (handle as int)
+    if res == null: throw "ALREADY_CLOSED"
     if res is not GpioPinResource_: throw "INVALID_ARGUMENT"
     return res as GpioPinResource_
 
@@ -268,9 +396,14 @@ class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
       pd-b/bool := pull-down as bool
       od-b/bool := open-drain as bool
       val/int? := value == null ? null : (value as int)
-      grant := grant-for_ gid (num as int)
-      if in-b and not grant.read: throw "PERMISSION_DENIED"
-      if out-b and not grant.write: throw "PERMISSION_DENIED"
+      identity := identities_.get gid
+      grant := grant-for_ identity (num as int)
+      grant.check
+          --input=in-b
+          --output=out-b
+          --pull-up=pu-b
+          --pull-down=pd-b
+          --open-drain=od-b
       if active-pins_.contains num: throw "ALREADY_IN_USE"
       backend := hardware_.open-pin (num as int)
           --input=in-b
@@ -281,7 +414,7 @@ class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
           --value=val
       res/GpioPinResource_? := null
       try:
-        res = GpioPinResource_ this client (num as int) grant backend
+        res = GpioPinResource_ this client (num as int) identity backend
             --input=in-b
             --output=out-b
         active-pins_[num] = res

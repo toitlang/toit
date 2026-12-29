@@ -55,8 +55,8 @@ run-sandbox-network --network/any
   converted-policies/Map? := null
   if policies:
     converted-policies = {:}
-    policies.do: | gid p |
-      converted-policies[gid] = p == null ? null : network-policy-list p
+    policies.do: | id p |
+      converted-policies[id] = p == null ? null : network-policy-list p
   core := SandboxNetworkCore
       --policy=(network == null ? null : network-policy-list network)
       --policies=converted-policies

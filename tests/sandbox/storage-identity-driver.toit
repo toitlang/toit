@@ -11,13 +11,17 @@
 //     "sandbox-storage", then starts each image ID in turn as a sandbox that
 //     may use the service, and prints its group id and exit code.
 //   uninstall ID: uninstalls the image.
+//   gpio GRANTED ID...: runs the GPIO provider (mock hardware) with pin 5
+//     granted to the image GRANTED, then starts each image ID in turn.
 //   peek ID: whether the provider's bucket holds a namespace for image ID.
 
 import host.file
 import system.containers
 import system.storage
 import uuid
+import system.api.sandbox-gpio show SandboxGpioService
 import system.api.sandbox-storage show SandboxStorageService
+import ...services.sandbox_gpio.gpio_service show SandboxGpioProvider MockGpioHardware
 import ...services.sandbox_storage.storage_service show
     SandboxStorageProvider BucketStorageBacking StorageQuota
 
@@ -51,6 +55,22 @@ main args:
         container := containers.start (uuid.Uuid.parse id) []
             --untrusted
             --services=[SandboxStorageService.SELECTOR.uuid]
+        print "gid $id: $container.gid"
+        print "exit $id: $container.wait"
+    finally:
+      provider.uninstall
+  else if command == "gpio":
+    // Grants pin 5 to the image args[1] (mock hardware), then starts the
+    // images args[2..] in turn with the argument "gpio".
+    provider := SandboxGpioProvider
+        --hardware=MockGpioHardware
+        --policies={args[1]: {5: "rw"}}
+    provider.install
+    try:
+      args[2..].do: | id/string |
+        container := containers.start (uuid.Uuid.parse id) ["gpio"]
+            --untrusted
+            --services=[SandboxGpioService.SELECTOR.uuid]
         print "gid $id: $container.gid"
         print "exit $id: $container.wait"
     finally:

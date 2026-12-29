@@ -27,17 +27,19 @@ import .gpio-service
 main arguments:
   config := arguments is Map ? arguments : ((asset_ "gpio") or {:})
   if config is not Map: config = {:}
+  // The policies are keyed by image id (a group id names another container
+  // after a reboot): {"<image id>": {"<pin>": "<mode>"}}, see PinGrant.
+  // The provider refuses any other key.
   raw-policies := config.get "policies"
   policies := {:}
   if raw-policies is Map:
-    (raw-policies as Map).do: | gid-key raw-pins |
-      gid := gid-key is int ? gid-key : int.parse "$gid-key"
-      if raw-pins is Map:
-        pin-map := {:}
-        (raw-pins as Map).do: | pin-key mode |
-          pin := pin-key is int ? pin-key : int.parse "$pin-key"
-          pin-map[pin] = mode is PinGrant ? mode : PinGrant.from-mode "$mode"
-        policies[gid] = pin-map
+    (raw-policies as Map).do: | id raw-pins |
+      if raw-pins is not Map: throw "INVALID_ARGUMENT"
+      pin-map := {:}
+      (raw-pins as Map).do: | pin-key mode |
+        pin := pin-key is int ? pin-key : int.parse "$pin-key"
+        pin-map[pin] = mode is PinGrant ? mode : PinGrant.from-mode "$mode"
+      policies[id] = pin-map
   provider := SandboxGpioProvider --policies=policies
   provider.install
   while true: sleep --ms=1_000_000

@@ -22,7 +22,9 @@
 //     not see A's data. A must find its secret again.
 //   boot 4: installing A a second time (an image with the id of an
 //     installed one) is refused: an image id names one installed image.
-//   boot 5: A is uninstalled: its namespace is deleted.
+//   boot 5: GPIO pin 5 is granted to image A: B, started first with A'"'"'s
+//     group id of boot 2, is denied, A gets it.
+//   boot 6: A is uninstalled: its namespace is deleted.
 // The children run without address-space randomization (setarch -R), as in
 // install-verdict-test.toit.
 
@@ -31,11 +33,18 @@ import system
 import .sandbox-util show *
 
 PROGRAM ::= """
+import gpio.sandbox as gpio-sandbox
 import storage.sandbox as sandbox-storage
 
 ROLE ::= "%s"
 
-main:
+main args:
+  if args.contains "gpio":
+    exception := catch:
+      pin := gpio-sandbox.open-pin 5 --output --value=1 --timeout=(Duration --s=5)
+      pin.close
+    print "\$ROLE pin 5: \$(exception or "granted")"
+    return
   bucket := sandbox-storage.open --timeout=(Duration --s=5)
   try:
     keys := bucket.keys
@@ -96,7 +105,14 @@ main args:
     output = boot.call ["install", image-a]
     expect (output.contains "install failed $image-a: ALREADY_INSTALLED")
 
-    // Boot 5: A is uninstalled; the provider deletes its namespace when it
+    // GPIO pin 5 granted to image A: B, started first, has A'"'"'s group id of
+    // boot 2 and is denied.
+    output = boot.call ["gpio", id-a, id-b, id-a]
+    expect-equals gid-a (gid-of output id-b)
+    expect (output.contains "B pin 5: PERMISSION_DENIED")
+    expect (output.contains "A pin 5: granted")
+
+    // Boot 6: A is uninstalled; the provider deletes its namespace when it
     // starts (at its first request).
     boot.call ["uninstall", id-a]
     output = boot.call ["run", id-b]
