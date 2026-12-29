@@ -342,6 +342,21 @@ PRIMITIVE(slot_reloc_begin) {
     free(copy);
     FAIL(INVALID_ARGUMENT);
   }
+  // An earlier update may have staged the slot already, without a reset since
+  // then. Withdraw that trial before changing the slot. Otherwise a reset in
+  // the middle of this update would boot an incomplete image, and the slot
+  // couldn't be staged again at the end.
+  slot_record record;
+  if (anchor_read(&record) && record.pending == inactive_slot()) {
+    if (!anchor_rollback()) {
+      free(block);
+      free(copy);
+      printf("[toit] ERROR: withdrawing the staged slot failed\n");
+      FAIL(QUOTA_EXCEEDED);
+    }
+    printf("[toit] INFO: withdrew the trial of slot %c\n", inactive_slot());
+  }
+
   const uint32_t base_phys = dest_base - AP_FLASH_XIP_ADDR;
   uint32_t saved_start = toit_ap_image_modify_start;
   uint32_t saved_end = toit_ap_image_modify_end;

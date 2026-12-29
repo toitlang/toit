@@ -102,7 +102,23 @@ word TypePropagator::selector_offset(Method method) const {
   int method_id = program_->absolute_bci_from_bcp(method.header_bcp());
   auto probe = method_selector_offsets_->find(method_id);
   ASSERT(probe != method_selector_offsets_->end());
-  return probe->second;
+  return probe->second.offset;
+}
+
+bool TypePropagator::is_possible_receiver(Method method, unsigned id) const {
+  if (method_selector_offsets_ != null) {
+    // The class can override the method. In that case we are handling a `super` call.
+    int method_id = program_->absolute_bci_from_bcp(method.header_bcp());
+    const MethodSelector& selector = method_selector_offsets_->at(method_id);
+    return static_cast<unsigned>(selector.holder_start_id) <= id &&
+        id < static_cast<unsigned>(selector.holder_end_id);
+  }
+  // We don't know the holder of the method. If the class has a method for the same selector,
+  // then it could be one that overrides the given one.
+  word offset = selector_offset(method);
+  int entry_id = program_->dispatch_table[id + offset];
+  if (entry_id < 0) return false;
+  return selector_offset(Method(program_->bytecodes, entry_id)) == offset;
 }
 
 void TypePropagator::ensure_entry_main() {
@@ -573,8 +589,8 @@ void TypePropagator::propagate_blocks(MethodTemplate* caller,
     TypeSet type = stack->local(arity - i - 1);
     if (!type.is_block()) continue;
     BlockTemplate* block = type.block();
-    // The block is our own if it is defined inside the same method as the caller.
-    bool own = block->origin()->method().header_bcp() == caller->method().header_bcp();
+    // The block is our own if it was created by this activation of the caller.
+    bool own = !type.is_block_argument();
     if (own) blocks.insert(block);
   }
 
@@ -726,8 +742,8 @@ void TypePropagator::call_static(MethodTemplate* caller,
       limit_upper = program->class_check_ids[2 * index + 1];
     }
     // Run over all receiver type variants like we do for
-    // virtual calls. If and only if the target method
-    // can be looked up on the receiver we analyze the case.
+    // virtual calls. If and only if the receiver inherits
+    // from the holder of the method we analyze the case.
     // Otherwise, we ignore it and avoid marking this as
     // a possible lookup error, because we trust the compiler
     // to be right about the types.
@@ -736,15 +752,7 @@ void TypePropagator::call_static(MethodTemplate* caller,
     while (it.has_next()) {
       unsigned id = it.next();
       if (offset >= 0) {
-        int entry_index = id + offset;
-        int entry_id = program->dispatch_table[entry_index];
-        // If the type propagator knows less about the types we
-        // can encounter than the compiler, we risk loading
-        // from areas of the dispatch table the compiler didn't
-        // anticipate. Guard against that.
-        if (entry_id < 0) continue;
-        Method entry = Method(program->bytecodes, entry_id);
-        if (entry.header_bcp() != target.header_bcp()) continue;
+        if (!is_possible_receiver(target, id)) continue;
       } else if (id < limit_lower || id >= limit_upper) {
         // Skip ids that are outside the limits.
         continue;
@@ -764,16 +772,22 @@ void TypePropagator::call_virtual(MethodTemplate* caller,
                                   uint8* site,
                                   int arity,
                                   word offset,
-                                  std::vector<Worklist*>& worklists) {
+                                  std::vector<Worklist*>& worklists,
+                                  bool is_eq) {
   TypeStack* stack = scope->top();
   TypeSet receiver = stack->local(arity - 1);
   if (site) add_input(site, stack, arity);
 
   propagate_blocks(caller, scope, arity, worklists);
   std::vector<ConcreteType> arguments;
-  stack->push_empty();
 
   Program* program = this->program();
+  if (is_eq) {
+    push_equals_shortcuts(stack, site);
+  } else {
+    stack->push_empty();
+  }
+
   TypeSet::Iterator it(receiver, words_per_type_);
   while (it.has_next()) {
     unsigned id = it.next();
@@ -800,6 +814,30 @@ void TypePropagator::call_virtual(MethodTemplate* caller,
   }
 
   stack->drop_arguments(arity);
+}
+
+// The interpreter only calls the 'operator ==' method if the operands aren't the same object,
+// and if neither of them is null. Pushes the results that don't need a call, and removes
+// null from the operands.
+// Calls of the method that aren't virtual, like 'super == other', don't have these shortcuts.
+void TypePropagator::push_equals_shortcuts(TypeStack* stack, uint8* site) {
+  Program* program = this->program();
+  TypeSet receiver = stack->local(1);
+  TypeSet argument = stack->local(0);
+  bool can_be_same = !receiver.contains_none(argument, words_per_type_);
+  bool receiver_can_be_null = receiver.contains_null(program);
+  bool argument_can_be_null = argument.contains_null(program);
+  receiver.remove_null(program);
+  argument.remove_null(program);
+  bool can_be_null_and_other =
+      (receiver_can_be_null && !argument.is_empty(words_per_type_)) ||
+      (argument_can_be_null && !receiver.is_empty(words_per_type_));
+
+  stack->push_empty();
+  TypeSet result = stack->local(0);
+  if (can_be_same) result.add_instance(program->true_class_id());
+  if (can_be_null_and_other) result.add_instance(program->false_class_id());
+  if (site) output(site)->type().add_all(result, words_per_type_);
 }
 
 void TypePropagator::call_block(TypeScope* scope,
@@ -888,6 +926,7 @@ void TypePropagator::load_field(MethodTemplate* user, TypeStack* stack, uint8* s
   TypeSet::Iterator it(instance, words_per_type_);
   while (it.has_next()) {
     unsigned id = it.next();
+    if (!has_field(id, index)) continue;
     TypeSet result = field(id, index)->use(this, user, site);
     stack->merge_top(result);
   }
@@ -902,6 +941,7 @@ void TypePropagator::store_field(MethodTemplate* user, TypeStack* stack, int ind
   TypeSet::Iterator it(instance, words_per_type_);
   while (it.has_next()) {
     unsigned id = it.next();
+    if (!has_field(id, index)) continue;
     field(id, index)->merge(this, value);
   }
 
@@ -933,14 +973,24 @@ bool TypePropagator::handle_typecheck_result(TypeScope* scope, uint8* site, bool
   } else {
     ASSERT(can_fail);
     stack->push_bool_specific(program(), false);
-    if (as_check) {
+  }
+  output(site)->type().add_all(stack->local(0), words_per_type());
+  if (as_check) {
+    stack->pop();
+    if (can_fail) {
+      // The check throws when it fails, even if it can also succeed.
       ensure_as_check_failure();
       scope->throw_maybe();
     }
   }
-  output(site)->type().add_all(stack->local(0), words_per_type());
-  if (as_check) stack->pop();
   return can_succeed;
+}
+
+bool TypePropagator::has_field(unsigned type, int index) const {
+  // The analysis doesn't know about null checks, so the receiver of a field access might
+  // seem to be null. If we recorded a field for `Null_`, then the types of unrelated
+  // fields with the same index would be mixed.
+  return index < program()->instance_fields_for(Smi::from(type));
 }
 
 TypeVariable* TypePropagator::field(unsigned type, int index) {
@@ -1380,7 +1430,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     B_ARG1(index);
     TypeSet receiver = stack->local(index - 1);
     BlockTemplate* block = receiver.block();
-    bool own = block->origin()->method().header_bcp() == method->method().header_bcp();
+    bool own = !receiver.is_block_argument();
     if (linked) block->set_finally_bcp(bcp + INVOKE_BLOCK_LENGTH);
     propagator->call_block(scope, bcp, index, linked, own, worklists);
     if (stack->top_is_empty()) {
@@ -1418,6 +1468,12 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     if (stack->top_is_empty()) return scope;
   OPCODE_END();
 
+  OPCODE_BEGIN(INVOKE_EQ);
+    word offset = program->invoke_bytecode_offset(INVOKE_EQ);
+    propagator->call_virtual(method, scope, bcp, 2, offset, worklists, true);
+    if (stack->top_is_empty()) return scope;
+  OPCODE_END();
+
 #define INVOKE_VIRTUAL_BINARY(opcode)                         \
   OPCODE_BEGIN(opcode);                                       \
     word offset = program->invoke_bytecode_offset(opcode);    \
@@ -1425,7 +1481,6 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     if (stack->top_is_empty()) return scope;                  \
   OPCODE_END();
 
-  INVOKE_VIRTUAL_BINARY(INVOKE_EQ)
   INVOKE_VIRTUAL_BINARY(INVOKE_LT)
   INVOKE_VIRTUAL_BINARY(INVOKE_LTE)
   INVOKE_VIRTUAL_BINARY(INVOKE_GT)
@@ -1837,52 +1892,7 @@ void MethodTemplate::propagate() {
     ASSERT(!receiver.is_block());
   }
 
-  // We need to special case the 'operator ==' method, because the interpreter
-  // does a manual null check on both arguments, which means that null never
-  // flows into the method body. We have to simulate that.
   Program* program = propagator_->program();
-  if (selector_offset == program->invoke_bytecode_offset(INVOKE_EQ)) {
-    ConcreteType null_type = ConcreteType(Smi::value(program->null_class_id()));
-    ASSERT(!argument(0).is_any());  // Receiver is always a single type.
-    bool receiver_is_null = argument(0).matches(null_type);
-    bool argument_is_null = argument(1).matches(null_type);
-    bool argument_is_any = argument(1).is_any();
-
-    if (receiver_is_null) {
-      // If we know the receiver is null, then we can always compute an
-      // answer. If the argument is any, we don't know if the result is
-      // true or false. Otherwise, the result is true if the argument
-      // is null and false if the argument is non-null.
-      if (argument_is_any) {
-        stack->push_bool(program);
-      } else {
-        stack->push_bool_specific(program, argument_is_null);
-      }
-      ret(propagator_, stack);
-      delete scope;
-      return;
-    }
-
-    if (argument_is_null) {
-      // The receiver isn't null, so if the argument is null we
-      // know that the result is false.
-      stack->push_bool_specific(program, false);
-      ret(propagator_, stack);
-      delete scope;
-      return;
-    } else if (argument_is_any) {
-      // The receiver isn't null, so unless we know the argument
-      // cannot be null, we must add both true and false to the
-      // result but continue analyzing the method.
-      stack->push_bool(program);
-      ret(propagator_, stack);
-    }
-
-    for (int i = 0; i < arity(); i++) {
-      TypeSet argument = stack->get(i);
-      argument.remove_null(program);
-    }
-  }
 
   // If we're calling the special '__entry__task' method, we need to
   // take the specialized calling conventions for that particular

@@ -183,6 +183,10 @@ class Region extends ServiceResourceProxy:
   // store the mask to speed up erase operations slightly.
   erase-granularity-mask_/int
 
+  static ERASE-STEP_ ::= 64 * 1024
+  // The position of the region relative to a multiple of the step size.
+  erase-start_/int
+
   constructor.internal_ client/StorageServiceClient reply/List --.scheme --.path:
     // Once we've gotten a reply from the storage service,
     // we should make sure to construct a proxy and close
@@ -192,6 +196,8 @@ class Region extends ServiceResourceProxy:
     size = reply[2]
     erase-granularity := 1 << reply[3]
     erase-granularity-mask_ = erase-granularity - 1
+    // On the host the offset of a partition isn't aligned.
+    erase-start_ = offset & (ERASE-STEP_ - erase-granularity)
     mode_ = reply[4]
     super client handle
     try:
@@ -405,7 +411,15 @@ class Region extends ServiceResourceProxy:
     if not resource_: throw "ALREADY_CLOSED"
     if from & erase-granularity-mask_ != 0: throw "Bad Argument"
     if to & erase-granularity-mask_ != 0: throw "Bad Argument"
-    flash-region-erase_ resource_ from (to - from)
+    if not 0 <= from < to <= size: throw "OUT_OF_BOUNDS"
+    // Erase in steps. Erasing a large region can take longer than the VM lets a
+    // single primitive run before it assumes a dead-lock and restarts. The steps
+    // end at multiples of the step size, so the flash can erase whole blocks.
+    while from < to:
+      step := ERASE-STEP_ - ((erase-start_ + from) & (ERASE-STEP_ - 1))
+      end := min to (from + step)
+      flash-region-erase_ resource_ from (end - from)
+      from = end
 
   close -> none:
     if resource_:
