@@ -21,7 +21,7 @@
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
-#include "soc/uart_periph.h"
+#include "hal/uart_periph.h"
 #include "esp_log.h"
 #include "esp_rom_gpio.h"
 #include "esp_timer.h"
@@ -347,10 +347,10 @@ PRIMITIVE(init) {
 
 static uart_port_t determine_preferred_port(int tx, int rx, int rts, int cts) {
   for (int uart = UART_NUM_0; uart < SOC_UART_HP_NUM; uart++) {
-    if ((tx == -1 || tx == uart_periph_signal[uart].pins[SOC_UART_TX_PIN_IDX].default_gpio) &&
-        (rx == -1 || rx == uart_periph_signal[uart].pins[SOC_UART_RX_PIN_IDX].default_gpio) &&
-        (rts == -1 || rts == uart_periph_signal[uart].pins[SOC_UART_RTS_PIN_IDX].default_gpio) &&
-        (cts == -1 || cts == uart_periph_signal[uart].pins[SOC_UART_CTS_PIN_IDX].default_gpio)) {
+    if ((tx == -1 || tx == uart_periph_signal[uart].pins[SOC_UART_PERIPH_SIGNAL_TX].default_gpio) &&
+        (rx == -1 || rx == uart_periph_signal[uart].pins[SOC_UART_PERIPH_SIGNAL_RX].default_gpio) &&
+        (rts == -1 || rts == uart_periph_signal[uart].pins[SOC_UART_PERIPH_SIGNAL_RTS].default_gpio) &&
+        (cts == -1 || cts == uart_periph_signal[uart].pins[SOC_UART_PERIPH_SIGNAL_CTS].default_gpio)) {
       return static_cast<uart_port_t>(uart);
     }
   }
@@ -552,6 +552,7 @@ PRIMITIVE(create) {
     .flow_ctrl = hw_flowcontrol,
     // Unused if flow_ctrl is disabled, but 122 seems to be a common default, otherwise.
     .rx_flow_ctrl_thresh = 122,
+    .rx_glitch_filt_thresh = 0,
     .source_clk = UART_SCLK_DEFAULT,
     .flags = {
       .allow_pd = 0,
