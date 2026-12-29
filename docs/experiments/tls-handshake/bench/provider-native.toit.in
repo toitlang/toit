@@ -1,0 +1,6 @@
+// Copyright (C) 2026 Toit contributors.
+import .provider as provider
+import .native as engine
+
+main:
+  provider.serve (:: | raw host | engine.export-session raw host)

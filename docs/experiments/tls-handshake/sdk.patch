@@ -1,0 +1,24 @@
+diff --git a/src/scheduler.cc b/src/scheduler.cc
+index 29e42239d..f79289906 100644
+--- a/src/scheduler.cc
++++ b/src/scheduler.cc
+@@ -32,6 +32,8 @@
+ #endif  // TOIT_FREERTOS
+ 
+ 
++extern "C" void lab_reset_minima(void);
++
+ namespace toit {
+ 
+ // The maximum amount of us a process is allowed to run without
+@@ -590,7 +592,10 @@ Object* Scheduler::process_stats(Array* array, int group_id, int process_id, Pro
+   uword length = array->length();
+ #ifdef TOIT_ESP32
+   multi_heap_info_t info;
++  // Benchmark-only. Reset the per-heap low watermarks on a 13-slot query.
++  if (length == 13) lab_reset_minima();
+   heap_caps_get_info(&info, MALLOC_CAP_8BIT);
++  if (length >= 12) array->at_put(11, Smi::from(info.minimum_free_bytes));
+ #else
+   struct multi_heap_info_t {
+       uword total_free_bytes;

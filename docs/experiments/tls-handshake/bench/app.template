@@ -1,0 +1,33 @@
+// Copyright (C) 2026 Toit contributors.
+import http
+import net.tcp
+import net.ethernet
+import .stats as stats
+IMPORTS
+
+class Wrapper implements http.TlsWrapper:
+  wrap socket/tcp.Socket --server-name/string -> tcp.Socket:
+    stats.mark "tcp"
+    result := CONNECT
+    stats.mark "established"
+    return result
+
+main:
+  network := ethernet.open
+  sleep --ms=500
+  stats.mark "idle"
+  3.repeat: | round |
+    client := http.Client.tls network --tls=Wrapper --server-name="bench.test"
+    stats.mark "start$round" --reset
+    2.repeat: | i |
+      response := client.get "10.0.2.2" "/$round/$i" --port=36231
+      if response.status-code != 200: throw "BAD_STATUS"
+      data := response.body.read-all
+      if data.size != 1024: throw "BAD_LENGTH"
+      data.size.repeat: | j |
+        if data[j] != ((j + i + round) & 255): throw "BAD_CONTENT"
+    stats.mark "open"
+    client.close
+    stats.mark "closed"
+  network.close
+  print "LAB-DONE"

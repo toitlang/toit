@@ -1,0 +1,63 @@
+diff --git a/components/heap/heap_caps.c b/components/heap/heap_caps.c
+index df8c08fb4b..21418611a5 100644
+--- a/components/heap/heap_caps.c
++++ b/components/heap/heap_caps.c
+@@ -651,3 +651,11 @@ void heap_caps_walk_all(heap_caps_walker_cb_t walker_func, void *user_data)
+ {
+     heap_caps_walk(MALLOC_CAP_INVALID, walker_func, user_data);
+ }
++
++void lab_reset_minima(void) {
++    extern void lab_reset_heap(multi_heap_handle_t heap);
++    heap_t *heap;
++    SLIST_FOREACH(heap, &registered_heaps, next) {
++        if (heap_caps_match(heap, MALLOC_CAP_8BIT)) lab_reset_heap(heap->heap);
++    }
++}
+diff --git a/components/heap/third_party/dartino/cmpctmalloc.c b/components/heap/third_party/dartino/cmpctmalloc.c
+index 153c90dcf2..b4fb188033 100644
+--- a/components/heap/third_party/dartino/cmpctmalloc.c
++++ b/components/heap/third_party/dartino/cmpctmalloc.c
+@@ -311,6 +311,7 @@ typedef struct arena_struct {
+ struct multi_heap_info {
+     size_t size;
+     size_t remaining;
++    size_t lab_minimum;
+     size_t free_blocks;
+     size_t allocated_blocks;
+     // Includes the array of struct Pages after this struct and some rounding.
+@@ -343,6 +344,7 @@ IRAM_ATTR static void lock(cmpct_heap_t *heap)
+ 
+ IRAM_ATTR static void unlock(cmpct_heap_t *heap)
+ {
++    if (heap->remaining < heap->lab_minimum) heap->lab_minimum = heap->remaining;
+     MULTI_HEAP_UNLOCK(heap->lock);
+ }
+ 
+@@ -1249,6 +1251,7 @@ void cmpct_init(cmpct_heap_t *heap)
+     heap->ignore_free = NULL;
+     heap->size = heap->number_of_pages * PAGE_SIZE;
+     heap->remaining = heap->size;
++    heap->lab_minimum = heap->size;
+     heap->free_blocks = 1;  // All the free pages make up one free block.
+     heap->allocated_blocks = 0;
+     // Empty doubly linked list points to itself.
+@@ -1620,7 +1623,7 @@ void cmpct_get_info_impl(cmpct_heap_t *heap, multi_heap_info_t *info)
+     info->largest_free_block = 0;
+     // TODO: We don't currently keep track of the all-time low number of free
+     // bytes.
+-    info->minimum_free_bytes = 0;
++    info->minimum_free_bytes = heap->lab_minimum;
+     info->allocated_blocks = heap->allocated_blocks;
+     info->free_blocks = heap->free_blocks;
+     size_t current_page_run = 0;
+@@ -2112,3 +2115,9 @@ void heap_caps_iterate_tagged_memory_areas(void *user_data, void *tag, heap_caps
+ }
+ 
+ #endif
++
++void lab_reset_heap(cmpct_heap_t *heap) {
++    lock(heap);
++    heap->lab_minimum = heap->remaining;
++    unlock(heap);
++}

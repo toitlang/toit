@@ -1,0 +1,18 @@
+// Copyright (C) 2026 Toit contributors.
+import tls13
+import tls13.client as client
+import net.tcp
+import .cert as cert
+
+config -> tls13.ClientConfig:
+  root := tls13.TrustAnchor --subject-dn-der=cert.DN --spki-der=cert.SPKI
+  return tls13.ClientConfig --trust-roots=[root] --allow-unsynced-clock --record-size-limit=null
+
+connect raw/tcp.Socket host/string -> tls13.Socket:
+  result := tls13.Socket.client raw --server-name=host --config=config
+  result.handshake
+  return result
+
+export-session raw/tcp.Socket host/string -> List:
+  session := client.ClientHandshake_.perform raw host config
+  return [session.suite.id, session.read-secret, session.write-secret, session.alpn-protocol]

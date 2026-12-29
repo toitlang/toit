@@ -1,0 +1,4 @@
+// Copyright (C) 2026 Toit contributors.
+import system.services
+
+SELECTOR ::= services.ServiceSelector --uuid="b64f66bb-4550-45a8-8083-99283fac26b7" --major=1 --minor=0

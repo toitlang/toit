@@ -1,0 +1,29 @@
+// Copyright (C) 2026 Toit contributors.
+import system.services
+import net.tcp
+import .api as api
+
+class Client extends services.ServiceClient:
+  constructor: super api.SELECTOR
+
+  handshake raw/tcp.Socket host/string -> List:
+    reply := invoke_ 0 host
+    while true:
+      data/ByteArray := reply[0]
+      if data.size > 0: raw.out.write data
+      state := reply[1]
+      if state is string: throw state
+      if state: return state
+      // Only remove a single record from the app's buffered reader.
+      header := raw.in.read-bytes 5
+      length := header[3] * 256 + header[4]
+      if length > 18432: throw "OVERSIZE_RECORD"
+      reply = invoke_ 1 (header + (raw.in.read-bytes length))
+
+connect raw/tcp.Socket host/string -> List:
+  client := Client
+  client.open --timeout=(Duration --s=10)
+  try:
+    return client.handshake raw host
+  finally:
+    client.close

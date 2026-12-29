@@ -1,0 +1,11 @@
+prefixes:
+  certificate_roots: roots
+  http: http
+  tls13: tls13
+packages:
+  http:
+    path: out/http
+  tls13:
+    path: out/tls13
+  roots:
+    path: out/roots
