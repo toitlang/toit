@@ -17,9 +17,10 @@
 // level, so monitor-oom-test-compiler.toit runs this with the other levels.
 
 import expect show *
+import system
 
 // Small, because the test fills the heap thousands of times.
-HEAP ::= 100_000
+HEAP ::= 80_000
 
 monitor M:
   value := 0
@@ -71,6 +72,11 @@ fill -> none:
 
 SIZES ::= #[100, 1]
 
+// How deep in the stack the heap is filled. If this is too small, all the probes
+// run out of memory, and if it is too large, none do. The stack grows and shrinks
+// at other depths when words are smaller.
+FILL-DEPTH ::= system.BYTES-PER-WORD == 4 ? 95 : 25
+
 // Two functions with frames of different sizes, since they have a different
 // number of parameters. Together, they can use up almost any number of stack slots.
 dive-a a/int b/int action/Lambda -> none:
@@ -101,7 +107,7 @@ probe a/int b/int --delay-us/int=0 action/Lambda -> bool:
       // The garbage collector shrinks the stack while the heap is being filled,
       // but leaves room below the current frame. Filling the heap from
       // deep in the stack gives the probe enough room to succeed for small $a.
-      dive-a 25 0:: fill
+      dive-a FILL-DEPTH 0:: fill
       end := Time.monotonic-us + delay-us
       while Time.monotonic-us < end: null
       dive-a a b action
