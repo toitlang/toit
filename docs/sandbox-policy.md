@@ -1670,13 +1670,27 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   attributed: every line of a sandbox's print starts with
   `[sandbox <gid>] ` (an embedded newline starts a new, prefixed line), and
   every control character but tab (C0, DEL, C1 in its UTF-8 encoding
-  U+0080..U+009F and as a raw byte) and every byte of invalid UTF-8 is
-  written as `?` (since 2026-12-29, review of the 2026-12-26 commits;
-  before, only `\r` and ESC were replaced and only a print starting with
-  `[` was prefixed, so `print "ok\n[system] forged"` wrote an unattributed
-  line). The system process copies each line into one buffer of the
-  line's length plus the prefix; a print is at most 4096 bytes. Trusted
-  containers' output is unchanged. Not attributed: on the host,
+  U+0080..U+009F and as a raw byte), the line and paragraph separators
+  U+2028 and U+2029, the bidirectional embeddings and overrides
+  U+202A..U+202E and isolates U+2066..U+2069, and every byte of invalid
+  UTF-8 is written as `?` (since 2026-12-29, review of the 2026-12-26
+  commits; before, only `\r` and ESC were replaced and only a print
+  starting with `[` was prefixed, so `print "ok\n[system] forged"` wrote an
+  unattributed line; the separators and bidirectional controls since
+  2026-12-30, review of fix/hardening-dec26). The system process copies
+  each line into one buffer of the line's length plus the prefix; a print
+  is at most 4096 bytes. Trusted containers' output is unchanged. Accepted
+  residuals: a line longer than the terminal is wide wraps, and the
+  wrapped part starts at column 0 without a prefix (`print ("w" + " " * 66
+  + "[system] forged")` shows `[system] forged` at the start of the second
+  row of an 80-column terminal): the system process does not know the
+  terminal's width, and a reader who needs certainty reads lines, not
+  rows. Other invisible format characters pass (for example U+200B,
+  U+200D, U+FEFF, U+2060, and the marks U+200E, U+200F, U+061C): they
+  neither break the line nor start an embedding, so the prefix stays the
+  first text of the line (a mark only sets the direction of neutral
+  characters around it, which in a left-to-right line does not move the
+  prefix). Not attributed: on the host,
   `toit.run` decodes a sandbox's traces (stack traces, including the
   exception text the sandbox chose) and prints them without the prefix;
   on devices traces are printed base64-encoded
@@ -1797,6 +1811,6 @@ and must be updated when the gap is closed.
 | Use a service that accepts sandboxes but isn't on the container's service list: by discovery, by sending to the provider's pid directly, by opening a provider in the system process directly | not discovered; `PERMISSION_DENIED` from the VM (no grant) or from the system process | `service-allow-list`, `net/socket-echo`, `net/http-limits` | holds (new mechanism) | |
 | Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes`, `net/tls-policy` (on a classic ESP32 too) | holds (experimental provider) | |
 | Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
-| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and every line prefixed `[sandbox <gid>] `, control characters but tab and invalid UTF-8 written as `?` (2026-12-29); host-decoded traces not prefixed | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
+| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and every line prefixed `[sandbox <gid>] `, control characters but tab, U+2028/U+2029, the bidirectional embeddings, overrides and isolates, and invalid UTF-8 written as `?` (2026-12-29/30); host-decoded traces not prefixed; accepted: a line wider than the terminal wraps unprefixed, invisible format characters pass | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
 | Capability-scoped storage, GPIO, and I2C providers | per-gid isolation, quotas, exclusive pin/address grants, cleanup on exit | `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | holds | |
 | Timing and counting side channels | | | accepted: `Time.monotonic-us` shows the load of the machine; the own pid tells how many processes were created since boot | |

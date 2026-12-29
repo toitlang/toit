@@ -13,8 +13,10 @@ The test runs a program in its own VM and reads that VM's output:
   the system's ("ok\n[system] forged" made an unattributed "[system]
   forged" line; only a message that started with '[' was prefixed).
 2. No control character but tab reaches the console: C0, DEL and C1 (in
-  UTF-8: U+009B is a CSI on many terminals) are replaced by '?' (only CR
-  and ESC were).
+  UTF-8: U+009B is a CSI on many terminals), the line and paragraph
+  separators U+2028 and U+2029 and the bidirectional embeddings, overrides
+  and isolates U+202A..U+202E and U+2066..U+2069 are replaced by '?' (only
+  CR and ESC were).
 3. A burst of output beyond the group's budget (16 KB, refilled at 4 KB/s)
   is dropped, and a later line says how much.
 4. A trusted container's output is unchanged.
@@ -34,6 +36,7 @@ main args:
     print "c0 \\x07\\x00\\x08\\x0b\\x0c\\x0e\\x1f del \\x7f cr \\r esc \\x1b[2K tab \\t end"
     print "c1 \\u{9b}2K \\u{85} \\u{80}\\u{9f} end"
     print "kept: \\u{a0} \\u{e9} \\u{20ac} \\u{1f600} end"
+    print "bidi \\u{2028} \\u{2029} \\u{202a}\\u{202b}\\u{202c}\\u{202d}\\u{202e} \\u{2066}\\u{2067}\\u{2068}\\u{2069} kept \\u{2027}\\u{202f}\\u{2065}\\u{206a} end"
     chunk := "x" * 2048
     20.repeat: print chunk
     // The budget refills at 4 KB/s: the next print is admitted and reports
@@ -89,9 +92,17 @@ check output/string -> none:
       if b == 0xc2 and i + 1 < line.size:
         c1 := line.at --raw i + 1
         expect (c1 >= 0xa0) --message="C1 control U+00$(%02x c1) in $line"
+      if b == 0xe2 and i + 2 < line.size:
+        second := line.at --raw i + 1
+        third := line.at --raw i + 2
+        expect-not ((second == 0x80 and 0xa8 <= third <= 0xae) or (second == 0x81 and 0xa6 <= third <= 0xa9))
+            --message="separator or bidirectional control in $line"
   expect (lines.contains "$(gid-prefix)c0 ??????? del ? cr ? esc ?[2K tab \t end")
   expect (lines.contains "$(gid-prefix)c1 ?2K ? ?? end")
   expect (lines.contains "$(gid-prefix)kept: \u{a0} \u{e9} \u{20ac} \u{1f600} end")
+  // The line and paragraph separators and the bidirectional embeddings,
+  // overrides and isolates; their neighbours are kept.
+  expect (lines.contains "$(gid-prefix)bidi ? ? ????? ???? kept \u{2027}\u{202f}\u{2065}\u{206a} end")
 
   // 3. The burst: 20 lines of 2 KB, at most the 16 KB burst of them
   //    printed, and the rest reported.

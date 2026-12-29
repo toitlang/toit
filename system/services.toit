@@ -466,10 +466,13 @@ class SandboxPrintServiceProvider extends ServiceProvider implements PrintServic
   Writes $message for the sandboxed group $gid, line by line: every line
     starts with "[sandbox $gid] " (also the lines after an embedded
     newline), and every control character but tab (C0, DEL, and C1 in its
-    UTF-8 encoding) and every byte that isn't part of a valid UTF-8
+    UTF-8 encoding), the Unicode line and paragraph separators and the
+    bidirectional embeddings, overrides and isolates (see
+    $is-console-control_), and every byte that isn't part of a valid UTF-8
     sequence is replaced by '?'. So a sandbox can neither make a line that
     looks like the system's or another container's nor move the cursor or
-    change the terminal.
+    change the terminal. A line longer than the terminal is wide still
+    wraps without a prefix (the width is unknown here).
 
   The output is charged to the group's console budget as it is written,
     prefixes included, before anything is written: a message is written
@@ -499,32 +502,49 @@ class SandboxPrintServiceProvider extends ServiceProvider implements PrintServic
     n := prefix.size
     i := from
     while i < to:
-      b := message.at --raw i
       length := utf-8-length_ message i to
       if length == 0:
-        // A control character, or a byte that isn't valid UTF-8.
+        // A byte that isn't valid UTF-8.
         line[n++] = '?'
-        i += (b == 0xc2 and i + 1 < to and (message.at --raw i + 1) & 0xe0 == 0x80) ? 2 : 1
+        i++
+      else if is-console-control_ message i length:
+        line[n++] = '?'
+        i += length
       else:
         length.repeat: line[n++] = message.at --raw i + it
         i += length
     return line[..n].to-string
 
   /**
+  Whether the valid UTF-8 sequence of $length bytes at $i in $message
+    encodes a character that the console must not get from a sandbox: a
+    control character other than tab (C0, DEL, C1: U+0080..U+009F), a line
+    or paragraph separator (U+2028, U+2029: line breaks in some log
+    viewers), or a bidirectional embedding, override or isolate
+    (U+202A..U+202E, U+2066..U+2069: they reorder the text after them in
+    viewers that apply the bidirectional algorithm).
+  */
+  static is-console-control_ message/string i/int length/int -> bool:
+    b := message.at --raw i
+    if length == 1: return (b < 0x20 and b != '\t') or b == 0x7f
+    second := message.at --raw i + 1
+    if length == 2: return b == 0xc2 and second < 0xa0
+    if length != 3 or b != 0xe2: return false
+    third := message.at --raw i + 2
+    return (second == 0x80 and 0xa8 <= third <= 0xae) or (second == 0x81 and 0xa6 <= third <= 0xa9)
+
+  /**
   The length of the valid UTF-8 sequence at $i (before $to) in $message, or
-    0 if it isn't one or it encodes a control character other than tab.
+    0 if it isn't one.
   */
   static utf-8-length_ message/string i/int to/int -> int:
     b := message.at --raw i
-    if b < 0x80:
-      return (b < 0x20 and b != '\t') or b == 0x7f ? 0 : 1
+    if b < 0x80: return 1
     length := 0
     low := 0x80
     high := 0xbf
     if 0xc2 <= b <= 0xdf:
       length = 2
-      // C1: U+0080..U+009F.
-      if b == 0xc2: low = 0xa0
     else if 0xe0 <= b <= 0xef:
       length = 3
       if b == 0xe0: low = 0xa0  // Overlong.
