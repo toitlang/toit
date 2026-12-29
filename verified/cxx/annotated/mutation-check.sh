@@ -228,5 +228,9 @@ noop_self_test() {  # NAME FILTER EXPECTED-ANSWER LISTED(0|1)
 }
 noop_self_test noop-refused planted-mutant-changes-nothing/LP64 unchanged 0
 noop_self_test noop-compared fresh-stack-old-tag/LP64 changed 1
+# The same for a device mutant (mc-mutants/device.sh: a family function on a
+# mutated tree of the repository).
+noop_self_test noop-device-refused planted-device-mutant-changes-nothing/ILP32 unchanged 0
+noop_self_test noop-device-compared gc-pages-esp32-no-reserve/ILP32 changed 1
 [ $self_failures -eq 0 ] || status=1
 exit $status

@@ -517,13 +517,14 @@ in its evidence:
   that does not apply fails only when it runs (`mutant.sh`).
 * A model-checker mutant that changes nothing in its job (the mutated text
   is compiled out by the job's options, or is a comment) fails before the
-  checker runs: every run of a mutant compares its preprocessed input with
-  the unmutated job's (`mutant_changes`; `RUN_MUTANT_INPUTS=1 run.sh --list`
+  checker runs: every run of a mutant (`cpp_violation`, and `device_mutant`
+  of `mc-mutants/device.sh`, ESBMC and CBMC) compares its preprocessed input
+  with the unmutated job's (`mutant_changes`; `RUN_MUTANT_INPUTS=1 run.sh --list`
   does it for all, the slow tiers' too, and records the answers in
   `mutant-inputs.tsv` beside the listing; such a mutant is then not listed,
   so the listing fails). A family whose preparation expects the mutated
   source gives the unmutated one its own (`MUTANT_PREPARE_PLAIN`). The
-  self-test (`mutation-check.sh`) plants a mutant of a comment
+  self-test (`mutation-check.sh`) plants a mutant of a comment of each kind
   (`RUN_PLANTED_MUTANT`).
 * The evidence file gains `mutation_check=passed`, the totals
   (`mutation_families`, `_with_mutants`, `mutation_groups`, `_guarded`,

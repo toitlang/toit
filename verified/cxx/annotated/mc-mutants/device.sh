@@ -49,7 +49,22 @@ device_mutant() {
   shift 6
   mc_select "$name" || return 0
   echo "$job" >> "$JOBS/mutant-names"
-  local root="$ACXX_WORK/mutant-repo/$job"
+  local root="$ACXX_WORK/mutant-repo/$job" DM_PLAIN=""
+  # First the family's function on the unmutated tree, at the same place, for
+  # its input's hash (run.sh, mutant_changes).
+  if [ $MUTANT_INPUTS = 1 ]; then
+    DM_PLAIN="$ACXX_WORK/mutant-work/$job.plain"
+    mkdir -p "$ACXX_WORK/mutant-work" && rm -f "$DM_PLAIN"
+    device_mutant_tree "$root" "$file" "$from" "$from" ||
+      { echo "FAIL  $name: the mutation does not apply once to $file"; return 1; }
+    (
+      SPAWN_JOB="" REPO_ROOT="$root" ACXX_WORK="$ACXX_WORK/mutant-work/$job" filter=""
+      ec618_cbmc() { device_mutant_input_cbmc "$2" "$3" > "$DM_PLAIN"; }
+      cpp_equivalence() { source ../env.sh; mutant_input "../harness/$4.cc" "${CXXV_FLAGS[@]}" -DTOIT_VERIFIED_CORE "--$3" "-DCXXV_WORD_BITS=$3" "${@:5}" > "$DM_PLAIN"; }
+      CXXV_SRC="$root/src"
+      "$@"
+    ) > /dev/null 2>&1
+  fi
   device_mutant_tree "$root" "$file" "$from" "$to" ||
     { echo "FAIL  $name: the mutation does not apply once to $file"; return 1; }
   (
@@ -76,6 +91,15 @@ device_mutant() {
     fi
     exit $status
   )
+}
+
+# device_mutant_input_cbmc INC HARNESS: mutant_input for a CBMC job (the
+# harness as the EC618's GCC preprocesses it).
+device_mutant_input_cbmc() {
+  local text
+  text=$(arm-none-eabi-gcc -std=c11 -E -P -w -mcpu=cortex-m3 -mthumb -Wno-builtin-macro-redefined -D__LINE__=0 "-I$1" \
+    "-I$REPO_ROOT/toolchains/ec618/project/src/cmpctmalloc" "../harness/$2.c" 2> /dev/null) || return 1
+  sha256sum <<< "$text" | cut -c1-16
 }
 
 # --list: the mutant's record, NAME/ABI HARNESS FILE PROPERTY FROM TO
@@ -130,6 +154,9 @@ device_mutant_cbmc() {
   arm-none-eabi-gcc -std=c11 -E -mcpu=cortex-m3 -mthumb "-I$inc" \
     "-I$REPO_ROOT/toolchains/ec618/project/src/cmpctmalloc" "../harness/$harness.c" \
     -o "$inc/$harness.i" || { echo "FAIL  $DM_NAME: the harness does not preprocess"; return 1; }
+  if [ $MUTANT_INPUTS = 1 ]; then
+    ACXX_WORK="$DM_WORK" mutant_changes "$DM_NAME" "$(cat "$DM_PLAIN")" "$(device_mutant_input_cbmc "$inc" "$harness")" || return 1
+  fi
   local -a solver_options=()
   local solver_tmp="${TMPDIR:-/tmp}" solver_path="$PATH"
   if ec618_solver_harness "$harness"; then
@@ -159,6 +186,9 @@ device_mutant_esbmc() {
   local log="$DM_LOGS/$DM_JOB-$bits.log"
   DM_COMMAND=("$ESBMC" "../harness/$harness.cc" "${CXXV_FLAGS[@]}" --std c++11 -DTOIT_VERIFIED_CORE
     "--$bits" "-DCXXV_WORD_BITS=$bits" --overflow-check "$@")
+  if [ $MUTANT_INPUTS = 1 ]; then
+    ACXX_WORK="$DM_WORK" mutant_changes "$DM_NAME" "$(cat "$DM_PLAIN")" "$(mutant_input "${DM_COMMAND[@]}")" || return 1
+  fi
   mc_run "$DM_NAME" "$log" "${DM_COMMAND[@]}"
   device_mutant_verdict esbmc "$log" "$@"
 }
@@ -388,6 +418,14 @@ spawn device_mutant gc-pages-esp32-no-reserve device_page_backend src/os_esp32.c
   "never take a page of internal memory that leaves less than the reserve free" \
   "    if (free < size + SYSTEM_HEAP_RESERVE) return null;" \
   "    if (free < size) return null;" \
+  device_page_backend esp32
+# (mutation-check.sh --self-test only, RUN_PLANTED_MUTANT: a mutant of a
+# comment, which changes nothing that the job compiles. The runner must
+# refuse it, mutant_changes.)
+[ -z "${RUN_PLANTED_MUTANT:-}" ] || spawn device_mutant planted-device-mutant-changes-nothing device_page_backend src/os_esp32.cc \
+  "never take a page of internal memory that leaves less than the reserve free" \
+  "// Inspired by pthread_cond_t impl on esp32-idf." \
+  "// Inspired by the planted pthread_cond_t impl on esp32-idf." \
   device_page_backend esp32
 # With the heap in external memory every page is refused, the allocator
 # never called: "always request a page of external memory".
