@@ -277,6 +277,7 @@ pub fn store_field_rs(heap: &mut Heap, obj: usize, f: usize, w: usize, Ghost(id)
         f < old(heap).objs()[id].body->Instance_0.len(),
         !old(heap).objs()[id].ro,
         w == toit_verified_core::abs::enc(old(heap).addrs(), v),
+        toit_verified_core::abs::encodable(old(heap).addrs(), v),
         rs_inv(*old(heap), yb),
     ensures
         rs_inv(*final(heap), yb),
@@ -301,6 +302,7 @@ pub fn store_element_rs(heap: &mut Heap, obj: usize, i: usize, w: usize, Ghost(i
         i < old(heap).objs()[id].body->Array_0.len(),
         !old(heap).objs()[id].ro,
         w == toit_verified_core::abs::enc(old(heap).addrs(), v),
+        toit_verified_core::abs::encodable(old(heap).addrs(), v),
         rs_inv(*old(heap), yb),
     ensures rs_inv(*final(heap), yb),
 {
