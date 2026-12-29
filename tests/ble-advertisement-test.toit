@@ -10,6 +10,8 @@ main:
   test-advertisement-packets
   test-real-world-examples
   test-bad
+  test-bad-sizes
+  test-bad-name
 
 test-data-blocks:
   uuid16-1 := BleUuid "1234"
@@ -397,4 +399,41 @@ test-bad:
   expect-equals DataBlock.TYPE-RAW blocks[1].type
   expect-equals #[0x01] blocks[1].data
   advertisement := Advertisement blocks
+  expect-equals bytes advertisement.to-raw
+
+test-bad-sizes:
+  // Blocks that don't have a valid size for their type.
+  [
+    #[0x04, DataBlock.TYPE-SERVICE-UUIDS-16-COMPLETE, 0x34, 0x12, 0x78],
+    #[0x04, DataBlock.TYPE-SERVICE-UUIDS-32-INCOMPLETE, 0x34, 0x12, 0x78],
+    #[0x04, DataBlock.TYPE-SERVICE-UUIDS-128-COMPLETE, 0x34, 0x12, 0x78],
+    #[0x01, DataBlock.TYPE-TX-POWER-LEVEL],
+    #[0x03, DataBlock.TYPE-TX-POWER-LEVEL, 0x00, 0x01],
+    #[0x02, DataBlock.TYPE-SERVICE-DATA-16, 0x34],
+    #[0x03, DataBlock.TYPE-SERVICE-DATA-32, 0x34, 0x12],
+    #[0x03, DataBlock.TYPE-SERVICE-DATA-128, 0x34, 0x12],
+    #[0x02, DataBlock.TYPE-MANUFACTURER-SPECIFIC, 0xff],
+  ].do: | bad/ByteArray |
+    // The blocks around the bad one are still decoded.
+    bytes := #[0x02, 0x01, 0x05] + bad + #[0x04, 0x09, 'f', 'o', 'o']
+    advertisement := Advertisement.raw bytes
+    expect-equals 3 advertisement.data-blocks.size
+    expect-equals (DataBlock.raw bad) advertisement.data-blocks[1]
+    expect-equals 5 advertisement.flags
+    expect-equals "foo" advertisement.name
+    expect advertisement.services.is-empty
+    expect-not (advertisement.contains-service (BleUuid "5678"))
+    expect-null advertisement.tx-power-level
+    advertisement.manufacturer-specific: unreachable
+    advertisement.data-blocks.do: | block/DataBlock |
+      if block.is-service-data: block.service-data: unreachable
+    advertisement.stringify
+    expect-equals bytes advertisement.to-raw
+
+test-bad-name:
+  // A name that was cut in the middle of a character.
+  bytes := #[0x05, 0x08, 'f', 'o', 'o', 0xc3]
+  advertisement := Advertisement.raw bytes
+  expect-equals "foo\uFFFD" advertisement.name
+  advertisement.stringify
   expect-equals bytes advertisement.to-raw
