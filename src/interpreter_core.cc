@@ -105,7 +105,16 @@ bool Interpreter::fast_at(Process* process, Object* receiver, Object* arg, bool 
         return false;
       }
       if (n >= size) return false;
-      if (!is_array(vector_object)) {
+      word index = n / Array::ARRAYLET_SIZE;
+      n = n % Array::ARRAYLET_SIZE;
+      Object* arraylet;
+      if (is_array(vector_object)) {
+        // The common case. Avoid the recursive calls: they cost more than
+        // the access itself.
+        Array* vector = Array::cast(vector_object);
+        if (index >= vector->length()) return false;
+        arraylet = vector->at(index);
+      } else {
         // Very large arrays have a large array as vector. Require it to be
         // smaller than this one, so that the recursion terminates.
         if (depth >= MAX_LARGE_ARRAY_DEPTH) return false;
@@ -114,13 +123,13 @@ bool Interpreter::fast_at(Process* process, Object* receiver, Object* arg, bool 
         if (vector->class_id() != program->large_array_class_id()) return false;
         Object* vector_size = vector->at(Instance::LARGE_ARRAY_SIZE_INDEX);
         if (!is_smi(vector_size) || Smi::value(vector_size) >= size) return false;
-      }
-      Object* arraylet;
-      if (!fast_at(process, vector_object, Smi::from(n / Array::ARRAYLET_SIZE), /* is_put = */ false, &arraylet, depth + 1)) {
-        return false;
+        if (!fast_at(process, vector_object, Smi::from(index), /* is_put = */ false, &arraylet, depth + 1)) {
+          return false;
+        }
       }
       if (!is_array(arraylet)) return false;
-      return fast_at(process, arraylet, Smi::from(n % Array::ARRAYLET_SIZE), is_put, value);
+      array = Array::cast(arraylet);
+      length = array->length();
     } else if (class_id == program->byte_array_cow_class_id()) {
       if (is_put && instance->at(Instance::BYTE_ARRAY_COW_IS_MUTABLE_INDEX) == program->false_object()) return false;
       Object* backing = instance->at(Instance::BYTE_ARRAY_COW_BACKING_INDEX);
