@@ -1665,11 +1665,10 @@ provider's configuration.
 - Every SDK upgrade that needs rebuilt images (the system uuid is in the
   header) gives every sandbox application a new id: its storage starts
   empty and its grants must be keyed by the new id.
-- Grants stay in a provider
-'s configuration when an image is uninstalled:
-  an image installed later with the same id is the same bytes (content
-  ids), so it gets them as intended; remove the grants of an application
-  that should lose them.
+- Grants stay in a provider's configuration when an image is
+  uninstalled: an image installed later with the same id is the same
+  bytes (content ids), so it gets them as intended; remove the grants of
+  an application that should lose them.
 - Denial of service between sandboxes through the shared limits: with the
   defaults one image may hold 16 KB of the 24 KB (on small devices 4 KB)
   and half of the device's write budget, so a few images can make the
