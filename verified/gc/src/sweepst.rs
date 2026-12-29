@@ -26,6 +26,15 @@
 //! density of the kept pages (`tiling::kept_dense`) does not hold; its use,
 //! the tiling of the kept pages, is `sweep::lemma_swept_otiled` instead.
 //! No stack shrinks in a sweep (`Ctx::smin` is `usize::MAX`).
+//!
+//! The free-list sweep (`freelist::collect_sw_fl`, the one the VM calls) has
+//! the same statement with every page region-swept instead (`sw_fl_done`:
+//! `freelist::rswept`, the recorded free runs `freelist::runs_swept`); the
+//! statement reads only the part both sweeps share (`sweep::swept_top`,
+//! `sweep::tops_all`), so `lemma_sweep_objs` serves both, and
+//! `swbridge::lemma_sw_spec` takes either statement to the spec's
+//! `collection`. `lemma_sw_fl_old` gives a following minor collection the
+//! old pages `rtiled` and the runs free (`freelist::runs_free`).
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;

@@ -35,6 +35,11 @@
 //! 5. **Region tiling (`rtiled`, `rtiled_from`)**: Generalizes `gscan::otiled`
 //!    to allow multi-word `FreeListRegion` skips in O(1) without inspecting
 //!    unwritten interior gap words `o + 3 .. o + len`.
+//! 6. **The statement**: `collect_sw_fl` ensures `sweepst::sw_fl_done` (the
+//!    old sweep's statement with `rswept` pages and the recorded runs
+//!    `runs_swept`: dead gaps in (page, offset) order); `run_free` /
+//!    `runs_free` / `runs_regions` state the runs for a minor collection
+//!    (`sweepst::lemma_sw_fl_old`).
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
