@@ -100,4 +100,127 @@ pub open spec fn fails_some(h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bo
     h2 == h && r is Failure
 }
 
+// ---------------------------------------------------------------------------
+// Mutable blobs (`Object::mutable_byte_content`, src/objects_runtime.cc).
+
+/// The class tag of byte arrays (`BYTE_ARRAY_TAG`).
+pub spec const BYTE_ARRAY_TAG_BITS: u16 = 5;
+
+/// What `Object::mutable_byte_content` makes of a destination argument.
+pub enum MutDest {
+    /// The bytes `start..start+len` of the byte array `id` of the model
+    /// (`Body::Bytes`, not read-only), reached through byte-array slices
+    /// and mutable copy-on-write wrappers: nothing is allocated.
+    View(int, int, int),
+    /// On the way, the immutable copy-on-write wrapper `w` is unshared: a
+    /// new byte array holding the bytes `bytes` of its backing (as
+    /// `blob_bytes_at` decodes them) becomes its backing and the wrapper
+    /// becomes mutable (`unshared`); the view is then `start..start+len` of
+    /// the new byte array, or, when the range of an enclosing slice does not
+    /// fit (`ok` false), the decoding fails with WRONG_OBJECT_TYPE after the
+    /// unsharing.
+    Unshare(int, Seq<u8>, bool, int, int),
+    /// Fails with root `k` (WRONG_OBJECT_TYPE or PERMISSION_DENIED), heap
+    /// unchanged.
+    Fail(int),
+    /// A byte array outside the model (TRUSTED.md V5) reached without
+    /// allocating: WRONG_OBJECT_TYPE, or (a byte array a transferring send
+    /// neutered) the empty blob; the heap is unchanged.
+    Opaque,
+    /// An immutable copy-on-write wrapper whose backing has no bytes in the
+    /// model (`blob_bytes_at` is `None`: not a blob, or one outside the
+    /// model, which C++ copies too): not stated.
+    Other,
+}
+
+/// The range `from..to` of a slice applied to a decoded destination
+/// (innermost first): out of range is WRONG_OBJECT_TYPE.
+pub open spec fn mut_range(d: MutDest, from: i64, to: i64) -> MutDest {
+    match d {
+        MutDest::View(id, s, l) => if 0 <= from <= to <= l { MutDest::View(id, s + from, to - from) }
+            else { MutDest::Fail(R_WRONG_OBJECT_TYPE) },
+        MutDest::Unshare(w, b, ok, s, l) => if ok && 0 <= from <= to <= l { MutDest::Unshare(w, b, true, s + from, to - from) }
+            else { MutDest::Unshare(w, b, false, 0, 0) },
+        _ => d,
+    }
+}
+
+/// `Object::mutable_byte_content` of `v` with at most `fuel` wrapper
+/// instances left: a program-heap (read-only) object fails with
+/// PERMISSION_DENIED; a byte array of the model is its bytes; a
+/// copy-on-write wrapper (2 fields) follows a mutable one's backing and
+/// unshares an immutable one; a byte-array slice (3 fields: a heap object,
+/// smi bounds) is the range of what its byte array decodes to; anything
+/// else fails with WRONG_OBJECT_TYPE.
+pub open spec fn mut_dest_at(p: Program2, h: Seq<HeapObj>, v: Value, fuel: nat) -> MutDest
+    decreases fuel,
+{
+    match v {
+        Value::Obj(id) => if (id as int) < h.len() {
+            let o = h[id as int];
+            let c = o.class_id as int;
+            if o.ro { MutDest::Fail(R_PERMISSION_DENIED) }
+            else {
+                match o.body {
+                    Body::Bytes(b) => MutDest::View(id as int, 0, b.len() as int),
+                    Body::Instance(f) => if fuel == 0 || c >= p.class_bits.len()
+                            || p.class_bits[c] & 0xf != crate::spec_common::INSTANCE_TAG {
+                            MutDest::Fail(R_WRONG_OBJECT_TYPE)
+                        } else if c == p.builtin[crate::spec_common::BYTE_ARRAY_COW_CLASS] as int {
+                            if f.len() < 2 { MutDest::Fail(R_WRONG_OBJECT_TYPE) }
+                            else if f[1] == p.roots[crate::spec_common::TRUE_ROOT] {
+                                mut_dest_at(p, h, f[0], (fuel - 1) as nat)
+                            } else {
+                                match blob_bytes_at(p, h, f[0], BLOB_STRINGS_OR_BYTE_ARRAYS, (fuel - 1) as nat) {
+                                    Some(b) => MutDest::Unshare(id as int, b, true, 0, b.len() as int),
+                                    None => MutDest::Other,
+                                }
+                            }
+                        } else if c == p.builtin[crate::spec_common::BYTE_ARRAY_SLICE_CLASS] as int {
+                            if f.len() < 3 { MutDest::Fail(R_WRONG_OBJECT_TYPE) }
+                            else {
+                                match (f[0], f[1], f[2]) {
+                                    (Value::Obj(_), Value::Smi(from), Value::Smi(to)) =>
+                                        mut_range(mut_dest_at(p, h, f[0], (fuel - 1) as nat), from, to),
+                                    _ => MutDest::Fail(R_WRONG_OBJECT_TYPE),
+                                }
+                            }
+                        } else { MutDest::Fail(R_WRONG_OBJECT_TYPE) },
+                    _ => if c < p.class_bits.len() && p.class_bits[c] & 0xf == BYTE_ARRAY_TAG_BITS { MutDest::Opaque }
+                        else { MutDest::Fail(R_WRONG_OBJECT_TYPE) },
+                }
+            }
+        } else { MutDest::Fail(R_WRONG_OBJECT_TYPE) },
+        _ => MutDest::Fail(R_WRONG_OBJECT_TYPE),
+    }
+}
+
+pub open spec fn mut_dest(p: Program2, h: Seq<HeapObj>, v: Value) -> MutDest {
+    mut_dest_at(p, h, v, MAX_BYTE_CONTENT_DEPTH)
+}
+
+/// `h1` is `h` after unsharing the copy-on-write wrapper `w` with a new
+/// byte array (appended, writable) holding `b`: the wrapper's backing is
+/// the new byte array and it is mutable (field 1 is `true`). The new
+/// object's class id is not stated.
+pub open spec fn unshared(p: Program2, h: Seq<HeapObj>, h1: Seq<HeapObj>, w: int, b: Seq<u8>) -> bool {
+    &&& 0 <= w < h.len() && h[w].body is Instance && h[w].body->Instance_0.len() >= 2
+    &&& h1.len() == h.len() + 1
+    &&& h1.subrange(0, h.len() as int) == h.update(w, HeapObj {
+            body: Body::Instance(h[w].body->Instance_0.update(0, Value::Obj(h.len() as usize))
+                .update(1, p.roots[crate::spec_common::TRUE_ROOT])),
+            ..h[w] })
+    &&& h1[h.len() as int].body == Body::Bytes(b)
+    &&& !h1[h.len() as int].ro
+}
+
+/// `h` with the bytes `at..at+b.len()` of the byte array `id` replaced by
+/// `b` (the other bytes and objects unchanged).
+pub open spec fn write_bytes(h: Seq<HeapObj>, id: int, at: int, b: Seq<u8>) -> Seq<HeapObj> {
+    let old = bytes_of(h[id]);
+    h.update(id, HeapObj {
+        body: Body::Bytes(old.subrange(0, at) + b + old.subrange(at + b.len(), old.len() as int)),
+        ..h[id] })
+}
+
 } // verus!
