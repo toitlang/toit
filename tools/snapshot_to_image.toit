@@ -162,26 +162,26 @@ The marker of the trailing certificate block of an image ("TCB1"): larger
 CERTIFICATE-BLOCK-MARKER ::= 0x3142_4354
 
 /**
-The size of a record of the verdict log, and the least room the padding of
-  the certificate block leaves for the log (src/flash_allocation.h,
-  VERDICT_RECORD_SIZE and VERDICT_LOG_MIN).
+The size of a record of the verdict log (src/flash_allocation.h,
+  VERDICT_RECORD_SIZE).
 */
 VERDICT-RECORD-SIZE ::= 16
-VERDICT-LOG-MIN ::= 4 * VERDICT-RECORD-SIZE
 
 /**
 The trailing certificate block: the marker, the length, the certificate,
   padded to full flash pages with erased bytes (0xff).
 
 The padding is the block's verdict log (src/flash_allocation.h,
-  FLAGS_PROGRAM_VERDICT_LOG_MASK): from the first 16-byte boundary after the
-  certificate it has at least $VERDICT-LOG-MIN bytes, so a device can record
-  there that a later firmware verified the program again. The device takes
-  the log only if every byte of it is erased when the image is installed.
+  FLAGS_PROGRAM_VERDICT_LOG_MASK): its $VERDICT-RECORD-SIZE-byte slots from
+  the first such boundary after the certificate to the end of the last
+  page, where a device records that a later firmware verified the program
+  again. The log never adds a page (a firmware that counts fewer pages could
+  give them to another image): a certificate that ends in the last 15 bytes
+  of a page leaves no slot, and the image gets no log. The device takes the
+  log only if every byte of it is erased when the image is installed.
 */
 certificate-block certificate/ByteArray -> ByteArray:
-  log-start := (8 + certificate.size + VERDICT-RECORD-SIZE - 1) & -VERDICT-RECORD-SIZE
-  size := (log-start + VERDICT-LOG-MIN + 4095) & -4096
+  size := (8 + certificate.size + 4095) & -4096
   block := ByteArray size --initial=0xff
   LITTLE-ENDIAN.put-uint32 block 0 CERTIFICATE-BLOCK-MARKER
   LITTLE-ENDIAN.put-uint32 block 4 certificate.size

@@ -199,26 +199,30 @@ class FlashAllocation {
   // header checksum. Flash writes only clear bits, so a record whose write
   // was cut short has a word that is not the complement of its pair: it is
   // no record, and its slot is skipped. A slot with all bits set is free.
-  // The VM commits the bit only if the whole log was erased, and only the
-  // VM writes the registry's flash afterwards, so every record was written
-  // by a firmware after it verified the program. The image's shipped
-  // padding is erased (0xff) and leaves at least VERDICT_LOG_MIN bytes for
-  // the log (tools/snapshot_to_image.toit); an image whose padding is not
-  // erased (an older toolchain's zeros) gets no log. The log is outside the
-  // bytes the header checksum covers.
+  // The VM commits the bit only if the whole log was erased and holds at
+  // least one slot, and only the VM writes the registry's flash afterwards,
+  // so every record was written by a firmware after it verified the
+  // program, as long as the log's bytes stay the image's: the log never
+  // adds a page to the block, so every firmware since d5a355134 counts it
+  // in the allocation (the invariant and the firmware it holds for: format
+  // note 18, "The verdict log's bytes"). The image's shipped padding is
+  // erased (0xff) up to the block's page end (tools/snapshot_to_image.toit);
+  // an image whose padding is not erased (an older toolchain's zeros) gets
+  // no log. The log is outside the bytes the header checksum covers.
   static const int VERDICT_RECORD_SIZE = 16;
-  static const int VERDICT_LOG_MIN = 4 * VERDICT_RECORD_SIZE;
 
-  // The size of a certificate block whose certificate has [length] bytes:
-  // with a verdict log of at least VERDICT_LOG_MIN bytes, or without.
-  static word certificate_block_size(word length, bool with_log);
+  // The size of a certificate block whose certificate has [length] bytes,
+  // with or without a verdict log: 8 + [length] bytes rounded up to a page
+  // (what every firmware since d5a355134 keeps).
+  static word certificate_block_size(word length);
 
   // At commit, for a program whose install_verdict set
   // FLAGS_PROGRAM_HAS_CERTIFICATE_MASK in [metadata]: the size of the
   // certificate block at [block] to keep (the certificate has [length]
-  // bytes; the image's bytes end at [limit]). Sets
-  // FLAGS_PROGRAM_VERDICT_LOG_MASK in [metadata] if the block with a log
-  // fits below [limit] and its log is erased, and clears it otherwise.
+  // bytes; the image's bytes end at [limit]): certificate_block_size.
+  // Sets FLAGS_PROGRAM_VERDICT_LOG_MASK in [metadata] if the block fits
+  // below [limit] and its log has a slot and is erased, and clears it
+  // otherwise.
   static word kept_certificate_block_size(const uint8* block, word length, const void* limit,
                                           uint8* metadata);
 

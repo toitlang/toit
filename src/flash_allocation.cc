@@ -210,17 +210,15 @@ int FlashAllocation::program_certificate_size(const uint8** certificate, word* l
                               &cert, &cert_len)) {
     return 0;
   }
-  uword padded = static_cast<uword>(certificate_block_size(cert_len, program_has_verdict_log()));
+  uword padded = static_cast<uword>(certificate_block_size(cert_len));
   if (limit < block_address || padded > limit - block_address) return 0;
   if (certificate != null) *certificate = cert;
   if (length != null) *length = cert_len;
   return static_cast<int>(padded);
 }
 
-word FlashAllocation::certificate_block_size(word length, bool with_log) {
-  word end = 2 * static_cast<word>(sizeof(uint32)) + length;
-  if (with_log) end = Utils::round_up(end, VERDICT_RECORD_SIZE) + VERDICT_LOG_MIN;
-  return Utils::round_up(end, FLASH_PAGE_SIZE);
+word FlashAllocation::certificate_block_size(word length) {
+  return Utils::round_up(2 * static_cast<word>(sizeof(uint32)) + length, FLASH_PAGE_SIZE);
 }
 
 // The first slot of the verdict log of the certificate block at [block]
@@ -233,19 +231,25 @@ static uword verdict_log_start(uword block, word length) {
 word FlashAllocation::kept_certificate_block_size(const uint8* block, word length, const void* limit,
                                                   uint8* metadata) {
   metadata[0] &= ~Header::FLAGS_PROGRAM_VERDICT_LOG_MASK;
-  word plain = certificate_block_size(length, false);
-  word with_log = certificate_block_size(length, true);
+  // The log never makes the block larger: it lies in the pages every
+  // firmware since d5a355134 counts for the block (8 + length bytes rounded
+  // up to a page), so a rollback to one of them never gives its bytes to
+  // another image (the invariant: format note 18, "The verdict log").
+  word size = certificate_block_size(length);
   uword start = reinterpret_cast<uword>(block);
   uword end = reinterpret_cast<uword>(limit);
-  if (end < start || static_cast<uword>(with_log) > end - start) return plain;
+  if (end < start || static_cast<uword>(size) > end - start) return size;
+  uword log_start = verdict_log_start(start, length);
+  uword log_end = start + size;
+  // At least one slot.
+  if (log_start + VERDICT_RECORD_SIZE > log_end) return size;
   // Every byte of the log must be erased: then every record in it is
   // written by a VM, after the commit (FlashAllocation::VERDICT_RECORD_SIZE).
-  const uint8* log_end = block + with_log;
-  for (const uint8* p = reinterpret_cast<const uint8*>(verdict_log_start(start, length)); p < log_end; p++) {
-    if (*p != 0xff) return plain;
+  for (const uint8* p = reinterpret_cast<const uint8*>(log_start); p < reinterpret_cast<const uint8*>(log_end); p++) {
+    if (*p != 0xff) return size;
   }
   metadata[0] |= Header::FLAGS_PROGRAM_VERDICT_LOG_MASK;
-  return with_log;
+  return size;
 }
 
 static bool is_free_record(const uint32* words) {

@@ -224,11 +224,12 @@ compiler output is tested (below), not proven.
 
   encoded like the assets (relocation words of 0). `--no-certificate`
   leaves it out. The image id does not cover it. The padding is erased
-  bytes (0xff) and is the block's verdict log: from the first 16-byte
-  boundary after the certificate it has at least 64 bytes
-  (`VERDICT_LOG_MIN`, so the block may get one more page than the
-  certificate needs). Images of toolchains before 2026-12-29 pad with
-  zeros: they get no log (see below).
+  bytes (0xff) and is the block's verdict log: the 16-byte slots from the
+  first 16-byte boundary after the certificate to the end of the block's
+  last page (1 to 255 slots; none when the certificate ends in the last 15
+  bytes of a page: 0.4% of certificate lengths). The log never adds a page
+  (see "The verdict log's bytes" below). Images of toolchains before
+  2026-12-29 pad with zeros: they get no log.
 * **Flash** (installing an image: `ContainerImageWriter`,
   `src/resources/image.cc`): the installer reserves and writes the whole
   image, so the block lands right after the program's allocation:
@@ -262,10 +263,11 @@ verdict-epoch-test.toit and tests/ctest/verdict-log-test.cc.
    verification epoch, under the header checksum). For an untrusted
    program verified with the block (`FLAGS_PROGRAM_HAS_CERTIFICATE_MASK`)
    keep the block: its pages stay part of the allocation
-   (`FlashAllocation::size()`), and if the log at its end (from the first
-   16-byte boundary after the certificate, at least 64 bytes, to the end of
-   the block's last page) is erased and inside the image, the block keeps
-   that log too and the header gets `FLAGS_PROGRAM_VERDICT_LOG_MASK`
+   (`FlashAllocation::size()`: `8 + length` bytes rounded up to a page,
+   with or without a log), and if the log at its end (the slots from the
+   first 16-byte boundary after the certificate to the end of the block's
+   last page, at least one) is erased and inside the image, the header gets
+   `FLAGS_PROGRAM_VERDICT_LOG_MASK`
    (`FlashAllocation::kept_certificate_block_size`). Erase every other page
    of the reservation (the whole block of other images) before the header
    is written: those pages become an ordinary hole.
@@ -291,15 +293,55 @@ verdict-epoch-test.toit and tests/ctest/verdict-log-test.cc.
    and its slot is skipped: at worst the program is verified again. The
    log is taken only if the VM found it erased at commit, and only the VM
    writes the registry's flash, so every record was written by a firmware
-   that verified the program (while the block's pages stay the
-   allocation's: a firmware that counts fewer of them in the allocation's
-   size, before d5a355134 or, for the log's extra page, before 2026-12-29,
-   may give them to another image, so downgrades across these changes are
-   not supported). Without a log (older images), with a full
+   that verified the program, under the conditions of "The verdict log's
+   bytes" below. Without a log (older images), with a full
    log (more epochs than slots) or when the write fails, the verdict cache
    keeps the verdict for the boot (`FlashRegistry::is_verified`) and every
    boot verifies again: 4.0-5.0 s per 55-63 KB image on a classic ESP32
    (docs/format2-migration.md, "Install time").
+
+### The verdict log's bytes
+
+A record in the log lets a firmware skip verification, so the log must
+hold only bytes written by the commit that found it erased and by VMs
+that verified the program. The invariant: **the log lies inside the
+image's own allocation under every firmware that can run this registry,
+or no firmware after it finds the block.** Where it is enforced, per
+firmware that may run the registry after the commit (an update, or a
+rollback, which ESP-IDF does by itself when a new app fails):
+
+* Firmware from 2026-12-29 on (this note): the block is `8 + length`
+  bytes rounded up to a page, with or without a log, and the log lies in
+  it (`FlashAllocation::certificate_block_size`,
+  `kept_certificate_block_size`); the scan reads only slots in it
+  (`program_reverified`, `record_reverification`).
+* Firmware of d5a355134..2026-12-29: counts the same `8 + length` bytes
+  rounded up to a page for a program with `FLAGS_PROGRAM_HAS_CERTIFICATE_MASK`
+  (image.cc and primitive_flash_registry.cc at 4ba75b7be). The firmware of
+  8236291f9..13f288918 (one day, never released) counted one page more when
+  the certificate ended within 79 bytes of a page end; a firmware from
+  2026-12-29 does not scan that page, and treats it as a hole.
+* Firmware before d5a355134 (it erases the block at commit and counts
+  none of it): after a rollback to it, the block's pages are a hole that
+  starts at the block's first page. Its allocator
+  (`FlashRegistry.reserve`, system/flash/registry.toit, the same in every
+  version since) places a new allocation at the start of a hole and
+  erases the reserved pages first, so the first allocation that takes any
+  page of the block starts at the block's first page and erases the
+  `TCB1` marker there. Every later firmware then finds no block
+  (`program_certificate_size` requires the marker): the program is
+  refused until it is reinstalled, and no record is read. If no
+  allocation takes the first page, none takes a later one either, and the
+  log is still the image's.
+* A future firmware must count the whole block (`certificate_block_size`)
+  for a program with the flag, or count none of it and keep the allocator
+  rule above; anything in between breaks the invariant.
+
+Not covered by the invariant, and accepted (owner decision D4, review of
+2026-12-29): an image committed by a firmware of d5a355134..4ba75b7be
+whose installer passed flag bit 4 (those firmwares neither cleared it nor
+checked the log). From 2026-12-29 on, the VM clears bit 4 in
+`install_verdict` and sets it only after the erased check.
 
 Images flagged untrusted carry the install-time verdict (taken if it is of
 the running firmware's verification epoch, verified/verification-epoch.cmake),

@@ -8,7 +8,9 @@
 // update changed the verification epoch.
 //
 //   * At commit the VM gives a program a log only if the whole log is erased
-//     (a record the image brought along is never taken) and fits.
+//     (a record the image brought along is never taken), fits, and has a
+//     slot inside the block's pages (8 + length rounded up to a page: the
+//     log never adds a page).
 //   * A record holds for this VM's epoch and this allocation's header
 //     checksum only; one write per epoch.
 //   * A record whose write was cut short (flash writes only clear bits: any
@@ -165,8 +167,8 @@ static void test_cut_short() {
 }
 
 static void test_full_log() {
-  // The certificate fills the page but VERDICT_LOG_MIN bytes: four slots.
-  const word length = FLASH_PAGE_SIZE - 8 - FlashAllocation::VERDICT_LOG_MIN;
+  // The certificate fills the page but 64 bytes: four slots.
+  const word length = FLASH_PAGE_SIZE - 8 - 4 * FlashAllocation::VERDICT_RECORD_SIZE;
   write_image(length);
   word kept;
   const FlashAllocation* allocation = commit(length, &kept);
@@ -221,9 +223,12 @@ static void test_no_log_at_commit() {
   allocation = commit(length, &kept, VERDICT_LOG);
   EXPECT(!allocation->program_has_verdict_log());
 
-  // A log that does not fit the image (the certificate ends within
-  // VERDICT_LOG_MIN bytes of the page's end and no erased page follows in
-  // the image's bytes): no log, the block's plain size.
+  // The log lies in the block's pages: a certificate that ends 16 bytes
+  // before the page's end leaves one slot; one that ends in the last 15
+  // bytes leaves none, and the image gets no log, even if an erased page
+  // follows in the image's bytes (the log never adds a page: firmware of
+  // d5a355134..4ba75b7be counts 8 + length bytes rounded up to a page and
+  // may give a further page to another image after a rollback).
   const word tight = FLASH_PAGE_SIZE - 8 - 16;
   write_image(tight);
   uint8 metadata[FlashAllocation::Header::METADATA_SIZE] = {
@@ -231,13 +236,22 @@ static void test_no_log_at_commit() {
   };
   kept = FlashAllocation::kept_certificate_block_size(block(), tight, block() + FLASH_PAGE_SIZE, metadata);
   EXPECT(kept == FLASH_PAGE_SIZE);
-  EXPECT((metadata[0] & VERDICT_LOG) == 0);
-  // With the erased page after it in the image, the log fits there.
-  kept = FlashAllocation::kept_certificate_block_size(block(), tight, block() + 2 * FLASH_PAGE_SIZE, metadata);
-  EXPECT(kept == 2 * FLASH_PAGE_SIZE);
   EXPECT((metadata[0] & VERDICT_LOG) != 0);
-  EXPECT(FlashAllocation::certificate_block_size(tight, true) == 2 * FLASH_PAGE_SIZE);
-  EXPECT(FlashAllocation::certificate_block_size(tight, false) == FLASH_PAGE_SIZE);
+  const word tighter = FLASH_PAGE_SIZE - 8 - 15;
+  write_image(tighter);
+  kept = FlashAllocation::kept_certificate_block_size(block(), tighter, block() + FLASH_PAGE_SIZE, metadata);
+  EXPECT(kept == FLASH_PAGE_SIZE);
+  EXPECT((metadata[0] & VERDICT_LOG) == 0);
+  kept = FlashAllocation::kept_certificate_block_size(block(), tighter, block() + 2 * FLASH_PAGE_SIZE, metadata);
+  EXPECT(kept == FLASH_PAGE_SIZE);
+  EXPECT((metadata[0] & VERDICT_LOG) == 0);
+  // The block's size does not depend on the log, for every length.
+  for (word length = 0; length < 3 * FLASH_PAGE_SIZE; length++) {
+    if (FlashAllocation::certificate_block_size(length) != Utils::round_up(8 + length, FLASH_PAGE_SIZE)) {
+      EXPECT(false);
+      break;
+    }
+  }
 }
 
 }  // namespace toit
