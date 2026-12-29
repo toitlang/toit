@@ -48,6 +48,8 @@ use crate::itrace::*;
 use crate::icollect::*;
 use crate::sweep::*;
 use crate::swlive::*;
+use crate::freelist::*;
+use crate::gscan::*;
 
 verus! {
 
@@ -118,7 +120,7 @@ pub proof fn lemma_sweep_objs(c: Ctx, m: MCtx, h: H, mk: Mk, rv: Seq<AVal>, rvp:
         forall|j: int| #[trigger] from(h, j) && reachable(h, rv, j) ==> marked(mk, j),
         forall|i: int| 0 <= i < rv.len() && #[trigger] rv[i] is Ref && from(h, rv[i]->Ref_0) ==> marked(mk, rv[i]->Ref_0),
         from_ok(c, h, fp0), roots_in(c, h, rp, rptr, rv),
-        swept_all(c, h, mk, fp0, fp, tused, tup), tused@.addr + c.nf * W <= usize::MAX,
+        tops_all(c, h, mk, fp0, fp, tused, tup), tused@.addr + c.nf * W <= usize::MAX,
     ensures
         ip_collected(c, h, sw_st(c, h, mk, fp, rp, tup), rptr, rv, rvp, tused, c.nf as int),
 {
@@ -172,7 +174,7 @@ pub proof fn lemma_sweep_objs(c: Ctx, m: MCtx, h: H, mk: Mk, rv: Seq<AVal>, rvp:
         assert(0 <= p < c.nf);
         assert(pobj(h, mk, p, j));
         assert(wperm_ok(tup, p, tused, p));
-        assert(swept(c, h, mk, fp, p, tup[p].value() as int));
+        assert(swept_top(c, h, mk, fp, p, tup[p].value() as int));
         assert(foff(h, j) + size(h, j) <= tup[p].value() as int);
         assert(st.tus[p] == tup[p].value() as int);
         assert(st.tss[p] == fs(c, p));
@@ -211,10 +213,10 @@ pub proof fn lemma_sweep_objs(c: Ctx, m: MCtx, h: H, mk: Mk, rv: Seq<AVal>, rvp:
     assert forall|p: int| 0 <= p < tn implies #[trigger] st.tss[p] == fs(c, p) by {}
     assert forall|p: int| 0 <= p < tn implies #[trigger] wperm_ok(st.tup, p, tused, p) && st.tup[p].is_init()
         && st.tup[p].value() == st.tus[p] && 0 <= st.tus[p] <= c.pw - 1 by {
-        assert(wperm_ok(tup, p, tused, p) && swept(c, h, mk, fp, p, tup[p].value() as int));
+        assert(wperm_ok(tup, p, tused, p) && swept_top(c, h, mk, fp, p, tup[p].value() as int));
     }
     assert forall|p: int| 0 <= p < tn implies #[trigger] st.tp[(p, st.tus[p])].is_init() && st.tp[(p, st.tus[p])].value() == 0 by {
-        assert(wperm_ok(tup, p, tused, p) && swept(c, h, mk, fp, p, tup[p].value() as int));
+        assert(wperm_ok(tup, p, tused, p) && swept_top(c, h, mk, fp, p, tup[p].value() as int));
         assert(st.tus[p] == tup[p].value() as int);
     }
 }
@@ -257,6 +259,103 @@ pub open spec fn sw_done_mbk(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVa
         && (forall|p: int| 0 <= p < c.nf ==> #[trigger] swept(c, hf, mk, st.tp, p, st.tus[p]))
         && lw == tlive(hf, mk, c.pw as int, c.nf as int)
         && mbk_ok(hf, mk)
+}
+
+/// THE FREE-LIST SWEEPING COLLECTION'S STATEMENT (`freelist::collect_sw_fl`):
+/// `sw_done_mbk` with every page region-swept (`freelist::rswept`: tiled up
+/// to its new top by the marked objects, one-word fillers and
+/// `FreeListRegion`s, instead of one-word fillers only), and the recorded
+/// free runs `runs` dead gaps of the swept heap below the new tops, in
+/// (page, offset) order (`freelist::runs_swept`).
+pub open spec fn sw_fl_done(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                            ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int, runs: Seq<FreeRun>) -> bool {
+    exists|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+        #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+        hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+        && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+        && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
+        && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+        && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+            && nodesw[q].kind == nodes[q].kind)
+        && (forall|p: int| 0 <= p < c.nf ==> #[trigger] rswept(c, hf, mk, st.tp, p, st.tus[p]))
+        && lw == tlive(hf, mk, c.pw as int, c.nf as int)
+        && mbk_ok(hf, mk)
+        && runs_swept(c, hf, mk, st.tp, st.tus, runs)
+        && hf.loc == h.loc && hf.addr == h.addr
+}
+
+/// The free-list sweep's region-swept pages have their tops in place.
+pub proof fn lemma_rswept_all_tops(c: Ctx, h: H, mk: Mk, fp0: Map<(int, int), PointsTo<usize>>, fp: Map<(int, int), PointsTo<usize>>,
+                                   tused: *mut usize, tup: Map<int, PointsTo<usize>>)
+    requires rswept_all(c, h, mk, fp0, fp, tused, tup),
+    ensures tops_all(c, h, mk, fp0, fp, tused, tup),
+{
+    assert forall|p: int| 0 <= p < c.nf implies #[trigger] wperm_ok(tup, p, tused, p) && tup[p].is_init()
+        && swept_top(c, h, mk, fp, p, tup[p].value() as int) by {
+        assert(wperm_ok(tup, p, tused, p));
+        assert(rswept(c, h, mk, fp, p, tup[p].value() as int));
+    }
+}
+
+/// THE FREE-LIST SWEEP IS A SWEEPING COLLECTION: from the trace's result
+/// (`itrace::traced`) and the free-list sweep's (`freelist::sweep_pages_fl`:
+/// every page region-swept, the live words, the recorded runs), the
+/// statement `sw_fl_done` holds for the in-place state of the identity
+/// placement (`sw_st`), as `collect_sw` proves `sw_done` from the trace and
+/// `sweep::sweep_pages`.
+pub proof fn lemma_sw_fl_done(c: Ctx, m: MCtx, h: H, hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>,
+                              mk: Mk, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
+                              st0: St, fp: Map<(int, int), PointsTo<usize>>, tup: Map<int, PointsTo<usize>>,
+                              rptr: *mut usize, tused: *mut usize, lw: int, runs: Seq<FreeRun>)
+    requires
+        ctx_ok(c), fpages_ok(c), heap_ok(c, h), c.smin == usize::MAX, c.nf >= 1, tused@.addr + c.nf * W <= usize::MAX,
+        traced(c, m, h, hs, hw, hf, mk, main, rv, nodes, nodes2, nodesw, nm, ncb, nn, st0, rptr),
+        0 <= ncb <= nn, nodes.len() == nn,
+        forall|q: int| 0 <= q < ncb ==> (#[trigger] nodes[q]).kind <= KIND_WEAK_QUEUED,
+        forall|q: int| ncb <= q < nn ==> (#[trigger] nodes[q]).kind == KIND_VM,
+        forall|q: int| 0 <= q < nn ==> slot_ok(c, h.objs.len() as int, (#[trigger] nodes[q]).key)
+            && slot_ok(c, h.objs.len() as int, nodes[q].lam),
+        rswept_all(c, hf, mk, st0.fp, fp, tused, tup),
+        lw == tlive(hf, mk, c.pw as int, c.nf as int),
+        forall|i: int| 0 <= i < runs.len() ==> (#[trigger] runs[i]).page < c.nf
+            && free_run_valid(hf, mk, fp, runs[i], runs[i].page as int, tup[runs[i].page as int].value() as int),
+        forall|i: int, k: int| 0 <= i < k < runs.len() ==> run_before(#[trigger] runs[i], #[trigger] runs[k]),
+    ensures
+        sw_fl_done(c, h, sw_st(c, h, mk, fp, st0.rp, tup), rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs),
+{
+    let rvf = fin_roots(rv, nodesw);
+    let sts = sw_st(c, hf, mk, fp, st0.rp, tup);
+    lemma_rswept_all_tops(c, hf, mk, st0.fp, fp, tused, tup);
+    lemma_sweep_objs(c, m, hf, mk, rv, rvf, st0.fp, fp, st0.rp, rptr, tused, tup);
+    lemma_ploc(c, hf, mk);
+    assert(ploc(h, mk) =~= ploc(hf, mk));
+    assert(naddr(c, h, mk, ploc(h, mk)) =~= naddr(c, hf, mk, ploc(hf, mk)));
+    assert(sw_st(c, h, mk, fp, st0.rp, tup) == sts);
+    assert(sts.addr2 == hf.addr);
+    // The node slots keep their words: each node's fate for the swept state.
+    assert forall|q: int| 0 <= q < nn implies #[trigger] node_out(c, hw, hf, sts, main, nm, nodesw[q], q) by {
+        let nd = nodesw[q];
+        assert(inode_out(c, hw, hf, mk, main, nm, nd, q));
+        let d = nm[6 * q + 3].value();
+        assert(nd.kind <= KIND_VM && slot_ok(c, hf.objs.len() as int, nd.key) && slot_ok(c, hf.objs.len() as int, nd.lam));
+        assert(slot_ok(c, hf.objs.len() as int, kval(c, nd, d))) by {
+            assert(0 <= c.nullid@ < hf.objs.len());
+        }
+        lemma_fate_ip(c, hw, hf, mk, sts, main, nd, d, nm[6 * q + 1].value(), nm[6 * q + 2].value(),
+                      nm[6 * q + 1].value(), nm[6 * q + 2].value(), ploc(hf, mk));
+    }
+    assert(fin_done(c, hw, hf, sts, rv, nodesw, nm, ncb, nn, main));
+    assert forall|p: int| 0 <= p < c.nf implies #[trigger] rswept(c, hf, mk, sts.tp, p, sts.tus[p]) by {
+        assert(wperm_ok(tup, p, tused, p));
+        assert(rswept(c, hf, mk, fp, p, tup[p].value() as int));
+    }
+    assert(runs_swept(c, hf, mk, sts.tp, sts.tus, runs)) by {
+        assert forall|i: int| 0 <= i < runs.len() implies (#[trigger] runs[i]).page < c.nf
+            && free_run_valid(hf, mk, sts.tp, runs[i], runs[i].page as int, sts.tus[runs[i].page as int]) by {
+            assert(free_run_valid(hf, mk, fp, runs[i], runs[i].page as int, tup[runs[i].page as int].value() as int));
+        }
+    }
+    assert(mbk_ok(hf, mk));
 }
 
 /// THE SWEEPING COLLECTION: checks the page table, traces (weak maps,
@@ -310,6 +409,7 @@ pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut u
         // The live words and one more fit in a word.
         lemma_pages_words(*c, c.nf - 1);
         assert(c.nf * (c.pw - 1) < c.nf * c.pw) by (nonlinear_arith) requires c.nf >= 1;
+        lemma_swept_all_tops(*c, hf, mk, fp0, st.fp, tused, *tup);
         lemma_sweep_objs(*c, *m, hf, mk, rv, rvf, fp0, st.fp, st.rp, rptr, tused, *tup);
         lemma_ploc(*c, hf, mk);
         assert(ploc(h, mk) =~= ploc(hf, mk));
@@ -334,6 +434,80 @@ pub fn collect_sw(c: &Ctx, m: &MCtx, rptr: *mut usize, rlen: usize, nptr: *mut u
         }
     }
     Some((lw, Tracked(mk)))
+}
+
+/// THE OLD PAGES AFTER A FREE-LIST SWEEP, for a minor collection that
+/// promotes into them: with the swept pages as the old pages (`oc.no ==
+/// nf`, `oend(oc, p)` the new tops), the survivors at their places as the
+/// old objects (`ol`) and `op` the swept words below the tops, the old pages
+/// are region-tiled (`freelist::rtiled`), and the runs the sweep recorded
+/// are free runs of them (`freelist::runs_free`: in one page, below its
+/// top, no old object in them, disjoint), each one `FreeListRegion`
+/// (`freelist::runs_regions`).
+pub proof fn lemma_sw_fl_old(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                             ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int, runs: Seq<FreeRun>,
+                             oc: OCtx, ol: Map<int, (int, int)>, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        ctx_ok(c),
+        sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs),
+        oc.no == c.nf,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] oend(oc, p) == st.tus[p],
+        forall|j: int| #[trigger] ol.contains_key(j) <==> marked(mk, j) && from(h, j),
+        forall|j: int| #[trigger] ol.contains_key(j) ==> ol[j] == h.loc[j],
+        forall|p: int, q: int| 0 <= p < c.nf && 0 <= q < oend(oc, p) ==>
+            op.contains_key((p, q)) == #[trigger] st.tp.contains_key((p, q)) && (st.tp.contains_key((p, q)) ==> op[(p, q)] == st.tp[(p, q)]),
+    ensures
+        exists|hf: H| #![trigger rtiled(c, oc, hf, ol, op)] heap_ok(c, hf) && hf.loc == h.loc && hf.addr == h.addr
+            && rtiled(c, oc, hf, ol, op) && runs_free(oc, hf, ol, runs) && runs_regions(op, runs),
+{
+    let (hs, nodes2, hw, nodesw, hf, main) = choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+        #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+        hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+        && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf)
+        && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
+        && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+        && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+            && nodesw[q].kind == nodes[q].kind)
+        && (forall|p: int| 0 <= p < c.nf ==> #[trigger] rswept(c, hf, mk, st.tp, p, st.tus[p]))
+        && lw == tlive(hf, mk, c.pw as int, c.nf as int)
+        && mbk_ok(hf, mk)
+        && runs_swept(c, hf, mk, st.tp, st.tus, runs)
+        && hf.loc == h.loc && hf.addr == h.addr;
+    assert(ip_pages(c, hf, st, tused, c.nf as int));
+    // The swept words below the tops are there, and every page is region-swept up to its top.
+    assert forall|p: int, q: int| 0 <= p < c.nf && 0 <= q < oend(oc, p) implies #[trigger] st.tp.contains_key((p, q)) by {
+        assert(wperm_ok(st.tup, p, tused, p));
+        assert(0 <= st.tus[p] <= c.pw - 1);
+        assert(wperm_ok(st.tp, (p, q), fptr(c, p), q));
+    }
+    assert forall|p: int| 0 <= p < c.nf implies #[trigger] rswept(c, hf, mk, st.tp, p, oend(oc, p)) by {
+        assert(rswept(c, hf, mk, st.tp, p, st.tus[p]));
+    }
+    lemma_rswept_rtiled(c, hf, mk, st.tp, oc, hf, ol, op);
+    // Each run: below its page's top, and no old object has a word in it.
+    assert forall|i: int| 0 <= i < runs.len() implies #[trigger] run_free(oc, hf, ol, runs[i])
+        && free_region(op, runs[i].page as int, runs[i].off as int, runs[i].len as int) by {
+        let r = runs[i];
+        let p = r.page as int;
+        let a = r.off as int;
+        let b = a + r.len as int;
+        assert(r.page < c.nf && free_run_valid(hf, mk, st.tp, r, p, st.tus[p]));
+        assert forall|j: int| #[trigger] ol.contains_key(j) && opg(ol, j) == p implies
+            ooff(ol, j) + size(hf, j) <= a || b <= ooff(ol, j) by {
+            if !(ooff(ol, j) + size(hf, j) <= a || b <= ooff(ol, j)) {
+                let q = if ooff(ol, j) >= a { ooff(ol, j) } else { a };
+                assert(pobj(hf, mk, p, j));
+                lemma_from_obj(c, hf, j);
+                assert(foff(hf, j) <= q < foff(hf, j) + size(hf, j));
+                assert(mcov(hf, mk, p, q));
+                assert(a <= q < b);
+            }
+        }
+        assert(st.tp.contains_key((p, a)) && st.tp.contains_key((p, a + 1)) && st.tp.contains_key((p, a + 2)));
+        assert(op[(p, a)] == st.tp[(p, a)] && op[(p, a + 1)] == st.tp[(p, a + 1)] && op[(p, a + 2)] == st.tp[(p, a + 2)]);
+    }
+    assert(runs_free(oc, hf, ol, runs));
+    assert(runs_regions(op, runs));
 }
 
 } // verus!

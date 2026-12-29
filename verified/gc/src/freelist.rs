@@ -927,6 +927,50 @@ pub open spec fn free_run_valid(h: H, mk: Mk, fp: Map<(int, int), PointsTo<usize
     &&& forall|q: int| r.off as int <= q < (r.off as int) + (r.len as int) ==> !#[trigger] mcov(h, mk, p, q)
 }
 
+/// Run `a` lies before run `b`: on an earlier page, or on the same page
+/// ending at or before `b`'s start. Runs in this order are disjoint.
+pub open spec fn run_before(a: FreeRun, b: FreeRun) -> bool {
+    a.page < b.page || (a.page == b.page && (a.off as int) + (a.len as int) <= b.off as int)
+}
+
+/// THE RUNS A SWEEP RECORDED: each is a dead gap of at least
+/// `MIN_REUSE_WORDS` words of one page below that page's new top
+/// (`tus[page]`), holding a `FreeListRegion` header of its length, with no
+/// word of a marked object in it (`free_run_valid`); and they are in
+/// (page, offset) order, hence pairwise disjoint.
+pub open spec fn runs_swept(c: Ctx, h: H, mk: Mk, fp: Map<(int, int), PointsTo<usize>>, tus: Seq<int>, runs: Seq<FreeRun>) -> bool {
+    &&& forall|i: int| 0 <= i < runs.len() ==> (#[trigger] runs[i]).page < c.nf
+            && free_run_valid(h, mk, fp, runs[i], runs[i].page as int, tus[runs[i].page as int])
+    &&& forall|i: int, k: int| 0 <= i < k < runs.len() ==> run_before(#[trigger] runs[i], #[trigger] runs[k])
+}
+
+/// A FREE RUN OF THE OLD PAGES (`gscan::OCtx` vocabulary, as `rtiled`): run
+/// `r` lies in old page `r.page`, below that page's used words
+/// (`oend`), has at least `MIN_REUSE_WORDS` words, and no old object of
+/// `ol` (with the sizes of `h`) has a word in it. Writing into such a run
+/// overwrites no old object.
+pub open spec fn run_free(oc: OCtx, h: H, ol: Map<int, (int, int)>, r: FreeRun) -> bool {
+    &&& (r.page as int) < oc.no
+    &&& r.len >= MIN_REUSE_WORDS
+    &&& (r.off as int) + (r.len as int) <= oend(oc, r.page as int)
+    &&& forall|j: int| #[trigger] ol.contains_key(j) && opg(ol, j) == r.page as int ==>
+            ooff(ol, j) + size(h, j) <= r.off as int || (r.off as int) + (r.len as int) <= ooff(ol, j)
+}
+
+/// THE FREE RUNS OF THE OLD PAGES: every run free (`run_free`), and the
+/// runs in (page, offset) order, so pairwise disjoint. What a minor
+/// collection that promotes into the runs needs of them (review defect D4).
+pub open spec fn runs_free(oc: OCtx, h: H, ol: Map<int, (int, int)>, runs: Seq<FreeRun>) -> bool {
+    &&& forall|i: int| 0 <= i < runs.len() ==> #[trigger] run_free(oc, h, ol, runs[i])
+    &&& forall|i: int, k: int| 0 <= i < k < runs.len() ==> run_before(#[trigger] runs[i], #[trigger] runs[k])
+}
+
+/// Every run is one `FreeListRegion` of its length in the old pages' words
+/// `op` (a tile of `rtiled`).
+pub open spec fn runs_regions(op: Map<(int, int), PointsTo<usize>>, runs: Seq<FreeRun>) -> bool {
+    forall|i: int| 0 <= i < runs.len() ==> #[trigger] free_region(op, runs[i].page as int, runs[i].off as int, runs[i].len as int)
+}
+
 /// HEADER-FREE SPAN-BITMAP SWEEP OF ONE PAGE:
 /// Walks ONLY the full-word span bitmap `sb` using `next_marked_tz` and
 /// `next_clear_tz` (zero `obj_layout` calls, zero heap-header reads!).
@@ -1268,6 +1312,8 @@ pub fn sweep_page_fl(
         forall|i: int| 0 <= i < *old(run_cnt) ==> #[trigger] final(runs)[i] == old(runs)[i],
         forall|i: int| *old(run_cnt) <= i < *final(run_cnt) ==>
             #[trigger] free_run_valid(h, mk, *final(fp), final(runs)[i], pi as int, r.0 as int),
+        forall|i: int, j: int| *old(run_cnt) <= i < j < *final(run_cnt) ==>
+            (#[trigger] final(runs)[i]).off + final(runs)[i].len <= (#[trigger] final(runs)[j]).off,
 {
     let ghost fp0 = *fp;
     let ghost p = pi as int;
@@ -1294,6 +1340,8 @@ pub fn sweep_page_fl(
             rc0 <= *run_cnt <= runs.len(), runs.len() == runs0.len(),
             forall|i: int| 0 <= i < rc0 ==> #[trigger] runs[i] == runs0[i],
             forall|i: int| rc0 <= i < *run_cnt ==> #[trigger] free_run_valid(h, mk, *fp, runs[i], p, e as int),
+            forall|i: int, j: int| rc0 <= i < j < *run_cnt ==>
+                (#[trigger] runs[i]).off + runs[i].len <= (#[trigger] runs[j]).off,
         ensures
             forall|q: int| e <= q < c.pw ==> !#[trigger] mbit(mk.mb, p, q),
         decreases c.pw - e,
@@ -1324,6 +1372,17 @@ pub fn sweep_page_fl(
         }
         let ghost o = obj(h, j);
         proof {
+            // The runs stay in order: a new run starts at `e`, where every
+            // earlier one of this page has ended.
+            assert forall|i: int, j2: int| rc0 <= i < j2 < *run_cnt implies
+                (#[trigger] runs[i]).off + runs[i].len <= (#[trigger] runs[j2]).off by {
+                assert(runs[i] == runs_prev[i]);
+                if j2 < rc_prev {
+                    assert(runs[j2] == runs_prev[j2]);
+                } else {
+                    assert(free_run_valid(h, mk, fp1, runs_prev[i], p, e as int));
+                }
+            }
             lemma_from_obj(*c, h, j);
             assert forall|key: (int, int)| key.0 != p implies #[trigger] fp[key] == fp0[key] by {
                 assert(fp[key] == fp1[key]);
@@ -1462,6 +1521,7 @@ pub fn sweep_pages_fl(
         forall|i: int| *old(run_cnt) <= i < *final(run_cnt) ==>
             (#[trigger] final(runs)[i]).page < c.nf
             && free_run_valid(h, mk, *final(fp), final(runs)[i], final(runs)[i].page as int, final(tup)[final(runs)[i].page as int].value() as int),
+        forall|i: int, k: int| *old(run_cnt) <= i < k < *final(run_cnt) ==> run_before(#[trigger] final(runs)[i], #[trigger] final(runs)[k]),
 {
     let ghost fp0 = *fp;
     let ghost rc0 = *run_cnt as int;
@@ -1485,6 +1545,7 @@ pub fn sweep_pages_fl(
             forall|i: int| rc0 <= i < *run_cnt ==>
                 (#[trigger] runs[i]).page < pi
                 && free_run_valid(h, mk, *fp, runs[i], runs[i].page as int, tup[runs[i].page as int].value() as int),
+            forall|i: int, k: int| rc0 <= i < k < *run_cnt ==> run_before(#[trigger] runs[i], #[trigger] runs[k]),
         decreases c.nf - pi,
     {
         let ghost fp1 = *fp;
@@ -1550,6 +1611,21 @@ pub fn sweep_pages_fl(
                     assert(runs[i].page == pi);
                 }
             }
+            // The runs stay in (page, offset) order: the earlier pages' runs
+            // first, then this page's in offset order.
+            assert forall|i: int, k: int| rc0 <= i < k < *run_cnt implies run_before(#[trigger] runs[i], #[trigger] runs[k]) by {
+                if k < rc_prev {
+                    assert(runs[i] == runs_prev[i] && runs[k] == runs_prev[k]);
+                } else if i < rc_prev {
+                    assert(runs[i] == runs_prev[i]);
+                    assert(runs_prev[i].page < pi);
+                    assert(free_run_valid(h, mk, *fp, runs[k], pi as int, e as int));
+                } else {
+                    assert(free_run_valid(h, mk, *fp, runs[i], pi as int, e as int));
+                    assert(free_run_valid(h, mk, *fp, runs[k], pi as int, e as int));
+                    assert(runs[i].off + runs[i].len <= runs[k].off);
+                }
+            }
         }
         lw = lw + plv;
         pi = pi + 1;
@@ -1587,7 +1663,10 @@ pub fn collect_sw_fl(
     ensures
         match r {
             Some((lw, mk)) =>
-                lw <= stops(*final(tup), c.nf as int) && stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1)
+                crate::sweepst::sw_fl_done(*c, h, crate::sweepst::sw_st(*c, h, mk@, final(st).fp, final(st).rp, *final(tup)), rptr, rv, nodes,
+                    *final(nm), ncb as int, nn as int, tused, mk@, lw as int,
+                    final(runs)@.subrange(*old(run_cnt) as int, *final(run_cnt) as int))
+                && lw <= stops(*final(tup), c.nf as int) && stops(*final(tup), c.nf as int) <= c.nf * (c.pw - 1)
                 && lw < c.nf * c.pw && c.nf * c.pw < usize::MAX
                 && *old(run_cnt) <= *final(run_cnt) <= final(runs).len()
                 && final(runs).len() == old(runs).len(),
@@ -1603,6 +1682,9 @@ pub fn collect_sw_fl(
         Tracked(st), Tracked(ro), Tracked(mtp), Tracked(mb), Tracked(nm),
     );
     let ghost hf = hfr@;
+    let ghost (hs, nodes2, hw, nodesw, main) = (_hsr@, _n2r@, _hwr@, _nwr@, _mainr@);
+    let ghost st0 = *st;
+    let ghost rc0 = *run_cnt as int;
     let lw = sweep_pages_fl(
         c, m, tused, runs, run_cnt, Ghost(hf), Ghost(mk),
         Tracked(ro), Tracked(mtp), Tracked(&mk.mb), Tracked(&mut st.fp), Tracked(tup),
@@ -1610,6 +1692,18 @@ pub fn collect_sw_fl(
     proof {
         lemma_pages_words(*c, c.nf - 1);
         assert(c.nf * (c.pw - 1) < c.nf * c.pw) by (nonlinear_arith) requires c.nf >= 1;
+        // The statement: the recorded runs are those from `rc0` on.
+        let rs = runs@.subrange(rc0, *run_cnt as int);
+        assert forall|i: int| 0 <= i < rs.len() implies (#[trigger] rs[i]).page < c.nf
+            && free_run_valid(hf, mk, st.fp, rs[i], rs[i].page as int, tup[rs[i].page as int].value() as int) by {
+            assert(rs[i] == runs[rc0 + i]);
+        }
+        assert forall|i: int, k: int| 0 <= i < k < rs.len() implies run_before(#[trigger] rs[i], #[trigger] rs[k]) by {
+            assert(rs[i] == runs[rc0 + i] && rs[k] == runs[rc0 + k]);
+        }
+        assert(st.rp == st0.rp);
+        crate::sweepst::lemma_sw_fl_done(*c, *m, h, hs, nodes2, hw, nodesw, hf, main, mk, rv, nodes, *nm, ncb as int, nn as int,
+                                         st0, st.fp, *tup, rptr, tused, lw as int, rs);
     }
     Some((lw, Tracked(mk)))
 }

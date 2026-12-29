@@ -307,6 +307,42 @@ pub open spec fn swept_all(c: Ctx, h: H, mk: Mk, fp0: Map<(int, int), PointsTo<u
             && swept(c, h, mk, fp, p, tup[p].value() as int)
 }
 
+/// The part of a swept page that the collection's statement reads
+/// (`sweepst::lemma_sweep_objs`): the new top `e` is below the sentinel
+/// word and holds the zero sentinel, and every marked object of the page
+/// ends at or below it. What lies below the top besides the marked objects
+/// (one-word fillers for `swept`, also `FreeListRegion`s for
+/// `freelist::rswept`) is not read there.
+pub open spec fn swept_top(c: Ctx, h: H, mk: Mk, fp: Map<(int, int), PointsTo<usize>>, p: int, e: int) -> bool {
+    &&& 0 <= e <= c.pw - 1
+    &&& fp[(p, e)].is_init() && fp[(p, e)].value() == 0
+    &&& forall|j: int| #[trigger] pobj(h, mk, p, j) ==> foff(h, j) + size(h, j) <= e
+}
+
+/// Every page has its new top in the `tused` table (`swept_top`), and no
+/// word of a marked object changed: what `swept_all` (and
+/// `freelist::rswept_all`) give the collection's statement.
+pub open spec fn tops_all(c: Ctx, h: H, mk: Mk, fp0: Map<(int, int), PointsTo<usize>>, fp: Map<(int, int), PointsTo<usize>>,
+                          tused: *mut usize, tup: Map<int, PointsTo<usize>>) -> bool {
+    &&& fshape(c, fp)
+    &&& forall|p: int, q: int| 0 <= p < c.nf && #[trigger] mcov(h, mk, p, q) ==> fp[(p, q)] == fp0[(p, q)]
+    &&& forall|p: int| 0 <= p < c.nf ==> #[trigger] wperm_ok(tup, p, tused, p) && tup[p].is_init()
+            && swept_top(c, h, mk, fp, p, tup[p].value() as int)
+}
+
+/// The swept heap has its tops in place.
+pub proof fn lemma_swept_all_tops(c: Ctx, h: H, mk: Mk, fp0: Map<(int, int), PointsTo<usize>>, fp: Map<(int, int), PointsTo<usize>>,
+                                  tused: *mut usize, tup: Map<int, PointsTo<usize>>)
+    requires swept_all(c, h, mk, fp0, fp, tused, tup),
+    ensures tops_all(c, h, mk, fp0, fp, tused, tup),
+{
+    assert forall|p: int| 0 <= p < c.nf implies #[trigger] wperm_ok(tup, p, tused, p) && tup[p].is_init()
+        && swept_top(c, h, mk, fp, p, tup[p].value() as int) by {
+        assert(wperm_ok(tup, p, tused, p));
+        assert(swept(c, h, mk, fp, p, tup[p].value() as int));
+    }
+}
+
 /// THE SWEEP: every page in table order (`sweep_page`), its new top into
 /// `tused`. The heap is the one the trace left (`itrace::traced`: its
 /// words in place, the bits its marked objects' starts). Returns the live
