@@ -247,11 +247,14 @@ image installed with its certificate keeps it in flash, and the new
 firmware verifies it again with it at its first start and records that
 verdict in the block's verdict log, so later boots do not verify it again
 (2026-12-29; verified/spec/format/18-shipped-certificate.md, step 5).
+If the record cannot be written, the verdict holds for that boot only.
 Images installed by firmware before d5a355134, or without a certificate,
 are still refused until they are reinstalled; images installed by
 firmware from d5a355134 up to 2026-12-29 (or built by a toolchain that
-pads the block with zeros) have no log and are verified again at every
-boot. Trusted containers and the envelope's
+pads the block with zeros) have no log, unless their installer set the
+log's flag bit (those firmwares did not mask a client's flags: format
+note 18, residual D4), and are verified again at every boot. Trusted
+containers and the envelope's
 bundled containers are not affected (they have no verdict).
 
 ### The method table in flash

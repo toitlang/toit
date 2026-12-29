@@ -1544,11 +1544,16 @@ metadata, with the verification epoch of the firmware that computed it
 checks does not take that verdict. It verifies the image again with the
 certificate the installer kept with it, at the image's first start, and
 records the new verdict in the certificate block's verdict log (one flash
-write per image and epoch), so later boots take it from there; an image
+write per image and epoch), so later boots take it from there; if the
+record cannot be written, the verdict is kept in RAM for this boot only,
+and a failed re-verification is remembered for the boot. An image
 without a kept certificate (installed before d5a355134, 2026-12-26) is
 refused until it is reinstalled, and one without a log (installed from
-d5a355134 up to 2026-12-29) is verified again at every boot
-(verified/spec/format/18-shipped-certificate.md, step 5). This is implemented:
+d5a355134 up to 2026-12-29, unless its installer set the log's flag bit,
+which those firmwares did not mask: residual D4) is verified again at
+every boot (verified/spec/format/18-shipped-certificate.md, step 5, and
+"The verdict log's bytes" for the conditions a record is trusted under).
+This is implemented:
 untrusted installs in format 2 run on the ESP32-C6, the classic ESP32 and
 the ESP32-S3 with firmware built with the verified core
 (docs/format2-migration.md).
@@ -1600,10 +1605,13 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   after a firmware update that changes the install-time checks, an
   installed untrusted container is verified again with its kept
   certificate at its first start and the verdict is recorded in the
-  certificate block's verdict log (images installed before d5a355134 kept
-  no certificate and are refused until they are reinstalled; images
-  installed from d5a355134 up to 2026-12-29 have no log and are verified
-  again at every boot, 4.0-5.0 s per 55-63 KB image on a classic ESP32).
+  certificate block's verdict log, or for the boot only if that write
+  fails (images installed before d5a355134 kept no certificate and are
+  refused until they are reinstalled; images installed from d5a355134 up
+  to 2026-12-29 have no log, unless their installer set its flag bit,
+  which those firmwares did not mask (format note 18, residual D4), and
+  are verified again at every boot, 4.0-5.0 s per 55-63 KB image on a
+  classic ESP32).
   The epoch says which checks ran, not that they are right: a bug in checks
   that did not change survives an update. Untrusted installs run on real
   hardware (see "Format 1 on devices (history)").

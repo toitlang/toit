@@ -339,6 +339,42 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     `src/primitive_policy.*` and `src/primitive.h`.
     `verified/spec/format/18-shipped-certificate.md` now says exactly what
     the id binds; code unchanged.
+  - **Correction (2026-12-29, same branch, round 2 after the review
+    `review-epoch-raw-bytes`):** the corrections above were incomplete in
+    these points.
+    - The log's place: "at least 64 bytes" let the log lie in a page that
+      older firmware does not count, and the block one page longer than
+      firmware since d5a355134 keeps it; a rollback could give those bytes
+      to another image (review C1). Now the log lies inside `8 + length`
+      bytes rounded up to a page (what every firmware since d5a355134
+      counts) and needs one free 16-byte slot; the invariant and where it
+      is enforced, also for firmware before d5a355134: format note 18,
+      "The verdict log's bytes". Tests: `verdict-log-test.cc`,
+      `verdict-log-attack-test.cc`.
+    - "The VM gives an image the log only if it finds it erased" needed a
+      second condition: the firmware of d5a355134..4ba75b7be stored a
+      client's flags unmasked, so an installer could set the log's flag
+      bit (review C3). The system process now masks a client's flags to
+      bits 0-2 where they enter (`system/containers.toit`); images
+      installed by those firmwares are the accepted residual D4.
+    - The write-back: a verdict computed while the registry's flash was
+      written is kept nowhere (the record included); when the record's
+      write fails, the RAM cache keeps the verdict for the boot, allowing
+      for that write (review C4, C5); a failed re-verification is
+      remembered for the boot, so later start attempts are refused without
+      verifying again (D5).
+    - The verdict cache's checksum is the image's bytes', not the header
+      checksum (which covers only the header for an image without the
+      verdict bit; c22ffb8a1); the clearing on every write stays the
+      protection.
+    - The commit paths and the start (`src/resources/image.cc`,
+      `src/primitive_flash_registry.cc`, `src/primitive_programs_registry.cc`)
+      are inputs of the verification epoch (review C7).
+    - The decision code is model-checked (review C2: ESBMC,
+      `verified/cxx/harness/verdict_log.cc`, families `verdict-log-*`)
+      under the stated conditions C1, C3 and an unencrypted registry (D2:
+      flash encryption is off in the shipped sdkconfig; with it on the log
+      would not work, format note 18).
 
 - [x] **T2.4 — Sender-attributed outbound mailbox quotas**
   - **Problem:** `restricted_count_` and `restricted_bytes_` (`src/process.cc`)
