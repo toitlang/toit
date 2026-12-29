@@ -1546,10 +1546,12 @@ certificate) with the id's 16 bytes zeroed. The image writer in the
 system process computes it while the image is written; the commit
 refuses another id, or relocation bits on any header word, with
 `INVALID_IMAGE_ID` before anything is verified or written. `toit tool
-snapshot-to-image --untrusted` writes that id (it differs between word
-sizes, so its UBJSON output gives every image its own "id"); without
-`--untrusted` the tool writes the id it always wrote, derived from the
-snapshot, and such an image can only be installed trusted. The header
+snapshot-to-image` writes that id into an image with a certificate (from
+a snapshot compiled with `toit compile --untrusted`) and, with
+`--untrusted`, into any image (it differs between word sizes, so the
+UBJSON output gives every image its own "id"). Into other images it
+writes the id it always wrote, derived from the snapshot; they can only
+be installed trusted. The header
 also holds the SDK's system uuid, so an image rebuilt for another SDK
 has another content id.
 

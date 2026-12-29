@@ -173,7 +173,8 @@ The identity of a container: the $id of its image, which stays the same
 The $id comes from the image's header. For an image installed untrusted
   it is the image's content id: the first 16 bytes of the SHA-256 of the
   bytes given to $ContainerImageWriter, with the id's 16 bytes zeroed
-  (`toit tool snapshot-to-image --untrusted` writes it; the system process
+  (`toit tool snapshot-to-image` writes it into an image with a
+  certificate, or with `--untrusted` into any; the system process
   refuses another id with INVALID_IMAGE_ID). So an untrusted image's
   author can't choose its id: it names the program, the assets and the
   certificate. An image installed trusted, or part of the firmware, has
@@ -412,8 +413,9 @@ class ContainerImageWriter extends ServiceResourceProxy:
     image with the error "SANDBOX_NOT_SUPPORTED".
 
   The id of an untrusted image must be its content id (see
-    `ContainerIdentity`; `toit tool snapshot-to-image --untrusted` writes
-    it), or the commit fails with the error "INVALID_IMAGE_ID".
+    `ContainerIdentity`; `toit tool snapshot-to-image` writes it into an
+    image with a certificate, or with `--untrusted` into any), or the
+    commit fails with the error "INVALID_IMAGE_ID".
 
   The image of an untrusted program must come from a snapshot compiled
     with `toit compile --untrusted` (the compiler checks the program with
