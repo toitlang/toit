@@ -25,6 +25,11 @@ namespace compiler {
 
 bool is_This(ir::Node* node, ir::Class* holder, ir::Method* method);
 
+/// Whether the [node] is `x == null`.
+///
+/// Such a comparison never calls the `==` operator of `x`, and always returns a boolean.
+bool is_null_comparison(ir::Expression* node);
+
 ir::Type compute_guaranteed_type(ir::Expression* node,
                                  ir::Class* holder,
                                  ir::Method* method,

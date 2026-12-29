@@ -116,11 +116,11 @@ class LoadedLocalPackage extends PackageBase implements LocalPackage:
   path/string
 
   constructor.from-map name prefixes project-specification/ProjectSpecification map/Map:
-    path = map["path"]
+    path = from-compiler-path map["path"]
     super name prefixes project-specification
 
   enrich-map map/Map:
-    map["path"] = path
+    map["path"] = to-compiler-path path
 
   specification --fs-lock-token/Object -> Specification:
     return project-specification.project.load-local-specification path
