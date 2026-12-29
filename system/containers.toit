@@ -307,6 +307,9 @@ class ContainerImageFlash extends ContainerImage:
     bundled_ = bundled
     super manager
 
+  is-bundled -> bool:
+    return bundled_
+
   /**
   The first 16 bytes of the SHA-256 of the image's id, the offset of its
     allocation in the flash registry, its program pages (relocated to that
@@ -484,6 +487,15 @@ abstract class ContainerServiceProvider extends ServiceProvider
     writer.write bytes
 
   image-writer-commit writer/ContainerImageWriter flags/int data/int -> uuid.Uuid:
+    // An untrusted image whose id is its content id is the same image as
+    // an installed untrusted one with that id: committing it again, with
+    // the same flags and data, changes nothing and succeeds.
+    if flags & ContainerService.FLAG-UNTRUSTED != 0:
+      id := writer.content-id
+      installed := id and lookup-image id
+      if installed and (same-install_ installed flags data):
+        writer.close
+        return id
     allocation := writer.commit --flags=flags --data=data
     // The commit verified an untrusted image with its shipped certificate
     // and erased the certificate block: its pages are free again.
@@ -502,6 +514,17 @@ abstract class ContainerServiceProvider extends ServiceProvider
 
   notify-background-state-changed new-state/bool:
     unreachable  // Here to satisfy the checker.
+
+  /**
+  Whether $image is an installed untrusted image (its id is its content
+    id) committed with the $flags and $data a client asks for.
+  */
+  static same-install_ image/ContainerImage flags/int data/int -> bool:
+    if image is not ContainerImageFlash: return false
+    flash := image as ContainerImageFlash
+    if flash.is-bundled: return false
+    requested := ContainerService.FLAG-RUN-BOOT | ContainerService.FLAG-RUN-CRITICAL | ContainerService.FLAG-UNTRUSTED
+    return (flash.flags & requested) == (flags & requested) and flash.data == data
 
 class ContainerManager extends ContainerServiceProvider implements SystemMessageHandler_:
   image-registry/FlashRegistry ::= ?

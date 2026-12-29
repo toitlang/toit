@@ -6,6 +6,7 @@
 // flash registry is a file (TOIT_FLASH_REGISTRY_FILE): every run of the
 // driver is one boot of a device.
 //   install IMAGE...: installs each IMAGE flagged untrusted and prints its id.
+//   install-trusted IMAGE...: the same, without the untrusted flag.
 //   run ID...: runs the sandbox storage provider as its production main
 //     (services/sandbox_storage/main.toit) builds it, on the flash bucket
 //     "sandbox-storage", then starts each image ID in turn as a sandbox that
@@ -41,13 +42,13 @@ start-and-report id/string arguments/List services/List -> none:
 
 main args:
   command := args[0]
-  if command == "install":
+  if command == "install" or command == "install-trusted":
     args[1..].do: | path/string |
       bytes := file.read-contents path
       writer := containers.ContainerImageWriter bytes.size
       writer.write bytes
       exception := catch:
-        id := writer.commit --untrusted
+        id := writer.commit --untrusted=(command == "install")
         print "installed $path: $id"
       if exception: print "install failed $path: $exception"
   else if command == "peek":

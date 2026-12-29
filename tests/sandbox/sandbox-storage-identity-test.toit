@@ -20,8 +20,8 @@
 //   boot 2: starts A; A stores a secret.
 //   boot 3: starts B, then A. B has the group id A had in boot 2; it must
 //     not see A's data. A must find its secret again.
-//   boot 4: installing A a second time (an image with the id of an
-//     installed one) is refused: an image id names one installed image.
+//   boot 4: installing A a second time (the same image: its id is its
+//     content id) succeeds and changes nothing: A still finds its data.
 //   boot 5: GPIO pin 5 is granted to image A: B, started first with A's
 //     group id of boot 2, is denied, A gets it.
 //   boot 6: A is uninstalled: its namespace is deleted.
@@ -101,9 +101,11 @@ main args:
     expect (output.contains "A sees: keys=[token] token=secret-of-A")
     expect (output.contains "exit $id-a: 0")
 
-    // Boot 4: an image with the id of an installed one is refused.
+    // Boot 4: the same image again: nothing changes.
     output = boot.call ["install", image-a]
-    expect (output.contains "install failed $image-a: ALREADY_INSTALLED")
+    expect (output.contains "installed $image-a: $id-a")
+    output = boot.call ["run", id-a]
+    expect (output.contains "A sees: keys=[token] token=secret-of-A")
 
     // GPIO pin 5 granted to image A: B, started first, has A's group id of
     // boot 2 and is denied.

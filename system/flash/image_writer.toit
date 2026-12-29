@@ -50,11 +50,12 @@ class ContainerImageWriter extends ServiceResource:
   partial-chunk_/ByteArray? := ByteArray IMAGE-CHUNK-SIZE
   partial-chunk-fill_/int := 0
 
-  // The content id of the bytes written so far (see $check-content-id_):
+  // The content id of the bytes written so far (see $content-id):
   // the digest of every byte with the id's bytes zeroed, the id's bytes and
   // the relocation bits of the first chunk, which tell which header words
   // are relocated.
   digest_/Sha256? := Sha256
+  content-id_/uuid.Uuid? := null
   written_/int := 0
   stream-id_/ByteArray ::= ByteArray FLASH-ALLOCATION-HEADER-ID-SIZE
   first-relocation-bits_/ByteArray ::= ByteArray IMAGE-WORD-SIZE
@@ -80,7 +81,7 @@ class ContainerImageWriter extends ServiceResource:
   commit --flags/int --data/int -> FlashAllocation:
     try:
       if partial-chunk-fill_ > 0: throw "Incomplete image"
-      if flags & ContainerService.FLAG-UNTRUSTED != 0: check-content-id_
+      if flags & ContainerService.FLAG-UNTRUSTED != 0 and not content-id: throw "INVALID_IMAGE_ID"
       metadata := #[flags, 0, 0, 0, 0]
       LITTLE-ENDIAN.put-uint32 metadata 1 data
       // The install-time verification of an untrusted image may run out
@@ -111,6 +112,10 @@ class ContainerImageWriter extends ServiceResource:
       close
 
   record-content_ data/ByteArray -> none:
+    if not digest_:
+      // Written after $content-id was asked for: no content id.
+      content-id_ = null
+      return
     from := written_
     to := from + data.size
     written_ = to
@@ -128,7 +133,8 @@ class ContainerImageWriter extends ServiceResource:
     stream-id_.replace (id-from - IMAGE-ID-FROM_) data (id-from - from) (id-to - from)
 
   /**
-  Checks that the image's id is its content id: the first 16 bytes of the
+  The image's id if it is its content id, null otherwise; call it when
+    every byte is written. The content id is the first 16 bytes of the
     SHA-256 of every byte written, with the 16 bytes of the id zeroed (the
     tool that builds images computes the same, see `content-id` in
     tools/snapshot_to_image.toit). The words that hold the id must not be
@@ -139,7 +145,8 @@ class ContainerImageWriter extends ServiceResource:
     the system.containers library) bind them to the image's program,
     assets and certificate.
   */
-  check-content-id_ -> none:
+  content-id -> uuid.Uuid?:
+    if content-id_ or not digest_: return content-id_
     expected := digest_.get[..FLASH-ALLOCATION-HEADER-ID-SIZE]
     digest_ = null
     bits := IMAGE-WORD-SIZE == 4
@@ -148,8 +155,10 @@ class ContainerImageWriter extends ServiceResource:
     first-word := FLASH-ALLOCATION-HEADER-ID-OFFSET / IMAGE-WORD-SIZE
     last-word := (FLASH-ALLOCATION-HEADER-ID-OFFSET + FLASH-ALLOCATION-HEADER-ID-SIZE - 1) / IMAGE-WORD-SIZE
     for word := first-word; word <= last-word; word++:
-      if (bits >> word) & 1 != 0: throw "INVALID_IMAGE_ID"
-    if written_ < IMAGE-ID-TO_ or expected != stream-id_: throw "INVALID_IMAGE_ID"
+      if (bits >> word) & 1 != 0: return null
+    if written_ < IMAGE-ID-TO_ or expected != stream-id_: return null
+    content-id_ = uuid.Uuid expected
+    return content-id_
 
   on-closed -> none:
     digest_ = null

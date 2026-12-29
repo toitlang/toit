@@ -104,6 +104,13 @@ main args:
     expect (output.contains "hostile-1 pin 5: PERMISSION_DENIED")
     expect (output.contains "victim pin 5: granted")
 
+    // An image installed by a trusted installer keeps its id (it isn't
+    // checked): another untrusted image with that id is still refused.
+    output = boot.call "c.registry" ["install-trusted", patched-h1]
+    expect (output.contains "installed $patched-h1: $id-v")
+    output = boot.call "c.registry" ["install", image-v]
+    expect (output.contains "install failed $image-v: ALREADY_INSTALLED")
+
     // The hostile author writes V's id into H2's header.
     patched-h2 := patch-id image-h2 id-h2 id-v
 
