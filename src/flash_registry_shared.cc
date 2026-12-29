@@ -60,8 +60,9 @@ const FlashAllocation* FlashRegistry::allocation(word offset) {
   return result;
 }
 
-// The verdict cache (FlashRegistry::is_verified): [offset, offset + size)
-// and the header checksum of allocations the verifier accepted. Bounded:
+// The verdict cache (FlashRegistry::is_verified, is_rejected): [offset,
+// offset + size), the header checksum of allocations the verifier judged,
+// and whether it accepted them. Bounded:
 // when full, the oldest entry is dropped (that program is then verified
 // again on its next start). [verified_generation_counter] counts the calls
 // of clear_verified.
@@ -69,6 +70,7 @@ struct VerifiedAllocation {
   word offset;
   word size;
   uint32 checksum;
+  bool accepted;
 };
 static const int VERIFIED_CACHE_SIZE = 32;
 static VerifiedAllocation verified_cache[VERIFIED_CACHE_SIZE];
@@ -90,16 +92,28 @@ bool FlashRegistry::allocation_range(const FlashAllocation* allocation, word* of
   return true;
 }
 
-bool FlashRegistry::is_verified(const FlashAllocation* allocation) {
-  word offset, size;
-  if (!allocation_range(allocation, &offset, &size)) return false;
-  uint32 checksum = allocation->header_checksum();
+// Whether the cache has an entry for [allocation] with [accepted].
+static bool has_entry(word offset, word size, uint32 checksum, bool accepted) {
   Locker locker(verified_lock());
   for (int i = 0; i < verified_count; i++) {
     VerifiedAllocation entry = verified_cache[i];
-    if (entry.offset == offset && entry.size == size && entry.checksum == checksum) return true;
+    if (entry.offset == offset && entry.size == size && entry.checksum == checksum) {
+      return entry.accepted == accepted;
+    }
   }
   return false;
+}
+
+bool FlashRegistry::is_verified(const FlashAllocation* allocation) {
+  word offset, size;
+  if (!allocation_range(allocation, &offset, &size)) return false;
+  return has_entry(offset, size, allocation->header_checksum(), true);
+}
+
+bool FlashRegistry::is_rejected(const FlashAllocation* allocation) {
+  word offset, size;
+  if (!allocation_range(allocation, &offset, &size)) return false;
+  return has_entry(offset, size, allocation->header_checksum(), false);
 }
 
 uword FlashRegistry::verified_generation() {
@@ -107,20 +121,38 @@ uword FlashRegistry::verified_generation() {
   return verified_generation_counter;
 }
 
-bool FlashRegistry::set_verified(const FlashAllocation* allocation, uword generation) {
-  word offset, size;
-  if (!allocation_range(allocation, &offset, &size)) return false;
-  uint32 checksum = allocation->header_checksum();
+static bool set_entry(word offset, word size, uint32 checksum, bool accepted, uword generation) {
   Locker locker(verified_lock());
   // The flash was written while the verdict was computed: it may be of
   // other bytes.
   if (generation != verified_generation_counter) return false;
+  // At most one entry per allocation.
+  int kept = 0;
+  for (int i = 0; i < verified_count; i++) {
+    VerifiedAllocation entry = verified_cache[i];
+    if (!(entry.offset == offset && entry.size == size && entry.checksum == checksum)) {
+      verified_cache[kept++] = entry;
+    }
+  }
+  verified_count = kept;
   if (verified_count == VERIFIED_CACHE_SIZE) {
     memmove(&verified_cache[0], &verified_cache[1], (VERIFIED_CACHE_SIZE - 1) * sizeof(VerifiedAllocation));
     verified_count--;
   }
-  verified_cache[verified_count++] = { offset, size, checksum };
+  verified_cache[verified_count++] = { offset, size, checksum, accepted };
   return true;
+}
+
+bool FlashRegistry::set_verified(const FlashAllocation* allocation, uword generation) {
+  word offset, size;
+  if (!allocation_range(allocation, &offset, &size)) return false;
+  return set_entry(offset, size, allocation->header_checksum(), true, generation);
+}
+
+bool FlashRegistry::set_rejected(const FlashAllocation* allocation, uword generation) {
+  word offset, size;
+  if (!allocation_range(allocation, &offset, &size)) return false;
+  return set_entry(offset, size, allocation->header_checksum(), false, generation);
 }
 
 #ifndef TOIT_ESP32

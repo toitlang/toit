@@ -258,6 +258,9 @@ class FlashAllocation {
     // verdict cache's entry (FlashRegistry::is_verified): as good as
     // program_verified().
     REVERIFICATION_ACCEPTED,
+    // The verifier rejected the program in this boot (reject_reverification,
+    // the verdict cache's rejecting entry): refuse it without verifying.
+    REVERIFICATION_REJECTED,
     // Verify the program again with its kept certificate
     // (V2Verifier::verify_installed), then call keep_reverification.
     REVERIFICATION_NEEDED,
@@ -280,6 +283,13 @@ class FlashAllocation {
   // the verdict cache for this boot. Sets [reason] to why it is not in the
   // log.
   ReverificationKept keep_reverification(uword generation, const char** reason) const;
+
+  // After this VM's verifier rejected the program with its kept
+  // certificate (not for want of memory), with [generation] as for
+  // keep_reverification: remembers the rejection for this boot (the
+  // verdict cache's rejecting entry), unless the flash was written
+  // meanwhile. Returns whether it is remembered.
+  bool reject_reverification(uword generation) const;
 
   // Finds the certificate block at [block] if the bytes up to [limit] hold
   // one: sets [certificate] and [length] to the certificate's bytes and

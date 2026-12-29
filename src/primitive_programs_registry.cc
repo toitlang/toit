@@ -123,6 +123,15 @@ PRIMITIVE(spawn) {
         : FlashAllocation::REVERIFICATION_NOT_APPLICABLE;
     if (state == FlashAllocation::REVERIFICATION_ACCEPTED) {
       reverified = true;
+    } else if (state == FlashAllocation::REVERIFICATION_REJECTED) {
+      // Verified again in this boot and rejected: not again (4-5 s on a
+      // classic ESP32 per attempt) until the image's flash is written.
+      fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: re-verification failed in this boot, reinstall it\n",
+              static_cast<unsigned>(allocation->program_verdict_epoch()),
+              static_cast<unsigned>(FlashAllocation::verification_epoch()));
+      String* error = process->allocate_string("VERIFICATION_FAILED");
+      if (error == null) FAIL(ALLOCATION_FAILED);
+      return Error::from(error);
     } else if (state == FlashAllocation::REVERIFICATION_NEEDED) {
       {
         const uint8* cert = null;
@@ -141,6 +150,8 @@ PRIMITIVE(spawn) {
           FAIL(CROSS_PROCESS_GC);
         }
         if (verify_error != null) {
+          // Remembered for the boot, unless the verifier ran out of memory.
+          if (verify_error != V2Verifier::OUT_OF_MEMORY) allocation->reject_reverification(generation);
           fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: re-verification failed (%s), reinstall it\n",
                   static_cast<unsigned>(allocation->program_verdict_epoch()),
                   static_cast<unsigned>(FlashAllocation::verification_epoch()),

@@ -304,7 +304,11 @@ verdict-epoch-test.toit and tests/ctest/verdict-log-test.cc.
    generation of the verdict cache is taken before the verification, and
    if the registry's flash was written meanwhile the verdict is kept
    nowhere (not in the log either); the record's own write is allowed for
-   when the cache keeps the verdict after a failed write.
+   when the cache keeps the verdict after a failed write. A rejection
+   (not for want of memory) is remembered for the boot too, so further
+   start attempts are refused without verifying again
+   (`reject_reverification`, the verdict cache's rejecting entry; cleared
+   by a write of the image's flash).
 
 ### The verdict log's bytes
 

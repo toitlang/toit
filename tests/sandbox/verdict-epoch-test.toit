@@ -153,6 +153,15 @@ test-ota-reverify-start run/string dir/string image/string -> none:
   expect-not (output.contains TARGET)
   expect (output.contains "start failed: VERIFICATION_FAILED")
 
+  // A rejection is remembered for the boot: three start attempts in one VM
+  // verify once.
+  result = run-process ["setarch", "-R", run, installer, "start", id, "3"] --environment=install-env --timeout-ms=60_000
+  print result.output
+  rejections := (new-verifier-lines result.output baseline).filter: it.starts-with "verifier: rejected"
+  expect-equals 1 rejections.size
+  expect-equals 3 ((result.output.split "start failed: VERIFICATION_FAILED").size - 1)
+  expect (result.output.contains "re-verification failed in this boot")
+
 test-ota-reverify-boot run/string dir/string image/string -> none:
   flash := "$dir/ota-boot.registry"
   environment := {"TOIT_FLASH_REGISTRY_FILE": flash, "TOIT_REQUIRE_CERTIFICATE": "1"}

@@ -322,7 +322,12 @@ FlashAllocation::Reverification FlashAllocation::reverification() const {
     return REVERIFICATION_NOT_APPLICABLE;
   }
   if (FlashRegistry::is_verified(this) || program_reverified()) return REVERIFICATION_ACCEPTED;
+  if (FlashRegistry::is_rejected(this)) return REVERIFICATION_REJECTED;
   return REVERIFICATION_NEEDED;
+}
+
+bool FlashAllocation::reject_reverification(uword generation) const {
+  return FlashRegistry::set_rejected(this, generation);
 }
 
 FlashAllocation::ReverificationKept FlashAllocation::keep_reverification(uword generation,

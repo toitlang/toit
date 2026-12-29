@@ -96,6 +96,14 @@ class FlashRegistry {
   // Returns whether the entry was recorded.
   static bool set_verified(const FlashAllocation* allocation, uword generation);
 
+  // The cache's rejecting entries: a re-verification after a firmware
+  // update (FlashAllocation::keep_reverification) that the verifier
+  // rejected, so that later start attempts in this boot do not verify the
+  // program again. Cleared like the accepting entries; an allocation has
+  // one entry at most.
+  static bool is_rejected(const FlashAllocation* allocation);
+  static bool set_rejected(const FlashAllocation* allocation, uword generation);
+
 #ifdef TOIT_POSIX
   // Tests only: the next [count] calls of write_chunk clear the verdict
   // cache's entries as always, then fail without writing (as a flash error

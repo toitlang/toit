@@ -126,6 +126,29 @@ static void test_write_during_verification() {
   EXPECT(FlashRegistry::is_verified(a));
 }
 
+// A rejected re-verification is remembered for the boot like an accepted
+// one: one entry per allocation, cleared by a write of its flash.
+static void test_rejected() {
+  const FlashAllocation* a = install(0, ID_A, 0x5a);
+  EXPECT(!FlashRegistry::is_rejected(a));
+  EXPECT(FlashRegistry::set_rejected(a, FlashRegistry::verified_generation()));
+  EXPECT(FlashRegistry::is_rejected(a));
+  EXPECT(!FlashRegistry::is_verified(a));
+  // Not across a write during the verification.
+  uword generation = FlashRegistry::verified_generation();
+  uint8 zero = 0;
+  EXPECT(FlashRegistry::write_chunk(&zero, 8 * FLASH_PAGE_SIZE, 1));
+  EXPECT(!FlashRegistry::set_rejected(a, generation));
+  // An accepting entry replaces it, and the other way round.
+  EXPECT(FlashRegistry::set_verified(a, FlashRegistry::verified_generation()));
+  EXPECT(FlashRegistry::is_verified(a) && !FlashRegistry::is_rejected(a));
+  EXPECT(FlashRegistry::set_rejected(a, FlashRegistry::verified_generation()));
+  EXPECT(!FlashRegistry::is_verified(a) && FlashRegistry::is_rejected(a));
+  // A write of a's flash clears it.
+  EXPECT(FlashRegistry::write_chunk(&zero, FLASH_PAGE_SIZE - 1, 1));
+  EXPECT(!FlashRegistry::is_rejected(a));
+}
+
 }  // namespace toit
 
 int main(int argc, char** argv) {
@@ -136,6 +159,7 @@ int main(int argc, char** argv) {
   toit::test_swapped_image();
   toit::test_write_paths_clear();
   toit::test_write_during_verification();
+  toit::test_rejected();
   toit::FlashRegistry::tear_down();
   if (toit::failures != 0) {
     printf("verdict-cache-test: %d failures\n", toit::failures);
