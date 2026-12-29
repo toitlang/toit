@@ -19,6 +19,7 @@
 #include "top.h"
 
 #include "primitive_file.h"
+#include "entropy_mixer.h"
 #include "primitive.h"
 #include "process.h"
 #include "objects_inline.h"
@@ -194,7 +195,7 @@ PRIMITIVE(opendir2) {
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 #ifndef TOIT_FREERTOS
-  int fd = FILE_OPEN_(current_dir(process), pathname, O_RDONLY | O_DIRECTORY);
+  int fd = FILE_OPEN_(current_dir(process), pathname, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (fd < 0) return return_open_error(process, errno);
   DIR* dir = fdopendir(fd);
   if (dir == null) {
@@ -444,7 +445,7 @@ PRIMITIVE(update_times) {
   times[0].tv_nsec = atime_nsec;
   times[1].tv_sec = mtime_sec;
   times[1].tv_nsec = mtime_nsec;
-  if (utimensat(AT_FDCWD, path, times, 0) != 0) {
+  if (utimensat(current_dir(process), path, times, 0) != 0) {
     // Not really an "open" call, but the errors are the same.
     return return_open_error(process, errno);
   }
@@ -479,7 +480,7 @@ PRIMITIVE(chdir) {
 #ifndef TOIT_FREERTOS
   ARGS(cstring, pathname);
   int old_dir = current_dir(process);
-  int new_dir = FILE_OPEN_(old_dir, pathname, O_DIRECTORY | O_RDONLY);
+  int new_dir = FILE_OPEN_(old_dir, pathname, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
   if (new_dir < 0) return return_open_error(process, errno);
   process->set_current_directory(new_dir);
   close(old_dir);
@@ -526,7 +527,7 @@ PRIMITIVE(readlink) {
   uint8* backing = allocation.alloc(PATH_MAX + 1);
   if (!backing) FAIL(ALLOCATION_FAILED);
 
-  int result = readlinkat(process->current_directory(), pathname,
+  int result = readlinkat(current_dir(process), pathname,
                               reinterpret_cast<char*>(backing), PATH_MAX);
   if (result < 0) return return_open_error(process, errno);
 
@@ -552,6 +553,44 @@ PRIMITIVE(mkdir) {
 }
 
 PRIMITIVE(mkdtemp) {
+#ifdef TOIT_EMBEDDED
+  ARGS(cstring, prefix);
+
+  const int X_COUNT = 6;
+  const int MAX_ATTEMPTS = 16;
+
+  word prefix_len = strlen(prefix);
+  word total_len = prefix_len + X_COUNT;
+  Object* result = process->allocate_byte_array(total_len);
+  if (result == null) FAIL(ALLOCATION_FAILED);
+
+  if (!process->should_allow_external_allocation(total_len + 1)) FAIL(ALLOCATION_FAILED);
+  char* mutable_buffer = unvoid_cast<char*>(malloc(total_len + 1));
+  if (mutable_buffer == null) FAIL(MALLOC_FAILED);
+  AllocationManager allocation(process, mutable_buffer, total_len + 1);
+
+  memcpy(mutable_buffer, prefix, prefix_len);
+  mutable_buffer[total_len] = '\0';
+
+  static const char kAlphabet[] = "0123456789abcdefghijklmnopqrstuv";
+  for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    uint8 random_bytes[X_COUNT];
+    if (!EntropyMixer::instance()->get_entropy(random_bytes, sizeof(random_bytes))) {
+      FAIL(ERROR);
+    }
+    for (int i = 0; i < X_COUNT; i++) {
+      mutable_buffer[prefix_len + i] = kAlphabet[random_bytes[i] & 0x1f];
+    }
+    if (FILE_MKDIR_(current_dir(process), mutable_buffer, 0700) == 0) {
+      memcpy(ByteArray::Bytes(ByteArray::cast(result)).address(), mutable_buffer, total_len);
+      return result;
+    }
+    if (errno != EEXIST) {
+      return return_open_error(process, errno);
+    }
+  }
+  return return_open_error(process, EEXIST);
+#else
   ARGS(cstring, prefix);
 
   const int X_COUNT = 6;
@@ -564,7 +603,7 @@ PRIMITIVE(mkdtemp) {
   if (!process->should_allow_external_allocation(total_len + 1)) FAIL(ALLOCATION_FAILED);
   char* mutable_buffer = unvoid_cast<char*>(malloc(total_len + 1));
   if (mutable_buffer == null) FAIL(MALLOC_FAILED);
-  AllocationManager allocation(process, mutable_buffer, total_len);
+  AllocationManager allocation(process, mutable_buffer, total_len + 1);
 
   memset(mutable_buffer, 'X', total_len);
   mutable_buffer[total_len] = '\0';
@@ -577,11 +616,12 @@ PRIMITIVE(mkdtemp) {
   ASSERT(ok == mutable_buffer);
   memcpy(ByteArray::Bytes(ByteArray::cast(result)).address(), mutable_buffer, total_len);
   return result;
+#endif
 }
 
 PRIMITIVE(is_open_file) {
   ARGS(int, fd);
-  int result = lseek(fd, 0, SEEK_CUR);
+  off_t result = lseek(fd, 0, SEEK_CUR);
   if (result < 0) {
     if (errno == ESPIPE) return process->false_object();
     if (errno == EBADF) FAIL(INVALID_ARGUMENT);

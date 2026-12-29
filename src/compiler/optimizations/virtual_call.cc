@@ -87,12 +87,9 @@ Expression* optimize_virtual_call(CallVirtual* node,
         // For simplicity, don't optimize mixins. There are some cases where we could
         // change a virtual call to a static one, but it requires more work.
         && !guaranteed_type.klass()->is_mixin()) {
-      // The class isn't in the map if it was removed because it is never
-      // instantiated. Then the call is never reached either.
+      // Classes that are never instantiated have been removed from the program.
       auto probe = direct_queryables.find(guaranteed_type.klass());
-      if (probe != direct_queryables.end()) {
-        direct_method = probe->second.lookup(selector);
-      }
+      if (probe != direct_queryables.end()) direct_method = probe->second.lookup(selector);
     }
 
     if (direct_method != null && direct_method->is_abstract()) {
