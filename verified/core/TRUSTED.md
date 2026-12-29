@@ -1593,7 +1593,12 @@ Assumptions behind the views:
 
 - V1 Single owner: the interpreter thread owns the process while the core
   runs, so nobody else writes the stack, globals or heap; program tables
-  are immutable.
+  are immutable. The objects of the program heap are in the view of every
+  process that runs the program. Such processes may run at the same time:
+  they and the VM's C++ read these objects, and nobody writes them. For
+  these objects "accessed by nothing else" (the text of `Heap::new`) means
+  written by nothing else. The content of an external byte array is covered
+  only if the object owns it: V5.
 - V2 Heap integrity: a word with the heap tag that the core reads from a
   root (object stack, globals, program tables) or from a field of such an
   object designates a live object with a valid header, and the offsets the
