@@ -17,39 +17,35 @@
 
 #if !defined(TOIT_EMBEDDED) || defined(CONFIG_TOIT_CRYPTO)
 
-#include <mbedtls/asn1.h>
-#include <mbedtls/bignum.h>
-#include <mbedtls/cipher.h>
-#include <mbedtls/ecp.h>
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS
+#include <psa/crypto.h>
 #include <mbedtls/error.h>
-#include <mbedtls/md.h>
-#include <mbedtls/pem.h>
-#include <mbedtls/pk.h>
+#include <mbedtls/platform.h>
+#include <mbedtls/private/bignum.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509.h>
 
+#include "heap_report.h"
 #include "mbedtls_common.h"
 #include "objects_inline.h"
+#include "os.h"
 #include "primitive.h"
 #include "process.h"
+#include "scheduler.h"
+#include "vm.h"
 
 namespace toit {
 
 bool is_mbedtls_malloc_failure(int err) {
+  if (err == PSA_ERROR_INSUFFICIENT_MEMORY) return true;
   // For some reason Mbedtls doesn't seem to export this mask.
   static const int MBED_LOW_LEVEL_ERROR_MASK = 0x7f;
   // Error codes are negative so we use or-not instead of and.
   int lo_error = err | ~MBED_LOW_LEVEL_ERROR_MASK;
   int hi_error = err & ~MBED_LOW_LEVEL_ERROR_MASK;
-  return hi_error == MBEDTLS_ERR_CIPHER_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_ECP_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_MD_ALLOC_FAILED ||
+  return hi_error == MBEDTLS_ERR_X509_ALLOC_FAILED ||
       lo_error == MBEDTLS_ERR_MPI_ALLOC_FAILED ||
-      lo_error == MBEDTLS_ERR_ASN1_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_PEM_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_PK_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_SSL_ALLOC_FAILED ||
-      hi_error == MBEDTLS_ERR_X509_ALLOC_FAILED;
+      hi_error == MBEDTLS_ERR_SSL_ALLOC_FAILED;
 }
 
 void mbedtls_error_message(int err, char* buffer, size_t buffer_length) {
@@ -60,7 +56,9 @@ void mbedtls_error_message(int err, char* buffer, size_t buffer_length) {
   // On small platforms we don't want to pay the 14k to have all the error
   // messages from MbedTLS, so we just print the code and a link to the
   // explanation.
-  else if (err < 0) {
+  else if (err <= -128 && err >= -255) {
+    snprintf(buffer, buffer_length, "PSA error %d", err);
+  } else if (err < 0) {
     int major = (-err) & 0xff80;
     int minor = (-err) & ~0xff80;
     const char* gist = "https://gist.github.com/erikcorry/b25bdcacf3e0086f8a2afb688420678e";
@@ -78,6 +76,49 @@ void mbedtls_error_message(int err, char* buffer, size_t buffer_length) {
   }
 #endif
   buffer[buffer_length - 1] = '\0';
+}
+
+void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
+  // Guard against multiplication overflow and unreasonably large single allocations.
+  if (nelem > 0 && size > SIZE_MAX / nelem) return null;
+  size_t total_size = nelem * size;
+  if (total_size > 256 * 1024) return null;
+  HeapTagScope scope(ITERATE_CUSTOM_TAGS + BIGNUM_MALLOC_TAG);
+  void* result = calloc(1, total_size);
+  // The allocation functions of mbedTLS are global: other users of mbedTLS
+  // allocate through this function too, on their own tasks (on the ESP32,
+  // the WiFi supplicant with CONFIG_ESP_WIFI_MBEDTLS_CRYPTO). A thread the
+  // VM did not create does not collect: it gets null, as from mbedTLS's own
+  // calloc, and mbedTLS reports the failure to its caller.
+  // On a thread of the VM that is not a scheduler thread (the TLS thread,
+  // the NimBLE host under LE Secure Connections pairing) the collection
+  // runs on a scheduler thread while this one waits (bounded).
+  // Also guard with OS::prepare_timed_wait(): platform threads such as
+  // app_main, lwip, and sys_evt call Thread::ensure_system_thread() without
+  // a pre-allocated timed-wait timer, so a first timed wait under OOM would
+  // otherwise fail fatally. On spawned VM threads prepare_timed_wait() is a
+  // fast O(1) null check.
+  if (!result && Thread::current_or_null() != null && OS::prepare_timed_wait()) {
+    VM::current()->scheduler()->gc_on_scheduler_thread();
+    result = calloc(1, total_size);
+  }
+  return result;
+}
+
+void tagging_mbedtls_free(void* address) {
+  free(address);
+}
+
+psa_status_t ensure_psa_crypto_initialized() {
+  Locker locker(OS::tls_mutex());
+#if defined(MBEDTLS_PLATFORM_MEMORY) && !defined(MBEDTLS_PLATFORM_CALLOC_MACRO)
+  static bool allocator_installed = false;
+  if (!allocator_installed) {
+    mbedtls_platform_set_calloc_free(tagging_mbedtls_calloc, tagging_mbedtls_free);
+    allocator_installed = true;
+  }
+#endif
+  return psa_crypto_init();
 }
 
 Object* mbedtls_error(Process* process, int err) {
