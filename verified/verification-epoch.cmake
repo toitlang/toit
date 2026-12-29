@@ -60,7 +60,8 @@
 #     bytes are verified and when the header is written, the commit paths
 #     src/resources/image.cc and src/primitive_flash_registry.cc; when a
 #     verdict or a record is taken or a program verified again,
-#     src/primitive_programs_registry.cc).
+#     src/primitive_programs_registry.cc; the region's end that bounds the
+#     certificate block and the log, src/flash_registry.h).
 # What it does not cover: a bug in checks that did not change (the epoch says
 # which checks ran, not that they are right); a relevant change in a file
 # that is not an input (bump TOIT_VERIFICATION_EPOCH_MANUAL then, or add the
@@ -86,7 +87,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "71623f57f273f10a17e5d8b4e1c2a89ab88d5893b573c5941675c6aa0502e43c")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "fc3cbeb0fed460f61550f64806f189e227bad2adf7f1445c45547599704b8e34")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.
@@ -124,14 +125,17 @@ set(TOIT_VERIFICATION_EPOCH_INPUTS
   src/resources/image.cc
   src/primitive_flash_registry.cc
   src/primitive_programs_registry.cc
+  src/flash_registry.h
 )
 
 # The files that bind a verdict to an image: what the install-time check
 # verifies (the program's bytes and size, the certificate), how the verdict
 # is recorded (the header's bit, epoch and checksum, the kept certificate
 # block and its verdict log) and when a firmware takes a verdict or a
-# record instead of verifying (the start of a program). Each must be an
-# input: the epoch self-test checks it.
+# record instead of verifying (the start of a program), and the end of the
+# registry's region that bounds the certificate block and the scan of its
+# verdict log (FlashRegistry::region_limit, flash_registry.h). Each must be
+# an input: the epoch self-test checks it.
 set(TOIT_VERIFICATION_EPOCH_BINDING
   src/verifier_v2.cc
   src/flash_allocation.h
@@ -139,6 +143,7 @@ set(TOIT_VERIFICATION_EPOCH_BINDING
   src/resources/image.cc
   src/primitive_flash_registry.cc
   src/primitive_programs_registry.cc
+  src/flash_registry.h
 )
 
 # Inputs left out again (regular expressions on the relative path): the
@@ -162,7 +167,8 @@ set(TOIT_VERIFICATION_EPOCH_EXCLUDES
 #     stated in, entry_points.h: the entry-point table tables_ok checks),
 #     and the verdict's binding to the image (TOIT_VERIFICATION_EPOCH_BINDING:
 #     flash_allocation.*, the commit paths resources/image.cc and
-#     primitive_flash_registry.cc, and the start, primitive_programs_registry.cc).
+#     primitive_flash_registry.cc, the start, primitive_programs_registry.cc,
+#     and the region's end, flash_registry.h).
 #   - the core's other modules (step.rs with run_post, the handlers,
 #     primitive ports, process.rs, readonly.rs): proved against the inputs; they are the
 #     implementation, not what a verdict means, so a change that keeps the
@@ -231,11 +237,10 @@ set(TOIT_VERIFICATION_EPOCH_REVIEWED
   src/interpreter.h
   src/method_entries.h
   src/verifier.h
-  # Image storage: the registry that finds an allocation (the verdict's
-  # binding to the image is TOIT_VERIFICATION_EPOCH_BINDING), the VM's program memory and
-  # the host-side snapshot reader (installed images are not snapshots; their
-  # program heap is checked by image_layout_error and x_loaded_ok).
-  src/flash_registry.h
+  # Image storage: the VM's program memory and the host-side snapshot reader
+  # (installed images are not snapshots; their program heap is checked by
+  # image_layout_error and x_loaded_ok). The registry's header, which bounds
+  # the certificate block, is an input (TOIT_VERIFICATION_EPOCH_BINDING).
   src/program_heap.h
   src/program_memory.h
   src/snapshot.h
