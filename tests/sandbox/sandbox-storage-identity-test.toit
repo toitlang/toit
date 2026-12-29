@@ -22,7 +22,7 @@
 //     not see A's data. A must find its secret again.
 //   boot 4: installing A a second time (an image with the id of an
 //     installed one) is refused: an image id names one installed image.
-//   boot 5: GPIO pin 5 is granted to image A: B, started first with A'"'"'s
+//   boot 5: GPIO pin 5 is granted to image A: B, started first with A's
 //     group id of boot 2, is denied, A gets it.
 //   boot 6: A is uninstalled: its namespace is deleted.
 // The children run without address-space randomization (setarch -R), as in
@@ -105,7 +105,7 @@ main args:
     output = boot.call ["install", image-a]
     expect (output.contains "install failed $image-a: ALREADY_INSTALLED")
 
-    // GPIO pin 5 granted to image A: B, started first, has A'"'"'s group id of
+    // GPIO pin 5 granted to image A: B, started first, has A's group id of
     // boot 2 and is denied.
     output = boot.call ["gpio", id-a, id-b, id-a]
     expect-equals gid-a (gid-of output id-b)

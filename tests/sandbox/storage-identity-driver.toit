@@ -9,7 +9,8 @@
 //   run ID...: runs the sandbox storage provider as its production main
 //     (services/sandbox_storage/main.toit) builds it, on the flash bucket
 //     "sandbox-storage", then starts each image ID in turn as a sandbox that
-//     may use the service, and prints its group id and exit code.
+//     may use the service, and prints its group id, its install stamp (if
+//     it still runs when asked) and its exit code.
 //   uninstall ID: uninstalls the image.
 //   gpio GRANTED ID...: runs the GPIO provider (mock hardware) with pin 5
 //     granted to the image GRANTED, then starts each image ID in turn.
@@ -18,12 +19,25 @@
 import host.file
 import system.containers
 import system.storage
+import system.containers show ContainerIdentity
 import uuid
 import system.api.sandbox-gpio show SandboxGpioService
 import system.api.sandbox-storage show SandboxStorageService
 import ...services.sandbox_gpio.gpio_service show SandboxGpioProvider MockGpioHardware
 import ...services.sandbox_storage.storage_service show
     SandboxStorageProvider BucketStorageBacking StorageQuota
+
+hex bytes/ByteArray -> string:
+  return (List bytes.size: "$(%02x bytes[it])").join ""
+
+start-and-report id/string arguments/List services/List -> none:
+  container := containers.start (uuid.Uuid.parse id) arguments
+      --untrusted
+      --services=services
+  print "gid $id: $container.gid"
+  identity/ContainerIdentity? := containers.identity-of container.gid
+  if identity: print "stamp $id: $(hex identity.stamp)"
+  print "exit $id: $container.wait"
 
 main args:
   command := args[0]
@@ -52,11 +66,7 @@ main args:
     provider.install
     try:
       args[1..].do: | id/string |
-        container := containers.start (uuid.Uuid.parse id) []
-            --untrusted
-            --services=[SandboxStorageService.SELECTOR.uuid]
-        print "gid $id: $container.gid"
-        print "exit $id: $container.wait"
+        start-and-report id [] [SandboxStorageService.SELECTOR.uuid]
     finally:
       provider.uninstall
   else if command == "gpio":
@@ -68,11 +78,7 @@ main args:
     provider.install
     try:
       args[2..].do: | id/string |
-        container := containers.start (uuid.Uuid.parse id) ["gpio"]
-            --untrusted
-            --services=[SandboxGpioService.SELECTOR.uuid]
-        print "gid $id: $container.gid"
-        print "exit $id: $container.wait"
+        start-and-report id ["gpio"] [SandboxGpioService.SELECTOR.uuid]
     finally:
       provider.uninstall
   else:

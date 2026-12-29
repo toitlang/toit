@@ -176,12 +176,14 @@ The $id comes from the image's header. It is derived from the program and
   uninstalled, an image with the same id can be installed again.
 
 The $stamp tells two installations of an id apart: it is the first 16
-  bytes of the SHA-256 of the image's allocation in flash (its header,
-  which holds the id and the flags, and its program, relocated to its
-  place in flash). It is the same across reboots and differs when the
+  bytes of the SHA-256 of the image's id, the offset of its allocation in
+  flash, its program (relocated to that offset) and its assets. The other
+  header fields (flags, verdict, epoch, checksum) and the certificate are
+  not covered: the firmware writes them, and they don't change what the
+  program does. The stamp is the same across reboots and differs when the
   image is uninstalled and an image with the same id is installed in its
-  place (unless the new one is the same bytes at the same place in
-  flash). Images that are part of the firmware have the stamp
+  place, unless the new one has the same program and assets and lands at
+  the same offset (then it is the same image). Images that are part of the firmware have the stamp
   $FIRMWARE-STAMP.
 */
 class ContainerIdentity:

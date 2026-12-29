@@ -1,0 +1,152 @@
+// Copyright (C) 2026 Toit contributors.
+// Use of this source code is governed by a Zero-Clause BSD license that can
+// be found in the tests/LICENSE file.
+
+// The author of an untrusted image writes its bytes, including the image id
+// in the header. The capability services key stored data and grants by the
+// image's identity (`containers.identity-of`), so an image must not get
+// another image's identity by copying parts of it.
+//
+// Same program, other assets: the image V is the program P with the assets
+//   {"role": "victim"}; it stores a secret. V is uninstalled. The image H2
+//   is the same program P with the assets {"role": "attack"} and V's id
+//   written into its header; it is installed at V's old offset. The install
+//   stamp covered the id, the offset and the program pages but not the
+//   assets, so H2 got V's stamp and V's stored data: a program that reads
+//   its configuration (a server, a role) from its assets ran with the
+//   attacker's configuration on the victim's data.
+//
+// Runs the driver storage-identity-driver.toit in child VMs, each run a
+// boot on a flash registry file, without address-space randomization
+// (setarch -R), as sandbox-storage-identity-test.toit.
+
+import expect show *
+import host.file
+import system
+import .sandbox-util show *
+
+PROGRAM-P ::= """
+import gpio.sandbox as gpio-sandbox
+import storage.sandbox as sandbox-storage
+import system.assets
+
+main args:
+  role := "none"
+  catch: role = (assets.decode.get "role").to-string
+  if args.contains "gpio":
+    exception := catch:
+      pin := gpio-sandbox.open-pin 5 --output --value=1 --timeout=(Duration --s=5)
+      pin.close
+    print "\$role pin 5: \$(exception or "granted")"
+    sleep --ms=400
+    return
+  bucket := sandbox-storage.open --timeout=(Duration --s=5)
+  token := bucket.get "token"
+  print "\$role sees: token=\$token"
+  if role == "victim" and token == null:
+    bucket["token"] = "secret-of-victim"
+    print "\$role wrote the secret"
+  bucket.close
+  // Still running when the driver asks for its identity.
+  sleep --ms=400
+"""
+
+main args:
+  run := args[0]
+  compiler := args[1]
+  sdk := compiler[..compiler.size - "/lib/toit/bin/toit.compile".size]
+  toit := "$sdk/bin/toit"
+  bits := system.BITS-PER-WORD
+  driver := "tests/sandbox/storage-identity-driver.toit"
+
+  with-tmp-directory: | dir |
+    boot := : | registry/string arguments/List |
+      result := run-process ["setarch", "-R", run, driver] + arguments
+          --environment={"TOIT_FLASH_REGISTRY_FILE": "$dir/$registry"}
+          --timeout-ms=120_000
+      print "--- boot ($registry) $arguments"
+      print result.output
+      result.output
+
+    assets-victim := make-assets toit dir "victim"
+    assets-attack := make-assets toit dir "attack"
+    image-v := build-image toit compiler dir "v" PROGRAM-P bits --assets=assets-victim
+    image-h2 := build-image toit compiler dir "h2" PROGRAM-P bits --assets=assets-attack
+
+    // The ids as built: installed once on a scratch registry.
+    output := boot.call "scratch.registry" ["install", image-v, image-h2]
+    id-v := installed-id output image-v
+    id-h2 := installed-id output image-h2
+    expect-not-equals id-v id-h2
+
+    // The hostile author writes V's id into H2's header.
+    patched-h2 := patch-id image-h2 id-h2 id-v
+
+    output = boot.call "b.registry" ["install", image-v]
+    output = boot.call "b.registry" ["run", id-v]
+    expect (output.contains "victim wrote the secret")
+    stamp-v := stamp-of output id-v
+    boot.call "b.registry" ["uninstall", id-v]
+    output = boot.call "b.registry" ["install", patched-h2]
+    if output.contains "installed $patched-h2: $id-v":
+      output = boot.call "b.registry" ["run", id-v]
+      expect-not-equals stamp-v (stamp-of output id-v)
+      expect (output.contains "attack sees: token=null")
+    else:
+      // Refused at the install: H2 can't run under V's id at all.
+      expect (output.contains "install failed $patched-h2")
+    expect-not (output.contains "secret-of-victim")
+
+    // The control: V installed again lands at the same offset (it gets its
+    // old stamp), so H2 above was installed there too.
+    boot.call "b.registry" ["uninstall", id-v]
+    boot.call "b.registry" ["install", image-v]
+    output = boot.call "b.registry" ["run", id-v]
+    expect-equals stamp-v (stamp-of output id-v)
+  print "sandbox-identity-claim-test OK"
+
+installed-id output/string image/string -> string:
+  return (output.split "installed $image: ")[1][..36]
+
+stamp-of output/string id/string -> string:
+  return ((output.split "stamp $id: ")[1].split "\n")[0].trim
+
+uuid-bytes id/string -> ByteArray:
+  hex := id.replace --all "-" ""
+  return ByteArray 16: int.parse hex[it * 2..it * 2 + 2] --radix=16
+
+/** Writes a copy of the image $path with the id $to in place of $from. */
+patch-id path/string from/string to/string -> string:
+  bytes := file.read-contents path
+  needle := uuid-bytes from
+  replacement := uuid-bytes to
+  count := 0
+  for i := 0; i + 16 <= bytes.size; i++:
+    if bytes[i..i + 16] == needle:
+      bytes.replace i replacement
+      count++
+  expect count > 0
+  out := "$(path).patched"
+  file.write-contents bytes --path=out
+  return out
+
+make-assets toit/string dir/string role/string -> string:
+  path := "$dir/$(role).assets"
+  value := "$dir/$(role).txt"
+  write-file value role
+  r := run-process [toit, "tool", "assets", "-e", path, "create"]
+  if r.exit-code != 0: throw "assets create failed: $r.output"
+  r = run-process [toit, "tool", "assets", "-e", path, "add", "role", value]
+  if r.exit-code != 0: throw "assets add failed: $r.output"
+  return path
+
+build-image toit/string compiler/string dir/string name/string source/string bits/int --assets/string?=null -> string:
+  write-file "$dir/$(name).toit" source
+  snapshot := "$dir/$(name).snapshot"
+  compile-snapshot compiler "$dir/$(name).toit" snapshot --untrusted
+  image := "$dir/$(name).image"
+  command := [toit, "tool", "snapshot-to-image", "--format=binary", "-m$bits", "-o", image]
+  if assets: command += ["--assets", assets]
+  result := run-process command + [snapshot]
+  if result.exit-code != 0: throw "snapshot-to-image failed: $result.output"
+  return image

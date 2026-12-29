@@ -309,11 +309,15 @@ class ContainerImageFlash extends ContainerImage:
 
   /**
   The first 16 bytes of the SHA-256 of the image's id, the offset of its
-    allocation in the flash registry and its program pages (relocated to
-    that offset), computed once per boot. The rest of the header (flags,
-    verdict, epoch, checksum), the assets and the certificate block that
-    may follow the program are left out, so that the stamp doesn't change
-    when the firmware records something in the header.
+    allocation in the flash registry, its program pages (relocated to that
+    offset) and its assets (with their length word and padding; a byte
+    says whether the image has assets), computed once per boot. The rest
+    of the header (flags, verdict, epoch, checksum) and the certificate
+    block that may follow the assets are left out: the firmware writes
+    those (the installer and the verifier), and the certificate doesn't
+    change what the program does. The assets do (a program may read its
+    configuration from them), so an image with the same program and other
+    assets gets another stamp.
   */
   stamp -> ByteArray:
     if bundled_: return super
@@ -322,8 +326,14 @@ class ContainerImageFlash extends ContainerImage:
       bytes := container-allocation-bytes_ offset
       pages := LITTLE-ENDIAN.uint16 bytes FLASH-ALLOCATION-HEADER-SIZE-OFFSET
       end := min bytes.size (pages * FLASH-REGISTRY-PAGE-SIZE)
-      where := ByteArray 4
+      has-assets := (allocation_.metadata[0] & FLASH-PROGRAM-HAS-ASSETS-MASK_) != 0
+      if has-assets and end + 4 <= bytes.size:
+        assets-length := LITTLE-ENDIAN.uint32 bytes end
+        assets-end := end + (round-up (assets-length + 4) FLASH-REGISTRY-PAGE-SIZE)
+        end = min bytes.size assets-end
+      where := ByteArray 5
       LITTLE-ENDIAN.put-uint32 where 0 offset
+      where[4] = has-assets ? 1 : 0
       sha := Sha256
       sha.add allocation_.id.to-byte-array
       sha.add where
@@ -740,6 +750,10 @@ container-kill-pid_ pid/int -> bool:
 
 container-bundled-images_ -> Array_:
   #primitive.programs-registry.bundled-images
+
+// The metadata flag of a program with assets (FlashAllocation::Header::
+// FLAGS_PROGRAM_HAS_ASSETS_MASK, src/flash_allocation.h).
+FLASH-PROGRAM-HAS-ASSETS-MASK_ ::= 1 << 7
 
 container-allocation-bytes_ offset/int -> ByteArray:
   #primitive.flash.get-all-pages

@@ -1540,8 +1540,8 @@ image's author can write any id there. So the system process refuses to
 install an image with the id of an installed one (`ALREADY_INSTALLED`)
 and ignores a second one it finds at boot: one id names one installed
 image. The install stamp (the first 16 bytes of the SHA-256 of the id, the
-allocation's offset and the program pages, computed once per image and
-boot) tells two installations of one id apart; it is all zeros for images
+allocation's offset, the program pages and the assets, computed once per
+image and boot) tells two installations of one id apart; it is all zeros for images
 in the firmware. All containers of one installed image are the same
 client for these providers.
 
@@ -1581,7 +1581,8 @@ and frequency are the provider's configuration.
   uninstalled and its id stays in a provider's configuration, the next
   image installed with that id gets its grants. Remove an image's grants
   when it is uninstalled. (Stored data is protected by the stamp, except
-  for the same bytes at the same place in flash.)
+  for an image with the same program and assets at the same offset: the
+  same image.)
 - The write budgets start full at every boot: a device that reboots often
   writes up to 64 KB per boot.
 - Raw I2C access to a granted address includes the device's own commands
@@ -1596,7 +1597,7 @@ and frequency are the provider's configuration.
 - Records of the first version of the storage provider (named by group
   id) stay in its bucket; nothing reads or deletes them.
 - Not measured on a device: the time of the stamp (one SHA-256 over the
-  program pages per image and boot) and the code size.
+  program pages and assets per image and boot) and the code size.
 
 ## Tests
 
