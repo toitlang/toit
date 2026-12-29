@@ -52,6 +52,8 @@ use crate::prims::fp;
 use toit_spec::types::{Value, HeapObj, Body};
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::sound::good;
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::prim_core_format::{digits, digit_char, format_magnitude, format_text};
 
 verus! {
 
@@ -581,6 +583,7 @@ pub fn new_string(heap: &mut Heap, c: &Ctx, n: usize) -> (r: Option<(usize, Ghos
             &&& final(heap).objs()[id@].body is Str
             &&& !final(heap).objs()[id@].ro
             &&& content(final(heap).objs()[id@]).len() == n
+            &&& final(heap).objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_STRING as int]
         }),
 {
     if builtin_with_tag(c.p, heap, BUILTIN_STRING, STRING_TAG).is_none() { return None; }
@@ -1385,6 +1388,29 @@ pub proof fn lemma_new_res(h0: &Heap, h: &Heap, w: usize, id: int)
 {
 }
 
+/// A new string `id` (appended to `h0`) holding exactly `text` is the
+/// contracts' `string_result`.
+pub proof fn lemma_string_result(p: &Program, h0: &Heap, h: &Heap, id: int, text: Seq<u8>)
+    requires
+        id == h0.objs().len(), h.objs().len() == id + 1,
+        h.objs().subrange(0, id) == h0.objs(),
+        h.objs()[id].class_id == p.ap@.builtin[BUILTIN_STRING as int],
+        !h.objs()[id].ro,
+        h.objs()[id].body is Str,
+        content(h.objs()[id]) == text,
+    ensures
+        toit_spec::v2::prim_core_blob::string_result(p.ap@, h0.objs(), h.objs(),
+            toit_spec::v2::prim::PrimRet::Success(Value::Obj(id as usize)), text),
+{
+    let o = HeapObj { class_id: p.ap@.builtin[BUILTIN_STRING as int], ro: false, body: Body::Str(text) };
+    assert(h.objs()[id] == o);
+    assert(h.objs() =~= h0.objs().push(o)) by {
+        assert forall|i: int| 0 <= i < id implies h.objs()[i] == h0.objs()[i] by {
+            assert(h.objs().subrange(0, id)[i] == h.objs()[i]);
+        }
+    }
+}
+
 /// `string_slice(receiver, from, to)`: the receiver itself for the whole
 /// string, else a new string; the bounds must not cut a UTF-8 sequence.
 pub fn string_slice(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
@@ -2017,11 +2043,14 @@ proof fn lemma_pow2_64()
     reveal_with_fuel(pow2_int, 65);
 }
 
-/// Shared implementation of `format_integer(process, value, base, unsigned)`.
+/// Shared implementation of `format_integer(process, value, base, unsigned)`:
+/// a new string holding exactly `format_text(value, base, unsigned)`.
 fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned: bool) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), 2 <= base <= 36,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        toit_spec::v2::prim_core_format::format_string_result(c.p.ap@, old(heap).objs(), final(heap).objs(),
+            ret_of(c.p, r.0, r.1@), value, base as nat, unsigned),
 {
     let negative = value < 0 && !unsigned;
     let mut remaining: u64 = if value < 0 {
@@ -2030,19 +2059,28 @@ fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned
     } else {
         value as u64
     };
+    let ghost b = base as nat;
+    let ghost m = format_magnitude(value, unsigned);
+    proof { assert(remaining as nat == m); }
     let mut buf: [u8; 66] = [0u8; 66];
     let mut start: usize = 66;
-    proof { lemma_pow2_64(); }
+    proof {
+        lemma_pow2_64();
+        assert(buf@.subrange(66, 66) =~= Seq::<u8>::empty());
+        assert(digits(m, b) =~= digits(remaining as nat, b) + buf@.subrange(66, 66));
+    }
     loop
         invariant_except_break
             2 <= start <= 66,
             (remaining as int) < pow2_int((start - 2) as nat),
+            digits(m, b) == digits(remaining as nat, b) + buf@.subrange(start as int, 66),
         invariant
-            2 <= base <= 36,
+            2 <= base <= 36, b == base as nat,
             1 <= start <= 66,
             buf@.len() == 66,
         ensures
             1 <= start <= 65,
+            digits(m, b) == buf@.subrange(start as int, 66),
         decreases start,
     {
         // `checked_div`/`checked_rem`: `base` is not a constant here, and
@@ -2051,6 +2089,8 @@ fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned
         // `None` arms are unreachable.
         let quotient: u64 = match remaining.checked_div(base) { Some(q) => q, None => 0 };
         let digit: u64 = match remaining.checked_rem(base) { Some(d) => d, None => 0 };
+        let ghost rem0 = remaining as nat;
+        let ghost s0 = buf@.subrange(start as int, 66);
         proof {
             assert(remaining == quotient * base + digit) by (nonlinear_arith)
                 requires 2 <= base <= 36, quotient == remaining / base, digit == remaining % base;
@@ -2073,12 +2113,31 @@ fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned
         // explicit (always true) range checks let it drop the bounds checks
         // (no panic path).
         if start < 66 { buf[start] = ch; }
+        proof {
+            assert(ch == digit_char(digit as nat));
+            assert(buf@.subrange(start as int, 66) =~= seq![ch] + s0);
+            assert((rem0 / b) as int == quotient as int && (rem0 % b) as int == digit as int);
+            if rem0 < b {
+                assert(quotient == 0) by (nonlinear_arith) requires quotient == rem0 / b, rem0 < b, b >= 2;
+                assert(digit as nat == rem0) by (nonlinear_arith) requires digit == rem0 % b, rem0 < b, b >= 2;
+                assert(digits(rem0, b) =~= seq![ch]);
+                assert(digits(m, b) =~= buf@.subrange(start as int, 66));
+            } else {
+                assert(quotient >= 1) by (nonlinear_arith) requires quotient == rem0 / b, rem0 >= b, b >= 2;
+                assert(digits(rem0, b) == digits(quotient as nat, b).push(ch));
+                assert(digits(m, b) =~= digits(quotient as nat, b) + buf@.subrange(start as int, 66));
+            }
+        }
         if remaining == 0 { break; }
     }
+    let ghost ds = buf@.subrange(start as int, 66);
     if negative {
         start = start - 1;
         if start < 66 { buf[start] = b'-'; }
+        proof { assert(buf@.subrange(start as int, 66) =~= seq![45u8] + ds); }
     }
+    let ghost text = buf@.subrange(start as int, 66);
+    proof { assert(text == format_text(value, b, unsigned)); }
     let n: usize = 66 - start;
     let ghost h0 = *heap;
     let (w, id) = match new_string(heap, c, n) {
@@ -2096,6 +2155,11 @@ fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned
             k <= n, start + n == 66, buf@.len() == 66, dst.id() == id@,
             id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
             w == heap.addrs()[id@],
+            text == buf@.subrange(start as int, 66),
+            heap.objs().subrange(0, id@) == h0.objs(),
+            heap.objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_STRING as int],
+            !heap.objs()[id@].ro, heap.objs()[id@].body is Str,
+            forall|j: int| 0 <= j < k ==> #[trigger] content(heap.objs()[id@])[j] == text[j],
         decreases n - k,
     {
         let i = start + k;
@@ -2106,16 +2170,24 @@ fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned
             let s = content(h1.objs()[id@]).update(k as int, byte);
             lemma_post_content(c.p, &h1, heap, id@, s);
             lemma_post_trans(c.p, &h0, &h1, heap);
+            assert(heap.objs().subrange(0, id@) =~= h1.objs().subrange(0, id@));
+            assert(content(heap.objs()[id@]) == s);
         }
         k += 1;
     }
-    proof { lemma_new_res(&h0, heap, w, id@); }
+    proof {
+        lemma_new_res(&h0, heap, w, id@);
+        assert(content(heap.objs()[id@]) =~= text);
+        lemma_string_result(c.p, &h0, heap, id@, text);
+    }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
 
 pub fn int64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+        toit_spec::v2::prim_core_format::format_contract(c.p.ap@, ix::INT64_TO_STRING as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
     let value = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(v) => v,
@@ -2132,6 +2204,8 @@ pub fn int64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, 
 pub fn uint64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+        toit_spec::v2::prim_core_format::format_contract(c.p.ap@, ix::UINT64_TO_STRING as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
     let value = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(v) => v,
@@ -2143,6 +2217,8 @@ pub fn uint64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
 pub fn smi_to_string_base_10(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+        toit_spec::v2::prim_core_format::format_contract(c.p.ap@, ix::SMI_TO_STRING_BASE_10 as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
     let value = match word_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(v) => v,
@@ -2154,6 +2230,8 @@ pub fn smi_to_string_base_10(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOut
 pub fn printf_style_int64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+        toit_spec::v2::prim_core_format::format_contract(c.p.ap@, ix::PRINTF_STYLE_INT64_TO_STRING as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
     let value = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(v) => v,

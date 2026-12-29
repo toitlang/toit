@@ -864,6 +864,7 @@ pub open spec fn core_contract(p: Program2, index: int, args: Seq<Value>,
     else if index == I_BYTE_ARRAY_AT { byte_array_at_contract(p, args, h, h2, r) }
     else if index == I_BYTE_ARRAY_AT_PUT { byte_array_at_put_contract(p, args, h, h2, r) }
     else if index == I_STRING_LENGTH { string_length_contract(p, args, h, h2, r) }
+    else if crate::v2::prim_core_format::is_format_index(index) { crate::v2::prim_core_format::format_family_contract(p, index, args, h, h2, r) }
     else { true }
 }
 
