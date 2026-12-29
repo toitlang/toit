@@ -165,7 +165,10 @@ void HoverHandler::expord(ast::Node* node, ResolutionEntry entry, ModuleScope* s
   emit_hover_for_entry(entry);
 }
 
-void HoverHandler::return_label(ast::Node* node, int label_index, const std::vector<std::pair<Symbol, ast::Node*>>& labels) {
+void HoverHandler::return_label(ast::Node* node,
+                                int label_index,
+                                const std::vector<std::pair<Symbol, ast::Node*>>& labels,
+                                int min_label_index) {
   // No hover for labels.
 }
 

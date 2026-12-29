@@ -22,7 +22,7 @@ namespace toit {
 namespace compiler {
 
 // Optimizes the program by combining all available sub-optimizations.
-void optimize(ir::Program* program, TypeOracle* oracle);
+void optimize(ir::Program* program, TypeOracle* oracle, int optimization_level);
 
 } // namespace toit::compiler
 } // namespace toit
