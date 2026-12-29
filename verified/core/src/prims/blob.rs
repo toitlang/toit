@@ -2773,6 +2773,7 @@ pub fn crc(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>
         let ghost rest = blob_view(heap, &data).subrange(i as int, end as int);
         proof {
             assert(rest[0] == byte);
+            assert((((byte as u64) ^ shifted) & 0xffu64) <= 0xffu64) by (bit_vector);
             assert(crc_index(checksum, byte, width) == idx as int);
         }
         let entry: i64 = match list_arr {
