@@ -1889,7 +1889,33 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
     let n = heap.array_length(aw, aid);
     let ghost es = heap.objs()[aid@].body->Array_0;
     proof { assert(concat_prefix(ap, heap.objs(), es, 0) == Ok::<Seq<u8>, int>(Seq::empty())); }
-    // Check the elements and sum their lengths.
+    // First check that every element is a string (as the C++ does: a
+    // non-string fails with WRONG_OBJECT_TYPE even after a long prefix).
+    let mut j: usize = 0;
+    while j < n
+        invariant
+            heap_inv(p, heap), p == c.p,
+            0 <= aid@ < heap.objs().len(), heap.addrs().len() == heap.objs().len(),
+            classes_ok(p, &k),
+            aw == heap.addrs()[aid@], heap.objs()[aid@].body is Array,
+            heap.objs()[aid@].body->Array_0.len() == n, j <= n,
+            *heap == *old(heap), ap == p.ap@, a.vs@.len() == 1,
+            es == heap.objs()[aid@].body->Array_0,
+            toit_spec::v2::prim_core::array_val(heap.objs(), a.vs@[0]) == Some(es),
+            forall|q: int| 0 <= q < j ==> #[trigger] toit_spec::v2::prim_core_string::validated_string(ap, heap.objs(), es[q]),
+        decreases n - j,
+    {
+        proof { reveal(string_family_contract); lemma_element_good(p, heap, aid@, j as int); }
+        let e = heap.element(aw, j, aid);
+        let ghost ev = heap.objs()[aid@].body->Array_0[j as int];
+        if !validated_string(heap, p, &k, e, Ghost(ev)) {
+            proof { assert(!toit_spec::v2::prim_core_string::all_validated(ap, heap.objs(), es)); }
+            return fail(p, heap, ROOT_WRONG_OBJECT_TYPE);
+        }
+        j += 1;
+    }
+    proof { assert(toit_spec::v2::prim_core_string::all_validated(ap, heap.objs(), es)); }
+    // Sum their lengths.
     let mut total: usize = 0;
     let mut i: usize = 0;
     while i < n
@@ -1905,6 +1931,7 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
             toit_spec::v2::prim_core::array_val(heap.objs(), a.vs@[0]) == Some(es),
             concat_prefix(ap, heap.objs(), es, i as int) is Ok,
             concat_prefix(ap, heap.objs(), es, i as int)->Ok_0.len() == total,
+            toit_spec::v2::prim_core_string::all_validated(ap, heap.objs(), es),
         decreases n - i,
     {
         proof { reveal(string_family_contract); lemma_element_good(p, heap, aid@, i as int); }

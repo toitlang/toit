@@ -105,23 +105,20 @@ pub open spec fn all_validated(p: Program2, h: Seq<HeapObj>, e: Seq<Value>) -> b
 /// order (`concat_prefix`); a new string holding the bytes of every part,
 /// in order.
 ///
-/// DEFECT (reported): the C++ checks that every element is a validated
-/// string before it sums any length; the port checks each element and
-/// adds its length in one pass. When the running length exceeds the
-/// largest smi before an element that is not a validated string, the C++
-/// fails with WRONG_OBJECT_TYPE and the port with OUT_OF_RANGE. This case
-/// states only "some failure, the heap unchanged" until the port is fixed;
-/// it should then be `fails(p, h, h2, r, R_WRONG_OBJECT_TYPE)`.
+/// Every element is checked before any length is summed, as the C++ does
+/// (until 2026-12-29 the port checked and summed in one pass, so a running
+/// length past the largest smi before an element that is not a validated
+/// string gave OUT_OF_RANGE instead of WRONG_OBJECT_TYPE; 32-bit only).
 pub open spec fn concat_strings_contract(p: Program2, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
     args.len() == 1 ==> match array_val(h, args[0]) {
         None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
-        Some(e) => match concat_prefix(p, h, e, e.len() as int) {
-            Ok(t) => string_result(p, h, h2, r, t),
-            Err(k) => if all_validated(p, h, e) || k == R_WRONG_OBJECT_TYPE { fails(p, h, h2, r, k) }
-                else { fails_some(h, h2, r) },
-        },
+        Some(e) => if !all_validated(p, h, e) { fails(p, h, h2, r, R_WRONG_OBJECT_TYPE) }
+            else { match concat_prefix(p, h, e, e.len() as int) {
+                Ok(t) => string_result(p, h, h2, r, t),
+                Err(k) => fails(p, h, h2, r, k),
+            } },
     }
 }
 
