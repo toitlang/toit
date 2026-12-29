@@ -209,34 +209,47 @@ class GpioPinResource_ extends ServiceResource:
   // The image whose grant allows the pin.
   identity/ContainerIdentity
   backend_/GpioPinBackend? := null
+  // How the pin is configured.
   input_/bool := false
   output_/bool := false
+  pull-up_/bool := false
+  pull-down_/bool := false
+  open-drain_/bool := false
 
-  constructor .provider_ client/int .num .identity .backend_ --input/bool --output/bool:
+  constructor .provider_ client/int .num .identity .backend_
+      --input/bool
+      --output/bool
+      --pull-up/bool
+      --pull-down/bool
+      --open-drain/bool:
     input_ = input
     output_ = output
+    pull-up_ = pull-up
+    pull-down_ = pull-down
+    open-drain_ = open-drain
     super provider_ client
 
   /**
   The current grant of the pin's image; closes the pin and throws
-    PERMISSION_DENIED if it no longer has one.
+    PERMISSION_DENIED if it no longer allows how the pin is configured
+    (direction, pulls, open drain).
   */
   grant_ -> PinGrant:
     if not backend_: throw "ALREADY_CLOSED"
     grant := provider_.current-grant_ identity num
-    if not grant:
+    if not allowed-by grant:
       close
       throw "PERMISSION_DENIED"
     return grant
 
   get -> int:
     grant := grant_
-    if not grant.read or not input_: throw "PERMISSION_DENIED"
+    if not input_: throw "PERMISSION_DENIED"
     return backend_.get
 
   set value/int -> none:
     grant := grant_
-    if not grant.write or not output_: throw "PERMISSION_DENIED"
+    if not output_: throw "PERMISSION_DENIED"
     if value != 0 and value != 1: throw "INVALID_ARGUMENT"
     backend_.set value
 
@@ -258,12 +271,18 @@ class GpioPinResource_ extends ServiceResource:
         --value=value
     input_ = input
     output_ = output
+    pull-up_ = pull-up
+    pull-down_ = pull-down
+    open-drain_ = open-drain
 
-  /** Whether the current grant of the pin's image still allows how it is configured. */
+  /** Whether $grant allows how the pin is configured. */
   allowed-by grant/PinGrant? -> bool:
     if not grant: return false
     if input_ and not grant.read: return false
     if output_ and not grant.write: return false
+    if pull-up_ and not grant.pull-up: return false
+    if pull-down_ and not grant.pull-down: return false
+    if open-drain_ and not grant.open-drain: return false
     return true
 
   on-closed -> none:
@@ -417,6 +436,9 @@ class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
         res = GpioPinResource_ this client (num as int) identity backend
             --input=in-b
             --output=out-b
+            --pull-up=pu-b
+            --pull-down=pd-b
+            --open-drain=od-b
         active-pins_[num] = res
         return res.serialize-for-rpc
       finally: | is-exception _ |
