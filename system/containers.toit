@@ -549,15 +549,18 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     set-system-message-handler_ SYSTEM-TRACE_ this
     out-of-memory-relief_ = :: evict-sandbox_
 
+    programs := []
     image-registry.do: | allocation/FlashAllocation |
-      if allocation.type != FLASH-ALLOCATION-TYPE-PROGRAM: continue.do
-      // Two installed images with the same id (installed by a firmware that
-      // didn't refuse it, see $image-writer-commit): only the first one
-      // found is known, so an id names one image.
-      if images_.contains allocation.id:
-        catch: print_ "[containers: ignoring a second image with id $allocation.id]"
-        continue.do
-      add-flash-image allocation
+      if allocation.type == FLASH-ALLOCATION-TYPE-PROGRAM: programs.add allocation
+    // Two installed images with the same id (installed by a firmware that
+    // didn't refuse it, see $image-writer-commit): the last one found is
+    // the image of the id, as before the refusal. The others could never
+    // run or be uninstalled (both go by id): their flash is freed.
+    picked := last-by-id_ programs --id=(: | allocation/FlashAllocation | allocation.id)
+    picked[0].do: | allocation/FlashAllocation | add-flash-image allocation
+    picked[1].do: | allocation/FlashAllocation |
+      catch: print_ "[containers: freeing a shadowed image with id $allocation.id]"
+      catch: image-registry.free allocation
 
     // Run through the bundled images in the VM, but skip the
     // first one which is always the system image. Every image
@@ -570,6 +573,17 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
 
   system-image -> ContainerImage:
     return system-image_
+
+  /**
+  Splits $items into the last one with each id ($id gives it), in their
+    order, and the others: `[kept, shadowed]`.
+  */
+  static last-by-id_ items/List [--id] -> List:
+    last := {:}
+    items.do: last[id.call it] = it
+    kept := items.filter: identical last[id.call it] it
+    shadowed := items.filter: not identical last[id.call it] it
+    return [kept, shadowed]
 
   images -> List:
     return images_.values.filter: it != system-image_

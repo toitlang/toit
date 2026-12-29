@@ -1546,8 +1546,11 @@ untrusted image's author can't choose its id, and a grant or a namespace
 keyed by an id is bound to the image's bytes. Images installed trusted
 and images in the firmware keep the id their trusted builder gave them.
 The system process refuses to install an image with the id of an
-installed one (`ALREADY_INSTALLED`) and ignores a second one it finds at
-boot: one id names one installed image. The install stamp (the first 16 bytes of the SHA-256 of the id, the
+installed one (`ALREADY_INSTALLED`, unless it is the same untrusted image
+with the same flags: then nothing changes). At boot, of two installed
+images with one id (left by an older firmware) the last one in the flash
+registry is the image of the id and the others are freed: one id names
+one installed image. The install stamp (the first 16 bytes of the SHA-256 of the id, the
 allocation's offset, the program pages and the assets, computed once per
 image and boot) tells two installations of one id apart; it is all zeros for images
 in the firmware. All containers of one installed image are the same
