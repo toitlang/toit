@@ -238,11 +238,13 @@ test-per-gid-policies -> none:
   // Explicit null override denies everything even though default allows shared.
   expect-throw "NETWORK_DENIED": core.grant 103
 
-  // A restarted container (a new gid) of image "a" gets its policy, with
-  // limits of its own.
+  // A restarted container (a new gid) of image "a" gets its policy, with a
+  // connection limit of its own and the image's rates and budgets.
   g104 := core.grant 104
   expect (g104.allows "api-a.example.test" 80 --path="/v1")
   expect-not (identical g101 g104)
+  expect-identical g101.budget g104.budget
+  expect-not (identical g101.budget g102.budget)
 
   // Unlisted image falls back to default policy.
   g999 := core.grant 999

@@ -1200,10 +1200,13 @@ group id of its sender, filled in by the VM (`--gid` of
 reused during a boot. A group id is a counter of the boot in load order,
 so it can't name a container in a configuration: the provider asks the
 system process for the image of the group (see "Who a service call comes
-from" below) and keeps a grant (the parsed policy of the image and the
-limiter state) per group (at most 32 groups without connections): the
-limits are kept per running container, and a restarted container starts
-with fresh ones. A configuration keyed by group ids is refused.
+from" below). It keeps a grant (the parsed policy of the image and the
+group's open connections) per group, at most 32 groups without
+connections: the connection limit is per running container. The rates and
+budgets (attempts per minute, bytes per second, bytes per day) are kept
+per image (at most 32 images), shared by its containers: a restarted
+container continues with them; a reboot starts them again. A
+configuration keyed by group ids is refused.
 A changed policy applies to new connections; open connections stay.
 
 **Policies.** Without a policy the provider allows nothing. One word gives
@@ -1602,8 +1605,11 @@ and frequency are the provider's configuration.
 - Raw I2C access to a granted address includes the device's own commands
   (changing its address, programming it).
 - A changed network policy applies to new connections; open ones stay.
-  The network limits (for example bytes per day) are kept per running
-  container: a container its owner restarts starts with fresh ones.
+  A policy's connection limit is per running container; its rates and
+  budgets (attempts per minute, bytes per second, bytes per day) are per
+  image and kept while the provider runs: a reboot or a restart of the
+  provider starts them again, and with more than 32 images the least
+  recently used image's start again.
 - The providers have no heap quota of their own when they are started at
   boot (a launcher can give one: `containers.start --quotas`). The storage
   provider's memory is its cache (4 KB), its bookkeeping (under 2 KB) and

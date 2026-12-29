@@ -22,13 +22,16 @@ The part of the sandbox network provider (experimental) that both
 
 The provider is a trusted container (see main.toit). Its network policy
   is its own configuration and applies to every client whose image has no
-  policy of its own (the policies by image id); the limits of a policy are
-  kept per client container (group). It learns the group id of every
-  request from the VM (the `--gid` of a service call, which the sender
-  can't choose; group ids are not reused during a boot) and asks the system process for the image of
-  that group (see `ContainerIdentity` in the system.containers library): a
-  group id is a per-boot counter in load order, so it can't name a
-  container in a configuration.
+  policy of its own (the policies by image id). A policy's connection limit
+  is per client container (group); its rates and budgets (attempts per
+  minute, bytes per second, bytes per day) are per image, shared by the
+  image's containers and kept while the provider runs. It learns the
+  group id of every request from the VM (the `--gid` of a service call,
+  which the sender can't choose; group ids are not reused during a boot)
+  and asks the system process for the image of that group (see
+  `ContainerIdentity` in the system.containers library): a group id is a
+  per-boot counter in load order, so it can't name a container in a
+  configuration.
 
 A connection is a notifiable service resource: it is closed (and its
   socket with it) when the client closes it, closes its service client, or
@@ -215,6 +218,7 @@ system-free-memory -> int:
 class SandboxNetworkCore:
   /** Containers whose policy is kept when they have no connection. */
   static MAX-CACHED-GRANTS ::= 32
+  static MAX-BUDGETS ::= 32
   static CONNECT-TIMEOUT-MS ::= 10_000
   static HANDSHAKE-TIMEOUT-MS ::= 15_000
 
@@ -231,10 +235,15 @@ class SandboxNetworkCore:
   handshakes_ ::= monitor.Semaphore --count=1
   // The grants by group id (false for a group without a policy), most
   // recently used last. A grant holds the parsed policy of the group's
-  // image and the limiter state of the group, so it stays while the group
-  // has connections. The limits are kept per running container: a
-  // restarted container (a new group) starts with fresh limits.
+  // image and the group's open connections (the connection limit is per
+  // running container), so it stays while the group has connections.
   grants_/Map ::= {:}
+  // The rates and budgets of the policies (attempts per minute, bytes per
+  // second, bytes per day) by image id, most recently used last: shared by
+  // the containers of an image, so a restarted container doesn't get fresh
+  // ones. At most $MAX-BUDGETS; beyond, the least recently used image's
+  // start again.
+  budgets_/Map ::= {:}
   // The image id of every group in $grants_.
   grant-ids_/Map ::= {:}
   // Policy overrides by image id; the others get the default policy.
@@ -308,7 +317,7 @@ class SandboxNetworkCore:
     forget-grants_ id
 
   // Drops the cached grants of the groups of the image $id: their next
-  // connection gets the image's current policy (with fresh limits).
+  // connection gets the image's current policy (the image's budget stays).
   forget-grants_ id/string -> none:
     gids := []
     grant-ids_.do: | gid image-id | if image-id == id: gids.add gid
@@ -335,8 +344,8 @@ class SandboxNetworkCore:
 
   /**
   The network policy of the image of the container of $gid, with the
-    limiter state of the group; throws NETWORK_DENIED if there is no policy
-    or no such container runs.
+    connections of the group and the rates and budgets of the image; throws
+    NETWORK_DENIED if there is no policy or no such container runs.
   */
   grant gid/int -> NetworkGrant:
     result := grants_.get gid
@@ -351,12 +360,22 @@ class SandboxNetworkCore:
       policy := policy-lookup_.call id
       result = false
       if policy != null:
-        catch: result = NetworkGrant policy
+        catch: result = NetworkGrant policy --budget=(budget-for_ id)
       evict-grants_
       grants_[gid] = result
       grant-ids_[gid] = id
     if result is not NetworkGrant: throw "NETWORK_DENIED"
     return result
+
+  budget-for_ id/string -> NetworkBudget:
+    budget := budgets_.get id
+    if budget:
+      budgets_.remove id
+    else:
+      if budgets_.size >= MAX-BUDGETS: budgets_.remove budgets_.first
+      budget = NetworkBudget
+    budgets_[id] = budget
+    return budget
 
   evict-grants_ -> none:
     if grants_.size < MAX-CACHED-GRANTS: return

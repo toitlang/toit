@@ -21,10 +21,11 @@ The sandbox network provider (experimental): an installable program that
   network.
 
 Its network policy applies to every sandboxed client whose image has no
-  policy of its own (the limits are kept per client container): "all",
-  "public", a list of rules (`["api.example.com:443"]`), or a map of rules
-  and limits (`{"allow": [...], "bytes-per-day": 1000000}`; see `network-policy-list`
-  in the system.api.sandbox-network library). Without a policy it allows
+  policy of its own (the connection limit is per client container, the
+  rates and budgets per image): "all", "public", a list of rules
+  (`["api.example.com:443"]`), or a map of rules and limits (`{"allow":
+  [...], "bytes-per-day": 1000000}`; see `network-policy-list` in the
+  system.api.sandbox-network library). Without a policy it allows
   nothing. The policy comes from the container's arguments, a map with the
   key "network" (and optionally "services": ["socket"] or ["http"], and
   "policies": a map from image ids, see `ContainerIdentity` in the

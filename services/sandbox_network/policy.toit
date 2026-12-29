@@ -95,6 +95,60 @@ class Rule_:
   matches name/string port/int path/string? -> bool:
     return (matches-host name) and (covers-port port) and (covers-path path)
 
+/**
+The limiter state of a network policy's rates and budgets (connection
+  attempts per minute, bytes per second, bytes per day): kept per image by
+  the provider and shared by the image's containers, so a container that
+  restarts, or a second container of the image, doesn't get fresh limits.
+  It lives in the provider's memory: a reboot (or a restart of the
+  provider) starts it again.
+*/
+class NetworkBudget:
+  static DAY-US_ ::= 24 * 3600 * 1_000_000
+
+  attempt-credit-us_/int := 60_000_000  // At most a minute; an attempt costs 60 s / limit.
+  attempt-time-us_/int := ?
+  byte-credit_/int? := null    // In bytes * 1_000_000; at most one second of bytes; null: full.
+  byte-time-us_/int := ?
+  day-start-us_/int := ?
+  day-bytes_/int := 0
+
+  constructor:
+    now := Time.monotonic-us
+    attempt-time-us_ = now
+    byte-time-us_ = now
+    day-start-us_ = now
+
+  /** Takes an attempt; throws NETWORK_QUOTA_EXCEEDED beyond $attempts-per-minute. */
+  take-attempt attempts-per-minute/int -> none:
+    if attempts-per-minute == 0: return
+    now := Time.monotonic-us
+    attempt-credit-us_ = min 60_000_000 (attempt-credit-us_ + now - attempt-time-us_)
+    attempt-time-us_ = now
+    cost := 60_000_000 / attempts-per-minute
+    if attempt-credit-us_ < cost: throw "NETWORK_QUOTA_EXCEEDED"
+    attempt-credit-us_ -= cost
+
+  /** See $NetworkGrant.take-bytes. */
+  take-bytes n/int --bytes-per-second/int --bytes-per-day/int -> int:
+    if bytes-per-day == 0 and bytes-per-second == 0: return 0
+    now := Time.monotonic-us
+    if bytes-per-day != 0:
+      if now - day-start-us_ >= DAY-US_:
+        day-start-us_ = now
+        day-bytes_ = 0
+      if day-bytes_ + n > bytes-per-day: throw "NETWORK_QUOTA_EXCEEDED"
+      day-bytes_ += n
+    if bytes-per-second == 0: return 0
+    capacity := bytes-per-second * 1_000_000
+    credit := byte-credit_ or capacity
+    credit = min capacity (credit + (now - byte-time-us_) * bytes-per-second)
+    byte-time-us_ = now
+    credit -= n * 1_000_000
+    byte-credit_ = credit
+    if credit >= 0: return 0
+    return (-credit / bytes-per-second + 999) / 1000
+
 class NetworkGrant:
   // Null for "all" and "public".
   rules_/List?
@@ -107,22 +161,21 @@ class NetworkGrant:
   timeout-ms/int             // 0: no limit.
   require-pins/bool := false
 
-  // Limiter state.
+  // The connections open under this grant (one container's).
   connections_/int := 0
-  attempt-credit-us_/int := 60_000_000  // At most a minute; an attempt costs 60 s / limit.
-  attempt-time-us_/int := ?
-  byte-credit_/int := ?        // In bytes * 1_000_000; at most one second of bytes.
-  byte-time-us_/int := ?
-  day-start-us_/int := ?
-  day-bytes_/int := 0
-
-  static DAY-US_ ::= 24 * 3600 * 1_000_000
+  // The rates and budgets (shared by the containers of an image).
+  budget/NetworkBudget
 
   /**
   Parses a network policy. Throws INVALID_ARGUMENT or WRONG_OBJECT_TYPE if
     it is malformed. Its size is bounded by $MAX-RULES and $MAX-RULE-SIZE.
+
+  The connection limit is this grant's (the provider has one grant per
+    container); the rates and budgets are kept in $budget (the provider
+    shares one per image; default: a new one).
   */
-  constructor policy/any:
+  constructor policy/any --budget/NetworkBudget?=null:
+    this.budget = budget or NetworkBudget
     limits/List := ?
     if policy == NETWORK-ALL or policy == NETWORK-PUBLIC:
       rules_ = null
@@ -153,11 +206,6 @@ class NetworkGrant:
     bytes-per-day = limits[3]
     response-bytes = limits[4]
     timeout-ms = limits[5]
-    now := Time.monotonic-us
-    attempt-time-us_ = now
-    byte-credit_ = bytes-per-second * 1_000_000
-    byte-time-us_ = now
-    day-start-us_ = now
 
   /** Whether the grant has no limits: the provider skips the limiter. */
   is-unlimited -> bool:
@@ -216,13 +264,7 @@ class NetworkGrant:
   open-connection -> none:
     if max-connections != 0 and connections_ >= max-connections:
       throw "NETWORK_QUOTA_EXCEEDED"
-    if attempts-per-minute != 0:
-      now := Time.monotonic-us
-      attempt-credit-us_ = min 60_000_000 (attempt-credit-us_ + now - attempt-time-us_)
-      attempt-time-us_ = now
-      cost := 60_000_000 / attempts-per-minute
-      if attempt-credit-us_ < cost: throw "NETWORK_QUOTA_EXCEEDED"
-      attempt-credit-us_ -= cost
+    budget.take-attempt attempts-per-minute
     connections_++
 
   /** Gives back a connection taken with $open-connection. */
@@ -232,26 +274,12 @@ class NetworkGrant:
   /**
   Accounts for $n bytes sent or received. Throws NETWORK_QUOTA_EXCEEDED if that
     exceeds $bytes-per-day in the current day (the first day starts when the
-    grant is created). Returns how many milliseconds the caller must wait
+    $budget is created). Returns how many milliseconds the caller must wait
     before it transfers them, so that the rate stays below
     $bytes-per-second (with a burst of one second).
   */
   take-bytes n/int -> int:
-    if bytes-per-day == 0 and bytes-per-second == 0: return 0
-    now := Time.monotonic-us
-    if bytes-per-day != 0:
-      if now - day-start-us_ >= DAY-US_:
-        day-start-us_ = now
-        day-bytes_ = 0
-      if day-bytes_ + n > bytes-per-day: throw "NETWORK_QUOTA_EXCEEDED"
-      day-bytes_ += n
-    if bytes-per-second == 0: return 0
-    capacity := bytes-per-second * 1_000_000
-    byte-credit_ = min capacity (byte-credit_ + (now - byte-time-us_) * bytes-per-second)
-    byte-time-us_ = now
-    byte-credit_ -= n * 1_000_000
-    if byte-credit_ >= 0: return 0
-    return (-byte-credit_ / bytes-per-second + 999) / 1000
+    return budget.take-bytes n --bytes-per-second=bytes-per-second --bytes-per-day=bytes-per-day
 
   connections -> int:
     return connections_

@@ -7,9 +7,13 @@ The provider's one-word network policies and its limits per container:
 - "all": every destination (loopback included), no limits;
 - "public": every public address, nothing internal;
 - a list of rules: these destinations, no limits;
-- one policy for all sandboxes, its limits kept per container: two
-  sandboxes at the same time each get their own connection limit (the
-  provider tells them apart by the group id the VM gives it).
+- one policy for all sandboxes, its connection limit kept per container:
+  two sandboxes at the same time each get their own connection limit (the
+  provider tells them apart by the group id the VM gives it);
+- its rates and budgets kept per image: a sandbox started again from the
+  same image (all sandboxes here are) continues with the bytes per day the
+  one before used. They were kept per container, so every restart got a
+  fresh day.
 */
 
 import expect show *
@@ -62,6 +66,21 @@ main args:
       // connections open: the server then ends its half.
       expect-null socket.in.read
       socket.close,
+
+    "spend": :: | arguments/Map |
+      network := sandbox.open
+      socket := network.tcp-connect "127.0.0.1" arguments["port"]
+      // Sends the bytes and reads them back: both count. The stream works
+      // in the background, so a limit shows when the echo is read.
+      exception := catch:
+        socket.out.write (ByteArray arguments["bytes"])
+        received := 0
+        while received < arguments["bytes"]:
+          chunk := socket.in.read
+          if not chunk: throw "CLOSED"
+          received += chunk.size
+      expect-equals arguments["expect"] (exception or "echoed")
+      socket.close,
   }:
     server := EchoServer
     other := EchoServer
@@ -79,6 +98,12 @@ main args:
     server.end-connections
     expect-equals 0 a.wait
     expect-equals 0 b.wait
+    // The day's bytes of the image: the second sandbox continues where the
+    // first one stopped.
+    budget := {"allow": ["127.0.0.1:$port"], "bytes-per-day": 1000}
+    expect-sandbox "spend" {"port": port, "bytes": 400, "expect": "echoed"} --network=budget
+    expect-sandbox "spend" {"port": port, "bytes": 400, "expect": "NETWORK_QUOTA_EXCEEDED"}
+        --network=budget
     server.close
     other.close
     http-server.close
