@@ -292,18 +292,25 @@ class WifiModule implements NetworkModule:
           // iteration, so we need to dispose the one from this attempt.
           wifi-events_.dispose
           wifi-events_ = null
-          reason ::= wifi-disconnect-reason_ resource
+          reason ::= disconnect-reason_ resource
           logger_.info "retrying" --tags={"reason": reason}
           wifi-disconnect_ resource-group_ resource
           sleep WIFI-RETRY-DELAY_
           continue
         else if (state & WIFI-DISCONNECTED) != 0:
-          reason ::= wifi-disconnect-reason_ resource
+          reason ::= disconnect-reason_ resource
           logger_.warn "connect failed" --tags={"reason": reason}
           throw "CONNECT_FAILED: $reason"
     finally: | is-exception exception |
       if is-exception and exception.value == DEADLINE-EXCEEDED-ERROR:
         logger_.warn "connect failed" --tags={"reason": "timeout"}
+
+  // The reason is only information: not having the memory for its string must
+  // not turn a retry or a failed connect into an out-of-memory error.
+  disconnect-reason_ resource -> string:
+    catch --unwind=(: not is-out-of-memory-error_ it):
+      return wifi-disconnect-reason_ resource
+    return "unknown (out of memory)"
 
   wait-for-dhcp-ip-address_ -> none:
     resource := wifi-setup-ip_ resource-group_

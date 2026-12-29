@@ -50,7 +50,16 @@ bool is_valid_key(const char* key, Process* process) {
 
 MODULE_IMPLEMENTATION(flash_kv, MODULE_FLASH_KV)
 
+// These primitives run in the system process for the clients of the storage
+// service: an allocation failure fails the call (see
+// ObjectHeap::set_allocation_failure_recoverable) instead of restarting the
+// device. The mark covers the VM's allocations, not those NVS makes itself.
+// It comes before ARGS, which copies cstring arguments: a failed copy is such
+// a failure too.
+#define RECOVERABLE_ALLOCATION_FAILURE process->object_heap()->set_allocation_failure_recoverable()
+
 PRIMITIVE(init) {
+  RECOVERABLE_ALLOCATION_FAILURE;
   ARGS(cstring, partition, cstring, name, bool, read_only)
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
@@ -80,6 +89,7 @@ PRIMITIVE(init) {
 }
 
 PRIMITIVE(read_bytes) {
+  RECOVERABLE_ALLOCATION_FAILURE;
   ARGS(PersistentResourceGroup, resource_group, cstring, key);
   if (!is_valid_key(key, process)) FAIL(INVALID_ARGUMENT);
   size_t length;
@@ -112,6 +122,7 @@ PRIMITIVE(read_bytes) {
 }
 
 PRIMITIVE(write_bytes) {
+  RECOVERABLE_ALLOCATION_FAILURE;
   ARGS(PersistentResourceGroup, resource_group, cstring, key, Blob, value);
   if (!is_valid_key(key, process)) FAIL(INVALID_ARGUMENT);
   // The NVS code does not check for malloc failure.  See
@@ -128,6 +139,7 @@ PRIMITIVE(write_bytes) {
 }
 
 PRIMITIVE(delete) {
+  RECOVERABLE_ALLOCATION_FAILURE;
   ARGS(PersistentResourceGroup, resource_group, cstring, key);
   if (!is_valid_key(key, process)) FAIL(INVALID_ARGUMENT);
   esp_err_t err = nvs_erase_key(resource_group->handle(), key);

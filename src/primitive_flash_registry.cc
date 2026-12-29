@@ -46,6 +46,8 @@ MODULE_IMPLEMENTATION(flash, MODULE_FLASH_REGISTRY)
 // ObjectHeap::set_allocation_failure_recoverable) instead of restarting the
 // device. None of them leaves anything behind when it fails: they allocate
 // before they change anything, or (allocate) before the header is written.
+// The mark comes before ARGS, which copies cstring arguments: a failed copy
+// is such a failure too.
 #define RECOVERABLE_ALLOCATION_FAILURE process->object_heap()->set_allocation_failure_recoverable()
 
 #if !defined(TOIT_ESP32) && !defined(TOIT_EC618) && !defined(TOIT_ZEPHYR)
@@ -123,8 +125,8 @@ PRIMITIVE(get_size) {
 
 PRIMITIVE(get_header_page) {
   PRIVILEGED;
-  ARGS(word, offset);
   RECOVERABLE_ALLOCATION_FAILURE;
+  ARGS(word, offset);
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null || inject_system_allocation_failure(process, "header-page")) FAIL(ALLOCATION_FAILED);
   const FlashAllocation* allocation = FlashRegistry::allocation(offset);
@@ -138,8 +140,8 @@ PRIMITIVE(get_header_page) {
 
 PRIMITIVE(get_all_pages) {
   PRIVILEGED;
-  ARGS(word, offset);
   RECOVERABLE_ALLOCATION_FAILURE;
+  ARGS(word, offset);
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
   const FlashAllocation* allocation = FlashRegistry::allocation(offset);
@@ -172,8 +174,8 @@ PRIMITIVE(write_non_header_pages) {
 
 PRIMITIVE(reserve_hole) {
   PRIVILEGED;
-  ARGS(word, offset, word, size);
   RECOVERABLE_ALLOCATION_FAILURE;
+  ARGS(word, offset, word, size);
   ASSERT(Utils::is_aligned(offset, FLASH_PAGE_SIZE));
   ASSERT(Utils::is_aligned(size, FLASH_PAGE_SIZE));
   if (size == 0) FAIL(INVALID_ARGUMENT);
@@ -221,8 +223,8 @@ PRIMITIVE(erase_flash_registry) {
 
 PRIMITIVE(allocate) {
   PRIVILEGED;
-  ARGS(word, offset, word, size, int, type, Blob, id, Blob, metadata, Blob, content);
   RECOVERABLE_ALLOCATION_FAILURE;
+  ARGS(word, offset, word, size, int, type, Blob, id, Blob, metadata, Blob, content);
   for (auto reservation : reservations) {
     int reserved_offset = reservation->left();
     if (reserved_offset < offset) continue;
@@ -311,8 +313,8 @@ PRIMITIVE(allocate) {
 
 PRIMITIVE(grant_access) {
   PRIVILEGED;
-  ARGS(int, client, int, handle, uword, offset, uword, size, bool, writable);
   RECOVERABLE_ALLOCATION_FAILURE;
+  ARGS(int, client, int, handle, uword, offset, uword, size, bool, writable);
   RegionGrant* grant = _new RegionGrant(client, handle, offset, size, writable);
   if (!grant) FAIL(MALLOC_FAILED);
   Locker locker(OS::global_mutex());
@@ -350,8 +352,8 @@ PRIMITIVE(revoke_access) {
 
 PRIMITIVE(partition_find) {
   PRIVILEGED;
-  ARGS(cstring, path, int, type, uword, size);
   RECOVERABLE_ALLOCATION_FAILURE;
+  ARGS(cstring, path, int, type, uword, size);
 #if defined(TOIT_EC618) || defined(TOIT_ZEPHYR)
   USE(path); USE(type); USE(size);
   // EC618 doesn't use ESP-style partitions.
@@ -414,6 +416,7 @@ class FlashRegion : public SimpleResource {
 };
 
 PRIMITIVE(region_open) {
+  RECOVERABLE_ALLOCATION_FAILURE;
   ARGS(SimpleResourceGroup, group, int, client, int, handle, uword, offset, uword, size);
 
   bool writable = false;
@@ -504,6 +507,7 @@ PRIMITIVE(region_write) {
 }
 
 PRIMITIVE(region_is_erased) {
+  RECOVERABLE_ALLOCATION_FAILURE;
   ARGS(FlashRegion, resource, word, from, uword, size);
   if (!is_within_bounds(resource, from, size)) FAIL(OUT_OF_BOUNDS);
   uword offset = resource->offset();

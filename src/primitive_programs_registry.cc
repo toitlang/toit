@@ -41,11 +41,11 @@ PRIMITIVE(spawn) {
   // Starting containers is reserved for the system process. The system
   // process decides the policy of the new process group.
   PRIVILEGED;
-  ARGS(int, offset, int, group_id, Object, arguments, Object, policy_description);
   // The system process starts a container for a client (or at boot): an
   // allocation failure fails the start (Container.start) instead of
   // restarting the device. A failed call leaves nothing behind.
   process->object_heap()->set_allocation_failure_recoverable();
+  ARGS(int, offset, int, group_id, Object, arguments, Object, policy_description);
 
   const FlashAllocation* allocation = FlashRegistry::allocation(offset);
   if (!allocation) FAIL(OUT_OF_BOUNDS);
