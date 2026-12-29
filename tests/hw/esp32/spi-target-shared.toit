@@ -82,8 +82,13 @@ test-board1:
   if not is-classic-esp32: test-mode2-setup port
   bus := spi.Bus --clock=SCLK --mosi=MOSI --miso=MISO
 
+  // Run each case immediately rather than accumulating all test buffers in a
+  // list so classic ESP32 does not hold >100 KB of DMA boundary buffers at once.
+  run := : | current/Case |
+    run-case port bus is-classic-esp32 current
+
   4.repeat: | mode/int |
-    test-case port bus (Case "mode-$(mode)-full-duplex-no-dma"
+    run.call (Case "mode-$(mode)-full-duplex-no-dma"
         --frequency=400_000
         --mode=mode
         --transmit=(pattern 16 (0x40 + mode))
@@ -92,7 +97,7 @@ test-board1:
         --dma=false)
     if not is-classic-esp32:
       [1, 3, 16].do: | size/int |
-        test-case port bus (Case "mode-$(mode)-full-duplex-dma-$size"
+        run.call (Case "mode-$(mode)-full-duplex-dma-$size"
             --frequency=400_000
             --mode=mode
             --transmit=(pattern size 7)
@@ -101,7 +106,7 @@ test-board1:
     [false, true].do: | dma/bool |
       suffix := dma ? "dma" : "no-dma"
       if not dma or (mode & 1) == 0:
-        test-case port bus (Case "mode-$(mode)-receive-$suffix"
+        run.call (Case "mode-$(mode)-receive-$suffix"
             --frequency=400_000
             --mode=mode
             --transmit=#[ ]
@@ -109,7 +114,7 @@ test-board1:
             --max-transfer-size=(dma ? 16 : 64)
             --dma=dma
             --use-miso=false)
-      test-case port bus (Case "mode-$(mode)-transmit-$suffix"
+      run.call (Case "mode-$(mode)-transmit-$suffix"
           --frequency=400_000
           --mode=mode
           --transmit=(pattern 16 (0x40 + mode))
@@ -121,14 +126,14 @@ test-board1:
 
   [50_000, 100_000, 400_000, 1_000_000, 2_000_000].do: | frequency/int |
     if is-classic-esp32:
-      test-case port bus (Case "frequency-$(frequency)-receive"
+      run.call (Case "frequency-$(frequency)-receive"
           --frequency=frequency
           --transmit=#[ ]
           --controller-data=(pattern 32 0x15)
           --max-transfer-size=64
           --dma=false
           --use-miso=false)
-      test-case port bus (Case "frequency-$(frequency)-transmit"
+      run.call (Case "frequency-$(frequency)-transmit"
           --frequency=frequency
           --transmit=(pattern 32 0x51)
           --controller-data=(pattern 32 0x15)
@@ -137,14 +142,14 @@ test-board1:
           --dma=false
           --use-mosi=false)
     else:
-      test-case port bus (Case "frequency-$frequency"
+      run.call (Case "frequency-$frequency"
           --frequency=frequency
           --transmit=(pattern 32 0x51)
           --controller-data=(pattern 32 0x15)
           --max-transfer-size=64
           --dma=false)
 
-  test-case port bus (Case "transmit-lsb-first"
+  run.call (Case "transmit-lsb-first"
       --frequency=1_000_000
       --transmit=#[0x01, 0x96, 0xe3, 0x55]
       --controller-data=#[0x12, 0x34, 0x56, 0x78]
@@ -153,7 +158,7 @@ test-board1:
       --dma=false
       --use-mosi=false
       --transmit-lsb-first)
-  test-case port bus (Case "receive-lsb-first"
+  run.call (Case "receive-lsb-first"
       --frequency=1_000_000
       --transmit=#[ ]
       --controller-data=#[0x12, 0x34, 0x56, 0x78]
@@ -161,7 +166,7 @@ test-board1:
       --dma=false
       --use-miso=false
       --receive-lsb-first)
-  test-case port bus (Case "both-lsb-first"
+  run.call (Case "both-lsb-first"
       --frequency=1_000_000
       --transmit=#[0x01, 0x96, 0xe3, 0x55]
       --controller-data=#[0x12, 0x34, 0x56, 0x78]
@@ -171,7 +176,7 @@ test-board1:
       --receive-lsb-first)
 
   [1, 3, 4, 17, 64].do: | size/int |
-    test-case port bus (Case "non-dma-$size"
+    run.call (Case "non-dma-$size"
         --frequency=1_000_000
         --transmit=(pattern size 0x62)
         --controller-data=(pattern size 0x26)
@@ -181,13 +186,13 @@ test-board1:
   [1, 3, 4, 17, 257, 4_092].do: | size/int |
     frequency := size > 1_000 ? 5_000_000 : 1_000_000
     if is-classic-esp32:
-      test-case port bus (Case "dma-receive-$size"
+      run.call (Case "dma-receive-$size"
           --frequency=frequency
           --transmit=#[ ]
           --controller-data=(pattern size 0x37)
           --max-transfer-size=4_092
           --use-miso=false)
-      test-case port bus (Case "dma-transmit-$size"
+      run.call (Case "dma-transmit-$size"
           --frequency=frequency
           --transmit=(pattern size 0x73)
           --controller-data=(pattern size 0x37)
@@ -195,7 +200,7 @@ test-board1:
           --max-transfer-size=4_092
           --use-mosi=false)
     else:
-      test-case port bus (Case "dma-$size"
+      run.call (Case "dma-$size"
           --frequency=frequency
           --transmit=(pattern size 0x73)
           --controller-data=(pattern size 0x37)
@@ -206,7 +211,7 @@ test-board1:
   [4_088, 4_092, 4_096, 4_100, 4_104, 8_192].do: | size/int |
     [0, 2].do: | mode/int |
       [23, 91].do: | seed/int |
-        test-case port bus (Case "dma-boundary-$(size)-$(mode)-$seed"
+        run.call (Case "dma-boundary-$(size)-$(mode)-$seed"
             --frequency=125_000
             --mode=mode
             --transmit=#[ ]
@@ -215,7 +220,7 @@ test-board1:
             --max-transfer-size=size
             --use-miso=false)
 
-  test-case port bus (Case "fill"
+  run.call (Case "fill"
       --frequency=1_000_000
       --transmit=#[1, 2, 3]
       --controller-data=(pattern 12 0x48)
@@ -224,7 +229,7 @@ test-board1:
       --dma=false
       --fill-byte=0xa5)
 
-  test-case port bus (Case "controller-ends-early"
+  run.call (Case "controller-ends-early"
       --frequency=1_000_000
       --transmit=(pattern 32 0x84)
       --controller-data=(pattern 7 0x49)
@@ -232,7 +237,7 @@ test-board1:
       --max-transfer-size=64
       --dma=false)
 
-  test-case port bus (Case "target-transmit-only"
+  run.call (Case "target-transmit-only"
       --frequency=1_000_000
       --transmit=(pattern 19 0x95)
       --controller-data=(pattern 19 0x59)
@@ -240,7 +245,7 @@ test-board1:
       --max-transfer-size=19
       --use-mosi=false)
 
-  test-case port bus (Case "target-receive-only"
+  run.call (Case "target-receive-only"
       --frequency=1_000_000
       --transmit=#[ ]
       --controller-data=(pattern 19 0x6a)
@@ -291,13 +296,7 @@ test-board1:
           --dma=true
   port.close
 
-/**
-Runs a single test case.
-
-The caller creates the cases one at a time. The buffers of all of them together need
-  almost 130 KB, which is too much for an ESP32.
-*/
-test-case port/uart.Port bus/spi.Bus current/Case -> none:
+run-case port/uart.Port bus/spi.Bus is-classic-esp32/bool current/Case -> none:
   print "SPI target: $(current.name)"
   device := bus.device
       --cs=CS
@@ -331,7 +330,6 @@ test-case port/uart.Port bus/spi.Bus current/Case -> none:
       : expected-target.size
   // ESP-IDF documents that classic ESP32 target DMA only commits complete
   // words and discards a controller transaction's trailing bytes.
-  is-classic-esp32 := system.architecture == system.ARCHITECTURE-ESP32
   if is-classic-esp32 and current.dma: expected-size &= ~3
   expected-target = expected-target.copy 0 expected-size
   expect-equals expected-target target-result
