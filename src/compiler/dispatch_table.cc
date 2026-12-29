@@ -364,10 +364,6 @@ void DispatchTableBuilder::handle_classes(List<Class*> classes, int static_metho
   int final_size = fitter.limit() + instantiated_count;
   ASSERT(static_cast<int>(result.size()) <= final_size);
   result.resize(final_size);
-  int unused_slots = 0;
-  for (auto entry : result) {
-    if (entry == null) unused_slots++;
-  }
 
   // Make sure that all methods are in the table.
   // Classes that aren't instantiated might have methods that are completely
@@ -392,41 +388,47 @@ void DispatchTableBuilder::handle_classes(List<Class*> classes, int static_metho
   // virtual calls into static ones.
   // Similarly, mixins are a combination of both: they are not instantiated, and
   // all calls to them are static calls.
-  int table_index = 0;
-  int extra_method_count = 0;
+  int first_free = 0;
   for (auto klass : classes) {
     for (auto method : klass->methods()) {
       if (method->index_is_set()) continue;
-      extra_method_count++;
-      // Find the next free slot in the table.
-      while (table_index < table_size && result[table_index] != null) {
-        table_index++;
+      while (first_free < table_size && result[first_free] != null) first_free++;
+      // These methods still have the offset of their selector in their header. If
+      // the slot is the one where a virtual call with that selector looks for the
+      // method of a class, then the call would find this method, although the class
+      // doesn't have it.
+      int offset = -1;
+      if (!klass->is_mixin()) {
+        auto probe = selector_offsets_.find(DispatchSelector(method->name(), method->plain_shape()));
+        if (probe != selector_offsets_.end()) offset = probe->second;
       }
-      if (table_index < table_size) {
-        ASSERT(result[table_index] == null);
-        result[table_index] = method;
-        method->set_index(table_index);
+      int index = first_free;
+      while (index < table_size) {
+        bool is_lookup_slot = offset >= 0 && offset <= index && index < offset + instantiated_count;
+        if (result[index] == null && !is_lookup_slot) break;
+        index++;
+      }
+      if (index < table_size) {
+        result[index] = method;
       } else {
-        method->set_index(result.size());
+        // All lookups are in the first part of the table.
+        index = result.size();
         result.push_back(method);
       }
+      method->set_index(index);
     }
   }
 
-  if (unused_slots >= extra_method_count) {
-    unused_slots -= extra_method_count;
-    extra_method_count = 0;
-  } else {
-    extra_method_count -= unused_slots;
-    unused_slots = 0;
+  // Make room for the static methods, which can use all free slots.
+  int unused_slots = 0;
+  for (auto entry : result) {
+    if (entry == null) unused_slots++;
   }
-  final_size += extra_method_count;
   if (static_method_count > unused_slots) {
-    final_size += static_method_count - unused_slots;
+    result.resize(result.size() + static_method_count - unused_slots);
   }
-  result.resize(final_size);
 
-  dispatch_table_ = ListBuilder<Method*>::build_from_vector(result);;
+  dispatch_table_ = ListBuilder<Method*>::build_from_vector(result);
 }
 
 bool DispatchTableBuilder::indexes_are_correct() {
