@@ -862,13 +862,15 @@ mutant conditional src/third_party/dartino/object_memory.h heap/free_list.render
 #endif" \
   "FAIL  toit::FreeList::add_region .* differs on esp32 and is not in the table"
 # A macro the function uses that the device defines otherwise, outside the
-# function (its tokens and the sidecar unchanged).
+# function (its tokens and the sidecar unchanged): UNREACHABLE, which
+# rendered functions use (prims/gc_count.render, prims/time_info.render,
+# decoder/message_decoder.render).
 mutant macro src/top.h "" \
-  "#define USE(x) (void)(x)" \
+  "#define UNREACHABLE() FATAL(\"unreachable\")" \
   "#ifdef TOIT_FREERTOS
-#define USE(x) (void)(0 ? (x) : (x))
+#define UNREACHABLE() FATAL(\"unreachable on the device\")
 #else
-#define USE(x) (void)(x)
+#define UNREACHABLE() FATAL(\"unreachable\")
 #endif" \
   "FAIL  .* differs on esp32 and is not in the table"
 # The device's mktime failure test back to errno (the bug fixed on branch

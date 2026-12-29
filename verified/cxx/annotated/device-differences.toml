@@ -163,6 +163,36 @@ host = "contains_chunk ( reinterpret_cast < void * > ( start ) , size"
 device = "in_metadata_range ( start"
 reason = "As on esp32: the device checks the start of a run allocate_chunk admitted whole (freertos-chunk-admission)."
 
+[[difference]]
+sidecar = "ffi/interpreter_v2.render"
+function = "v2_encode_exception_trace"
+target = "esp32"
+source = "src/interpreter_v2.cc:382-411"
+digest = "32e78a76fe3c39c6"
+host = "10:i32"
+device = "2:i32"
+reason = "#ifdef TOIT_FREERTOS (src/interpreter_v2.cc:359): V2_STACK_ENCODING_BUFFER_SIZE, the size of the MallocedBuffer the exception's stack trace is encoded into, is 2 KB on the device and 16 KB on the host (the differing token is the factor of 1024, 0x10 and 0x2). Rendered `trusted`: its body is assumed in either configuration, and its contract does not depend on the size: the buffer never writes past its length (MallocedBuffer::put_byte), a trace that does not fit makes encode_error report the overflow and the function return false (no trace), and a returned size is at most the buffer's length (2 KB <= MAX_BLOB on the device)."
+
+[[difference]]
+sidecar = "ffi/interpreter_v2.render"
+function = "v2_encode_exception_trace"
+target = "esp32c6"
+source = "src/interpreter_v2.cc:382-411"
+digest = "32e78a76fe3c39c6"
+host = "10:i32"
+device = "2:i32"
+reason = "As on esp32: the device's 2 KB stack-trace encoding buffer (V2_STACK_ENCODING_BUFFER_SIZE); the trusted contract holds for either size."
+
+[[difference]]
+sidecar = "ffi/interpreter_v2.render"
+function = "v2_encode_exception_trace"
+target = "esp32s3"
+source = "src/interpreter_v2.cc:382-411"
+digest = "32e78a76fe3c39c6"
+host = "10:i32"
+device = "2:i32"
+reason = "As on esp32: the device's 2 KB stack-trace encoding buffer (V2_STACK_ENCODING_BUFFER_SIZE); the trusted contract holds for either size."
+
 [[abi]]
 target = "esp32"
 fact = "alignof_double"

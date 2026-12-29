@@ -1251,9 +1251,8 @@ sec_sandbox_ctests() {
 # runtime and of the kept objects must be an object start; freed space is
 # poisoned). --build names a build configured with TOIT_SANDBOX_RUST_GC
 # (for example build/host-rgc, or a 32-bit build with TOIT_HOST_SMALL_PAGES).
-# Environment: RUST_GC_ALL_MODE (default rust-inplace-all; rust-inplace-gen-all
-# runs the unproved tail-nursery prototype, src/sandbox_gc_tail.cc, which needs
-# a build with TOIT_SANDBOX_GC_PROTOTYPES too), RUST_GC_ALL_VERIFY=0 (no verify
+# Environment: RUST_GC_ALL_MODE (default rust-inplace-all; any other
+# TOIT_SANDBOX_GC value of src/sandbox_gc.cc), RUST_GC_ALL_VERIFY=0 (no verify
 # mode), RUST_GC_ALL_STRESS=N
 # (TOIT_SANDBOX_GC_STRESS=N: a collection after every N bytes allocated),
 # RUST_GC_ALL_TIMEOUT (seconds per test, default 600), RUST_GC_ALL_JOBS

@@ -97,10 +97,7 @@
 # What it does not see: writes not through the fields' names (a stray
 # pointer, memcpy over an object: memory safety, the residual hypothesis of
 # H-GC), calls through function pointers of functions it does not watch,
-# and code compiled only in configurations it does not parse (the hosts'
-# measurement prototypes, CMake TOIT_SANDBOX_GC_PROTOTYPES, with the
-# tail-nursery prototype, src/sandbox_gc_tail.cc: never in a device or
-# default build, unproved, outside the claim).
+# and code compiled only in configurations it does not parse.
 #
 # Usage: counter-access-check.sh [--root DIR] [--table FILE] [--host-only]
 #                                [--units "FILE..."] [--extra-unit FILE]
