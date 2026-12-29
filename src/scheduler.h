@@ -169,6 +169,8 @@ class Scheduler {
   static const int INVALID_PROCESS_ID = -1;
 
   bool is_locked() const { return OS::is_locked(mutex_); }
+  // For tests that create processes. The caller must hold the lock.
+  Mutex* mutex() const { return mutex_; }
   bool is_boot_process(Process* process) const { return boot_process_ == process; }
 
   // Returns the id of the boot process, or INVALID_PROCESS_ID if there is none.
