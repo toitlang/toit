@@ -216,6 +216,13 @@ class SystemServiceManager extends ServiceProvider
       resources.do: | resource/DiscoveryResource |
         if is-visible_ service --untrusted=resource.untrusted --untrusted-providers=resource.untrusted-providers --allowed=resource.allowed:
           if resource.untrusted:
+            // The grant can fail (QUOTA_EXCEEDED: the client's set of
+            // allowed targets is full). The client is notified all the
+            // same: it discovers again (ServiceClient.open does), and that
+            // discovery's own grant reports the error to it instead of
+            // leaving it waiting for its timeout. One client's failure must
+            // not stop the provider's registration either, so it is caught
+            // here. (discovery-wait-grant-full-test.)
             catch: process-grant-send_ resource.pid service.pid
           resource.notify_ (array-of-services_ [service])
 
