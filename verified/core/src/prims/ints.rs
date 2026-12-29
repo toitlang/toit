@@ -391,7 +391,10 @@ pub fn word_size(heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         r.0 is Success,
+        forall|args: Seq<Value>| args.len() == 0 ==> #[trigger] toit_spec::v2::prim_core_misc::misc_contract(c.p.ap@,
+            ix::WORD_SIZE as int, args, old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(toit_spec::v2::prim_core_misc::misc_contract); }
     let (rw, rv) = smi_res(heap, WORD_SIZE as i64);
     ok(c.p, heap, rw, rv)
 }

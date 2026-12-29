@@ -22,3 +22,25 @@ int-parse-range	src/prims/blob.rs	prims::blob	if from < 0 || from >= to || to as
 string-length-long-error	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
 # Blob arguments (prim_core_blob::blob_bytes, through int_parse).
 blob-slice-length	src/prims/blob.rs	prims::blob	len = (t - f) as usize;	len = (t - f) as usize / 2;
+# word_size, float_add..float_mod, byte_array_new, string_from_rune
+# (prim_core_misc::misc_contract; the deleted word-size-*, string-from-rune-*).
+word-size-value	src/prims/ints.rs	prims::ints	smi_res(heap, WORD_SIZE as i64)	smi_res(heap, 4)
+float-binop-second-error	src/prims/float.rs	prims::float	        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),\n    };\n    double_res(heap, c, fp::binop(op, x, y))	        None => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),\n    };\n    double_res(heap, c, fp::binop(op, x, y))
+byte-array-new-filler	src/prims/blob.rs	prims::blob	    if filler != 0 {	    if filler == 0 {
+string-from-rune-continuation	src/prims/blob.rs	prims::blob	let byte: u8 = if k > 0 { (0x80 | (bits & 0x3f)) as u8 }	let byte: u8 = if k > 0 { (0xc0 | (bits & 0x3f)) as u8 }
+string-from-rune-surrogate	src/prims/blob.rs	prims::blob	(0xd800 <= rune && rune <= 0xdfff)	(0xd800 <= rune && rune < 0xdfff)
+# string_add, string_slice, concat_strings, string_at, string_raw_at,
+# blob_hash_code (prim_core_string::string_family_contract; the deleted
+# string-add-bound, concat-strings-bound, string-slice-copy-long, ...).
+string-add-content	src/prims/blob.rs	prims::blob	copy_into(heap, c, &dst, x.len, &y, 0, y.len, Ghost(h0));	copy_into(heap, c, &dst, 0, &y, 0, y.len, Ghost(h0));
+string-add-bound	src/prims/blob.rs	prims::blob	y.len > (MAX_SMI as usize) - x.len {	y.len > (MAX_SMI as usize) - x.len + 1 {
+concat-strings-content	src/prims/blob.rs	prims::blob	copy_into(heap, c, &dst, pos, &b, 0, b.len, Ghost(h0));	copy_into(heap, c, &dst, 0, &b, 0, b.len, Ghost(h0));
+concat-strings-bound-error	src/prims/blob.rs	prims::blob	            return fail(p, heap, ROOT_OUT_OF_RANGE);	            return fail(p, heap, ROOT_OUT_OF_BOUNDS);
+concat-strings-check-first	src/prims/blob.rs	prims::blob	    let mut j: usize = 0;\n    while j < n\n	    let mut j: usize = 0;\n    while j < 0\n
+string-slice-copy-start	src/prims/blob.rs	prims::blob	copy_into(heap, c, &dst, 0, &s, f, t - f, Ghost(h0));	copy_into(heap, c, &dst, 0, &s, 0, t - f, Ghost(h0));
+string-slice-utf8-end	src/prims/blob.rs	prims::blob	if t != f && t != len && blob_at(heap, &s, t) & 0xc0 == 0x80	if t != f && t != len && blob_at(heap, &s, t) & 0xc0 == 0xc0
+string-at-payload	src/prims/blob.rs	prims::blob	let mask: u8 = if n == 2 { 0x1f }	let mask: u8 = if n == 2 { 0x3f }
+string-at-continuation	src/prims/blob.rs	prims::blob	    if x < 0xc0 {	    if x < 0xbf {
+string-raw-at-byte	src/prims/blob.rs	prims::blob	if raw || x <= 0x7f {	if x <= 0x7f {
+blob-hash-no-hash-code	src/prims/blob.rs	prims::blob	if hash != STRING_NO_HASH_CODE { hash } else { 0 }	if hash != STRING_NO_HASH_CODE { hash } else { 1 }
+blob-hash-initial	src/prims/blob.rs	prims::blob	let mut hash: u16 = (n & 0xffff) as u16;	let mut hash: u16 = (n & 0xff) as u16;

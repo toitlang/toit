@@ -247,26 +247,10 @@ pub open spec fn string_rune_count_contract(p: Program2, args: Seq<Value>,
 // ---------------------------------------------------------------------------
 // Hashes.
 
-/// `String::compute_hash_code_for` before its last step: the 16-bit
-/// length, then `hash = 31 * hash + byte` for each byte, 16-bit wrapping.
-pub open spec fn str_hash_fold(seed: u16, s: Seq<u8>) -> u16
-    decreases s.len(),
-{
-    if s.len() == 0 { seed }
-    else { 31u16.wrapping_mul(str_hash_fold(seed, s.drop_last())).wrapping_add(s.last() as u16) }
-}
-
-/// `String::compute_hash_code_for(s)`: never NO_HASH_CODE (0xffff), which
-/// becomes 0.
-pub open spec fn str_hash_code(s: Seq<u8>) -> u16 {
-    let x = str_hash_fold((s.len() % 0x1_0000) as u16, s);
-    if x != 0xffff { x } else { 0 }
-}
-
 /// `string_hash_code(receiver)` of a string: a 16-bit hash code other than
 /// NO_HASH_CODE. The string's cached hash code (`String::_raw_hash_code`,
 /// which the port returns when set and otherwise computes as
-/// `str_hash_code` of the bytes and caches) is not in the model, so which
+/// `prim_core_string::string_hash` of the bytes and caches) is not in the model, so which
 /// one is not stated. WRONG_OBJECT_TYPE for anything but a string (no
 /// slices). The heap of the model does not change.
 pub open spec fn string_hash_code_contract(p: Program2, args: Seq<Value>,
@@ -454,12 +438,12 @@ pub open spec fn json_string_end(s: Seq<u8>, i: int) -> int
     if i < 0 || i >= s.len() || s[i] == 0x5c || s[i] == 0x22 { i } else { json_string_end(s, i + 1) }
 }
 
-/// The hash of the simple string at `off` (`>= 0`): `str_hash_code` of
+/// The hash of the simple string at `off` (`>= 0`): `prim_core_string::string_hash` of
 /// the bytes up to the first double quote, or -1 if a backslash comes
 /// first or there is no quote.
 pub open spec fn json_string_hash(s: Seq<u8>, off: int) -> int {
     let e = json_string_end(s, off);
-    if e < s.len() && s[e] == 0x22 { str_hash_code(s.subrange(off, e)) as int } else { -1 }
+    if e < s.len() && s[e] == 0x22 { crate::v2::prim_core_string::string_hash(s.subrange(off, e)) } else { -1 }
 }
 
 /// `hash_simple_json_string` once the blob's bytes are `s`.
