@@ -1592,8 +1592,8 @@ changes the verification epoch. An update of an application is a new
 image with a new id and starts empty: the provider only knows image ids,
 not which images are versions of one application (whether data should
 follow an update is an open decision). Limits: per namespace
-bytes (keys and values; 4 KB by default on a classic ESP32, 16 KB
-elsewhere), keys (64), key size (64 bytes) and value size (4 KB); for all
+bytes (keys and values; 4 KB by default on small devices, every
+FreeRTOS or Zephyr device such as an ESP32 or an EC618, 16 KB on hosts), keys (64), key size (64 bytes) and value size (4 KB); for all
 namespaces together 24 KB (plus 64 bytes per namespace) and 16
 namespaces; flash writes 64 KB per hour for all namespaces and 32 KB per
 hour per namespace (token buckets that hold at most an hour's bytes and
@@ -1671,8 +1671,8 @@ provider's configuration.
   provider's memory is its cache (4 KB), its bookkeeping (under 2 KB) and
   one namespace being changed: its entries, the request's value, the
   encoded record and the message to the system process, about three times
-  the namespace quota plus a value: about 16 KB with the classic ESP32's
-  default quota of 4 KB, about 52 KB with 16 KB (other devices). The
+  the namespace quota plus a value: about 16 KB with the small devices'
+  default quota of 4 KB, about 52 KB with 16 KB (hosts). The
   system process holds one more copy of every record it writes or reads
   for the provider while it handles the request.
 - Records of the storage provider's first version from a boot with more
@@ -1897,7 +1897,7 @@ and must be updated when the gap is closed.
 | Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
 | Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and CR/ESC sanitization with `[sandbox <gid>] ` prefixing on leading-`[` lines | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
 | Read, overwrite or clear another container's stored data; take its pins, bus addresses or network policy (after a reboot with another set or order of containers, by a group id that named another container before) | data and grants go to the installed image they belong to | `sandbox-storage-identity`, `sandbox-grant-identity`, `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | fixed (branch fix/service-identity): the providers keyed namespaces and grants by group id (a per-boot counter in load order); a container started first after a reboot read the data of the one that had its group id before. Now keyed by image id, with the install stamp for stored data | see the next row for the image id itself |
-| Fill or wear out the flash partition behind the sandbox storage provider; grow the provider's memory | bounded for all namespaces together; deleted with the image | `sandbox-storage-limits`, `sandbox-storage-identity` | fixed (branch fix/service-identity): only a per-namespace quota; 128 KB stored in 8 namespaces, 78 MB written in a loop, every namespace cached, a failed write still served. Now 24 KB and 16 namespaces in all, 64 KB of writes per hour (32 KB per namespace), 4 KB cache, namespaces of uninstalled images deleted | 6 KB more per boot (the budgets start with a burst); one image may hold 16 of the 24 KB (4 KB on a classic ESP32) and half the write budget; the providers have no heap quota when started at boot |
+| Fill or wear out the flash partition behind the sandbox storage provider; grow the provider's memory | bounded for all namespaces together; deleted with the image | `sandbox-storage-limits`, `sandbox-storage-identity` | fixed (branch fix/service-identity): only a per-namespace quota; 128 KB stored in 8 namespaces, 78 MB written in a loop, every namespace cached, a failed write still served. Now 24 KB and 16 namespaces in all, 64 KB of writes per hour (32 KB per namespace), 4 KB cache, namespaces of uninstalled images deleted | 6 KB more per boot (the budgets start with a burst); one image may hold 16 of the 24 KB (4 KB on small devices) and half the write budget; the providers have no heap quota when started at boot |
 | Take the grants or stored data of another application by writing its image id into an image's header (claim a configured id before the application is installed, or between the uninstall of a version and the install of its update; then block the application's install with `ALREADY_INSTALLED`); same program with other assets under the victim's id | the id of an untrusted image is its content id; the stamp covers the assets | `sandbox-identity-claim` | fixed (branch fix/service-identity, after the review): the id was 16 bytes the author wrote, unchecked, and the stamp left out the assets. Now the image writer refuses an untrusted image whose id is not the SHA-256 of its bytes (`INVALID_IMAGE_ID`), and the stamp covers the assets | images installed trusted keep their installer's id |
 | Configure a granted GPIO pin beyond its grant (pulls, open drain); keep pins or devices after the grant is revoked; open many I2C devices | refused; closed (also when only a pull or open drain is taken away); bounded per container | `sandbox-grant-identity`, `sandbox-grant-revocation`, `sandbox-hardware-services` | fixed (branch fix/service-identity; a narrowed pull or open drain stayed in force and the I2C bound was per service client, 20 devices through 5 clients, until the review) | raw I2C writes to a granted address can reprogram the device |
 | Timing and counting side channels | | | accepted: `Time.monotonic-us` shows the load of the machine; the own pid tells how many processes were created since boot | |

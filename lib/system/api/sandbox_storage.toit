@@ -20,8 +20,8 @@ import system.services show ServiceSelector ServiceClient
 
 /**
 Default per-container total storage quota in bytes (keys + values); the
-  provider uses 4 KB on a classic ESP32 (`default-max-bytes` in
-  services/sandbox_storage/storage_service.toit).
+  provider uses 4 KB on small devices, every FreeRTOS or Zephyr device
+  (`default-max-bytes` in services/sandbox_storage/storage_service.toit).
 */
 DEFAULT-MAX-BYTES ::= 16 * 1024
 /** Default maximum number of keys per container. */

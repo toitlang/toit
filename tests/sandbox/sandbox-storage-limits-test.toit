@@ -84,7 +84,7 @@ main:
   test-cache-bounded
   test-failed-write
   test-write-burst-per-start
-  test-memory-on-esp32
+  test-memory-on-small-devices
   test-legacy-records-removed
   print "sandbox-storage-limits-test OK"
 
@@ -246,10 +246,14 @@ The provider's memory on a classic ESP32: a change of a namespace holds its
   bucket stores the provider's encoding as it is) and the default quota on
   a classic ESP32 is 4 KB.
 */
-test-memory-on-esp32:
-  expect-equals 4 * 1024 (default-max-bytes --architecture=system.ARCHITECTURE-ESP32)
-  expect-equals DEFAULT-MAX-BYTES (default-max-bytes --architecture=system.ARCHITECTURE-ESP32S3)
-  expect-equals DEFAULT-MAX-BYTES (default-max-bytes --architecture=system.ARCHITECTURE-X86-64)
+test-memory-on-small-devices:
+  // Every small device (a classic ESP32, an EC618: FreeRTOS; Zephyr) gets
+  // 4 KB; an EC618 got the hosts' 16 KB.
+  expect-equals 4 * 1024 (default-max-bytes --platform=system.PLATFORM-FREERTOS)
+  expect-equals 4 * 1024 (default-max-bytes --platform=system.PLATFORM-ZEPHYR)
+  expect-equals DEFAULT-MAX-BYTES (default-max-bytes --platform=system.PLATFORM-LINUX)
+  expect-equals DEFAULT-MAX-BYTES (default-max-bytes --platform=system.PLATFORM-MACOS)
+  expect-equals DEFAULT-MAX-BYTES (default-max-bytes --platform=system.PLATFORM-WINDOWS)
   bucket := storage.Bucket.open --ram "sandbox-storage-limits-test"
   setup := Setup --limits=StorageLimits
   setup.add 1 "a"

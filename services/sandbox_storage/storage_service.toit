@@ -49,8 +49,8 @@ Limits:
   encoded record and the message that carries it to the system process
   (the bucket stores the record as it is, without encoding it again):
   about three times the namespace quota plus a value, about 16 KB with
-  the classic ESP32's default quota of 4 KB ($default-max-bytes), about
-  52 KB with 16 KB. The system process holds one more copy of the record
+  the small devices' default quota of 4 KB ($default-max-bytes), about
+  52 KB with 16 KB (the hosts' default). The system process holds one more copy of the record
   while it writes it. The provider has no heap quota of its own unless
   its launcher gives it one (`containers.start --quotas`); a provider
   started at boot has none.
@@ -81,16 +81,23 @@ class StorageQuota:
       throw "INVALID_ARGUMENT"
 
 /**
-The default $StorageQuota.max-bytes on the device with the given
-  $architecture (see `system.architecture`): 4 KB on a classic ESP32, whose
-  free heap (about 82 KB with the system and a few containers) must hold
-  the provider's copy of a namespace while it is changed (about three
-  times the namespace) and the system process's copy of its record;
-  $DEFAULT-MAX-BYTES elsewhere.
+The default $StorageQuota.max-bytes on the given $platform (see
+  `system.platform`): $SMALL-DEVICE-MAX-BYTES on a small device (FreeRTOS:
+  every ESP32 and the EC618; Zephyr), $DEFAULT-MAX-BYTES on a host.
+
+A small device's free heap (on a classic ESP32 without PSRAM about 82 KB
+  with the system and a few containers, on an EC618 less) must hold the
+  provider's copy of a namespace while it is changed (about three times
+  the namespace) and the system process's copy of its record. A device
+  with more memory (an ESP32 with PSRAM) may configure more ("max-bytes").
 */
-default-max-bytes --architecture/string=system.architecture -> int:
-  if architecture == system.ARCHITECTURE-ESP32: return 4 * 1024
+default-max-bytes --platform/string=system.platform -> int:
+  if platform == system.PLATFORM-FREERTOS or platform == system.PLATFORM-ZEPHYR:
+    return SMALL-DEVICE-MAX-BYTES
   return DEFAULT-MAX-BYTES
+
+/** The default namespace quota on a small device (see $default-max-bytes). */
+SMALL-DEVICE-MAX-BYTES ::= 4 * 1024
 
 /** Default device-wide byte limit of all namespaces together. */
 DEFAULT-MAX-TOTAL-BYTES ::= 24 * 1024
@@ -103,7 +110,7 @@ DEFAULT-NAMESPACE-WRITE-BYTES-PER-HOUR ::= 32 * 1024
 /**
 Default bytes the write budgets hold when the provider starts (the device's
   and each namespace's, at most their hourly rate): enough for one record
-  of a full namespace with the classic ESP32's default quota.
+  of a full namespace with the small devices' default quota.
 */
 DEFAULT-WRITE-BURST-BYTES ::= 6 * 1024
 /** Default bytes of entries kept in RAM. */
