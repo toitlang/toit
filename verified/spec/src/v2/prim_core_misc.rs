@@ -114,6 +114,44 @@ pub open spec fn rune_utf8(c: u32) -> Seq<u8> {
     }
 }
 
+/// A sanity check of `rune_utf8`: the bytes of a Unicode scalar value are
+/// one well-formed UTF-8 sequence (Unicode table 3-7, `sound::utf8_ok`).
+pub proof fn lemma_rune_utf8_ok(c: u32)
+    requires c <= 0x10ffff, !(0xd800 <= c && c <= 0xdfff),
+    ensures
+        1 <= rune_utf8(c).len() <= 4,
+        crate::v2::sound::utf8_seq_len(rune_utf8(c), 0) == rune_utf8(c).len(),
+        crate::v2::sound::utf8_ok(rune_utf8(c)),
+{
+    use crate::v2::sound::{utf8_from, utf8_seq_len};
+    let s = rune_utf8(c);
+    if c <= 0x7f {
+        assert((c as u8) < 0x80) by (bit_vector) requires c <= 0x7f;
+    } else if c <= 0x7ff {
+        let (b0, b1) = ((0xc0 | (c >> 6)) as u8, (0x80 | (c & 0x3f)) as u8);
+        assert(0xc2 <= b0 && b0 <= 0xdf && 0x80 <= b1 && b1 < 0xc0) by (bit_vector)
+            requires 0x80 <= c && c <= 0x7ff, b0 == (0xc0 | (c >> 6)) as u8, b1 == (0x80 | (c & 0x3f)) as u8;
+    } else if c <= 0xffff {
+        let (b0, b1, b2) = ((0xe0 | (c >> 12)) as u8, (0x80 | ((c >> 6) & 0x3f)) as u8, (0x80 | (c & 0x3f)) as u8);
+        assert(0xe0 <= b0 && b0 <= 0xef && 0x80 <= b1 && b1 < 0xc0 && 0x80 <= b2 && b2 < 0xc0
+            && (b0 == 0xe0 ==> 0xa0 <= b1) && (b0 == 0xed ==> b1 <= 0x9f)) by (bit_vector)
+            requires 0x800 <= c && c <= 0xffff, !(0xd800 <= c && c <= 0xdfff),
+                b0 == (0xe0 | (c >> 12)) as u8, b1 == (0x80 | ((c >> 6) & 0x3f)) as u8, b2 == (0x80 | (c & 0x3f)) as u8;
+    } else {
+        let (b0, b1, b2, b3) = ((0xf0 | (c >> 18)) as u8, (0x80 | ((c >> 12) & 0x3f)) as u8,
+            (0x80 | ((c >> 6) & 0x3f)) as u8, (0x80 | (c & 0x3f)) as u8);
+        assert(0xf0 <= b0 && b0 <= 0xf4 && 0x80 <= b1 && b1 < 0xc0 && 0x80 <= b2 && b2 < 0xc0
+            && 0x80 <= b3 && b3 < 0xc0 && (b0 == 0xf0 ==> 0x90 <= b1) && (b0 == 0xf4 ==> b1 <= 0x8f)) by (bit_vector)
+            requires 0x10000 <= c && c <= 0x10ffff,
+                b0 == (0xf0 | (c >> 18)) as u8, b1 == (0x80 | ((c >> 12) & 0x3f)) as u8,
+                b2 == (0x80 | ((c >> 6) & 0x3f)) as u8, b3 == (0x80 | (c & 0x3f)) as u8;
+    }
+    assert(utf8_seq_len(s, 0) == s.len());
+    assert(utf8_from(s, s.len() as int));
+    assert(utf8_from(s, 0));
+    reveal(crate::v2::sound::utf8_ok);
+}
+
 /// `string_from_rune(rune)`: `ARGS(int, rune)`; INVALID_ARGUMENT outside
 /// [0, 0x10ffff] (`Utils::MAX_UNICODE`) and for a surrogate (0xd800 ..
 /// 0xdfff); else a new string whose bytes are exactly the rune's UTF-8
