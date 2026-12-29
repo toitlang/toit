@@ -39,4 +39,13 @@ void mbedtls_error_message(int err, char* buffer, size_t buffer_length);
 // allocations, otherwise a string describing the error.
 Object* mbedtls_error(Process* process, int err);
 
+// Allocator for MbedTLS that tags its allocations and collects garbage
+// when an allocation fails.
+void* tagging_mbedtls_calloc(size_t nelem, size_t size);
+void tagging_mbedtls_free(void* address);
+
+// Installs the allocator (once) and initializes the PSA crypto core.
+// Used by the crypto primitives and the TLS code.
+int32_t ensure_psa_crypto_initialized();  // Returns a psa_status_t.
+
 }  // namespace toit

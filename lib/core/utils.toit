@@ -222,6 +222,10 @@ critical-do --respect-deadline/bool=true [block]:
   try:
     block.call
   finally:
+    // Room for the field accesses, which are calls at -O0. If they failed because
+    // of a lack of memory, the task would stay in the critical region. See
+    // the comment about running out of memory in monitor_impl_.toit.
+    __reserve-stack__ 12
     if not respect-deadline:
       self.deadline_ = deadline
     self.critical-count_--
