@@ -183,6 +183,8 @@ class Project:
     lock-file.save
 
   same-major-version_ version/SemanticVersion -> SemanticVersion:
+    // A pre-release is lower than its version. That is, '^2.0.0' doesn't accept '2.0.0-alpha'.
+    if not version.pre-releases.is-empty: return version
     // For major 0 the caret only allows patch updates, so keep the minor.
     if version.major == 0: return SemanticVersion --major=0 --minor=version.minor
     return SemanticVersion --major=version.major
@@ -618,7 +620,8 @@ class Project:
     unreachable
 
   load-local-specification path/string -> ExternalSpecification:
-    return ExternalSpecification --dir=(fs.to-absolute "$root/$path") --ui=ui_
+    dir := (fs.is-absolute path) ? path : fs.to-absolute (fs.join root path)
+    return ExternalSpecification --dir=dir --ui=ui_
 
   hash-for --url/string --version/SemanticVersion --registries/Registries -> string?:
     description := registries.retrieve-description url version

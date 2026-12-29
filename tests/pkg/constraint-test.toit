@@ -56,6 +56,19 @@ main:
   check-not-constraint "3.1.0" "3.1.1"
   check-not-constraint "2.1.1-alpha" "^2.1.1"
 
+  // Pre-releases of the next incompatible version.
+  check-not-constraint "3.0.0-alpha" "^2.1.1"
+  check-not-constraint "0.2.0-alpha.1" "^0.1.1"
+  check-not-constraint "2.2.0-alpha" "~2.1.1"
+  check-not-constraint "3.0.0-alpha" ">=2.1.1,<3.0.0"
+  check-not-constraint "3.0.0-alpha" ">=2.0.0-alpha,<3.0.0"
+  check-constraint "2.2.0-alpha" "^2.1.1"
+  check-constraint "3.0.0-alpha" ">=2.1.1"
+  check-constraint "3.0.0-alpha" "<=3.0.0"
+  // The constraint explicitly allows pre-releases of the version.
+  check-constraint "3.0.0-beta" ">=3.0.0-alpha,<3.0.0"
+  check-constraint "3.0.0-alpha" "<3.0.0-beta"
+
   check-constraint "2.1.1" ">2.1.0, <2.1.2"
   check-constraint "3.1.1" ">2.1.0, <4.0.0"
   check-constraint "2.1.0" ">=2.1.0, <4.0.0"

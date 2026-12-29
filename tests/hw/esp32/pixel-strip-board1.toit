@@ -7,9 +7,29 @@
 import expect show *
 import gpio
 import pixel_strip show PixelStrip
+import rmt
 
 import .pixel-strip-shared
 import .test
+
+/**
+Runs a lot of other code, so that the code that outputs the pixels has to be
+  loaded from the flash again, as in a program that does more than this test.
+
+The RMT channel must be refilled every 40us. A slow interrupt handler makes it
+  repeat old pixels.
+
+Only for the short frames. A long one isn't over when the program starts to wait,
+  and FreeRTOS then sometimes disables the interrupts for too long.
+*/
+replace-cached-code -> none:
+  map := {:}
+  40.repeat: map["key-$(it * 7919 % 1000)"] = "$(%.3f it / 3.0)"
+  keys := map.keys.sort
+  parts := (keys.join ",").split ","
+  expect-equals 40 parts.size
+  expect-equals 1250 (float.parse "1.25e3").to-int
+  expect-equals "done" (catch: throw "done")
 
 main args:
   run-test:
@@ -30,6 +50,7 @@ main args:
       FRAME-COUNT.repeat: | frame |
         ready.wait-for 1
         fill-frame frame red green blue
+        if not rmt.DMA-SUPPORTED: replace-cached-code
         strip.output red green blue
         // UART output is buffered. Give it time to reach the wire before the
         //   next frame or close tears down the peripheral.
