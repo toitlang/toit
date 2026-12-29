@@ -160,7 +160,9 @@ class __Monitor__:
     try:
       result = block.call
     finally:
-      owner_ = null
+      // If waiting for the monitor failed at the end of an 'await', then another
+      // task may own it.
+      if identical self owner_: owner_ = null
       // State may have changed as part of running the locked method.
       resume_ --state-changed
       // To guarantee some level of fairness, we yield to avoid letting
@@ -220,8 +222,13 @@ class __Monitor__:
     try:
       self.monitor_ = this
       self.suspend_
-    finally:
+    finally: | is-exception _ |
       self.monitor_ = null
+      // Suspending handles messages, which can throw. The task then leaves, but it is
+      // still in one of the lists. If it later waits for something else, then the list
+      // would lose the tasks behind it. Resume all tasks, which empties the lists, and
+      // let them check their conditions again.
+      if is-exception: resume_ --state-changed
 
   // The monitor object may have been registered as the 'object notifier'
   // for a timer operation. In that case, the $notify_ method will be called
