@@ -230,7 +230,6 @@ jobs:
           shard: ${{ matrix.shard }}
           shard-count: ${{ strategy.job-total }}
           toit-version: ${{ needs.compile_linux.outputs.toit-version }}
-          ngrok-auth-token: ${{ secrets.NGROK_FLORIAN }}
           repository-dispatch-token: ${{ secrets.LEON_REPOSITORY_DISPATCH }}
 
   compile_macos:
@@ -260,7 +259,6 @@ jobs:
           shard: ${{ matrix.shard }}
           shard-count: ${{ strategy.job-total }}
           toit-version: ${{ needs.compile_macos.outputs.toit-version }}
-          ngrok-auth-token: ${{ secrets.NGROK_FLORIAN }}
           repository-dispatch-token: ${{ secrets.LEON_REPOSITORY_DISPATCH }}
 
   compile_windows:
@@ -290,7 +288,6 @@ jobs:
           shard: ${{ matrix.shard }}
           shard-count: ${{ strategy.job-total }}
           toit-version: ${{ needs.compile_windows.outputs.toit-version }}
-          ngrok-auth-token: ${{ secrets.NGROK_FLORIAN }}
           repository-dispatch-token: ${{ secrets.LEON_REPOSITORY_DISPATCH }}
 
   # Preserve the aggregate dependency used by packaging and external-test

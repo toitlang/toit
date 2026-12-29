@@ -39,6 +39,9 @@ monitor LimitLoad:
   dec:
     current--
 
+// How often to try to connect to a site.
+ATTEMPTS ::= 3
+
 load-limiter := LimitLoad
 
 main:
@@ -140,22 +143,28 @@ test-site url expect-ok:
   else:
     task:: non-working-site host port extra-info
 
-non-working-site site port exception-text-in/string?:
-  exception-text/List? := null
-  if exception-text-in:
-    exception-text = exception-text-in.split "|"
+non-working-site site port exception-text/string?:
+  exception-texts := exception-text and (exception-text.split "|")
 
-  test-failure := false
-  exception ::= catch:
-    connect-to-site site port site
-    load-limiter.log-test-failure "*** Incorrectly failed to reject SSL connection to $site ***"
-    test-failure = true
-  if not test-failure:
-    if exception-text and (exception-text.every: ("$exception".index-of it) == -1):
-      print "$site:$port: Was expecting exception:"
-      print "  $exception"
-      print "to contain one of $exception-text-in"
-      load-limiter.log-test-failure "Wrong error message"
+  // Some of the servers don't always answer in time. So a different error only counts
+  // if it happens each time.
+  ATTEMPTS.repeat: | attempt/int |
+    if attempt > 0:
+      print "Retrying $site"
+      sleep --ms=(attempt * 2_000)
+    exception := catch:
+      connect-to-site site port site
+    if not exception:
+      load-limiter.log-test-failure "*** Incorrectly failed to reject SSL connection to $site ***"
+      load-limiter.dec
+      return
+    if not exception-texts or (exception-texts.any: "$exception".contains it):
+      load-limiter.dec
+      return
+    print "$site:$port: Was expecting exception:"
+    print "  $exception"
+    print "to contain one of $exception-texts"
+  load-limiter.log-test-failure "Wrong error message"
   load-limiter.dec
 
 working-site host port expected-certificate-name:
@@ -169,11 +178,13 @@ working-site host port expected-certificate-name:
     load-limiter.dec
 
 connect-to-site-with-retry host port expected-certificate-name:
-  2.repeat: | attempt-number |
-    error := catch --unwind=(:attempt-number == 1):
+  ATTEMPTS.repeat: | attempt/int |
+    if attempt > 0:
+      print "Retrying $host"
+      sleep --ms=(attempt * 2_000)
+    error := catch --unwind=(: attempt == ATTEMPTS - 1):
       connect-to-site host port expected-certificate-name
     if not error: return
-    print "Retrying $host"
 
 connect-to-site host port expected-certificate-name:
   bytes := 0
@@ -181,7 +192,8 @@ connect-to-site host port expected-certificate-name:
 
   raw := tcp.TcpSocket network
   try:
-    raw.connect host port
+    // Without the limit, a server that does not answer takes more than two minutes on Linux.
+    with-timeout --ms=20_000: raw.connect host port
 
     ROOTS ::= [
         certificate-roots.DIGICERT-HIGH-ASSURANCE-EV-ROOT-CA,
