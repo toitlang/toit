@@ -137,6 +137,8 @@ class Project:
     lock-file.save
 
   same-major-version_ version/SemanticVersion -> SemanticVersion:
+    // A pre-release is lower than its version. That is, '^2.0.0' doesn't accept '2.0.0-alpha'.
+    if not version.pre-releases.is-empty: return version
     // For major 0 the caret only allows patch updates, so keep the minor.
     if version.major == 0: return SemanticVersion --major=0 --minor=version.minor
     return SemanticVersion --major=version.major
