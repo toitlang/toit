@@ -65,6 +65,12 @@ pub const MAX_SPARES: usize = 64;
 /// pre-reserved old space): the caller runs a full collection.
 pub const MINOR_RESULT_FULL: usize = usize::MAX;
 
+/// Result of a minor collection that found an entry assumption violated after
+/// its first write (`scav_run::ScavOutcome::Abort`): the heap is partly
+/// scavenged, and the caller must stop (the glue: FATAL), never run a full
+/// collection on it.
+pub const MINOR_RESULT_ABORT: usize = usize::MAX - 1;
+
 /// What the full-GC derivation gives: the contexts built from the C++'s
 /// arguments and the ghost state of the collection.
 pub struct Derived {
@@ -306,6 +312,8 @@ pub struct DerivedScavenge {
 /// - Old-generation pages `0..no` (`op_init`, `old_cards_shape`, `otab`/`oused`/`cdtab` perms for `0..ocap`)
 /// - Reusable `FreeRun` I/O buffer (`runs_io`, `nruns_io`, `tail_pg_io`)
 /// - Pre-reserved spare old pages `0..nspares` (`sp_bases`, `sp_cards`, `sp_ops`, `sp_cps`)
+/// - (S6) the named, unchecked assumptions `scav_heap_wf`, `scav_cards_complete`,
+///   `scav_runs_dead` and `scav_roots_complete`
 pub open spec fn entry_scav_ok(
     ds: DerivedScavenge, cbase: *mut u8,
     rptr: *mut usize, rlen: usize,
@@ -367,6 +375,164 @@ pub open spec fn entry_scav_ok(
                         provenance: cbase@.provenance,
                         metadata: (),
                     })))
+    // (S6) Assumed, not checked: the heap is well formed, the remembered set
+    // and the roots are complete, the free runs are dead (see below).
+    &&& scav_heap_wf(c, ds.fp@, ds.op@, ds.ob_g@, ds.ou_g@, ds.rp@, rptr, rlen, ds.np@, nptr, nn)
+    &&& scav_cards_complete(c, ds.op@, ds.ob_g@, ds.ou_g@, ds.oc_g@, ds.cp@)
+    &&& scav_runs_dead(c, ds.op@, ds.ob_g@, ds.ou_g@, ds.runs_p@, runs_io, runs_cap, ds.nruns_p@)
+    &&& scav_roots_complete(c, ds.fp@, ds.op@, ds.ob_g@, ds.ou_g@, ds.rp@, rptr, rlen, ds.np@, nptr, ncb, nn)
+}
+
+// ---------------------------------------------------------------------------
+// Entry assumptions of the minor collection that its code relies on but does
+// not check (review of 2026-12-29, D2 to D5). They are part of `entry_scav_ok`,
+// so `derive_scavenge` hands them over; they are uninterpreted: no proof uses
+// them yet. The functional proof of the scavenger (stages S1 to S6 of the
+// review's plan) is to give each a definition over a heap model and discharge
+// it from the glue. Each states what a violation would cost.
+
+/// (S6, D2) The heap is well formed: every old page `0..no` is tiled from
+/// offset 0 to `oused` by objects that `scav_run::decode_obj_checked` decodes
+/// with the class table, one-word fillers and `FreeListRegion`s; every young
+/// page holds disjoint objects of at most `pw - 1` words (so a minor collection
+/// copies at most `nf * (pw - 1)` words); every tagged reference into a young
+/// page held by a root, a node's key or lambda, or a reference slot of an
+/// object on an old or young page points at a young object's header word.
+/// Violated, the scavenger aborts (`ScavOutcome::Abort`) where it notices,
+/// and its result is otherwise unspecified (no memory-safety consequence: the
+/// writes stay inside the handed-over pages either way).
+pub uninterp spec fn scav_heap_wf(c: Ctx, fp: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>,
+                                  ob: Seq<usize>, ou: Seq<usize>, rp: Map<int, PointsTo<usize>>, rptr: *mut usize, rlen: usize,
+                                  np: Map<int, PointsTo<usize>>, nptr: *mut usize, nn: usize) -> bool;
+
+/// (S6, D5) The remembered set is complete: every object on an old page
+/// `0..no` (below `oused`) that holds a reference into a young page has a
+/// non-zero card byte (`cdtab[p]`) at the card of its header word, except the
+/// running stack, whose card the scavenger dirties itself (`run_p`, `run_o`).
+/// It is established by the write barrier (`GcMetadata::insert_into_remembered_set`
+/// for every store of a heap reference into an old object, in the core and
+/// in the C++), and kept by the collections (all cards cleared after a full
+/// collection, when no young page exists, and after a completed minor one,
+/// when no young object is left). Violated, a young object reachable only
+/// through a clean card is not promoted: the old slot dangles once the young
+/// pages are freed, and a finalizer key reachable only that way gets a
+/// verdict for a dead key (`FREE` for a VM node: its external memory is freed
+/// while in use).
+pub uninterp spec fn scav_cards_complete(c: Ctx, op: Map<(int, int), PointsTo<usize>>, ob: Seq<usize>, ou: Seq<usize>,
+                                         oc: Seq<usize>, cp: Map<(int, int), PointsTo<u8>>) -> bool;
+
+/// (S6, D4) The free runs are dead: every run of `runs_io[0..*nruns_io]` that
+/// passes the entry's checks (`load_runs`: bounds, a `FreeListRegion` header
+/// of its length, disjoint from the others) lies in space that holds no
+/// object reachable from a root, an old object or a node, and no reference
+/// points into it. The sweeping full collection produces the runs from dead
+/// gaps (`freelist::free_run_valid`), the minor collection keeps their rest
+/// as free regions, and the mutator never allocates below an old page's top.
+/// Violated, a promoted object overwrites a live one.
+pub uninterp spec fn scav_runs_dead(c: Ctx, op: Map<(int, int), PointsTo<usize>>, ob: Seq<usize>, ou: Seq<usize>,
+                                    runs_p: Map<int, PointsTo<usize>>, runs_io: *mut usize, runs_cap: usize,
+                                    nruns_p: Map<int, PointsTo<usize>>) -> bool;
+
+/// (S6, D3) The roots are complete: every object the process can still reach
+/// is an old object, a program-heap object, or reachable from `rptr[0..rlen]`,
+/// the old objects (through their reference slots), or the lambdas of the
+/// callback nodes `0..ncb`; and a VM node's key (`ncb..nn`) with its finalizer
+/// bit set is a byte array or string with external memory (the scavenger
+/// checks the tag and aborts otherwise). With `scav_heap_wf` and
+/// `scav_cards_complete`, a young key that is not promoted is unreachable, so
+/// `FREE` frees only memory no one uses.
+pub uninterp spec fn scav_roots_complete(c: Ctx, fp: Map<(int, int), PointsTo<usize>>, op: Map<(int, int), PointsTo<usize>>,
+                                         ob: Seq<usize>, ou: Seq<usize>, rp: Map<int, PointsTo<usize>>, rptr: *mut usize,
+                                         rlen: usize, np: Map<int, PointsTo<usize>>, nptr: *mut usize, ncb: usize,
+                                         nn: usize) -> bool;
+
+/// Loads the FreeRuns `runs_io[0..load_n]` that pass the checks the entry
+/// can afford (D4 of the review of 2026-12-29), before the scavenge's first
+/// write: on an old page `< no`, at least `MIN_REUSE_WORDS` long, below the
+/// page's top, starting with a `FreeListRegion` header of exactly its
+/// length, and disjoint from every run loaded before. The others are
+/// dropped (their space stays a free region; it is not reused). That the
+/// loaded runs hold no live object is the entry assumption
+/// `scav_runs_dead`.
+pub fn load_runs(base: *mut usize, pw: usize, ob: &[usize; MAX_OLD_PAGES], ou: &[usize; MAX_OLD_PAGES], no: usize,
+             runs_io: *mut usize, runs_cap: usize, load_n: usize,
+             runs_buf: &mut [FreeRun; MAX_FREE_RUNS],
+             Tracked(op): Tracked<&Map<(int, int), PointsTo<usize>>>,
+             Tracked(runs_p): Tracked<&Map<int, PointsTo<usize>>>) -> (nruns: usize)
+    requires
+        no <= MAX_OLD_PAGES,
+        op_init(base, ob@, no as int, pw as int, *op),
+        forall|i: int| 0 <= i < no ==> #[trigger] ou[i] <= pw - 1,
+        load_n <= runs_cap, runs_cap <= MAX_FREE_RUNS,
+        runs_cap > 0 ==> runs_io@.addr + 3 * runs_cap * W <= usize::MAX
+            && forall|k: int| 0 <= k < 3 * runs_cap ==> #[trigger] wperm_ok(*runs_p, k, runs_io, k) && runs_p[k].is_init(),
+    ensures
+        runs_ok(final(runs_buf)@, nruns as int, ou@, no as int),
+{
+    proof { lemma_w(); }
+    let mut nruns: usize = 0;
+    let mut ri: usize = 0;
+    while ri < load_n
+        invariant
+            ri <= load_n, load_n <= runs_cap, runs_cap <= MAX_FREE_RUNS,
+            nruns <= ri, no <= MAX_OLD_PAGES,
+            op_init(base, ob@, no as int, pw as int, *op),
+            forall|i: int| 0 <= i < no ==> #[trigger] ou[i] <= pw - 1,
+            runs_cap > 0 ==> runs_io@.addr + 3 * runs_cap * W <= usize::MAX
+                && forall|k: int| 0 <= k < 3 * runs_cap ==> #[trigger] wperm_ok(*runs_p, k, runs_io, k) && runs_p[k].is_init(),
+            runs_ok(runs_buf@, nruns as int, ou@, no as int),
+        decreases load_n - ri,
+    {
+        let idx = 3 * ri;
+        proof {
+            assert((idx + 2) * W < 3 * runs_cap * W) by (nonlinear_arith)
+                requires idx == 3 * ri, ri < runs_cap, W > 0;
+            assert(wperm_ok(*runs_p, idx as int, runs_io, idx as int));
+            assert(wperm_ok(*runs_p, (idx + 1) as int, runs_io, (idx + 1) as int));
+            assert(wperm_ok(*runs_p, (idx + 2) as int, runs_io, (idx + 2) as int));
+        }
+        let rp_i = rd(runs_io, idx, Ghost(idx as int), Tracked(runs_p));
+        let ro_i = rd(runs_io, idx + 1, Ghost((idx + 1) as int), Tracked(runs_p));
+        let rl_i = rd(runs_io, idx + 2, Ghost((idx + 2) as int), Tracked(runs_p));
+        if rp_i < no && nruns < MAX_FREE_RUNS && rl_i >= MIN_REUSE_WORDS && ro_i <= ou[rp_i] && rl_i <= ou[rp_i] - ro_i {
+            // The run starts with a FreeListRegion header of its length.
+            let page = base.with_addr(ob[rp_i]);
+            proof {
+                assert(ro_i + 1 < pw);
+                assert(ro_i * W <= pw * W) by (nonlinear_arith) requires ro_i <= pw, W > 0;
+                assert((ro_i + 1) * W <= pw * W) by (nonlinear_arith) requires ro_i + 1 <= pw, W > 0;
+                assert(wperm_ok(*op, (rp_i as int, ro_i as int), page, ro_i as int));
+                assert(wperm_ok(*op, (rp_i as int, ro_i + 1), page, ro_i + 1));
+                assert(rl_i * W <= pw * W) by (nonlinear_arith) requires rl_i <= pw, W > 0;
+            }
+            let h0 = rd(page, ro_i, Ghost((rp_i as int, ro_i as int)), Tracked(op));
+            let h1 = rd(page, ro_i + 1, Ghost((rp_i as int, ro_i + 1)), Tracked(op));
+            let frw: usize = usize::MAX - 45;
+            let mut ok = h0 == frw && h1 == rl_i * W;
+            // Disjoint from the runs loaded so far.
+            let mut j: usize = 0;
+            while j < nruns && ok
+                invariant
+                    j <= nruns, nruns < MAX_FREE_RUNS, no <= MAX_OLD_PAGES,
+                    rp_i < no, ro_i <= ou[rp_i as int], rl_i <= ou[rp_i as int] - ro_i,
+                    runs_ok(runs_buf@, nruns as int, ou@, no as int),
+                    forall|i: int| 0 <= i < no ==> #[trigger] ou[i] <= pw - 1,
+                decreases nruns - j,
+            {
+                let r = runs_buf[j];
+                if r.page == rp_i && ro_i < r.off + r.len && r.off < ro_i + rl_i {
+                    ok = false;
+                }
+                j = j + 1;
+            }
+            if ok {
+                runs_buf[nruns] = FreeRun { page: rp_i, off: ro_i, len: rl_i };
+                nruns = nruns + 1;
+            }
+        }
+        ri = ri + 1;
+    }
+    nruns
 }
 
 /// TRUSTED (derivation point 2 of 2): hands over a generational heap split
@@ -423,7 +589,11 @@ fn derive_scavenge(
 ///   to `otab`/`oused`/`cdtab` (`new_no - no` spares consumed from `sp_bases`),
 ///   updated `runs_io`/`nruns_io`/`tail_pg_io`, all old cards cleared, and ALL
 ///   `nf` young pages empty and immediately reclaimable.
-/// - `MINOR_RESULT_FULL`: capacity bound exceeded or out of pre-reserved spares.
+/// - `MINOR_RESULT_FULL`: a table bound exceeded, or the capacity pre-check
+///   refused (`ScavOutcome::Refused`): nothing was written (the old tables, the
+///   runs and the tail cursor are written back only on `Done`).
+/// - `MINOR_RESULT_ABORT`: an entry assumption was violated after the first
+///   write (`ScavOutcome::Abort`); the caller must stop.
 /// - `0`: `ftab` failed `check_ftab` (nothing written).
 pub fn collect_minor(
     base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize, null: usize,
@@ -434,7 +604,7 @@ pub fn collect_minor(
     runs_io: *mut usize, runs_cap: usize, nruns_io: *mut usize, tail_pg_io: *mut usize,
     sp_bases: *mut usize, sp_cards: *mut usize, nspares: usize,
 ) -> (r: usize)
-    ensures r == 0 || r == MINOR_RESULT_FULL || (1 <= r && r - 1 <= ocap),
+    ensures r == 0 || r == MINOR_RESULT_FULL || r == MINOR_RESULT_ABORT || (1 <= r && r - 1 <= ocap),
 {
     if nf == 0 || ocap > MAX_OLD_PAGES || nspares > MAX_SPARES || no > ocap || nspares > ocap - no || runs_cap > MAX_FREE_RUNS {
         return MINOR_RESULT_FULL;
@@ -526,40 +696,12 @@ pub fn collect_minor(
         si = si + 1;
     }
 
-    // Load reusable FreeRuns defensively (filtering to `runs_ok`).
+    // Reusable FreeRuns: loaded with checks (`load_runs`) once `op_init` is known.
     let mut runs_buf: [FreeRun; MAX_FREE_RUNS] = [FreeRun { page: 0, off: 0, len: 0 }; MAX_FREE_RUNS];
-    let mut nruns: usize = 0;
     proof { assert(wperm_ok(nruns_p, 0, nruns_io, 0)); assert(wperm_ok(tail_p, 0, tail_pg_io, 0)); }
     let in_nruns = rd(nruns_io, 0, Ghost(0int), Tracked(&nruns_p));
     let mut tail_pg = rd(tail_pg_io, 0, Ghost(0int), Tracked(&tail_p));
     let load_n = if in_nruns <= runs_cap { in_nruns } else { runs_cap };
-    let mut ri: usize = 0;
-    while ri < load_n
-        invariant
-            ri <= load_n, load_n <= runs_cap, runs_cap <= MAX_FREE_RUNS,
-            nruns <= ri, no <= MAX_OLD_PAGES,
-            runs_cap > 0 ==> runs_io@.addr + 3 * runs_cap * W <= usize::MAX
-                && forall|k: int| 0 <= k < 3 * runs_cap ==> #[trigger] wperm_ok(runs_p, k, runs_io, k) && runs_p[k].is_init(),
-            runs_ok(runs_buf@, nruns as int, ou_buf@, no as int),
-        decreases load_n - ri,
-    {
-        let idx = 3 * ri;
-        proof {
-            assert((idx + 2) * W < 3 * runs_cap * W) by (nonlinear_arith)
-                requires idx == 3 * ri, ri < runs_cap, W > 0;
-            assert(wperm_ok(runs_p, idx as int, runs_io, idx as int));
-            assert(wperm_ok(runs_p, (idx + 1) as int, runs_io, (idx + 1) as int));
-            assert(wperm_ok(runs_p, (idx + 2) as int, runs_io, (idx + 2) as int));
-        }
-        let rp_i = rd(runs_io, idx, Ghost(idx as int), Tracked(&runs_p));
-        let ro_i = rd(runs_io, idx + 1, Ghost((idx + 1) as int), Tracked(&runs_p));
-        let rl_i = rd(runs_io, idx + 2, Ghost((idx + 2) as int), Tracked(&runs_p));
-        if rp_i < no && rp_i < MAX_OLD_PAGES && nruns < MAX_FREE_RUNS && rl_i >= MIN_REUSE_WORDS && ro_i <= ou_buf[rp_i] && rl_i <= ou_buf[rp_i] - ro_i {
-            runs_buf[nruns] = FreeRun { page: rp_i, off: ro_i, len: rl_i };
-            nruns = nruns + 1;
-        }
-        ri = ri + 1;
-    }
 
     let mut cur_no = no;
     let sp_len = if nspares <= MAX_SPARES { nspares } else { MAX_SPARES };
@@ -618,14 +760,21 @@ pub fn collect_minor(
                             metadata: (),
                         })) by {
                 assert(wperm_ok(sp_b_p, k, sp_bases, k));
+                assert(wperm_ok(ds.sp_b_p@, k, sp_bases, k));
+                assert(ds.sp_b_g@[k] % W == 0 && ds.sp_ops@.contains_key(k) && ds.sp_cps@.contains_key(k));
                 assert(src.bases[k] == ds.sp_b_g@[k]);
                 assert(src.cards[k] == ds.sp_c_g@[k]);
             }
         }
     }
 
-    // Dirty the running stack's old card before scanning old pages.
-    mark_old_card(cbase, &oc_buf, cur_no, pw, run_p, run_o, Tracked(&mut cp));
+    proof {
+        assert forall|i: int| 0 <= i < cur_no implies #[trigger] ou_buf[i] <= ds.c.pw - 1 by {
+            assert(ou_buf[i] == ds.ou_g@[i]);
+        }
+    }
+    let mut nruns = load_runs(ds.c.base, pw, &ob_buf, &ou_buf, cur_no, runs_io, runs_cap, load_n, &mut runs_buf,
+                              Tracked(&op), Tracked(&runs_p));
 
     let oc_len = if ocap <= MAX_OLD_PAGES { ocap } else { MAX_OLD_PAGES };
     let res = scavenge_minor(
@@ -633,11 +782,12 @@ pub fn collect_minor(
         &mut ob_buf[..oc_len], &mut ou_buf[..oc_len], &mut oc_buf[..oc_len], &mut cur_no,
         &orig_snap[..oc_len],
         &mut runs_buf, &mut nruns, &mut tail_pg,
-        &mut src,
+        &mut src, run_p, run_o,
         Tracked(&ro), Tracked(&mut fp), Tracked(&mut op), Tracked(&mut cp), Tracked(&mut rp), Tracked(&mut np),
     );
     match res {
-        ScavOutcome::OutOfOldSpace => MINOR_RESULT_FULL,
+        ScavOutcome::Refused => MINOR_RESULT_FULL,
+        ScavOutcome::Abort => MINOR_RESULT_ABORT,
         ScavOutcome::Done => {
             // Write updated old tables back to C++.
             let mut wi: usize = 0;

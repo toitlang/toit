@@ -211,6 +211,9 @@ extern "C" uword toit_gc_collect_minor(
     uword* runs_io, uword runs_cap, uword* nruns_io, uword* tail_pg_io,
     uword* sp_bases, uword* sp_cards, uword nspares);
 static const uword RUST_MINOR_FULL = ~static_cast<uword>(0);
+// entry::MINOR_RESULT_ABORT: the minor collection found an entry assumption
+// violated after its first write; the heap is partly scavenged.
+static const uword RUST_MINOR_ABORT = ~static_cast<uword>(0) - 1;
 #endif
 
 // --- Counters, knobs, and trusted page pool ---------------------------------
@@ -1344,6 +1347,9 @@ bool SandboxRustCollector::collect_minor() {
   static const uword MAX_OLD = 128;
 #endif
   static const uword MAX_SP = 64;
+  // 2 * nf spares pass the collector's capacity pre-check
+  // (scav_run::minor_capacity_ok: spares * pw > 2 * nf * (pw - 1)), so a
+  // collection that starts cannot run out of room; nf <= 32 keeps them <= 64.
   uword nspares = Utils::min<uword>(2 * nf, MAX_SP);
   if (nf > 32 || no + nspares > MAX_OLD) return false;
   if (heap_->max_external_allocation() < static_cast<word>(nspares * TOIT_PAGE_SIZE)) return false;
@@ -1446,7 +1452,16 @@ bool SandboxRustCollector::collect_minor() {
       sp_bases, sp_cards, nspares);
   t_return_ = OS::get_monotonic_time();
 
+  if (r == RUST_MINOR_ABORT) {
+    // A malformed heap (a VM bug): neither this collection nor a full one
+    // can continue from the partly scavenged heap, and the spares may hold
+    // promoted objects. Stop.
+    FATAL("sandbox Rust GC: minor collection found a malformed heap");
+  }
   if (r == 0 || r == RUST_MINOR_FULL) {
+    // Refused before the first write (scav_run::scavenge_minor proves that
+    // nothing changed): the spares hold nothing, the tables still describe
+    // the heap, and the full collection that follows sees it as it was.
     for (uword k = 0; k < nspares; k++) ObjectMemory::free_chunk(spares[k]);
     return false;
   }

@@ -48,9 +48,56 @@ pub enum ScavOutcome {
     /// All surviving young objects were evacuated into old space (free runs,
     /// open tails, and fresh old pages); all young pages can be reclaimed empty.
     Done,
-    /// `old_alloc` exhausted free runs, open tails, and `OldPageSource` (caller
-    /// must reserve enough pages before calling `scavenge_minor`, or run full GC).
-    OutOfOldSpace,
+    /// The capacity pre-check (`minor_capacity_ok`) failed before the first
+    /// write: nothing was changed (`scavenge_minor`'s ensures), and the
+    /// caller runs a full collection on the heap as it was.
+    Refused,
+    /// An entry assumption was found violated after the first write (an
+    /// object that does not decode, a bad free region, the copy budget or
+    /// the drain's fuel used up with work left, a forwarded object or key
+    /// that is not on an old page, a VM finalizer key that is not a byte
+    /// array or string). The heap is partly scavenged; neither this
+    /// collection nor a full one can continue from it, and the caller stops
+    /// (the glue: FATAL). With a well-formed heap (entry.rs,
+    /// `scav_heap_wf`) none of these paths is taken; that is argued, not
+    /// proved.
+    Abort,
+}
+
+/// The capacity pre-check of `scavenge_minor`, made before its first write:
+/// the copy budget is the young pages' words (`nf * (pw - 1)`: a well-formed
+/// young generation holds no more, so no more survive), the spares are
+/// enough to hold it whatever the object sizes (`cap_ok`), and the page
+/// table has room for every spare. The bounds keep the products in range
+/// on 32-bit words.
+pub open spec fn minor_capacity_ok(nf: int, pw: int, avail: int, oblen: int, no: int) -> bool {
+    &&& nf <= 4096 && 4 <= pw <= 65536 && avail <= 4096
+    &&& avail * pw > 2 * (nf * (pw - 1))
+    &&& oblen - no >= avail
+}
+
+/// Control state of one minor scavenge: the capacity accounting of
+/// `scavenge::cap_ok` and the scan cursor of the spare chain.
+pub struct Ctl {
+    /// The first spare page's index: the old pages at entry.
+    pub lo: usize,
+    /// Words of the copy budget left.
+    pub bl: usize,
+    /// The spare chain's scan cursor: everything on the spare pages
+    /// `lo..ch_pg` and below `ch_off` on `ch_pg` is scanned.
+    pub ch_pg: usize,
+    pub ch_off: usize,
+    /// The copy budget (words) and the spares handed over.
+    pub bud: Ghost<int>,
+    pub nsp: Ghost<int>,
+}
+
+pub open spec fn ctl_ok(t: Ctl, no: int, ou: Seq<usize>, avail: int, pw: int, oblen: int) -> bool {
+    &&& t.bl <= t.bud@
+    &&& cap_ok(no, t.lo as int, ou, avail, t.nsp@, pw, t.bud@ - t.bl, t.bud@, oblen)
+    &&& t.lo <= t.ch_pg <= no
+    &&& (t.ch_pg < no ==> t.ch_off <= ou[t.ch_pg as int])
+    &&& (t.ch_pg == no ==> t.ch_off == 0)
 }
 
 /// Decodes `(size, lo, hi)` of a well-formed Toit object header at `(pg, off)`
@@ -232,6 +279,7 @@ pub fn scav_forward<S: OldPageSource>(
     runs: &mut [FreeRun], nruns: &mut usize, tail_pg: &mut usize,
     segs: &mut [Seg; MAX_SEGS], seg_cnt: &mut usize, scan_seg: usize,
     src: &mut S,
+    ctl: &mut Ctl,
     Tracked(ro): Tracked<&Ro>,
     Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
     Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
@@ -249,6 +297,7 @@ pub fn scav_forward<S: OldPageSource>(
         runs_ok(old(runs)@, *old(nruns) as int, old(old_used)@, *old(no) as int),
         segs_ok(old(segs)@, *old(seg_cnt) as int, scan_seg as int, old(old_used)@, *old(no) as int, c.pw as int),
         old(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*old(ctl), *old(no) as int, old(old_used)@, old(src).avail(), c.pw as int, old(old_bases).len() as int),
     ensures
         fp_init(*c, *final(fp)),
         op_init(c.base, final(old_bases)@, *final(no) as int, c.pw as int, *final(op)),
@@ -260,6 +309,8 @@ pub fn scav_forward<S: OldPageSource>(
         segs_ok(final(segs)@, *final(seg_cnt) as int, scan_seg as int, final(old_used)@, *final(no) as int, c.pw as int),
         segs_grows(old(segs)@, *old(seg_cnt) as int, final(segs)@, *final(seg_cnt) as int),
         final(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*final(ctl), *final(no) as int, final(old_used)@, final(src).avail(), c.pw as int, final(old_bases).len() as int),
+        ctl_frame(*old(ctl), *final(ctl)),
 {
     proof { lemma_w(); }
     if (w & 1) == 0 {
@@ -276,7 +327,8 @@ pub fn scav_forward<S: OldPageSource>(
     let diff = w - 1 - ys;
     let yoff = diff / W;
     if yoff >= c.pw - 1 {
-        return Some(w);
+        // A reference to a young page's last word: no object starts there.
+        return None;
     }
     let ypage = c.base.with_addr(ys);
     proof {
@@ -293,24 +345,25 @@ pub fn scav_forward<S: OldPageSource>(
     let dec = decode_obj_checked(c, ypage, yoff, c.pw - 1, Ghost(yp as int), Tracked(&*fp), Tracked(&ro.ctp));
     let (sz, _lo, _hi) = match dec {
         Some(v) => v,
-        None => return Some(w),
+        // A young reference to something that does not decode: never
+        // skipped (it would dangle once the young pages are freed).
+        None => return None,
     };
+    // Charge the copy to the budget: a well-formed young generation never
+    // copies more than its words; more means overlapping "objects".
+    if sz > ctl.bl {
+        return None;
+    }
+    ctl.bl = ctl.bl - sz;
     let prev_no = *no;
-    let alloc = old_alloc(
-        c.base, cbase, c.pw, sz, unlock_page,
+    let (opg_i, ooff_i) = old_alloc(
+        c.base, cbase, c.pw, sz, unlock_page, ctl.lo,
         old_bases, old_used, old_cards, no,
         runs, nruns, tail_pg,
         segs, seg_cnt, scan_seg,
-        src, Tracked(op), Tracked(cp),
+        src, Ghost(ctl.bud@ - ctl.bl), Ghost(ctl.bud@), Ghost(ctl.nsp@),
+        Tracked(op), Tracked(cp),
     );
-    let (opg_i, ooff_i) = match alloc {
-        Some(v) => v,
-        None => {
-            // Note: old_alloc only adds a fresh page on Some, so op_init holds on None!
-            proof { assert(*no == prev_no); }
-            return None;
-        }
-    };
     // If a fresh old page was added, zero-initialize any uninitialized words so `op_init` holds.
     if *no > prev_no {
         let new_pg = prev_no;
@@ -381,6 +434,7 @@ pub fn scav_old_page<S: OldPageSource>(
     runs: &mut [FreeRun], nruns: &mut usize, tail_pg: &mut usize,
     segs: &mut [Seg; MAX_SEGS], seg_cnt: &mut usize, scan_seg: usize,
     src: &mut S,
+    ctl: &mut Ctl,
     Tracked(ro): Tracked<&Ro>,
     Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
     Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
@@ -399,6 +453,7 @@ pub fn scav_old_page<S: OldPageSource>(
         runs_ok(old(runs)@, *old(nruns) as int, old(old_used)@, *old(no) as int),
         segs_ok(old(segs)@, *old(seg_cnt) as int, scan_seg as int, old(old_used)@, *old(no) as int, c.pw as int),
         old(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*old(ctl), *old(no) as int, old(old_used)@, old(src).avail(), c.pw as int, old(old_bases).len() as int),
     ensures
         fp_init(*c, *final(fp)),
         op_init(c.base, final(old_bases)@, *final(no) as int, c.pw as int, *final(op)),
@@ -409,6 +464,7 @@ pub fn scav_old_page<S: OldPageSource>(
         runs_ok(final(runs)@, *final(nruns) as int, final(old_used)@, *final(no) as int),
         segs_ok(final(segs)@, *final(seg_cnt) as int, scan_seg as int, final(old_used)@, *final(no) as int, c.pw as int),
         final(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*final(ctl), *final(no) as int, final(old_used)@, final(src).avail(), c.pw as int, final(old_bases).len() as int),
 {
     proof { lemma_w(); }
     if old_page_clean(cbase, old_cards, *no, c.pw, p, Tracked(&*cp)) {
@@ -442,6 +498,7 @@ pub fn scav_old_page<S: OldPageSource>(
             runs_ok(runs@, *nruns as int, old_used@, *no as int),
             segs_ok(segs@, *seg_cnt as int, scan_seg as int, old_used@, *no as int, c.pw as int),
             src.src_inv(c.base, cbase, c.pw as int),
+            ctl_ok(*ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
         decreases orig_used - o,
     {
         proof {
@@ -454,7 +511,8 @@ pub fn scav_old_page<S: OldPageSource>(
         } else if hd == frw {
             // O(1) FreeListRegion skip!
             if o + 1 >= orig_used {
-                break;
+                // A free region needs its length word: a malformed page.
+                return false;
             }
             proof {
                 assert((o + 1) * W <= c.pw * W) by (nonlinear_arith) requires o + 1 <= c.pw, W > 0;
@@ -463,14 +521,15 @@ pub fn scav_old_page<S: OldPageSource>(
             let bytes = rd(page, o + 1, Ghost((p as int, o + 1)), Tracked(&*op));
             let skip = bytes / W;
             if skip < FREE_REGION_MIN_WORDS || skip > orig_used - o {
-                break;
+                return false;
             }
             o = o + skip;
         } else {
             let dec = decode_obj_checked(c, page, o, orig_used, Ghost(p as int), Tracked(&*op), Tracked(&ro.ctp));
             let (sz, lo, hi) = match dec {
                 Some(v) => v,
-                None => break,
+                // Never skip the rest of a dirty page: a malformed page aborts.
+                None => return false,
             };
             let q = o / CARD_WORDS;
             proof {
@@ -499,6 +558,7 @@ pub fn scav_old_page<S: OldPageSource>(
                         runs_ok(runs@, *nruns as int, old_used@, *no as int),
                         segs_ok(segs@, *seg_cnt as int, scan_seg as int, old_used@, *no as int, c.pw as int),
                         src.src_inv(c.base, cbase, c.pw as int),
+                        ctl_ok(*ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
                     decreases hi - si,
                 {
                     let slot_off = o + si;
@@ -513,7 +573,7 @@ pub fn scav_old_page<S: OldPageSource>(
                         old_bases, old_used, old_cards, no,
                         runs, nruns, tail_pg,
                         segs, seg_cnt, scan_seg,
-                        src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
+                        src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
                     );
                     proof {
                         lemma_old_grows_trans(ob0, ou0, oc0, n0, ob1, ou1, oc1, n1, old_bases@, old_used@, old_cards@, *no as int);
@@ -563,6 +623,7 @@ pub fn scav_roots<S: OldPageSource>(
     runs: &mut [FreeRun], nruns: &mut usize, tail_pg: &mut usize,
     segs: &mut [Seg; MAX_SEGS], seg_cnt: &mut usize, scan_seg: usize,
     src: &mut S,
+    ctl: &mut Ctl,
     Tracked(ro): Tracked<&Ro>,
     Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
     Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
@@ -581,6 +642,7 @@ pub fn scav_roots<S: OldPageSource>(
         runs_ok(old(runs)@, *old(nruns) as int, old(old_used)@, *old(no) as int),
         segs_ok(old(segs)@, *old(seg_cnt) as int, scan_seg as int, old(old_used)@, *old(no) as int, c.pw as int),
         old(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*old(ctl), *old(no) as int, old(old_used)@, old(src).avail(), c.pw as int, old(old_bases).len() as int),
         rptr@.addr + rlen * W <= usize::MAX,
         roots_init(*old(rp), rptr, rlen as int),
     ensures
@@ -593,6 +655,7 @@ pub fn scav_roots<S: OldPageSource>(
         runs_ok(final(runs)@, *final(nruns) as int, final(old_used)@, *final(no) as int),
         segs_ok(final(segs)@, *final(seg_cnt) as int, scan_seg as int, final(old_used)@, *final(no) as int, c.pw as int),
         final(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*final(ctl), *final(no) as int, final(old_used)@, final(src).avail(), c.pw as int, final(old_bases).len() as int),
         roots_init(*final(rp), rptr, rlen as int),
 {
     proof { lemma_w(); }
@@ -613,6 +676,7 @@ pub fn scav_roots<S: OldPageSource>(
             runs_ok(runs@, *nruns as int, old_used@, *no as int),
             segs_ok(segs@, *seg_cnt as int, scan_seg as int, old_used@, *no as int, c.pw as int),
             src.src_inv(c.base, cbase, c.pw as int),
+            ctl_ok(*ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
             rptr@.addr + rlen * W <= usize::MAX, i <= rlen,
             roots_init(*rp, rptr, rlen as int),
         decreases rlen - i,
@@ -628,7 +692,7 @@ pub fn scav_roots<S: OldPageSource>(
             old_bases, old_used, old_cards, no,
             runs, nruns, tail_pg,
             segs, seg_cnt, scan_seg,
-            src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
+            src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
         );
         proof {
             lemma_old_grows_trans(ob0, ou0, oc0, n0, ob1, ou1, oc1, n1, old_bases@, old_used@, old_cards@, *no as int);
@@ -652,18 +716,157 @@ pub fn scav_roots<S: OldPageSource>(
     true
 }
 
-/// Cheney scan drain of promoted segments `segs[*scan_seg .. *seg_cnt]`.
-/// Only reuses `FreeRun`s on pages `< unlock_page`. Resets `*scan_seg = 0`
-/// and `*seg_cnt = 0` once fully drained so the fixed segment queue never
-/// fills up across many scattered free runs.
-/// Bounded fuel guarantees panic-free termination since every promoted object
-/// consumes at least 1 word in young space.
+/// `Ctl`'s fields other than the copy budget left are unchanged.
+pub open spec fn ctl_frame(a: Ctl, b: Ctl) -> bool {
+    &&& a.lo == b.lo && a.ch_pg == b.ch_pg && a.ch_off == b.ch_off
+    &&& a.bud == b.bud && a.nsp == b.nsp
+}
+
+/// Forwards the reference slots `[lo, hi)` of the promoted object at
+/// `(pg, off)` in place (Cheney scan of one object).
+fn scav_slots<S: OldPageSource>(
+    c: &Ctx, cbase: *mut u8, unlock_page: usize, pg: usize, off: usize, lo: usize, hi: usize,
+    old_bases: &mut [usize], old_used: &mut [usize], old_cards: &mut [usize], no: &mut usize,
+    runs: &mut [FreeRun], nruns: &mut usize, tail_pg: &mut usize,
+    segs: &mut [Seg; MAX_SEGS], seg_cnt: &mut usize, scan_seg: usize,
+    src: &mut S,
+    ctl: &mut Ctl,
+    Tracked(ro): Tracked<&Ro>,
+    Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+    Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
+    Tracked(cp): Tracked<&mut Map<(int, int), PointsTo<u8>>>,
+) -> (ok: bool)
+    requires
+        ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp),
+        fp_init(*c, *old(fp)),
+        op_init(c.base, old(old_bases)@, *old(no) as int, c.pw as int, *old(op)),
+        old_cards_shape(cbase, old(old_cards)@, *old(no) as int, c.pw as int, *old(cp)),
+        *old(no) <= old(old_bases).len(),
+        old(old_used).len() == old(old_bases).len(),
+        old(old_cards).len() == old(old_bases).len(),
+        forall|p: int| 0 <= p < *old(no) ==> #[trigger] old(old_used)[p] <= c.pw - 1,
+        runs_ok(old(runs)@, *old(nruns) as int, old(old_used)@, *old(no) as int),
+        segs_ok(old(segs)@, *old(seg_cnt) as int, scan_seg as int, old(old_used)@, *old(no) as int, c.pw as int),
+        old(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*old(ctl), *old(no) as int, old(old_used)@, old(src).avail(), c.pw as int, old(old_bases).len() as int),
+        pg < *old(no), lo <= hi, off + hi <= old(old_used)[pg as int],
+    ensures
+        fp_init(*c, *final(fp)),
+        op_init(c.base, final(old_bases)@, *final(no) as int, c.pw as int, *final(op)),
+        old_cards_shape(cbase, final(old_cards)@, *final(no) as int, c.pw as int, *final(cp)),
+        old_grows(old(old_bases)@, old(old_used)@, old(old_cards)@, *old(no) as int,
+                  final(old_bases)@, final(old_used)@, final(old_cards)@, *final(no) as int),
+        forall|p: int| 0 <= p < *final(no) ==> #[trigger] final(old_used)[p] <= c.pw - 1,
+        runs_ok(final(runs)@, *final(nruns) as int, final(old_used)@, *final(no) as int),
+        segs_ok(final(segs)@, *final(seg_cnt) as int, scan_seg as int, final(old_used)@, *final(no) as int, c.pw as int),
+        segs_grows(old(segs)@, *old(seg_cnt) as int, final(segs)@, *final(seg_cnt) as int),
+        final(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*final(ctl), *final(no) as int, final(old_used)@, final(src).avail(), c.pw as int, final(old_bases).len() as int),
+        ctl_frame(*old(ctl), *final(ctl)),
+{
+    proof { lemma_w(); }
+    let ghost n0 = *no as int;
+    let ghost ob0 = old_bases@;
+    let ghost oc0 = old_cards@;
+    let ghost ou0 = old_used@;
+    let ghost sg0 = segs@;
+    let ghost sc0 = *seg_cnt as int;
+    let ghost ctl0 = *ctl;
+    let s = old_bases[pg];
+    let page = c.base.with_addr(s);
+    let mut si = lo;
+    while si < hi
+        invariant
+            ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp),
+            fp_init(*c, *fp),
+            op_init(c.base, old_bases@, *no as int, c.pw as int, *op),
+            old_cards_shape(cbase, old_cards@, *no as int, c.pw as int, *cp),
+            n0 == *old(no), ob0 == old(old_bases)@, oc0 == old(old_cards)@, ou0 == old(old_used)@,
+            sg0 == old(segs)@, sc0 == *old(seg_cnt), ctl0 == *old(ctl),
+            old_grows(ob0, ou0, oc0, n0, old_bases@, old_used@, old_cards@, *no as int),
+            segs_grows(sg0, sc0, segs@, *seg_cnt as int),
+            forall|k: int| 0 <= k < *no ==> #[trigger] old_used[k] <= c.pw - 1,
+            runs_ok(runs@, *nruns as int, old_used@, *no as int),
+            segs_ok(segs@, *seg_cnt as int, scan_seg as int, old_used@, *no as int, c.pw as int),
+            src.src_inv(c.base, cbase, c.pw as int),
+            ctl_ok(*ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
+            ctl_frame(ctl0, *ctl),
+            pg < n0, s == old_bases[pg as int], page == c.base.with_addr(s),
+            off + hi <= old_used[pg as int], lo <= si <= hi,
+        decreases hi - si,
+    {
+        let slot_off = off + si;
+        proof {
+            assert(slot_off * W <= c.pw * W) by (nonlinear_arith) requires slot_off <= c.pw, W > 0;
+            assert(wperm_ok(*op, (pg as int, slot_off as int), page, slot_off as int));
+        }
+        let w = rd(page, slot_off, Ghost((pg as int, slot_off as int)), Tracked(&*op));
+        let ghost (ob1, ou1, oc1, n1, sg1, sc1) = (old_bases@, old_used@, old_cards@, *no as int, segs@, *seg_cnt as int);
+        let nw = scav_forward(
+            c, cbase, w, unlock_page,
+            old_bases, old_used, old_cards, no,
+            runs, nruns, tail_pg,
+            segs, seg_cnt, scan_seg,
+            src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
+        );
+        proof {
+            lemma_old_grows_trans(ob0, ou0, oc0, n0, ob1, ou1, oc1, n1, old_bases@, old_used@, old_cards@, *no as int);
+            lemma_segs_grows_trans(sg0, sc0, sg1, sc1, segs@, *seg_cnt as int);
+        }
+        let nw = match nw {
+            Some(v) => v,
+            None => return false,
+        };
+        proof {
+            assert(old_bases[pg as int] == s);
+            assert(page == c.base.with_addr(old_bases[pg as int]));
+        }
+        if nw != w {
+            proof {
+                assert(slot_off * W <= c.pw * W) by (nonlinear_arith) requires slot_off <= c.pw, W > 0;
+                assert(wperm_ok(*op, (pg as int, slot_off as int), page, slot_off as int));
+            }
+            let ghost op_prev = *op;
+            wr(page, slot_off, nw, Ghost((pg as int, slot_off as int)), Tracked(op));
+            proof {
+                assert forall|i: int, k: int| 0 <= i < *no && 0 <= k < c.pw implies
+                    #[trigger] wperm_ok(*op, (i, k), c.base.with_addr(old_bases[i]), k)
+                    && op[(i, k)].is_init() by {
+                    assert(wperm_ok(op_prev, (i, k), c.base.with_addr(old_bases[i]), k));
+                    assert(op_prev[(i, k)].is_init());
+                }
+            }
+        }
+        si = si + 1;
+    }
+    true
+}
+
+proof fn lemma_segs_grows_trans(s0: Seq<Seg>, c0: int, s1: Seq<Seg>, c1: int, s2: Seq<Seg>, c2: int)
+    requires segs_grows(s0, c0, s1, c1), segs_grows(s1, c1, s2, c2),
+    ensures segs_grows(s0, c0, s2, c2),
+{
+    assert forall|q: int| 0 <= q < c0 implies
+        (#[trigger] s2[q]).page == s0[q].page && s2[q].off == s0[q].off && s2[q].end >= s0[q].end by {
+        assert(s1[q].page == s0[q].page);
+    }
+}
+
+/// Cheney scan drain: the promoted segments `segs[*scan_seg .. *seg_cnt]`
+/// and the spare chain after its cursor (`Ctl::ch_pg`, `Ctl::ch_off`),
+/// until both are empty. Only reuses `FreeRun`s on pages `< unlock_page`.
+/// Resets `*scan_seg = 0` and `*seg_cnt = 0` once fully drained so the
+/// fixed segment queue never fills up across many scattered free runs.
+/// Returns false (abort) on an object that does not decode, or when its
+/// fuel (four times the young words, more than a well-formed young
+/// generation needs) is used up with work left: nothing is skipped.
 pub fn scav_drain<S: OldPageSource>(
     c: &Ctx, cbase: *mut u8, unlock_page: usize,
     old_bases: &mut [usize], old_used: &mut [usize], old_cards: &mut [usize], no: &mut usize,
     runs: &mut [FreeRun], nruns: &mut usize, tail_pg: &mut usize,
     segs: &mut [Seg; MAX_SEGS], seg_cnt: &mut usize, scan_seg: &mut usize,
     src: &mut S,
+    ctl: &mut Ctl,
     Tracked(ro): Tracked<&Ro>,
     Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
     Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
@@ -681,6 +884,7 @@ pub fn scav_drain<S: OldPageSource>(
         runs_ok(old(runs)@, *old(nruns) as int, old(old_used)@, *old(no) as int),
         segs_ok(old(segs)@, *old(seg_cnt) as int, *old(scan_seg) as int, old(old_used)@, *old(no) as int, c.pw as int),
         old(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*old(ctl), *old(no) as int, old(old_used)@, old(src).avail(), c.pw as int, old(old_bases).len() as int),
     ensures
         fp_init(*c, *final(fp)),
         op_init(c.base, final(old_bases)@, *final(no) as int, c.pw as int, *final(op)),
@@ -691,20 +895,21 @@ pub fn scav_drain<S: OldPageSource>(
         runs_ok(final(runs)@, *final(nruns) as int, final(old_used)@, *final(no) as int),
         segs_ok(final(segs)@, *final(seg_cnt) as int, *final(scan_seg) as int, final(old_used)@, *final(no) as int, c.pw as int),
         final(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*final(ctl), *final(no) as int, final(old_used)@, final(src).avail(), c.pw as int, final(old_bases).len() as int),
+        ok ==> *final(scan_seg) == 0 && *final(seg_cnt) == 0,
 {
     proof { lemma_w(); }
     let ghost n0 = *no as int;
     let ghost ob0 = old_bases@;
     let ghost oc0 = old_cards@;
     let ghost ou0 = old_used@;
-    // Upper bound on total promoted words (every promoted object came from young space `c.nf * c.pw`).
-    let mut fuel: usize = if c.nf <= 0x10_0000 && c.pw <= 0x10_0000 {
-        c.nf.saturating_mul(c.pw).saturating_add(4 * MAX_SEGS)
-    } else {
-        usize::MAX
-    };
+    // Every promoted object came from the young space (`c.nf * c.pw` words)
+    // and is scanned once; segments and spare pages add at most one step
+    // each per object.
+    let mut fuel: usize = c.nf.saturating_mul(c.pw).saturating_mul(4).saturating_add(4 * MAX_SEGS + 8);
+    let mut idle = false;
 
-    while *scan_seg < *seg_cnt && fuel > 0
+    while fuel > 0 && !idle
         invariant
             ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp),
             fp_init(*c, *fp),
@@ -716,49 +921,21 @@ pub fn scav_drain<S: OldPageSource>(
             runs_ok(runs@, *nruns as int, old_used@, *no as int),
             segs_ok(segs@, *seg_cnt as int, *scan_seg as int, old_used@, *no as int, c.pw as int),
             src.src_inv(c.base, cbase, c.pw as int),
+            ctl_ok(*ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
+            idle ==> *scan_seg == *seg_cnt,
         decreases fuel,
     {
-        let cur_idx = *scan_seg;
-        proof { lemma_seg_mask(cur_idx); }
-        let cur_m = cur_idx & (MAX_SEGS - 1);
         fuel = fuel - 1;
-        let ghost fuel_after_dec = fuel;
-        let pg = segs[cur_m].page;
-        let mut off = segs[cur_m].off;
-        // Note: `segs[cur_idx].end` may grow while scanning if `cur_idx == *seg_cnt - 1`
-        // and new promotions coalesce onto its tail!
-        while off < segs[cur_m].end && fuel > 0
-            invariant
-                ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp),
-                fp_init(*c, *fp),
-                op_init(c.base, old_bases@, *no as int, c.pw as int, *op),
-                old_cards_shape(cbase, old_cards@, *no as int, c.pw as int, *cp),
-                n0 == *old(no), ob0 == old(old_bases)@, oc0 == old(old_cards)@, ou0 == old(old_used)@,
-                old_grows(ob0, ou0, oc0, n0, old_bases@, old_used@, old_cards@, *no as int),
-                forall|k: int| 0 <= k < *no ==> #[trigger] old_used[k] <= c.pw - 1,
-                runs_ok(runs@, *nruns as int, old_used@, *no as int),
-                segs_ok(segs@, *seg_cnt as int, *scan_seg as int, old_used@, *no as int, c.pw as int),
-                src.src_inv(c.base, cbase, c.pw as int),
-                cur_idx == *scan_seg, cur_idx < *seg_cnt, cur_m == cur_idx,
-                pg == segs[cur_idx as int].page, pg < *no,
-                off <= segs[cur_idx as int].end,
-                fuel <= fuel_after_dec,
-            decreases fuel,
-        {
-            fuel = fuel - 1;
-            let end_now = segs[cur_m].end;
-            if pg >= old_bases.len() {
-                break;
-            }
-            let s = old_bases[pg];
-            let page = c.base.with_addr(s);
-            let dec = decode_obj_checked(c, page, off, end_now, Ghost(pg as int), Tracked(&*op), Tracked(&ro.ctp));
-            let (sz, lo, hi) = match dec {
-                Some(v) => v,
-                None => break,
-            };
-            let mut si = lo;
-            while si < hi
+        if *scan_seg < *seg_cnt {
+            let cur_idx = *scan_seg;
+            proof { lemma_seg_mask(cur_idx); }
+            let cur_m = cur_idx & (MAX_SEGS - 1);
+            let pg = segs[cur_m].page;
+            let mut off = segs[cur_m].off;
+            let ghost fuel0 = fuel;
+            // Note: `segs[cur_idx].end` may grow while scanning if `cur_idx == *seg_cnt - 1`
+            // and new promotions coalesce onto its tail!
+            while off < segs[cur_m].end && fuel > 0
                 invariant
                     ctx_ok(*c), fpages_ok(*c), ftab_ok(*c, ro.ftp), ctab_ok(*c, ro.ctp),
                     fp_init(*c, *fp),
@@ -770,67 +947,103 @@ pub fn scav_drain<S: OldPageSource>(
                     runs_ok(runs@, *nruns as int, old_used@, *no as int),
                     segs_ok(segs@, *seg_cnt as int, *scan_seg as int, old_used@, *no as int, c.pw as int),
                     src.src_inv(c.base, cbase, c.pw as int),
-                    cur_idx == *scan_seg, cur_idx < *seg_cnt,
-                    pg == segs[cur_idx as int].page, pg < *no, s == old_bases[pg as int], page == c.base.with_addr(s),
-                    off + sz <= segs[cur_idx as int].end,
-                    lo <= si <= hi, hi <= sz,
-                decreases hi - si,
+                    ctl_ok(*ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
+                    cur_idx == *scan_seg, cur_idx < *seg_cnt, cur_m == cur_idx,
+                    pg == segs[cur_idx as int].page, pg < *no,
+                    off <= segs[cur_idx as int].end,
+                    fuel <= fuel0,
+                decreases fuel,
             {
-                let slot_off = off + si;
-                proof {
-                    assert(slot_off * W <= c.pw * W) by (nonlinear_arith) requires slot_off <= c.pw, W > 0;
-                    assert(wperm_ok(*op, (pg as int, slot_off as int), page, slot_off as int));
-                }
-                let w = rd(page, slot_off, Ghost((pg as int, slot_off as int)), Tracked(&*op));
-                let ghost (ob1, ou1, oc1, n1) = (old_bases@, old_used@, old_cards@, *no as int);
-                let nw = scav_forward(
-                    c, cbase, w, unlock_page,
-                    old_bases, old_used, old_cards, no,
-                    runs, nruns, tail_pg,
-                    segs, seg_cnt, *scan_seg,
-                    src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
-                );
-                proof {
-                    lemma_old_grows_trans(ob0, ou0, oc0, n0, ob1, ou1, oc1, n1, old_bases@, old_used@, old_cards@, *no as int);
-                }
-                let nw = match nw {
+                fuel = fuel - 1;
+                let end_now = segs[cur_m].end;
+                let s = old_bases[pg];
+                let page = c.base.with_addr(s);
+                let dec = decode_obj_checked(c, page, off, end_now, Ghost(pg as int), Tracked(&*op), Tracked(&ro.ctp));
+                let (sz, lo, hi) = match dec {
                     Some(v) => v,
                     None => return false,
                 };
+                let ghost (ob1, ou1, oc1, n1, sg1, sc1) = (old_bases@, old_used@, old_cards@, *no as int, segs@, *seg_cnt as int);
+                let ok = scav_slots(
+                    c, cbase, unlock_page, pg, off, lo, hi,
+                    old_bases, old_used, old_cards, no,
+                    runs, nruns, tail_pg,
+                    segs, seg_cnt, *scan_seg,
+                    src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
+                );
                 proof {
-                    assert(old_bases[pg as int] == s);
-                    assert(page == c.base.with_addr(old_bases[pg as int]));
+                    lemma_old_grows_trans(ob0, ou0, oc0, n0, ob1, ou1, oc1, n1, old_bases@, old_used@, old_cards@, *no as int);
+                    assert(segs[cur_idx as int].page == sg1[cur_idx as int].page);
                 }
-                if nw != w {
-                    proof {
-                        assert(slot_off * W <= c.pw * W) by (nonlinear_arith) requires slot_off <= c.pw, W > 0;
-                        assert(wperm_ok(*op, (pg as int, slot_off as int), page, slot_off as int));
-                    }
-                    let ghost op_prev = *op;
-                    wr(page, slot_off, nw, Ghost((pg as int, slot_off as int)), Tracked(op));
-                    proof {
-                        assert forall|i: int, k: int| 0 <= i < *no && 0 <= k < c.pw implies
-                            #[trigger] wperm_ok(*op, (i, k), c.base.with_addr(old_bases[i]), k)
-                            && op[(i, k)].is_init() by {
-                            assert(wperm_ok(op_prev, (i, k), c.base.with_addr(old_bases[i]), k));
-                            assert(op_prev[(i, k)].is_init());
-                        }
-                    }
+                if !ok {
+                    return false;
                 }
-                si = si + 1;
+                off = off + sz;
             }
-            off = off + sz;
-        }
-        *scan_seg = cur_idx + 1;
-        if fuel > 0 {
-            fuel = fuel - 1;
+            if off < segs[cur_m].end {
+                // Fuel used up in the middle of a segment.
+                return false;
+            }
+            *scan_seg = cur_idx + 1;
+        } else {
+            // The spare chain.
+            let cpg = ctl.ch_pg;
+            if cpg < *no {
+                let u = old_used[cpg];
+                let coff = ctl.ch_off;
+                if coff < u {
+                    let s = old_bases[cpg];
+                    let page = c.base.with_addr(s);
+                    let dec = decode_obj_checked(c, page, coff, u, Ghost(cpg as int), Tracked(&*op), Tracked(&ro.ctp));
+                    let (sz, lo, hi) = match dec {
+                        Some(v) => v,
+                        None => return false,
+                    };
+                    let ghost (ob1, ou1, oc1, n1) = (old_bases@, old_used@, old_cards@, *no as int);
+                    let ghost ctl1 = *ctl;
+                    let ok = scav_slots(
+                        c, cbase, unlock_page, cpg, coff, lo, hi,
+                        old_bases, old_used, old_cards, no,
+                        runs, nruns, tail_pg,
+                        segs, seg_cnt, *scan_seg,
+                        src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
+                    );
+                    proof {
+                        lemma_old_grows_trans(ob0, ou0, oc0, n0, ob1, ou1, oc1, n1, old_bases@, old_used@, old_cards@, *no as int);
+                    }
+                    if !ok {
+                        return false;
+                    }
+                    proof {
+                        assert(ctl.ch_pg == cpg && ctl.ch_off == coff);
+                        assert(old_used[cpg as int] >= ou1[cpg as int]);
+                    }
+                    ctl.ch_off = coff + sz;
+                } else if cpg + 1 < *no {
+                    ctl.ch_pg = cpg + 1;
+                    ctl.ch_off = 0;
+                } else {
+                    idle = true;
+                }
+            } else {
+                idle = true;
+            }
         }
     }
-    // Reset queue once drained so subsequent passes (weak maps / finalizers) have full MAX_SEGS capacity.
-    if *scan_seg == *seg_cnt {
-        *scan_seg = 0;
-        *seg_cnt = 0;
+    if !idle {
+        // Fuel used up: abort unless nothing is left.
+        if *scan_seg < *seg_cnt {
+            return false;
+        }
+        let cpg = ctl.ch_pg;
+        if cpg < *no {
+            if ctl.ch_off < old_used[cpg] || cpg + 1 < *no {
+                return false;
+            }
+        }
     }
+    *scan_seg = 0;
+    *seg_cnt = 0;
     true
 }
 
@@ -1199,6 +1412,7 @@ pub fn scav_weak_pass<S: OldPageSource>(
     runs: &mut [FreeRun], nruns: &mut usize, tail_pg: &mut usize,
     segs: &mut [Seg; MAX_SEGS], seg_cnt: &mut usize, scan_seg: &mut usize,
     src: &mut S,
+    ctl: &mut Ctl,
     Tracked(ro): Tracked<&Ro>,
     Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
     Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
@@ -1217,6 +1431,7 @@ pub fn scav_weak_pass<S: OldPageSource>(
         runs_ok(old(runs)@, *old(nruns) as int, old(old_used)@, *old(no) as int),
         segs_ok(old(segs)@, *old(seg_cnt) as int, *old(scan_seg) as int, old(old_used)@, *old(no) as int, c.pw as int),
         old(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*old(ctl), *old(no) as int, old(old_used)@, old(src).avail(), c.pw as int, old(old_bases).len() as int),
         ncb <= nn,
         nodes_mem(*old(np), nptr, nn as int),
         forall|q: int| 0 <= q < 6 * nn ==> #[trigger] old(np)[q].is_init(),
@@ -1230,6 +1445,7 @@ pub fn scav_weak_pass<S: OldPageSource>(
         runs_ok(final(runs)@, *final(nruns) as int, final(old_used)@, *final(no) as int),
         segs_ok(final(segs)@, *final(seg_cnt) as int, *final(scan_seg) as int, final(old_used)@, *final(no) as int, c.pw as int),
         final(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*final(ctl), *final(no) as int, final(old_used)@, final(src).avail(), c.pw as int, final(old_bases).len() as int),
         nodes_mem(*final(np), nptr, nn as int),
         forall|q: int| 0 <= q < 6 * nn ==> #[trigger] final(np)[q].is_init(),
 {
@@ -1251,6 +1467,7 @@ pub fn scav_weak_pass<S: OldPageSource>(
             runs_ok(runs@, *nruns as int, old_used@, *no as int),
             segs_ok(segs@, *seg_cnt as int, *scan_seg as int, old_used@, *no as int, c.pw as int),
             src.src_inv(c.base, cbase, c.pw as int),
+            ctl_ok(*ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
             m <= ncb, ncb <= nn,
             nodes_mem(*np, nptr, nn as int),
             forall|q: int| 0 <= q < 6 * nn ==> #[trigger] np[q].is_init(),
@@ -1287,14 +1504,21 @@ pub fn scav_weak_pass<S: OldPageSource>(
             if dst != 0 {
                 let zapped = scav_zap_backing(c, bk, Tracked(ro), Tracked(fp));
                 let ghost (ob1, ou1, oc1, n1) = (old_bases@, old_used@, old_cards@, *no as int);
-                let ix2 = scav_forward(c, cbase, ix, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+                let ix2 = scav_forward(c, cbase, ix, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
                 proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob1, ou1, oc1, n1, old_bases@, old_used@, old_cards@, *no as int); }
                 let ix2 = match ix2 { Some(v) => v, None => return false };
                 let ghost (ob2, ou2, oc2, n2) = (old_bases@, old_used@, old_cards@, *no as int);
-                let bk2 = scav_forward(c, cbase, bk, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+                let bk2 = scav_forward(c, cbase, bk, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
                 proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob2, ou2, oc2, n2, old_bases@, old_used@, old_cards@, *no as int); }
                 let bk2 = match bk2 { Some(v) => v, None => return false };
                 let opg = find_old_page(old_bases, *no, c.pw, dst);
+                // The forwarded map must be on an old page with its fields: else abort.
+                if opg >= *no || opg >= old_bases.len() {
+                    return false;
+                }
+                if dst <= old_bases[opg] || (dst - 1 - old_bases[opg]) / W + 5 > c.pw - 1 {
+                    return false;
+                }
                 if opg < *no && opg < old_bases.len() {
                     let os = old_bases[opg];
                     if dst > os {
@@ -1320,7 +1544,7 @@ pub fn scav_weak_pass<S: OldPageSource>(
                     }
                 }
                 let ghost (ob3, ou3, oc3, n3) = (old_bases@, old_used@, old_cards@, *no as int);
-                let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+                let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
                 proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob3, ou3, oc3, n3, old_bases@, old_used@, old_cards@, *no as int); }
                 if !drained {
                     return false;
@@ -1360,6 +1584,7 @@ pub fn scav_fin_pass<S: OldPageSource>(
     runs: &mut [FreeRun], nruns: &mut usize, tail_pg: &mut usize,
     segs: &mut [Seg; MAX_SEGS], seg_cnt: &mut usize, scan_seg: &mut usize,
     src: &mut S,
+    ctl: &mut Ctl,
     Tracked(ro): Tracked<&Ro>,
     Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
     Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
@@ -1378,6 +1603,7 @@ pub fn scav_fin_pass<S: OldPageSource>(
         runs_ok(old(runs)@, *old(nruns) as int, old(old_used)@, *old(no) as int),
         segs_ok(old(segs)@, *old(seg_cnt) as int, *old(scan_seg) as int, old(old_used)@, *old(no) as int, c.pw as int),
         old(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*old(ctl), *old(no) as int, old(old_used)@, old(src).avail(), c.pw as int, old(old_bases).len() as int),
         ncb <= nn,
         nodes_mem(*old(np), nptr, nn as int),
         forall|q: int| 0 <= q < 6 * nn ==> #[trigger] old(np)[q].is_init(),
@@ -1391,6 +1617,7 @@ pub fn scav_fin_pass<S: OldPageSource>(
         runs_ok(final(runs)@, *final(nruns) as int, final(old_used)@, *final(no) as int),
         segs_ok(final(segs)@, *final(seg_cnt) as int, *final(scan_seg) as int, final(old_used)@, *final(no) as int, c.pw as int),
         final(src).src_inv(c.base, cbase, c.pw as int),
+        ctl_ok(*final(ctl), *final(no) as int, final(old_used)@, final(src).avail(), c.pw as int, final(old_bases).len() as int),
         nodes_mem(*final(np), nptr, nn as int),
 {
     proof { lemma_w(); }
@@ -1412,6 +1639,7 @@ pub fn scav_fin_pass<S: OldPageSource>(
             runs_ok(runs@, *nruns as int, old_used@, *no as int),
             segs_ok(segs@, *seg_cnt as int, *scan_seg as int, old_used@, *no as int, c.pw as int),
             src.src_inv(c.base, cbase, c.pw as int),
+            ctl_ok(*ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
             i <= nn, ncb <= nn,
             nodes_mem(*np, nptr, nn as int),
             forall|q: int| 0 <= q < 6 * nn ==> #[trigger] np[q].is_init(),
@@ -1437,27 +1665,27 @@ pub fn scav_fin_pass<S: OldPageSource>(
                     old_bases, old_used, old_cards, no,
                     runs, nruns, tail_pg,
                     segs, seg_cnt, *scan_seg,
-                    src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
+                    src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
                 );
                 proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob_it, ou_it, oc_it, n_it, old_bases@, old_used@, old_cards@, *no as int); }
                 l2 = match fl { Some(v) => v, None => return false };
                 let ghost (ob2, ou2, oc2, n2) = (old_bases@, old_used@, old_cards@, *no as int);
-                let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+                let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
                 proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob2, ou2, oc2, n2, old_bases@, old_used@, old_cards@, *no as int); }
                 if !drained {
                     return false;
                 }
             }
         } else if i < ncb && kind == KIND_TOIT_QUEUED {
-            let fk = scav_forward(c, cbase, kw, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+            let fk = scav_forward(c, cbase, kw, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
             proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob_it, ou_it, oc_it, n_it, old_bases@, old_used@, old_cards@, *no as int); }
             k2 = match fk { Some(v) => v, None => return false };
             let ghost (ob2, ou2, oc2, n2) = (old_bases@, old_used@, old_cards@, *no as int);
-            let fl = scav_forward(c, cbase, lw, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+            let fl = scav_forward(c, cbase, lw, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
             proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob2, ou2, oc2, n2, old_bases@, old_used@, old_cards@, *no as int); }
             l2 = match fl { Some(v) => v, None => return false };
             let ghost (ob3, ou3, oc3, n3) = (old_bases@, old_used@, old_cards@, *no as int);
-            let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+            let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
             proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob3, ou3, oc3, n3, old_bases@, old_used@, old_cards@, *no as int); }
             if !drained {
                 return false;
@@ -1467,6 +1695,10 @@ pub fn scav_fin_pass<S: OldPageSource>(
             let yp = find_page(c, kw, Tracked(&ro.ftp));
             if yp < c.nf {
                 let ys = ftab_at(c, yp, Tracked(&ro.ftp));
+                if kw <= ys || (kw - 1 - ys) / W >= c.pw - 1 {
+                    // A young key that is not an object start: abort.
+                    return false;
+                }
                 if kw > ys {
                     let yoff = (kw - 1 - ys) / W;
                     if yoff < c.pw - 1 {
@@ -1480,6 +1712,11 @@ pub fn scav_fin_pass<S: OldPageSource>(
                         let hd = rd(ypage, yoff, Ghost((yp as int, yoff as int)), Tracked(&*fp));
                         if (hd & 1) == 1 {
                             let op_copy = find_old_page(old_bases, *no, c.pw, hd);
+                            if op_copy >= *no || op_copy >= old_bases.len() || hd <= old_bases[op_copy]
+                                || (hd - 1 - old_bases[op_copy]) / W >= c.pw {
+                                // A forwarded key whose copy is not on an old page: abort.
+                                return false;
+                            }
                             let mut is_active = false;
                             if op_copy < *no && op_copy < old_bases.len() {
                                 let os = old_bases[op_copy];
@@ -1499,11 +1736,11 @@ pub fn scav_fin_pass<S: OldPageSource>(
                             if is_active {
                                 k2 = hd;
                                 if i < ncb {
-                                    let fl = scav_forward(c, cbase, lw, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+                                    let fl = scav_forward(c, cbase, lw, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
                                     proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob_it, ou_it, oc_it, n_it, old_bases@, old_used@, old_cards@, *no as int); }
                                     l2 = match fl { Some(v) => v, None => return false };
                                     let ghost (ob2, ou2, oc2, n2) = (old_bases@, old_used@, old_cards@, *no as int);
-                                    let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+                                    let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
                                     proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob2, ou2, oc2, n2, old_bases@, old_used@, old_cards@, *no as int); }
                                     if !drained {
                                         return false;
@@ -1516,6 +1753,17 @@ pub fn scav_fin_pass<S: OldPageSource>(
                                 verdict = DELETE;
                             }
                         } else {
+                            // An unforwarded young key must decode (D3), and a VM key with its
+                            // finalizer bit set (a FREE candidate) must be a byte array or a
+                            // string, the only keys with external memory: else abort.
+                            match decode_obj_checked(c, ypage, yoff, c.pw - 1, Ghost(yp as int), Tracked(&*fp), Tracked(&ro.ctp)) {
+                                Some(_) => {},
+                                None => return false,
+                            }
+                            let ktag = (hd >> 1) & 15;
+                            if i >= ncb && ((hd >> 5) & 1) != 0 && ktag != BYTE_ARRAY_TAG && ktag != STRING_TAG {
+                                return false;
+                            }
                             let is_active = ((hd >> 5) & 1) != 0;
                             if !is_active {
                                 verdict = DELETE;
@@ -1531,11 +1779,11 @@ pub fn scav_fin_pass<S: OldPageSource>(
                                     }
                                 }
                                 k2 = c.null;
-                                let fl = scav_forward(c, cbase, lw, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+                                let fl = scav_forward(c, cbase, lw, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, *scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
                                 proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob_it, ou_it, oc_it, n_it, old_bases@, old_used@, old_cards@, *no as int); }
                                 l2 = match fl { Some(v) => v, None => return false };
                                 let ghost (ob2, ou2, oc2, n2) = (old_bases@, old_used@, old_cards@, *no as int);
-                                let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
+                                let drained = scav_drain(c, cbase, usize::MAX, old_bases, old_used, old_cards, no, runs, nruns, tail_pg, segs, seg_cnt, scan_seg, src, ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp));
                                 proof { lemma_old_grows_trans(ob0, ou0, oc0, n0, ob2, ou2, oc2, n2, old_bases@, old_used@, old_cards@, *no as int); }
                                 if !drained {
                                     return false;
@@ -1574,14 +1822,21 @@ pub fn scav_fin_pass<S: OldPageSource>(
     true
 }
 
-/// Top-level Verus-verified object-granular Cheney minor scavenger:
+/// Top-level object-granular Cheney minor scavenger:
+/// 0. Checks the capacity (`minor_capacity_ok`) before its first write and
+///    returns `Refused` with everything unchanged if it fails. Then dirties
+///    the running stack's card (`run_p`, `run_o`) and hides the young weak
+///    maps' index and backing fields.
 /// 1. Scans dirty old pages `0..orig_no` in place (`scav_old_page`, O(1)
 ///    `FreeListRegion` skip, unlocking each page's `FreeRun`s as it finishes).
 /// 2. Forwards VM roots (`scav_roots`, all `FreeRun`s unlocked).
-/// 3. Drains promoted segments (`scav_drain`).
-/// 4. Runs generational finalizers (`scav_fin_pass`, native `KEEP` for all
-///    old-key nodes without `KIND_TOIT_QUEUED` spoofing).
+/// 3. Drains promoted segments and the spare chain (`scav_drain`).
+/// 4. Restores the surviving young weak maps (`scav_weak_pass`) and runs
+///    the generational finalizers (`scav_fin_pass`).
 /// 5. Clears all old card bytes (`clear_old_cards`).
+/// After the pre-check the allocator cannot run out of room
+/// (`scavenge::cap_ok`); the only other exit is `Abort`, on a violated entry
+/// assumption.
 pub fn scavenge_minor<S: OldPageSource>(
     c: &Ctx, cbase: *mut u8,
     rptr: *mut usize, rlen: usize,
@@ -1590,6 +1845,7 @@ pub fn scavenge_minor<S: OldPageSource>(
     orig_used_snap: &[usize],
     runs: &mut [FreeRun], nruns: &mut usize, tail_pg: &mut usize,
     src: &mut S,
+    run_p: usize, run_o: usize,
     Tracked(ro): Tracked<&Ro>,
     Tracked(fp): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
     Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
@@ -1628,14 +1884,48 @@ pub fn scavenge_minor<S: OldPageSource>(
         final(src).src_inv(c.base, cbase, c.pw as int),
         r == ScavOutcome::Done ==> (forall|p: int, q: int| 0 <= p < *final(no) && 0 <= q < (c.pw / CARD_WORDS) as int ==>
             #[trigger] final(cp)[(p, q)].value() == 0u8),
+        // D1: refused exactly when the capacity pre-check fails, and then
+        // nothing is changed: no page word, card byte, root, node word,
+        // table entry, free run or spare page.
+        (r == ScavOutcome::Refused) == !minor_capacity_ok(c.nf as int, c.pw as int, old(src).avail(),
+                                                           old(old_bases).len() as int, *old(no) as int),
+        r == ScavOutcome::Refused ==> {
+            &&& *final(fp) == *old(fp) && *final(op) == *old(op) && *final(cp) == *old(cp)
+            &&& *final(rp) == *old(rp) && *final(np) == *old(np)
+            &&& final(old_bases)@ == old(old_bases)@ && final(old_used)@ == old(old_used)@
+            &&& final(old_cards)@ == old(old_cards)@ && *final(no) == *old(no)
+            &&& final(runs)@ == old(runs)@ && *final(nruns) == *old(nruns) && *final(tail_pg) == *old(tail_pg)
+            &&& *final(src) == *old(src)
+        },
 {
+    proof { lemma_w(); }
     let orig_no = *no;
+    // 0. The capacity pre-check, before the first write.
+    let avail = src.remaining();
+    if c.nf > 4096 || c.pw < 4 || c.pw > 65536 || avail > 4096 {
+        return ScavOutcome::Refused;
+    }
+    proof {
+        assert(c.nf * (c.pw - 1) <= 4096 * 65536) by (nonlinear_arith) requires c.nf <= 4096, 4 <= c.pw <= 65536;
+        assert(avail * c.pw <= 4096 * 65536) by (nonlinear_arith) requires avail <= 4096, c.pw <= 65536;
+    }
+    let bud = c.nf * (c.pw - 1);
+    if avail * c.pw <= 2 * bud || old_bases.len() - orig_no < avail {
+        return ScavOutcome::Refused;
+    }
+    proof {
+        assert(minor_capacity_ok(c.nf as int, c.pw as int, src.avail(), old_bases.len() as int, orig_no as int));
+    }
+    let mut ctl = Ctl { lo: orig_no, bl: bud, ch_pg: orig_no, ch_off: 0, bud: Ghost(bud as int), nsp: Ghost(avail as int) };
     let mut segs: [Seg; MAX_SEGS] = [Seg { page: 0, off: 0, end: 0 }; MAX_SEGS];
     let mut seg_cnt: usize = 0;
     let mut scan_seg: usize = 0;
     let ghost ob0 = old_bases@;
     let ghost oc0 = old_cards@;
     let ghost ou0 = old_used@;
+
+    // Dirty the running stack's old card (it is written without a barrier).
+    mark_old_card(cbase, old_cards, *no, c.pw, run_p, run_o, Tracked(cp));
 
     // 0. Hide young weak-map index/backing fields before tracing.
     scav_hide_weak_maps(c, nptr, ncb, nn, Tracked(ro), Tracked(fp), Tracked(np));
@@ -1656,7 +1946,9 @@ pub fn scavenge_minor<S: OldPageSource>(
             runs_ok(runs@, *nruns as int, old_used@, *no as int),
             segs_ok(segs@, seg_cnt as int, scan_seg as int, old_used@, *no as int, c.pw as int),
             src.src_inv(c.base, cbase, c.pw as int),
+            ctl_ok(ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
             p <= orig_no,
+            minor_capacity_ok(c.nf as int, c.pw as int, old(src).avail(), old(old_bases).len() as int, *old(no) as int),
         decreases orig_no - p,
     {
         let ghost (ob1, ou1, oc1, n1) = (old_bases@, old_used@, old_cards@, *no as int);
@@ -1669,13 +1961,13 @@ pub fn scavenge_minor<S: OldPageSource>(
             old_bases, old_used, old_cards, no,
             runs, nruns, tail_pg,
             &mut segs, &mut seg_cnt, scan_seg,
-            src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
+            src, &mut ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
         );
         proof {
             lemma_old_grows_trans(ob0, ou0, oc0, orig_no as int, ob1, ou1, oc1, n1, old_bases@, old_used@, old_cards@, *no as int);
         }
         if !ok {
-            return ScavOutcome::OutOfOldSpace;
+            return ScavOutcome::Abort;
         }
         if seg_cnt >= MAX_SEGS - 72 {
             let ghost (ob2, ou2, oc2, n2) = (old_bases@, old_used@, old_cards@, *no as int);
@@ -1684,9 +1976,9 @@ pub fn scavenge_minor<S: OldPageSource>(
                 old_bases, old_used, old_cards, no,
                 runs, nruns, tail_pg,
                 &mut segs, &mut seg_cnt, &mut scan_seg,
-                src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
+                src, &mut ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
             ) {
-                return ScavOutcome::OutOfOldSpace;
+                return ScavOutcome::Abort;
             }
             proof {
                 lemma_old_grows_trans(ob0, ou0, oc0, orig_no as int, ob2, ou2, oc2, n2, old_bases@, old_used@, old_cards@, *no as int);
@@ -1701,9 +1993,9 @@ pub fn scavenge_minor<S: OldPageSource>(
         old_bases, old_used, old_cards, no,
         runs, nruns, tail_pg,
         &mut segs, &mut seg_cnt, scan_seg,
-        src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp), Tracked(rp),
+        src, &mut ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp), Tracked(rp),
     ) {
-        return ScavOutcome::OutOfOldSpace;
+        return ScavOutcome::Abort;
     }
 
     // 3. Cheney drain of all promoted young objects.
@@ -1712,9 +2004,9 @@ pub fn scavenge_minor<S: OldPageSource>(
         old_bases, old_used, old_cards, no,
         runs, nruns, tail_pg,
         &mut segs, &mut seg_cnt, &mut scan_seg,
-        src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
+        src, &mut ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp),
     ) {
-        return ScavOutcome::OutOfOldSpace;
+        return ScavOutcome::Abort;
     }
 
     // 3.5. Young weak-map pass (zap dead values, restore & drain live maps).
@@ -1723,9 +2015,9 @@ pub fn scavenge_minor<S: OldPageSource>(
         old_bases, old_used, old_cards, no,
         runs, nruns, tail_pg,
         &mut segs, &mut seg_cnt, &mut scan_seg,
-        src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp), Tracked(np),
+        src, &mut ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp), Tracked(np),
     ) {
-        return ScavOutcome::OutOfOldSpace;
+        return ScavOutcome::Abort;
     }
 
     // 4. Generational finalizers (native KEEP for all old-key nodes).
@@ -1734,9 +2026,9 @@ pub fn scavenge_minor<S: OldPageSource>(
         old_bases, old_used, old_cards, no,
         runs, nruns, tail_pg,
         &mut segs, &mut seg_cnt, &mut scan_seg,
-        src, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp), Tracked(np),
+        src, &mut ctl, Tracked(ro), Tracked(fp), Tracked(op), Tracked(cp), Tracked(np),
     ) {
-        return ScavOutcome::OutOfOldSpace;
+        return ScavOutcome::Abort;
     }
 
     // 5. Clear all old card bytes (all young objects are now promoted; young pages are empty).
