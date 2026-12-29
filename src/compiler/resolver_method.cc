@@ -2986,7 +2986,22 @@ void MethodResolver::_visit_potential_call_identifier(ast::Node* ast_target,
       push(call_builder.call_static(ref));
     }
   } else if (ir_target->is_Builtin()) {
-    push(call_builder.call_builtin(ir_target->as_Builtin()));
+    auto builtin = ir_target->as_Builtin();
+    auto call = call_builder.call_builtin(builtin);
+    if (builtin->kind() == ir::Builtin::RESERVE_STACK) {
+      // The byte generator needs the value.
+      auto count = call->as_CallBuiltin()->arguments()[0];
+      if (!count->is_LiteralInteger() ||
+          count->as_LiteralInteger()->value() < 0 ||
+          count->as_LiteralInteger()->value() > toit::Method::max_encodable_height()) {
+        report_error(ast_target,
+                     "The number of stack slots must be an integer literal between 0 and %d",
+                     toit::Method::max_encodable_height());
+        push(zone_new<ir::Error>(ast_target->selection_range()));
+        return;
+      }
+    }
+    push(call);
   } else {
     UNREACHABLE();
   }

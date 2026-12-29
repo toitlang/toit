@@ -281,12 +281,17 @@ class Task_ implements Task:
 
   evaluate_ [code] -> none:
     try:
-      evaluate-and-trace_ code
+      // The task that runs the finalizers is allowed to run out of memory. A later
+      // task runs the finalizers that are left.
+      is-finalization := identical this finalization-task_
+      evaluate-and-trace_ code --allow-out-of-memory=is-finalization
 
       // Process messages now. We do this before we determine
       // if the process is done to allow new tasks to spin
       // up as part of the processing and impact the decision.
-      evaluate-and-trace_: process-messages_
+      // If this runs out of memory in the finalization task, then the next
+      // running task processes the messages.
+      evaluate-and-trace_ --allow-out-of-memory=is-finalization: process-messages_
 
       // If no services are defined and only background tasks are
       // alive at this point, we terminate the process gracefully.
@@ -319,9 +324,10 @@ class Task_ implements Task:
 
   If evaluating the $block causes an exception, we let
     the unwinding continue, unless it is due to
-    cancelation.
+    cancelation, or due to a lack of memory
+    and $allow-out-of-memory is true.
   */
-  evaluate-and-trace_ [block] -> none:
+  evaluate-and-trace_ --allow-out-of-memory/bool=false [block] -> none:
     traced := false
     try:
       catch block
@@ -349,6 +355,8 @@ class Task_ implements Task:
       if is-exception:
         value := exception.value
         if is-canceled_ and value == CANCELED-ERROR:
+          return
+        else if allow-out-of-memory and value == "OUT_OF_MEMORY":
           return
         else if not traced:
           write-on-stdout_ "Uncaught exception: " false
@@ -400,11 +408,12 @@ class Task_ implements Task:
   // repeatedly when it isn't necessary.
   acquire-timer_ monitor/__Monitor__ -> Timer_:
     timer := timer_
-    if timer:
-      timer_ = null
-    else:
+    if not timer:
       timer = Timer_
+      timer_ = timer
     timer.set-target monitor
+    // Not earlier: if setting the target fails, then nobody else would release the timer.
+    timer_ = null
     return timer
 
   // Releasing a timer will make it available for reuse or close it if the
@@ -414,8 +423,9 @@ class Task_ implements Task:
     if existing:
       timer.close
     else:
-      timer.clear-target
+      // Before the call, which can fail. The task still has the timer then.
       timer_ = timer
+      timer.clear-target
 
   // Task state initialized by the VM.
   id_ := null

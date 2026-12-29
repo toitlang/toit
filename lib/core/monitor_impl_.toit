@@ -9,6 +9,27 @@
 // wrapped in a locked: call. Since the lock is not reentrant this means
 // there will be a deadlock if you call a public method from a different public
 // method.
+//
+// # Running out of memory
+// Calls throw OUT_OF_MEMORY when they have to grow the stack of the task while the
+// heap is full. That is also true for calls in a `finally`, so a `finally` alone
+// doesn't guarantee that its code runs to the end. At -O0 even a store to a
+// field is a call.
+//
+// A monitor can't afford that. If a task fails to unlock it, or to wake the
+// tasks in its queues, then those tasks wait forever. If the messages are
+// processed by one of them, then the whole process stops.
+//
+// The code that must not fail therefore uses the `__reserve-stack__` builtin.
+// It generates no code, but makes the *method* that contains it ask for that many
+// extra stack slots when it is entered. The method then either throws before it
+// has changed anything, or has room for the calls it makes until it returns.
+// This only works if:
+// - the reservation is in the same method as the code that needs it. Blocks and
+//   lambdas count as separate methods.
+// - the number covers the deepest chain of calls. It must be a literal, see
+//   $__Monitor__.resume_ for how it is found. When changing the methods that
+//   are called with reserved stack, run 'tests/monitor-oom-test-compiler.toit'.
 class __Monitor__:
   // When owner_ is set, the mutex is taken.  Because there is no preemption within
   // tasks we don't need a primitive to take the mutex.
@@ -109,12 +130,16 @@ class __Monitor__:
         if timer: timer.arm deadline
         await_ self
     finally:
+      // Room for $resume_ in the loop above, and for releasing the timer here.
+      __reserve-stack__ 28
       if timer: self.release-timer_ timer
       // After a timeout or a cancelation we don't own the monitor, and another
       // task might. The rest of the locked method must run with the monitor,
       // and locked_ releases it when the method ends, so we take it back.
       // We can't leave without it, so we wait for it without a deadline and
       // without checking for cancelation. The task stays canceled.
+      // The one exception is running out of memory while waiting, since a waiting
+      // task also processes messages. See the check in $locked_.
       if not identical self owner_:
         while owner_: wait_ self
         owner_ = self
@@ -151,6 +176,8 @@ class __Monitor__:
       finally:
         if timer: self.release-timer_ timer
 
+    // From here on nothing may fail until we are in the try block. The stack
+    // reserved in the `finally` below makes sure of that.
     owner_ = self  // Take lock.
     // The block's value is the monitor method's result (the compiler turns
     // the method's returns into exits of the block, see monitor.cc): kept
@@ -160,8 +187,12 @@ class __Monitor__:
     try:
       result = block.call
     finally:
-      // If waiting for the monitor failed at the end of an 'await', then another
-      // task may own it.
+      // Room for unlocking the monitor and for $resume_. Without it, a task that
+      // is out of memory could leave the monitor locked, or leave without waking
+      // the waiting tasks. See the comment at the top of this file.
+      __reserve-stack__ 28
+      // We own the monitor, unless $try-await_ ran out of memory while it was
+      // waiting to take it back. In that case another task might own it.
       if identical self owner_: owner_ = null
       // State may have changed as part of running the locked method.
       resume_ --state-changed
@@ -175,25 +206,33 @@ class __Monitor__:
     return result
 
   wait_ self:
-    // Add self to end of waiters list.
-    tail := waiters-tail_
-    if tail:
-      tail.next-blocked_ = self
-      waiters-tail_ = self
-    else:
-      waiters-head_ = waiters-tail_ = self
-    suspend_ self
+    suspend_ self:
+      // Add self to end of waiters list.
+      tail := waiters-tail_
+      if tail:
+        tail.next-blocked_ = self
+        waiters-tail_ = self
+      else:
+        waiters-head_ = waiters-tail_ = self
 
   await_ self:
-    // Add self to end of awaiters list.
-    tail := await-tail_
-    if tail:
-      tail.next-blocked_ = self
-      await-tail_ = self
-    else:
-      await-head_ = await-tail_ = self
-    suspend_ self
+    suspend_ self:
+      // Add self to end of awaiters list.
+      tail := await-tail_
+      if tail:
+        tail.next-blocked_ = self
+        await-tail_ = self
+      else:
+        await-head_ = await-tail_ = self
 
+  // Moves the waiting tasks back to the running tasks.
+  //
+  // This must not fail halfway, so callers reserve stack for it (see the
+  // comment at the top of this file). The deepest chain of calls is
+  //   $resume_ -> $resume-waiters_ -> $Task_.resume_ -> a field access (at -O0).
+  // Each of the four calls needs two slots for the frame and four for the
+  // maximum height of the called method (which includes the arguments of the
+  // next call). With the two arguments of the first call that is 26 slots.
   resume_ --state-changed/bool:
     // If the state changed, we first resume the tasks waiting to
     // re-evaluate their conditions. These are tasks that have
@@ -218,16 +257,22 @@ class __Monitor__:
       waiter.next-blocked_ = null
       waiter = next
 
-  suspend_ self:
+  // Adds the task to one of the queues by calling $enqueue, and suspends it.
+  suspend_ self [enqueue]:
     try:
+      enqueue.call
       self.monitor_ = this
       self.suspend_
     finally: | is-exception _ |
+      // Room for $enqueue, and for the code here.
+      __reserve-stack__ 28
       self.monitor_ = null
-      // Suspending handles messages, which can throw. The task then leaves, but it is
-      // still in one of the lists. If it later waits for something else, then the list
-      // would lose the tasks behind it. Resume all tasks, which empties the lists, and
-      // let them check their conditions again.
+      // Suspending a task processes messages, which throws if it runs out of
+      // memory. The task is then still in a queue, although it isn't waiting.
+      // If it waited again, it would be in two queues that share its
+      // `next-blocked_` field, and tasks behind it would never be woken.
+      // Waking all tasks empties the queues. That is always allowed, since
+      // the tasks check what they are waiting for again.
       if is-exception: resume_ --state-changed
 
   // The monitor object may have been registered as the 'object notifier'
