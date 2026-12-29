@@ -287,13 +287,25 @@ abstract class ContainerImage:
     return system-containers.ContainerIdentity.FIRMWARE-STAMP
 
   /**
-  Whether the id of this image is bound to its bytes: images that are part
-    of the firmware were built by the firmware's trusted build; an installed
-    image only if the system checked at its install that its id is its
-    content id (see $FLASH-PROGRAM-CONTENT-ID-MASK).
+  Whether the system established that the id of this image can be trusted
+    for a sandbox (see `ContainerIdentity` in the system.containers
+    library). False unless a subclass knows better: an installed image only
+    if the system checked at its install that its id is its content id
+    (see $FLASH-PROGRAM-CONTENT-ID-MASK), an image in the VM's embedded
+    image list (a device's firmware) because the firmware's trusted build
+    gave it its id.
   */
   id-checked -> bool:
-    return true
+    return false
+
+  /**
+  Whether the id of the program that `toit run` runs (an image with the
+    $flags, see ApplicationContainerImage in
+    system/extensions/host/toit.run.toit) is taken as checked: only if it
+    runs trusted.
+  */
+  static run-program-id-checked --flags/int -> bool:
+    return flags & ContainerService.FLAG-UNTRUSTED == 0
 
   default-arguments -> any:
     // TODO(kasper): For now, the default arguments passed

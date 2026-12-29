@@ -1557,10 +1557,21 @@ has another content id.
 
 At an untrusted commit the system process sets a header flag (bit 3 of
 the first metadata byte: "content id checked") and clears it from the
-flags of every other commit, so no installer can set it; images in the
-firmware count as checked. With the identity the system reports the
-flag and whether the caller runs sandboxed, and the providers serve a
-sandboxed container by its image id only if the flag is set. So a
+flags of every other commit, so no installer can set it. An image counts
+as checked only where the system established its id: on a device, an
+image installed untrusted with the flag and the images in the VM's
+embedded image list (the firmware's, built by its trusted build); on a
+host envelope (`run-image`), only images installed untrusted with the
+flag (its startup and bundled images are installed through the trusted
+path, so they are unchecked: started sandboxed they get nothing by their
+id); under `toit run`, the program it runs trusted (the user vouches for
+it; the host's sandbox tests start their own program sandboxed) but not a
+program run with `toit run --untrusted` (its id is the snapshot's uuid,
+which the snapshot's author chose). Every other image (the system's own
+images, any other kind) counts as unchecked. With the identity the
+system reports this and whether the caller runs sandboxed, and the
+providers serve a sandboxed container by its image id only if its image
+counts as checked. So a
 sandbox can't choose the id it is served by: a grant or a namespace
 keyed by an id goes to a sandbox only from an image with those bytes. A
 sandbox started from an image installed trusted (its id is what its

@@ -196,9 +196,12 @@ The $stamp tells two installations of an id apart: it is the first 16
 
 Whether the $id can be trusted for a sandbox: $id-checked holds for an
   image whose id the system checked at its install (installed untrusted by
-  a firmware with the check) and for images that are part of the firmware;
-  not for images installed trusted, whose id their installer chose, nor
-  for images installed by an earlier firmware. A container started
+  a firmware with the check), for the images in the VM's embedded image
+  list (a device's firmware) and for the program `toit run` runs trusted;
+  not for images installed trusted (on a host envelope also its startup
+  and bundled images), whose id their installer chose, not for a program
+  run with `toit run --untrusted`, nor for images installed by an earlier
+  firmware. A container started
   sandboxed ($sandboxed) from an image whose id is not checked could carry
   the id of another application, so the providers serve it by its id only
   if $id-usable (see $ContainerIdentityCache.get): such a sandbox gets no
