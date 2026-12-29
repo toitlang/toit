@@ -44,3 +44,24 @@ string-at-continuation	src/prims/blob.rs	prims::blob	    if x < 0xc0 {	    if x 
 string-raw-at-byte	src/prims/blob.rs	prims::blob	if raw || x <= 0x7f {	if x <= 0x7f {
 blob-hash-no-hash-code	src/prims/blob.rs	prims::blob	if hash != STRING_NO_HASH_CODE { hash } else { 0 }	if hash != STRING_NO_HASH_CODE { hash } else { 1 }
 blob-hash-initial	src/prims/blob.rs	prims::blob	let mut hash: u16 = (n & 0xffff) as u16;	let mut hash: u16 = (n & 0xff) as u16;
+# Readers and lists (prim_core_read::read_family_contract): byte_array_length/
+# is_raw_bytes, blob_equals, string_compare, blob_index_of, string_rune_count,
+# string_hash_code, int_vector_equals, the JSON helpers (the deleted
+# blob-hash-json-past-quote), list_add, rebuild_hash_index.
+byte-array-length-count	src/prims/blob.rs	prims::blob	    let n = ct.len();\n    // Not reached	    let n = ct.len() / 2;\n    // Not reached
+blob-equals-empty	src/prims/blob.rs	prims::blob	(Some(x), None) => ok_bool(c.p, heap, x.len == 0),	(Some(x), None) => ok_bool(c.p, heap, x.len <= 1),
+string-compare-same	src/prims/blob.rs	prims::blob	        let (rw, rv) = smi_res(heap, 0);	        let (rw, rv) = smi_res(heap, 1);
+blob-index-of-match	src/prims/blob.rs	prims::blob	if blob_at(heap, &b, i) == needle {	if blob_at(heap, &b, i) >= needle {
+string-rune-count-continuation	src/prims/blob.rs	prims::blob	if blob_at(heap, &b, i) & 0xc0 != 0x80 { n += 1; }	if blob_at(heap, &b, i) & 0xc0 != 0xc0 { n += 1; }
+string-hash-code-cached	src/prims/blob.rs	prims::blob	let hash = if cached != STRING_NO_HASH_CODE {	let hash = if true {
+int-vector-equals-byte	src/prims/blob.rs	prims::blob	if z & 0xff == 0 { bits = bits | (1u64 << i); }	if z & 0x7f == 0 { bits = bits | (1u64 << i); }
+size-of-json-number-float	src/prims/blob.rs	prims::blob	if (0x4020u32 >> bit) & 1 != 0 { is_float = true; }	if (0x4021u32 >> bit) & 1 != 0 { is_float = true; }
+compare-simple-json-string-quote	src/prims/blob.rs	prims::blob	if i != o + s.len { return ok_bool(c.p, heap, false); }	if i > o + s.len { return ok_bool(c.p, heap, false); }
+json-skip-whitespace-cr	src/prims/blob.rs	prims::blob	if x != 0x20 && x != 0x0a && x != 0x09 && x != 0x0d { break; }	if x != 0x20 && x != 0x0a && x != 0x09 { break; }
+blob-hash-json-past-quote	src/prims/blob.rs	prims::blob	let hash = hash_of(heap, &b, start, i - start);	let hash = hash_of(heap, &b, start, i - start + 1);
+list-add-slot	src/prims/array.rs	prims::array	heap.set_element(backing, size as usize, a.w[1], aid, Ghost(v));	heap.set_element(backing, 0, a.w[1], aid, Ghost(v));
+rebuild-hash-index-sign	src/prims/array.rs	prims::array	let hp = if x & (MAX_SMI + 1) != 0 { low | MIN_SMI } else { low };	let hp = if x & (MAX_SMI + 1) != 0 { low } else { low };
+byte-array-is-raw-bytes	src/prims/blob.rs	prims::blob	        return ok_bool(c.p, heap, true);	        return ok_bool(c.p, heap, false);
+blob-compare-greater	src/prims/blob.rs	prims::blob	if x > y { return 1; }	if x > y { return 0; }
+list-add-large-size	src/prims/array.rs	prims::array	    let (nw, nv) = smi_res(heap, size + 1);\n    heap.set_field(w, 1, nw, Ghost(lid), nv);\n    proof {\n        lemma_post_set_field(p, &h1, heap, lid, 1, nv@);	    let (nw, nv) = smi_res(heap, size);\n    heap.set_field(w, 1, nw, Ghost(lid), nv);\n    proof {\n        lemma_post_set_field(p, &h1, heap, lid, 1, nv@);
+rebuild-hash-index-free-slot	src/prims/array.rs	prims::array	if heap.element(nw, slot, nid) == 0 { break; }	if heap.element(nw, slot, nid) == 2 { break; }
