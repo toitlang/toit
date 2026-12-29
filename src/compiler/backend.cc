@@ -329,6 +329,7 @@ void Backend::emit_method(ir::Method* method,
     // the dispatch table.
     program_builder->set_dispatch_table_entry(dispatch_table->slot_index_for(method), id);
   } else {
+    program_builder->set_method_holder_range(id, method->holder()->start_id(), method->holder()->end_id());
     // A virtual call with a dynamic target occupying entries
     // in the dispatch table for each possible receiver type.
     bool was_executed;

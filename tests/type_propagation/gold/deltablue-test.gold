@@ -536,8 +536,7 @@ BinaryConstraint.is-satisfied tests/type_propagation/deltablue-test.toit
   7[020] - load literal true
   9[081] - branch T14
  12[020] - load literal false
- 14[048] - as class True(23 - 25) // [{True|False}] -> {True}
- 16[091] - return S1 1
+ 14[091] - return S1 1
 
 BinaryConstraint.mark-inputs tests/type_propagation/deltablue-test.toit
  - argument 0: {EqualityConstraint|ScaleConstraint}

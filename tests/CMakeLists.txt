@@ -146,6 +146,10 @@ foreach(file ${ALL_TESTS})
   if("${file}" IN_LIST TOIT_FLAKY_TESTS)
     set_tests_properties(${TEST_EXPECTATION_NAME} PROPERTIES LABELS "flaky")
   endif()
+  if("${file}" MATCHES "/uart-")
+    # Opening /dev/ptmx as a UART locks it.
+    set_tests_properties(${TEST_EXPECTATION_NAME} PROPERTIES RESOURCE_LOCK "uart-ptmx")
+  endif()
 endforeach()
 
 add_test(

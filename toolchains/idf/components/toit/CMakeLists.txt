@@ -5,14 +5,18 @@ set(TOIT_BASE_DIR ${COMPONENT_PATH}/../../../..)
 # esp_psram is listed explicitly so that a build restricted with -DCOMPONENTS
 # still initializes PSRAM; nothing else pulls it in once lwIP is not built.
 set(TOIT_COMPONENT_REQUIRES
-        "efuse" "esp_adc" "esp_eth" "esp_hw_support" "esp_netif" "esp_psram" "esp_rom"
-        "nvs_flash" "spi_flash" "mbedtls" "bt" "app_update" "ulp" "fatfs")
-if(CONFIG_TOIT_ENABLE_SPI_TARGET AND CONFIG_SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE)
-    list(APPEND TOIT_COMPONENT_REQUIRES "esp_mm")
-endif()
+        "app_update" "bootloader_support" "efuse" "esp_adc"
+        "esp_driver_dac" "esp_driver_gpio" "esp_driver_i2c" "esp_driver_i2s"
+        "esp_driver_ledc" "esp_driver_pcnt" "esp_driver_rmt" "esp_driver_sdspi"
+        "esp_driver_spi" "esp_driver_uart"
+        "esp_driver_usb_serial_jtag" "esp_event" "esp_hw_support"
+        "esp_mm" "esp_partition" "esp_pm" "esp_psram" "esp_rom"
+        "esp_timer" "fatfs" "mbedtls" "nvs_flash"
+        "spi_flash" "ulp")
 
 # Register without sources, this will create an INTERFACE lib and we can then specify link options later
 idf_component_register(INCLUDE_DIRS "${TOIT_BASE_DIR}/src" "${TOIT_BASE_DIR}/include"
+        LDFRAGMENTS linker.lf
         REQUIRES ${TOIT_COMPONENT_REQUIRES})
 
 cmake_policy(SET CMP0079 NEW)
@@ -58,6 +62,15 @@ set(TOIT_NATIVE_CXX_FLAGS
 
 add_subdirectory(${TOIT_BASE_DIR} toit EXCLUDE_FROM_ALL)
 
+# The components that are only there in some configurations.
+set(TOIT_OPTIONAL_COMPONENTS)
+foreach(_opt_comp IN ITEMS bt driver esp_eth esp_netif esp_wifi lwip)
+    if(TARGET idf::${_opt_comp})
+        list(APPEND TOIT_OPTIONAL_COMPONENTS ${_opt_comp})
+        target_link_libraries(${COMPONENT_LIB} INTERFACE idf::${_opt_comp})
+    endif()
+endforeach()
+
 # Firmware with native code has the bytecode loop in a library of its own, so
 # the firmware tool can leave it out (see 'extract --no-interpreter').
 set(TOIT_VM_TARGETS toit_vm)
@@ -68,9 +81,10 @@ endif()
 foreach(TARGET ${TOIT_VM_TARGETS})
     # Add the include directories from the required components to the VM targets.
     target_include_directories(${TARGET} PRIVATE "$<TARGET_PROPERTY:${COMPONENT_LIB},INTERFACE_INCLUDE_DIRECTORIES>")
-    if(CONFIG_TOIT_ENABLE_SPI_TARGET AND CONFIG_SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE)
-        target_include_directories(${TARGET} PRIVATE "$<TARGET_PROPERTY:idf::esp_mm,INTERFACE_INCLUDE_DIRECTORIES>")
-    endif()
+    target_compile_definitions(${TARGET} PRIVATE "$<TARGET_PROPERTY:idf::mbedtls,INTERFACE_COMPILE_DEFINITIONS>")
+    foreach(_opt_comp IN LISTS TOIT_OPTIONAL_COMPONENTS)
+        target_include_directories(${TARGET} PRIVATE "$<TARGET_PROPERTY:idf::${_opt_comp},INTERFACE_INCLUDE_DIRECTORIES>")
+    endforeach()
 
     # idf cmake does not honor the CMAKE_BUILD_TARGET, so we can not use the CMAKE_C(XX)?_FLAGS.
     # Add the required flags and defines with target_compile_* commands.
