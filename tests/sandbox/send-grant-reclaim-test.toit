@@ -6,6 +6,7 @@ import expect show *
 import monitor
 import system.containers
 import system.services show ServiceSelector ServiceProvider ServiceHandler ServiceClient
+import system.api.service-discovery show ServiceDiscoveryServiceClient
 import .sandbox
 
 /**
@@ -80,8 +81,26 @@ class CoordinatorProvider extends ServiceProvider implements CoordinatorService 
       current_.stop
       expect-equals 0 current_.wait
       current_ = null
+      // The stop is reported (and $Container.wait returns) before the VM
+      // has ended the container's processes; the system process unregisters
+      // the provider's service when it handles the end of its process. Wait
+      // for that, so that the next round's provider is the only one.
+      wait-until-unregistered EphemeralService.SELECTOR.uuid
     if round < 0: return
     current_ = containers.start containers.current {ROLE-KEY: ROLE-EPHEMERAL, "round": round}
+
+wait-until-unregistered uuid/string -> none:
+  discovery := ServiceDiscoveryServiceClient
+  discovery.open
+  try:
+    deadline := Time.monotonic-us + 5_000_000
+    while true:
+      result := discovery.discover uuid --wait=false
+      if not (result and result[0]): return
+      if Time.monotonic-us > deadline: throw "Provider still registered: $uuid"
+      sleep --ms=10
+  finally:
+    discovery.close
 
 run-ephemeral n/int -> none:
   provider := EphemeralProvider n
