@@ -44,7 +44,8 @@
 #      that a device firmware is what its configuration's name promises
 #      (verified/tools/firmware_config_check.sh), the
 #      verification-epoch gate and the model-checker mutants' verdict
-#      (verified/cxx/annotated/mc-verdict-self-test.sh) and run.sh's job
+#      (verified/cxx/annotated/mc-verdict-self-test.sh), the jobs' defence
+#      against lost bodies (reached-undefined.sh) and run.sh's job
 #      spawner (verified/cxx/annotated/spawner-self-test.sh) and its
 #      model-checker memory pool (verified/cxx/annotated/pool-self-test.sh),
 #      layout check, the VeriFast proofs of the residual C++
@@ -121,7 +122,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python counter-access size-writers epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-mc-rows cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test reached-undefined-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-mc-rows cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox32 sandbox-4k sandbox-off
                redteam3-heap redteam3-asm
@@ -653,6 +654,18 @@ sec_mc_verdict_self_test() {
     skip "mutant verdict self-test: ESBMC not installed (verified/cxx/install-tools.sh esbmc)"
   elif [ "$r" != 0 ]; then
     fail "mutant verdict self-test (a mutant's kill depends on which counterexample ESBMC prints first, or a recheck drops a check it must keep)"
+  fi
+}
+
+sec_reached_undefined_self_test() {
+  section "Lost-body defence self-test (verified/cxx/annotated/reached-undefined.sh --self-test)"
+  # A job that calls reached_undefined fails when ESBMC reaches a function
+  # without a body that it does not name: with a function under test planted
+  # away, by a warning that names only its parameter's class.
+  if ! bash -c 'source "$1/cxx/env.sh" && [ -x "$ESBMC" ]' _ "$VERIFIED"; then
+    skip "lost-body defence self-test: ESBMC not installed (verified/cxx/install-tools.sh esbmc)"
+  elif ! "$VERIFIED/cxx/annotated/reached-undefined.sh" --self-test; then
+    fail "lost-body defence self-test (a job would accept a function under test that lost its body)"
   fi
 }
 

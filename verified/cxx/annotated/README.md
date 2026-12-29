@@ -5194,6 +5194,41 @@ call or overloaded operator whose object is a class-typed conditional
 &b)->append(x)`; a reference bound to the conditional is handled right.
 None in the jobs.
 
+**A function under test that lost its body, in the job itself** (checked
+by the job when its area file calls `reached_undefined` of
+reached-undefined.sh; self-test: gate section `reached-undefined-self-test`).
+ESBMC gives a call of a function without a body an arbitrary result and no
+effects, with a warning in the job's log only. A harness that extracts the
+functions under test of `src/` by name depends on the names they call: when
+one is split or renamed there, the extraction may still succeed and take the
+short wrapper, whose callee then has no body, and the job passes without the
+code it is about (met when round 4b was merged: `collect_minor()` had become a
+loop around `collect_minor_once()`). After the run, `reached_undefined` fails
+the job if ESBMC reached a function without a body that the family does not
+name as known. On this tree no area file calls it: the `entry-glue*` and
+`stack-view*` families it was written for were retired with the C++ glue. It
+reads what the solver met in this run, so it says that the call is on a path
+the job explores; it covers the families that call it only, and only a run
+that the tier made. The warning "no body for function X#" does not name the
+function if it has a parameter of a class type: X is then the type of the
+last such parameter (`on_unregister_resource(Locker&, Resource*)` is
+reported as `Resource#`), else the method's name without its class; so the
+script compiles the harness with the run's options and wants every function
+without a body that the name can stand for on the family's list, by its
+qualified name; of an overloaded function without a body only one is
+accepted. It does not see an overload that lost its body beside one that is
+listed as known, nor a virtual function without a body of a class whose table
+is not in the harness. The self-test runs `timer-arm/ILP32` (symbolic
+execution only) as it is and with
+`TimerEventSource::on_unregister_resource` lost from its extracted text, and
+small harnesses whose functions share the printed name. Which functions a
+warning can stand for is read off the format that ESBMC 8.6.0 prints. When
+ESBMC is updated, repeat the signature check (`guard-signatures/check.sh
+CHECKOUT WORK` in the project's artifacts, directory `mc-entry-glue`;
+seconds, no solver): ESBMC prints the warning of each of 86 functions of
+different signatures, and each must be a candidate for its own text at 32 and
+64 bits. The self-test has 28 of them.
+
 **A row that disappears** (checked: mc-rows-check.sh, gate section
 `cxx-mc-rows`). `mc-rows.txt` has every row of `run.sh --list`, one a line and
 sorted, so that a merge of two branches gives the union of their rows; the

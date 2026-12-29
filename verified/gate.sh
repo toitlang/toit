@@ -29,7 +29,8 @@
 #     ieee, no-python, no-python-self-test,
 #     counter-access, counter-access-self-test,
 #     size-writers, size-writers-self-test,
-#     mc-verdict-self-test, spawner-self-test, pool-self-test,
+#     mc-verdict-self-test, reached-undefined-self-test, spawner-self-test,
+#     pool-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
 #     nopanic, ec618-nopanic, ec618-codegen,
@@ -190,6 +191,7 @@ declare -A DEPS=(
   [size-writers-self-test]=""
   # ESBMC on a planted harness (verified/cxx/annotated/tests); no build.
   [mc-verdict-self-test]=""
+  [reached-undefined-self-test]=""
   # Planted shell jobs through run.sh's spawner; no build.
   [spawner-self-test]=""
   # Planted shell jobs in a memory pool of their own; no build.
