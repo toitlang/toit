@@ -534,7 +534,8 @@ class Project:
     unreachable
 
   load-local-specification path/string -> ExternalSpecification:
-    return ExternalSpecification --dir=(fs.to-absolute "$root/$path") --ui=ui_
+    dir := (fs.is-absolute path) ? path : fs.to-absolute (fs.join root path)
+    return ExternalSpecification --dir=dir --ui=ui_
 
   hash-for --url/string --version/SemanticVersion --registries/Registries -> string?:
     description := registries.retrieve-description url version
