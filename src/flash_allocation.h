@@ -39,9 +39,11 @@ class FlashAllocation {
     // The bits of the first metadata byte of a program: 0 to 2 are the
     // installer's flags (run at boot, run critical, untrusted; the system
     // process masks a client's flags to them where they enter,
-    // system/containers.toit), 3 is set only by the system process (its
-    // image writer: the image's id was checked to be its content id), 4 to 7
-    // only by the VM (below).
+    // system/containers.toit), 3 is the system process's (fix/service-identity:
+    // its image writer sets it after checking that the image's id is its
+    // content id; the VM does not clear it, so a trusted process that calls
+    // the image primitives directly can set it), 4 to 7 only by the VM
+    // (below).
     static const int FLAGS_PROGRAM_INSTALLER_MASK = (1 << 3) - 1;
     static const int FLAGS_PROGRAM_HAS_ASSETS_MASK = 1 << 7;
     // Containers from images with this flag always run untrusted
