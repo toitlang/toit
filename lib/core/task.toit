@@ -400,11 +400,12 @@ class Task_ implements Task:
   // repeatedly when it isn't necessary.
   acquire-timer_ monitor/__Monitor__ -> Timer_:
     timer := timer_
-    if timer:
-      timer_ = null
-    else:
+    if not timer:
       timer = Timer_
+      timer_ = timer
     timer.set-target monitor
+    // Not earlier: if setting the target fails, then nobody else would release the timer.
+    timer_ = null
     return timer
 
   // Releasing a timer will make it available for reuse or close it if the
@@ -414,8 +415,9 @@ class Task_ implements Task:
     if existing:
       timer.close
     else:
-      timer.clear-target
+      // Before the call, which can fail. The task still has the timer then.
       timer_ = timer
+      timer.clear-target
 
   // Task state initialized by the VM.
   id_ := null
