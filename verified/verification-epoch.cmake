@@ -86,7 +86,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "81c68a1bf26a7e4326b577c53105df2ac092a73cb4f290a0f8a23940823961df")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "5ee082e45b9adb2e5cdcd97cedfb3eb75ffc826fbef853c5c6e984b63ba071d5")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.

@@ -215,10 +215,20 @@ class FlashAllocation {
   // The VM commits the bit only if the whole log was erased and holds at
   // least one slot, and only the VM writes the registry's flash afterwards,
   // so every record was written by a firmware after it verified the
-  // program, as long as the log's bytes stay the image's: the log never
-  // adds a page to the block, so every firmware since d5a355134 counts it
-  // in the allocation (the invariant and the firmware it holds for: format
-  // note 18, "The verdict log's bytes"). The image's shipped padding is
+  // program, under three conditions (format note 18, "The verdict log's
+  // bytes"):
+  //   C1: the log's bytes stay the image's: the log never adds a page to
+  //       the block, so every firmware since d5a355134 counts it in the
+  //       allocation;
+  //   C3: no installer sets the bit: the system process masks a client's
+  //       flags to bits 0-2 (system/containers.toit); firmware from
+  //       d5a355134 up to 2026-12-29 did not, so an image it installed may
+  //       carry an installer's bit 4 and records the installer wrote (D4);
+  //   D2: the registry's flash is not encrypted (the shipped sdkconfig
+  //       leaves flash encryption off, so the partition table's `encrypted`
+  //       flag is ignored).
+  // The decision code is model-checked under them
+  // (verified/cxx/harness/verdict_log.cc). The image's shipped padding is
   // erased (0xff) up to the block's page end (tools/snapshot_to_image.toit);
   // an image whose padding is not erased (an older toolchain's zeros) gets
   // no log. The log is outside the bytes the header checksum covers.

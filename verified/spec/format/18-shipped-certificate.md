@@ -356,6 +356,41 @@ client's flags to the installer's bits 0-2 where they enter
 VM's), and the VM clears bit 4 in `install_verdict` and sets it only
 after the erased check.
 
+Also assumed: the registry's flash is not encrypted (D2). The shipped
+sdkconfig leaves flash encryption off, and ESP-IDF then ignores the
+`encrypted` flag of the `programs` partition (toolchains/esp32/partitions.csv).
+With encryption on, reads decrypt and writes go through
+`esp_flash_write_encrypted` (16-byte aligned; on the classic ESP32 a
+32-byte row, rewriting the other half from its decrypted bytes): "a write
+only clears bits" holds for the stored bytes, not for the bytes the VM
+reads. That is not unsound (a cut-short or overwritten record decrypts to
+16 random bytes, which match a record with probability 2^-128), but the
+log would not work: the image's padding is written as encrypted 0xff, so
+a record written over it decrypts to garbage, and every boot would verify
+again and use up one slot. Making it work needs the erased and free
+checks on the raw bytes (`esp_partition_read_raw`), an image writer that
+leaves the log's bytes unwritten, and 32-byte slots on the classic ESP32.
+
+Checked by the model checker (verified/cxx/harness/verdict_log.cc,
+families verdict-log-scan, verdict-log-start and verdict-log-keep of
+verified/cxx/annotated/run.sh, LP64 and ILP32, with mutants), on the
+device C++ of flash_allocation.cc with a region whose bytes are arbitrary
+and whose writes clear an arbitrary subset of the bits they should: the
+commit grants the log exactly when the block fits the image, has a slot
+and the log is erased; the block is `8 + length` bytes rounded up to a
+page; every read and write stays inside the region; records are written
+only into one slot of that log; the scan, and a start without
+verification, take only a whole record of the running epoch and the
+image's checksum (or the verdict cache's entry); a cut-short record
+matches only its own epoch and checksum; a verdict computed while the
+flash was written is kept nowhere, and otherwise it is kept (in the log
+when the log has a free slot or the record and the write works). Stated
+as the harness's preconditions, not checked: C1 and C3 above, D2, the
+verdict cache (`is_verified`, `set_verified`) and the write counter
+(every write clears the cache once), and the region on one side of the
+address space's signed midpoint. The log of up to 3 slots (2 for keeping
+a verdict) is checked; longer logs repeat the same loop.
+
 Images flagged untrusted carry the install-time verdict (taken if it is of
 the running firmware's verification epoch, verified/verification-epoch.cmake),
 or a record of the running firmware's epoch in their log, or are verified

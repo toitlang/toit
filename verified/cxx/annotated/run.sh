@@ -3033,6 +3033,22 @@ spawn cpp_equivalence program-class-ids-native ILP32 32 program_class_ids
 # verdict) is the proven toit_spec::v2::image::x_layout (format note 24).
 spawn cpp_equivalence install-image-classes LP64 64 install_image_checks --boolector
 spawn cpp_equivalence install-image-classes ILP32 32 install_image_checks --boolector
+# The verdict log of a kept certificate block (format note 18; review C2 of
+# fix/epoch-raw-bytes, ../harness/verdict_log.cc): the device C++ of
+# flash_allocation.cc that decides whether a program installed under
+# another verification epoch starts without being verified again, on a
+# region whose bytes are arbitrary and whose writes only clear bits. One
+# family per step: the scan (program_reverified), the start's decision
+# (reverification), keeping a verdict (keep_reverification and
+# record_reverification; two slots, the write's model makes it the
+# costliest). Each also checks the commit's grant (kept_certificate_block_size).
+# Mutants: mc-mutants/verdict-log.sh.
+spawn cpp_equivalence verdict-log-scan LP64 64 verdict_log -DCXXV_STEP=0 --unwind 49
+spawn cpp_equivalence verdict-log-scan ILP32 32 verdict_log -DCXXV_STEP=0 --unwind 49
+spawn cpp_equivalence verdict-log-start LP64 64 verdict_log -DCXXV_STEP=1 --unwind 49
+spawn cpp_equivalence verdict-log-start ILP32 32 verdict_log -DCXXV_STEP=1 --unwind 49
+spawn cpp_equivalence verdict-log-keep LP64 64 verdict_log -DCXXV_STEP=2 -DCXXV_SLOTS=2 --unwind 33
+spawn cpp_equivalence verdict-log-keep ILP32 32 verdict_log -DCXXV_STEP=2 -DCXXV_SLOTS=2 --unwind 33
 spawn cpp_equivalence blit-pixel LP64 64 blit_pixel
 spawn cpp_equivalence blit-pixel ILP32 32 blit_pixel
 spawn cpp_equivalence chunk-iterator LP64 64 chunk_iterator
