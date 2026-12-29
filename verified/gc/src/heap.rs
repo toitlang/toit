@@ -13,23 +13,19 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
-//! Stateful Rust `SandboxHeap` ownership and O(1) biased page lookup (T3.1).
+//! Page descriptors and an O(1) biased page lookup (`PageIndex`), with
+//! helpers over FreeRuns and old tails (T3.1).
 //!
-//! Replaces C++-owned page arrays (`ftab`, `otab`, `oused`, `cdtab`, `sbuf`,
-//! `rust_gen_old_`, `rust_gen_used_`, `rust_gen_tables_`) rebuilt via `malloc`
-//! on every collection with a persistent `#![no_std]` Rust `SandboxHeap` struct
-//! owning:
-//! - Young nursery page descriptors & active bump cursor (`young_top`, `young_limit`)
-//! - Old-generation page descriptors (`base`, `used`, `cards`, `mbits`, `sbits`, `live`)
-//! - O(1) biased `PageIndex` lookup table (`(addr - min_base) >> page_shift` ->
-//!   tagged generation + page index in 3–4 instructions, falling back cleanly to
-//!   linear/binary scan when pages span more than `LUT_SLOTS` pages)
-//! - Reusable swept `FreeRun` list (`>= MIN_REUSE_WORDS` words) populated by
-//!   `freelist::sweep_page_span` and consumed by `scavenge::old_alloc`
-//! - Reclaimed empty-page queue drained back to the OS by `TwoSpaceHeap`
+//! No product code uses this module except for the constant
+//! `MAX_FREE_RUNS` (entry.rs, freelist.rs): there is no `SandboxHeap`
+//! struct, the C++ glue still builds the page tables on every collection
+//! (`src/sandbox_gc.cc`), and `PageIndex::{rebuild, lookup}`,
+//! `page_shift_of`, `total_free_run_words` and `total_old_tail_words` are
+//! verified entry points that no verified code calls (verified/THEOREMS.txt
+//! part 2).
 //!
-//! All methods in this module are pure Verus-verified Rust (`0` unsafe, `0`
-//! `TRUSTED.toml` entries, panic-free for `riscv32imac` and `thumbv7m`).
+//! The module is Verus-verified Rust without `unsafe` and without
+//! `TRUSTED.toml` entries.
 
 use vstd::prelude::*;
 use crate::*;

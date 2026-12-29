@@ -1,5 +1,26 @@
 # Small heaps: device-size measurement, promotion granularity, aging
 
+## Status since 2026-12-26 (read first)
+
+The commit of 2026-12-26 (ce4e03ced) removed aging, the old pages' tails
+as waste, the cheaper minor collection's glue and the minor collection
+this document builds on (GENERATIONAL.md, status). For this document, per
+section:
+
+- Sections 1, 2 and 4 (measurements): measurements of the removed
+  collector; not repeated for the current one.
+- Sections 5.3, 5.10 and 5.11 (the proofs that backed the amended E6 and
+  E7, the VM's mutator model and both chains): the proofs still verify,
+  but they are about the removed minor collection (`gmin::minor_collect`),
+  which no product path calls. Section 5.10's store-path table reviewed
+  the VM's stores for the code before 2026-12-26.
+- Sections 3, 5.1, 5.2, 5.4 to 5.9, 6 and 7 (aging, the tails, the glue,
+  its tests and model-checker jobs): about removed code and jobs.
+  **Section 5.2 (what T1/T2 say with aging on) is not in force for any
+  code.**
+
+## Historical: describes the collector before 2026-12-26; not in force
+
 Branch `gc/small-heaps` (from `gc/gen-sweep-policy` 9739ab43a; a SIDE
 branch, hosts only; everything it says about T1/T2 was PROPOSED, in force
 since 2026-12-19, and nothing here reaches the main line without the
@@ -484,7 +505,7 @@ or (c) changes the first; none of the options measured removes the second.
   `copying_pages_since_gc_ == 0`, does not apply), `rust_gen_after_full`,
   `rust_gen_fresh_page`, `rust_gen_relink`, every proved function.
 
-### 5.2 What T1/T2 say with aging on (in force since 2026-12-19, as part of T1/T2)
+### 5.2 What T1/T2 say with aging on (in force 2026-12-19 to 2026-12-26 as part of T1/T2; not in force since: aging was removed)
 
 The texts in `trusted-texts-for-approval/README.md` describe the default
 (aging off) and stay true for it. With `TOIT_SANDBOX_GC_AGE_PCT` > 0 they

@@ -1,5 +1,22 @@
 # VeriFast for the C++ that stays C++
 
+**Status since 2026-12-26.** The commit 0026b19fb deleted the renderings
+in `prims/` of the C++ primitive bodies that untrusted code no longer
+reaches (their primitives are ports of `prims::never_falls_back` in
+verified/core):
+`allocating`, `array_allocation`, `array_expand`, `array_new`,
+`blob_hash`, `blob_helpers`, `blob_validation`, `byte_array_access`,
+`checked_conversions`, `crc`, `float_ops`, `float_raw`,
+`format_integer`, `int_bits`, `integer_division`, `int_ops`,
+`int_parse`, `put_bytes`, `put_float`, `read_bytes`, `string_at`,
+`string_from_rune`, `strings`, `string_write`, `word_size`.
+The sections of this file that list, count, link or measure them (the
+primitive inventory, the per-primitive tables, the mutant lists, the
+solver-time notes) describe the state before that commit and are not
+maintained; what is proved of those primitives now is
+verified/core/TRUSTED.md and docs/sandbox-guarantee.md section 2.4
+("Primitives") [after core/prim-contracts].
+
 The C++ inside the sandbox's security boundary that is not ported to
 Rust/Verus (the interpreter glue to the allocator and GC, the message
 encoder and decoder, blob argument decoding, a few helpers) is verified
@@ -727,7 +744,7 @@ memory bandwidth). For one input it varied more: the e188dc158 input of
 `finalizer-header/ILP32` took 3.7 s of CPU at a load of 9 and ran out of
 6 s at a load of 20.
 
-At e188dc158 the fast tier gave two CPU timeouts, `gc-rebuild-empty/LP64`
+At e188dc158 the fast tier gave two CPU timeouts, `gc-rebuild-empty/LP64` (a job removed on 2026-12-26)
 (728 s of CPU at a load of 25; 89 to 264 s in the gates before) and
 `task-transfer-always-detach/LP64` (725 s; 183 to 373 s before). Both are
 mostly the formula's doing: the merge added five VCCs to them (the header
@@ -735,14 +752,14 @@ global of the previous section) and the solver's path changed. Side by
 side at the same load, 526b2ee75's inputs against e188dc158's:
 `task-transfer-always-detach/LP64` 110 s against 357 s of solver time
 (and 499 s for the same e188dc158 input under a load rising to 39),
-`gc-rebuild-empty/LP64` 112 s against no verdict in 1,800 s of CPU time (three times the cap), and
+`gc-rebuild-empty/LP64` (removed on 2026-12-26) 112 s against no verdict in 1,800 s of CPU time (three times the cap), and
 `ipc-byte-array-visit-misses-last-transfer/LP64` 158 s (load 14) against
 386 to 522 s. The extra VCCs come from the dynamic initialization of
 `CALLABLE_FINALIZER_NODE_BYTES` (a `static const word` whose initializer
 ESBMC evaluates at run time, with its overflow checks; declared
 `constexpr` it gives the same formula); nothing the jobs observe changed,
 but the solver's path did; the retry would not have rescued
-`gc-rebuild-empty/LP64` (no verdict in 1,800 s).
+`gc-rebuild-empty/LP64` (no verdict in 1,800 s, a job removed on 2026-12-26).
 
 The fix at the source: the constant is now an enumerator (`enum : word {
 CALLABLE_FINALIZER_NODE_BYTES = ... }`), whose value Clang computes and
@@ -750,7 +767,7 @@ ESBMC takes as a constant: no initializer, no claims. Every job's formula
 is 526b2ee75's again (the same symex and VCC counts: event_notifiers.cc
 2050 assignments and 1050 VCCs, gc-rebuild-empty/LP64 7103 and 5560,
 task-transfer-always-detach/LP64 5186 and 1724), and side by side at the
-same load: `gc-rebuild-empty/LP64` 105.8 s against 526b2ee75's 105.7 s,
+same load: `gc-rebuild-empty/LP64` (removed on 2026-12-26) 105.8 s against 526b2ee75's 105.7 s,
 `task-transfer-always-detach/LP64` 76 s of solver time against 147 s, and
 the ipc mutant 197 s against 158 s (its earlier 526b2ee75 run; the
 e188dc158 input took 386 to 522 s). The counts match but the formulas
@@ -1055,7 +1072,7 @@ Not attempted, in order of exposure, with what blocks each:
 | take_buffer, the destructor, encode_bytes_external, encode_rpc_reply_external, encode_arguments, encode_bundles | trusted callers (C or the boot), not reachable with untrusted data; the copied_ table would need its ownership modelled (the malloced copies) | 1-2 days |
 | the decoder's remaining callers and the rest of the sender side: tison_decode (the Blob argument is the content of a heap object, which the allocations must not touch: the allocator's contracts over `heap_holes`), ExternalSystemMessageHandler::run (the handed-out block: decode_external_data gets it from the message, wave 5), process_send and spawn (the encoder's copies of any object graph and its transfers: take_buffer neuters byte arrays, a heap change; the scheduler's send_message_from with its policy checks; the mailbox quota accounting of Process::_append_message and remove_first_message). Wave 6 did the external handlers' sender side (`sender/`): its encoder model (`ext_encoder`, copies owned in the table) is the start for the general encoder | the encoder unit's tables with ownership of the copies (enc_tables) and of the transferred bytes; the holes form of the allocator's contracts. Wave 7: reviewed (the mailbox quota accounting, ExternalSystemMessageHandler::run, process_send's failure paths with the allocation-failure test): no bug; not proved. Since branch proofs/resource-bounds the mailbox quota accounting is model-checked as an inductive invariant over the three mailbox operations (`mailbox-quota-step`, `mailbox-quota-notice`, `mailbox-quota-run`, harness `mailbox_quota.h`; docs/sandbox-guarantee.md clause 9) | 3-4 days |
 | ProgramOrientedEncoder / EncodeVisitor (encode_error, encoder.cc) | Object traversal and the program and stack data used to produce a trace. The native output buffer has a separate LP64 and ILP32 proof. | 4-5 days |
-| toit_v2_allocate_exception (Verus contract gc_allocate_exception), toit_v2_allocate_array (the checked loop only) | a word from Rust stored as an object reference (the exception's value or the checked loop's filler): in VeriFast's C model an integer-to-pointer cast has no provenance, the model's references are pointers with provenance; either an address-based `good` in the model or `-assume_no_provenance` for these functions alone (the exposed-provenance semantics the Rust side has, `IsExposed`); the exception also needs encode_error. Wave 7: VeriFast 26.10 documents `-assume_no_provenance` as unsound even at -O0, so the route is a translator rule rendering `reinterpret_cast<Object*>(w)` as a contract-only conversion (`requires` the word encodes a member of objs or a smi, `ensures good(objs, result) && (uword)result == w`: the exposed-provenance step, one named assumption) | 1-2 days (the provenance), 4-5 days with encode_error |
+| toit_v2_allocate_exception (Verus contract gc_allocate_exception), toit_v2_allocate_array (the checked loop only, until 2026-12-26) | a word from Rust stored as an object reference (the exception's value or the checked loop's filler): in VeriFast's C model an integer-to-pointer cast has no provenance, the model's references are pointers with provenance; either an address-based `good` in the model or `-assume_no_provenance` for these functions alone (the exposed-provenance semantics the Rust side has, `IsExposed`); the exception also needs encode_error. Wave 7: VeriFast 26.10 documents `-assume_no_provenance` as unsound even at -O0, so the route is a translator rule rendering `reinterpret_cast<Object*>(w)` as a contract-only conversion (`requires` the word encodes a member of objs or a smi, `ensures good(objs, result) && (uword)result == w`: the exposed-provenance step, one named assumption) | 1-2 days (the provenance), 4-5 days with encode_error |
 | the fields of a new instance (null), a double's bits, a byte array's zeros (Verus `new_instance`, `Body::Double(bits)`, `Body::Bytes(0...)`) | outside the VeriFast heap model (only the header of a double is modelled; blob contents unconstrained): the allocator's contract cannot say them. Why it is harmless (wave 7): the Verus side's payload clauses are claims about the allocator (src/heap.cc writes the null object into every field before the header, `_initialize(value)` the double, `_initialize_no_write_barrier(length, filler)` the elements, the byte arrays are cleared: the `byte-array-initialization` check), which is GC-class trusted code like the `heap` bridge itself; no rendered C++ reads a payload it did not write, so no VeriFast proof depends on them | 1 day (payload words in the model) |
 | the remaining C++ primitives of the untrusted set (see the coverage inventory below) | Task, message and timer primitives depend on scheduler contracts | 0.5-1 day each |
 
@@ -5441,7 +5458,7 @@ an invalid or some other object). A value that stands for an address must
 be the address of a real object (a pool in the harness).
 
 **Stores through computed addresses** (a cost, not another program; met
-writing gc_rebuild.cc, opentoit-sandbox-artifacts/gc-page-rebuild). ESBMC's
+writing gc_rebuild.cc, a harness removed on 2026-12-26, opentoit-sandbox-artifacts/gc-page-rebuild). ESBMC's
 value sets are per object: a load from a malloc'd table at any offset may
 be anything ever stored into the table, and an integer made from a pointer
 keeps that pointer's objects. A store through an address computed from

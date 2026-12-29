@@ -1,5 +1,28 @@
 # Partial (evacuating) compaction: design, statement, prototype, verdict
 
+## Status since 2026-12-26 (read first)
+
+The evacuating collection was removed from the VM on 2026-12-26
+(commit ce4e03ced): the C entry `toit_gc_collect_evacuate`, the crate feature
+that exported it, the CMake option `TOIT_SANDBOX_RUST_GC_EVACUATE`, the
+modes `rust-evacuate[-all]` and `rust-minor-evacuate[-all]`, the glue
+(`SandboxRustCollector::add_targets`, `TwoSpaceHeap::rust_evac_room`), its
+tests and its model-checker jobs (`gc-rebuild-evac*`,
+`heap-quota-rust-evac-*`). For this document, per section:
+
+- Sections 1, 2 and 8 except 8.8 (design, the abstract statement, stages
+  E2 to E4):
+  the proofs still verify (`evst::collect_ev`, `evbridge`'s
+  `lemma_ev_spec`), but no product path calls them (verified/THEOREMS.txt
+  part 2 lists `collect_ev` as called by no verified code).
+- Sections 3 to 7, 8.8 and 9 (measurements, policy, verdict, plan, the glue,
+  tests, model checker, device builds, reviews): about removed code and
+  jobs. **Section 9.8 (the extension of `sandbox_gc_sweep_verdicts` to
+  the evacuation, with H-GC-R's evacuation variant) is not in force for
+  any code.**
+
+## Historical: describes the collector before 2026-12-26; not in force
+
 Branch `gc/evacuate` from `gc/pause-design` aa8a2a36c (a SIDE branch: it
 carried the sweep's trusted text, PROPOSED then; both texts are in force
 since 2026-12-19 by independent review, 9.8). Hosts only; the device code is unchanged
@@ -1898,7 +1921,7 @@ ensures it exactly as `collect_sw` does), and `ev`, `tg` empty and nothing
 written when 0 words moved (the update pass is skipped). 858 verified in
 each of the four configurations.
 
-### 9.8 `sandbox_gc_sweep_verdicts` extended to the evacuating collection (in force since 2026-12-19)
+### 9.8 `sandbox_gc_sweep_verdicts` extended to the evacuating collection (in force 2026-12-19 to 2026-12-26; not in force since: the evacuation was removed)
 
 **In force since 2026-12-19 by independent review** (the owner's decision
 of 2026-12-19: trusted texts go into force after an independent critical

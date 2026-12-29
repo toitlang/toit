@@ -314,13 +314,9 @@ impl Allocator {
     }
 
     /// A string of `length` bytes (`Process::allocate_string`: inline, or
-    /// external malloced memory for long strings); since 8d4f22061 the call
-    /// zeroes its bytes (`ObjectHeap::allocate_internal_string`, the
-    /// external path's `memset`), which no contract here states. That the
-    /// primitive writes all of them before returning is shown by reading
-    /// only; no contract states it. PENDING REVIEW: proposed in
-    /// core-store-frame-2/TEXT-CHANGE.md section 11, corrected for the
-    /// zeroing in integrate-round-5/TEXT-CHANGE.md item S1.
+    /// external malloced memory for long strings); its bytes are zeroed by
+    /// the C++ (assumed, verified/TRUSTED.toml). No contract states that the
+    /// primitive then writes all of them.
     #[verifier::external_body]
     pub fn string(&self, heap: &mut Heap, p: &crate::exec::Program, length: usize) -> (r: usize)
         ensures

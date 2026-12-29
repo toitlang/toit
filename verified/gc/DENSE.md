@@ -1,5 +1,14 @@
 # Dense promotion: design, statements, plan (branch `gc/dense-promotion`)
 
+## Status since 2026-12-26 (read first)
+
+The commit of 2026-12-26 (ce4e03ced) removed dense and split promotion and
+the minor collection this document builds on (GENERATIONAL.md, status).
+Its proofs that still verify are about code that no product path calls;
+nothing in this document is in force.
+
+## Historical: describes the collector before 2026-12-26; not in force
+
 Stages D3 and D4: branch `gc/split-promotion`, section 10 (work in progress).
 
 Branch `gc/dense-promotion` from `integrate/collectors` 501c94d57. Proof and

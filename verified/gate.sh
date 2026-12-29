@@ -27,6 +27,7 @@
 #     hot-flash-self-test,
 #     firmware-config-self-test,
 #     ieee, no-python, no-python-self-test,
+#     stale-names, stale-names-self-test,
 #     heap-writers, heap-writers-self-test,
 #     trusted-quotes, trusted-quotes-self-test,
 #     core-store-test,
@@ -184,6 +185,8 @@ declare -A DEPS=(
   [prim-arity]="host-sdk"
   [prim-arity-self-test]="host-sdk"
   [no-python]=""
+  # Shell, git and awk over the in-force texts (stale_name_check.sh); no build.
+  [stale-names]=""
   # Shell and awk over the core's sources and TRUSTED.md; no build.
   [heap-writers]=""
   [trusted-quotes]=""
@@ -193,6 +196,7 @@ declare -A DEPS=(
   [ieee]=""
   [audit-test]="host-sdk"
   [no-python-self-test]=""
+  [stale-names-self-test]=""
   [heap-writers-self-test]=""
   [trusted-quotes-self-test]=""
   # The core's store frame executed (cargo, in a directory of its own).

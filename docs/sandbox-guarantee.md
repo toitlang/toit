@@ -107,6 +107,15 @@ verification epoch 1a26eb71 (e9d0cdb2 before). The default device code
 is otherwise unchanged (the epoch word only), but after a firmware update
 from an earlier build every installed untrusted container must be
 reinstalled.
+The commit of 2026-12-26 (ce4e03ced, "Proved GC redesign", on the line
+of 4ba75b7be) replaced the minor and the sweeping collections, removed the
+evacuating one, aging, split promotion, the tails and bound-rule knobs,
+eight model-checker harnesses and seven mutant scripts, and left this
+document unchanged. The texts that integrate/collectors put into force for
+the removed code are no longer in force; section 2.8 now states, for the
+code of that commit, what is proved, assumed, tested and UNPROVED, with
+the defects found (D1 to D5) and the proof plans (branch
+texts/collector-truth).
 Where a number comes from a document
 rather than from code, the document is named.
 
@@ -345,21 +354,21 @@ size (32 or 64 bits):
    the access check `counter-access` that only the listed functions write
    the counters, and the ESBMC jobs `heap-quota-gc-*` on the real
    collection driver over the real chunk lists, bounded; 1.2); for
-   TOIT_SANDBOX_RUST_GC the collection's contract H-GC-R (no page added:
-   proved of the compacting collector, `tn <= nf`, Verus, `verified/gc`
-   `entry::collect_inplace`, and structural for a sweep, which keeps the
-   table's pages; in a VM built with TOIT_SANDBOX_RUST_GC_EVACUATE an
-   evacuation may keep a page it added, within the quota: H-GC-R's
-   evacuation variant, `heap-quota-rust-evac-step`; of the C++ glue
-   around it, model-checked for heaps of up to two pages, ESBMC
-   `gc-nodes-*` and `gc-rebuild-*` (for a sweep `gc-rebuild-sweep*`, for
-   an evacuation `gc-rebuild-evac*`, the group quota), and reviewed
-   beyond; the sweeping and evacuating builds are hosts only, in force
-   since 2026-12-19, section 2.8; that no other code of this configuration writes the
+   TOIT_SANDBOX_RUST_GC the collection's contract H-GC-R (a full
+   collection adds no page: proved of the compacting collector, `tn <= nf`,
+   Verus, `verified/gc` `entry::collect_inplace`, and structural for a
+   sweep, which keeps a subset of the table's pages; in a VM built with
+   TOIT_SANDBOX_RUST_GC_GEN (hosts) a minor collection adds up to
+   min(2 nf, 64) spare pages, admitted together against the quota and the
+   floor's room before the call, which H-GC-R's subset form does not
+   describe: UNPROVED, reviewed only, section 2.8; the C++ glue around the
+   collections is reviewed only since 2026-12-26, when its model-checker
+   jobs `gc-rebuild-*` were removed, except the finalizer node glue,
+   ESBMC `gc-nodes-*`, bounded; section 2.8; that no other code of this configuration writes the
    counters is the access check `counter-access` too, since branch
    proofs/review-mainline); the
-   configuration hypotheses H-CFG, H-SIM (hosts), H-ROOM (trusted heaps of
-   the proved collector). Outside the bound: the generational collector's
+   configuration hypotheses H-CFG, H-SIM (hosts) (H-ROOM, the trusted heaps'
+   room, is not needed since 2026-12-26: `rust_gc_adjust_limit` adds no room). Outside the bound: the generational collector's
    to-space (the per-heap spare page on hosts, the VM-wide one on devices:
    one page, never charged), chunk descriptors, page metadata, the proved
    collector's tables and the VM finalizer nodes of external objects
@@ -1282,7 +1291,7 @@ branch proofs/heap-accounting, 2026-11-30; clause 10; the negative
 job `heap-quota-receive`, the finding of section 7 item 14, is gone since
 its fix, branch fix/receive-quota, 2026-12-01). The counters of a process heap (the default
 generational heap; the proved collector's configuration TOIT_SANDBOX_RUST_GC since branch proofs/heap-bound, below; the host prototypes behind
-TOIT_SANDBOX_GC_PROTOTYPES are not covered): `O`
+TOIT_SANDBOX_GC_PROTOTYPES, an option until 2026-12-26, were not covered): `O`
 and `N` the bytes of the old and new space's chunks (`Space::size`), `E`
 = `external_memory_`, `L` = `limit_`, `P` = `pending_limit_`, `M` =
 `max_heap_size_` (installed by the `Process` constructor from the policy;
@@ -1359,10 +1368,11 @@ never saturates; (D) `O` and `N` are page multiples.
   instead of the first site, after the same `max_external_allocation`; no
   `heap-quota-floor-*` job runs that site (review), and
   `heap-quota-rust-*` checks the quota there, not the floor. In a VM built with
-  TOIT_SANDBOX_RUST_GC_EVACUATE (hosts) a fourth: an evacuation's target
-  pages (`SandboxRustCollector::add_targets`, admitted by
-  `TwoSpaceHeap::rust_evac_room`: the floor's room less the start bytes;
-  model-checked by `gc-rebuild-evac*`, group admit, not by a
+  TOIT_SANDBOX_RUST_GC_GEN (hosts) a fourth: a minor collection's spare
+  pages (`SandboxRustCollector::collect_minor`, min(2 nf, 64) pages, admitted
+  together by `TwoSpaceHeap::max_external_allocation` before any is taken;
+  reviewed, no model-checker job since the `gen-glue-*` jobs were removed
+  on 2026-12-26, not by a
   `heap-quota-floor-*` job). The other sites that take system
   memory for a sandbox are not covered (the gap for the VM-wide floor);
   the inventory of branch proofs/uncharged-memory (every allocation that
@@ -1387,8 +1397,8 @@ never saturates; (D) `O` and `N` are page multiples.
 | transient buffers: `float_parse`'s copy of a substring | the substring's length + 1, up to about M | one, during the primitive | no | no | before the primitive returns | (b) factor 1, transient |
 | transient buffers: `float_to_string` (at most 378), `encode_error` (2 KB), `process_send`'s buffer before delivery (at most 8 KB), FreeRTOS's page probing (`allocate_chunk`'s rejected pages, `take_spare_chunk`'s candidate) | at most 8 KB (probing: pages it frees right away) | one, during the call | no | no | before the call returns | (a), transient |
 | stacks, tasks, proxies, instances | heap objects | - | yes (the heap) | yes | - | - |
-| target pages of an evacuation (hosts, TOIT_SANDBOX_RUST_GC_EVACUATE) | 32 KB + the chunk descriptor | at most ceil(nf/4) + 2 per evacuation, `nf` the heap's pages, within the quota's and the floor's room | yes (in N while held) | yes, with the start bytes as a margin | at the end of the collection (freed or pooled; an unused one may stay as the spare page, within the quota) | (a), transient |
-| the proved collector's tables (`TwoSpaceHeap::rust_gc_tables_`, malloc) | 5 words per page, 2 per root, 6 per node and 2 per VM node | one set per heap, sized by the last collection's table (an evacuation's includes its target pages) | no | no | at exit (shrunk by the table policy) | (b) about 0.12 % of the heap's pages' bytes on 64-bit hosts (5 words per 32 KB page), plus roots and nodes |
+| spare pages of a minor collection (hosts, TOIT_SANDBOX_RUST_GC_GEN) | 32 KB + the chunk descriptor | min(2 nf, 64) per minor collection, `nf` the young pages (at most 32), admitted together against the quota's and the floor's room (`TwoSpaceHeap::max_external_allocation`) before any is taken | not while held (not on the page list during the call); a used one joins the page list and is counted from then on | yes, by the same admission (reviewed; no job) | at the end of the collection (unused ones freed; all freed on the fallback to a full collection) | (a), transient |
+| the proved collector's tables (`TwoSpaceHeap::rust_gc_tables_`, malloc) | 5 words per page, 2 per root, 6 per node and 2 per VM node | one set per heap, sized by the last collection's table (with TOIT_SANDBOX_RUST_GC_SWEEP, hosts: one more word per page and 768 words for the FreeRuns; with _GEN, hosts: a minor collection's tables in the same buffer, and besides it the old-page records, two words per old page, and 768 words for the FreeRuns; when a page is added the buffer is grown, if smaller, to the next collection's size plus 256 words, `RUST_GC_TABLE_SLACK`, 64 words before 2026-12-26) | no | no | at exit (shrunk by the table policy) | (b) about 0.12 % of the heap's pages' bytes on 64-bit hosts (5 words per 32 KB page), plus roots and nodes |
 
   So, besides its quota, one sandbox holds at most (device, default
   policy): about 1 KB of start structures (start-checked), one page on
@@ -1500,23 +1510,24 @@ never saturates; (D) `O` and `N` are page multiples.
   not charged to the quota (outside the bound, above). (H-GC-R, the
   TOIT_SANDBOX_RUST_GC configuration's collection, `heap_quota_rust`:
   `TwoSpaceHeap::collect` keeps a non-empty subset of the copying space's
-  pages (in a VM built with TOIT_SANDBOX_RUST_GC_EVACUATE, after an
-  evacuation: pages of its table, which includes the pages it added, with
-  the pages kept and the external memory before within the quota;
-  `heap-quota-rust-evac-step`) and refunds external memory only by ending
+  pages and refunds external memory only by ending
   registrations, by the
   sizes `rust_gc_fill_nodes` read before the call (the FREE verdicts of
   `rust_gc_apply_verdicts`); a collection whose tables can't be had is
-  skipped and changes nothing): that the collection and the copying
+  skipped and changes nothing. In a VM built with TOIT_SANDBOX_RUST_GC_GEN
+  (hosts) a minor collection keeps the old pages and may add spare pages it
+  admitted before the call (section 2.8): H-GC-R does not describe that
+  case, which is reviewed only): that the collection and the copying
   mode's growth are this configuration's only changes of the counters is
   the access check's (a), since branch proofs/review-mainline (before, a
   review: the check parsed no unit with TOIT_SANDBOX_RUST_GC): its
-  configurations with the proved collector add exactly two writers,
+  configurations with the proved collector add the writers
   `TwoSpaceHeap::copying_allocate_slow` (GROW, called only by
   `allocate_new_space`: `heap-quota-rust-grow`, `heap-quota-rust-step`)
   and `SandboxRustCollector::collect` (the page-list rebuild, a heap
-  without pages included, called only by `TwoSpaceHeap::collect`:
-  `gc-rebuild-*`), and the calls `ObjectHeap::gc` to
+  without pages included, called only by `TwoSpaceHeap::collect`; not
+  model-checked since its `gc-rebuild-*` jobs were removed on
+  2026-12-26: reviewed), and the calls `ObjectHeap::gc` to
   `TwoSpaceHeap::collect` and, for a heap not in the copying mode (a
   trusted heap; on hosts with `TOIT_SANDBOX_GC` unset, every heap),
   `TwoSpaceHeap::collect` to the generational `collect_new_space`; that
@@ -1527,11 +1538,9 @@ never saturates; (D) `O` and `N` are page multiples.
   page (`entry::collect_inplace` ensures `tn == 0 || 1 <= tn <= nf`, Verus,
   both widths, since branch proofs/heap-bound; it has no to-space); the
   sweeping entry keeps the table's pages (`entry::collect_sweep`: every
-  page with its new top; the glue keeps a subset: `sandbox_gc_sweep_verdicts`
-  (S3)); an evacuation adds pages before the call
-  (`sandbox_gc_sweep_verdicts`' extension, (E0), each admitted against the
-  quota and, with a floor configured, the floor's room less the start
-  bytes; every process since 6ae5f8189). The collector is proved to
+  page with its new top; the glue keeps a subset: `sandbox_gc_sweep_verdicts`;
+  reviewed). The compacting collector (not the minor collection: section
+  2.8, D3) is proved to
   give a FREE verdict only to a key with its finalizer bit set (`fin::fate`),
   the glue's verdict surgery is model-checked, bounded (since branch
   proofs/verdict-apply-main; ESBMC jobs `gc-nodes-array`, `gc-nodes`, `gc-nodes-wide`,
@@ -1549,46 +1558,29 @@ never saturates; (D) `O` and `N` are page multiples.
   collection freed once, no other free), a verdict a node's kind cannot get
   is fatal, no node of no list is touched, and the three lists stay
   well-formed (no cycle, no node in two lists, each tail its last node,
-  each list exactly its kept nodes in order); the page half of the glue is
-  model-checked, bounded (since branch proofs/gc-page-rebuild; ESBMC jobs
-  `gc-rebuild-empty`, `gc-rebuild`, `gc-rebuild-two`,
-  `verified/cxx/harness/gc_rebuild.cc`, the VM's `TwoSpaceHeap::collect`
-  and `SandboxRustCollector::collect` extracted from `src/sandbox_gc.cc`,
-  LP64 and ILP32, each also in the ESP32 configuration and in the devices'
-  struct layout (ILP32-abi), a mutant per
-  property group): for heaps of exactly 0, 1 and 2 pages in any list order
-  with any allocation window, one root, one VM node, any table capacity and
-  a growth that may fail, any policy kind, pool, spare-page and reopen
-  setting, and any result of the collector (every return value, every new
-  top), the glue hands the collector every page once, in address order,
-  with its own mark and line words, zeroed new tops, the allocation page
-  flushed and the root values in `iterate_roots`' order; afterwards every
-  root slot holds the collector's value at its position, the verdicts are
-  applied once, the page list is exactly the first `tn` pages in table
-  order and, when pages were freed and `keep_spare_page` agreed, page `tn`
-  (well formed; a sentinel at each new top and at the spare page's start,
-  every sentinel inside a page), every page's mark bits are cleared once,
-  every other page is freed exactly once (to the page pool or the system
-  heap) and no kept page; the allocation page is the last kept page, the
-  top at the spare page's start or at the last page's new top, the limit
-  within that page, the reopenable tail only with the spare page, and
-  nothing (top, limit, current page, tail) points into a freed page;
-  `Space::size` is `tn` pages plus the spare page, between one page and
-  the `nf` pages before (what `heap_quota_rust` assumes of the collection),
-  the used bytes are the live bytes, and no other counter, limit or
-  old-space page changes; a collection without its tables, or a heap
-  without pages whose first page can't be had, changes nothing and
-  reports the failure; the VM stops only for a refused table (before
-  anything changed) or a page used to its last word. Reviewed: heaps of
-  more pages, more roots and nodes (the loops are uniform in them; with
-  symbolic counts ESBMC ran out of memory), the program's tables and
-  constants handed to the collector (read directly), the hosts'
-  `TOIT_SANDBOX_GC_VERIFY` mode (`verify_and_poison`), the diagnostics,
-  and `write_sentinel_at` (one store; a recording stub in the jobs); (H-ROOM, TOIT_SANDBOX_RUST_GC, trusted heaps only) the room
-  the policy gives trusted heaps of the proved collector
-  (`rust_gc_trusted_room`, a configuration value in KB) is at most
-  `INTPTR_MAX / 2` bytes (`rust_gc_adjust_limit` adds it to the heap's
-  bytes); (H-RECV, until 2026-12-01: the receiver
+  each list exactly its kept nodes in order). The page half of the glue
+  (`TwoSpaceHeap::collect` with `SandboxRustCollector::collect`, which the
+  devices run) is NOT model-checked since 2026-12-26: the ESBMC jobs
+  `gc-rebuild-empty`, `gc-rebuild` and `gc-rebuild-two` (harness
+  `verified/cxx/harness/gc_rebuild.cc`, LP64, ILP32, the ESP32
+  configuration and the devices' struct layout) that checked it for heaps
+  of up to two pages were removed, and `SandboxRustCollector::collect` was
+  rewritten in the same commit, so their earlier verdicts do not carry
+  over. What it must do is the assumption `sandbox_gc_verdicts`
+  (verified/CONTRACTS.toml): hand the collector every page once, in
+  address order, with its own mark and line words, zeroed new tops and
+  the root values in `iterate_roots`' order; afterwards write every root
+  back, apply the verdicts once, keep exactly the first `tn` pages and,
+  when `keep_spare_page` agrees, page `tn` as the spare page, write the
+  sentinels, clear every page's mark bits, free every other page exactly
+  once, and set the allocation window and the counters (`Space::size`
+  between one page and the `nf` pages before). It rests on review;
+  tested on hosts in the verify mode (`TOIT_SANDBOX_GC_VERIFY=1`,
+  `verify_pages`: the kept pages tiled by objects up to their tops, every
+  root and every reference slot of a kept object an object start on a
+  kept page). UNPROVED (section 2.8, item U4); (H-ROOM, until 2026-12-26: a
+  bound on the room the policy gave trusted heaps of the proved collector;
+  `rust_gc_adjust_limit` adds no room since, so nothing is assumed); (H-RECV, until 2026-12-01: the receiver
   had room for the message's blocks; the code establishes it since branch
   fix/receive-quota, section 7 item 14); (H-CFG) the floor and the growth headroom sum to a word
   (configuration; `sandbox_heap_room` adds them unchecked, so 32-bit host
@@ -1700,7 +1692,7 @@ never saturates; (D) `O` and `N` are page multiples.
   allocation. The base case is the default build's (`heap-quota-run`:
   the constructors on the initial page; `enable_copying_gc` changes no
   counter), not run in this configuration. Hypotheses: H-GC-R, H-CFG,
-  H-SIM (hosts), H-ROOM (above). Functions under test: the default
+  H-SIM (hosts) (H-ROOM not since 2026-12-26, above). Functions under test: the default
   build's, and, extracted by run.sh, `TwoSpaceHeap::{process,
   copying_cut_window, copying_allocate_slow, rust_gc_adjust_limit}` and the
   glue's refund. Mutants (each in LP64, ILP32, ILP32-4k and ILP32-esp32): a page taken
@@ -1767,7 +1759,7 @@ What the theorem gives about what an untrusted program can reach:
   stores fail on read-only objects; the core's verified writes require
   `!ro`), and since 2026-11-26 (branch prims/trust-round) neither can a
   primitive within its contract: `prim_heap_ok` keeps every read-only
-  object unchanged and every object's `ro` flag. The 106 Rust ports are
+  object unchanged and every object's `ro` flag. The Rust ports (the primitives of `prims::never_falls_back`) are
   proved against it; for the C++ primitives it is part of their contract
   (section 2.4, "Read-only objects"), proved per primitive for the
   objects since 2026-11-29 (branch proofs/prims-read-only) and for the
@@ -1881,20 +1873,17 @@ flash outside its image, or the hardware.
   (`device-mc-check.sh`) fails when a sensitive family has neither.
 * Build options of the model-checker jobs. Compiled with the proved
   collector (`TOIT_SANDBOX_RUST_GC`, `TOIT_SANDBOX_COPYING_HEAP`) are
-  `gc-nodes*`, `gc-rebuild`, `-empty`, `-two` and `heap-quota-rust-grow`,
-  `-external`, `-step`; with `_SWEEP` too `gc-rebuild-sweep*`; with `_SWEEP`
-  and `_EVACUATE` too `gc-rebuild-evac*`, `heap-quota-rust-evac-step` and its
-  finding `heap-quota-rust-evac-slack`; with `_GEN` instead `gen-glue-*` (but
-  `gen-glue-full-sweep`) and `heap-quota-rust-gen-grow`; with `_SWEEP` alone
-  also `heap-quota-swept-grow`; with `_SWEEP` and `_GEN`
-  `gc-rebuild-gen-empty`, `-sweep`, `-sweep-two` and `gen-glue-full-sweep`;
-  with all of them `gc-rebuild-gen-evac`, `-evac-target`,
-  `heap-quota-rust-comb-*`, `heap-quota-swept-comb-grow` and `gc-sweep-tails`.
-  Each
-  result is of the options it is compiled with: `gc-rebuild*` runs
-  functions (`SandboxRustCollector::collect`, `TwoSpaceHeap::collect`)
-  whose text a further option changes, and so do `heap-quota-rust-grow`
-  and `-external` (`copying_cut_window`, with `_GEN`). Every other job is
+  `gc-nodes*` and `heap-quota-rust-grow`, `-external`, `-step`; with
+  `_GEN` too `heap-quota-rust-gen-grow`. No job is compiled with
+  `TOIT_SANDBOX_RUST_GC_SWEEP` since 2026-12-26 (the jobs of the sweeping,
+  evacuating and combined builds, `gc-rebuild*`, `gen-glue-*`,
+  `heap-quota-swept-*`, `heap-quota-rust-comb-*`,
+  `heap-quota-rust-evac-*` and `gc-sweep-tails`, were removed with their
+  harnesses; `verified/cxx/harness/gen_sweep_glue.cc` is still in the tree
+  but no job runs it). Each
+  result is of the options it is compiled with: `heap-quota-rust-grow`
+  and `-external` run `copying_cut_window`, whose text `_GEN` changes.
+  Every other job is
   compiled with the default options, without the proved collector. 33 of those
   other families run a function whose text these options change. Their
   results are of the default options only, also where this document,
@@ -1962,7 +1951,7 @@ existing tests are to notice, and what would remove it.
 | VeriFast (C) and its options `-fno-strict-aliasing -assume_left_to_right_evaluation` | a C++ proof that does not hold for the compiled code (C++11 leaves argument evaluation order unspecified; the VM is not built with `-fno-strict-aliasing`) | mutants (below); verified/CXX-ANNOTATED-PILOT.md argues each object word is accessed at one type | accept the tool; remove the options' gap by review rules or by porting the code |
 | ESBMC, Frama-C/WP | bounded results only (below) | since 2026-12-03 (branch proofs/mutation-coverage) a mutant of every model-checker family (227 of 228; snapshot-reach, which checks the harness library itself, is listed with its reason), in every configuration class it runs in (LP64, the hosts' ILP32, the devices'), and of every property group of every harness (an assertion message's prefix, the unprefixed messages as one group; in the quota, floor and mailbox harnesses each message: 262 of 287 groups, the other 25 listed with their reasons), machine-checked at every gate run (`mutation-check.sh`, `mutation-coverage.txt`: a missing or stale entry fails), each mutant with a recorded killed run of the current text of its harness and change (the mutant ledger; the slow tier's mutant pass for the collector glue and the allocators). The mutants found three blind checks, now fixed: the not_oom property of timer.delete, timer.arm and events.unregister_monitor_notifier held vacuously (the harnesses' null object was never a heap reference; the exact results they also assert still excluded an out-of-memory error), and the mailbox jobs did not see a removal or a delivery that changes the queue before it takes the mailbox lock; no VM defect | accept the tools |
 | The rendering tool `verified/tools/cxx_render.toit` (2609 lines, Toit, no proof) | the C that VeriFast proved is not what the C++ means | drift check (each sidecar's copy compared token by token with the source; committed renderings regenerated in the gate); 826 `static_assert`s on constants in 87 files, compiled for x86-64 and i686 (and for the three device configurations by section `cxx-device`); 2 drift self-tests; 5 rule-refusal mutants; 487 VeriFast mutant definitions in `run.sh` (367 before branch proofs/mutation-coverage; most must fail on both widths), each a reverted bug fix or a weakened check; one machine-code comparison (the finalizer unlink loop, Clang -O1, x86 only). Since 2026-11-28 every gate run records the counts (`cxx-evidence.txt` in the gate's log directory, printed by `tools/gate-commit.sh`; the gate fails unless every started mutant is killed): at 69abaa45b (gate/hardening with wip/collector-proofs a598374dc), render ok (82 sidecars), 2 of 2 drift self-tests, 500 entries, 384 mutants started (373 definitions), 760 mutant lines killed, 0 surviving, 1433 checks ok, 0 FAIL, 0 no verdict; on branch proofs/mutation-coverage (fast tier, 2026-12-03, with the model-checker families' mutants): render ok (86 sidecars), 668 entries, 744 mutants started, 1613 mutant lines killed, 0 surviving, 2461 checks ok, and the slow tier's mutant pass 291 mutant jobs killed | port the C++ to Rust (each port removes its rendering); an independent semantic check of the printer (compile rendered C and source C++ and compare behaviour on generated inputs) |
-| What the AST is of | the C++ was rendered from Clang's AST of the **host** build with the default options (`-DTOIT_DEPLOY -DTOIT_VERIFIED_CORE`, x86-64 and i686: without the proved collector); the device compilers are not what was proved, and neither is the code that only a build with the proved collector compiles (its allocation path and its C++ glue) | since 2026-11-28 `verified/check.sh` section `cxx-device` compares on every change every rendered function's preprocessed tokens, host i686 against the ESP32, ESP32-C6 and ESP32-S3 firmware configurations (`verified/tools/device_config.sh`: the firmware's GCC and flags), the renderings' constant checks compiled for each device, and the ABI facts; every difference is listed in `verified/cxx/annotated/device-differences.toml` (an unlisted or stale one fails). Of 571 definitions 4 differ, alike on all chips (5 until branch proofs/primitive-leftovers): `v2_validate` (empty on the device), `OS::get_platform` and `OS::get_architecture` (host OS layer; the device's, in os_esp32.cc, are rendered from each firmware configuration's own Clang AST and proved with the two primitives: `prims/platform_esp32*.render`, `@device` sidecars), `shortest_significand` (trusted either way); `primitive_seconds_since_epoch_local` differed (errno instead of the tm_wday sentinel) and was a device bug (newlib sets no errno when mktime fails; fixed, the device compiles the proved text). The page size (4 KB on the devices, 32 KB on every host build) and newlib's 64-bit `time_t` are proved with the device values too (`run.sh` `device_entries`: heap/limits, heap/object_move, heap/scavenge_roots, model/objects, and since branch audit/device-config-coverage the 14 renderings that use a page-derived name of the model (the decoder, the encoder and its two traversals, ffi, sender, young-allocation, gc-mark-roots, gc-mark-process, gc-overflow-card, scheduler-gc-targets, array-new, array-new-allocation, process-ids: until then proved with the hosts' 32 KB only, although this row said nothing was); prims/local_epoch, prims/time_info). **Proved for the host configuration only** (against the device firmware of the same options): nothing any more among the renderings (was: `primitive_seconds_since_epoch_local`, `OS::get_platform`, `OS::get_architecture`, the local-time proofs, and until branch audit/device-config-coverage the page size of the 14 renderings above). **Not proved: the raw allocation of a heap in the copying mode.** A build with the proved collector (host `-DTOIT_SANDBOX_RUST_GC=ON`, with or without `TOIT_SANDBOX_RUST_GC_GEN`, `_SWEEP` and `_EVACUATE`; device Kconfig `TOIT_SANDBOX_RUST_GC`; all default off) defines `TOIT_SANDBOX_COPYING_HEAP`. In it a heap in the copying mode (`TwoSpaceHeap::is_copying`) allocates with `TwoSpaceHeap::copying_allocate`, `allocate_new_space`, `copying_allocate_slow` and, with `_GEN`, `rust_gen_fresh_page` (two_space_heap.h, src/sandbox_gc.cc), not with `ObjectHeap::_allocate_raw`. In the copying mode are the heaps of untrusted processes (on the devices; on the hosts with `TOIT_SANDBOX_GC` naming the proved collector: `rust-inplace`, `rust-sweep`, `rust-evacuate`, `rust-inplace-minor`, `rust-minor-sweep`, `rust-minor-evacuate`), those of all format-2 processes, trusted ones included, with Kconfig `TOIT_SANDBOX_RUST_GC_ALL` or, on the hosts, one of these names with `-all`, and none on a host with `TOIT_SANDBOX_GC` unset. Of that path only the bump inside the allocation window is proved (`SemiSpace::try_allocate`, heap/semispace.render), and its accounting is model-checked (`heap-quota-rust-*`, section 1.2); that the words it hands out are the caller's alone is not proved. heap/young_allocation.render proves `ObjectHeap::_allocate_raw`, the allocation of the heaps not in the copying mode. The renderings that allocate (ffi/interpreter_v2.render, the message decoder, the allocating primitives) call `ObjectHeap::allocate_*` and `Process::allocate_*` by contract in every configuration; those contracts rest on the raw allocation. **The rendered functions under the option** (compared once, on 93a24ebd6, 2026-12-22; not a gate on this line): none of the 661 functions rendered from the host's AST has other preprocessed text in the host builds with these options (i686: the option alone, with `_SWEEP`, with `_SWEEP` and `_EVACUATE`, with `_GEN`, with all of them) or in the ESP32, ESP32-C6 and ESP32-S3 firmware with `TOIT_SANDBOX_RUST_GC` or `_ALL` (each against its chip's default firmware); constants were not compared under these options; the experimental device build, outside this document's scope, has another `Process::should_allow_external_allocation`. Of the classes only `ObjectHeap`, `TwoSpaceHeap` and `Process` have another layout with the option (hosts, both widths, six units), and no rendering's constants depend on theirs. A function that a rendering calls by contract can have another body with the option: `Scheduler::gc`, under `v2_gc` in ffi/interpreter_v2.render, has. For the options of the model-checker jobs see 1.5; `device-mc-check.sh` (section `cxx-device`) fails when a rendering with a page-derived name is not verified with the devices' page size. For the model-checker jobs see 1.5. Reviewed, not mechanically checked: plain `char` is unsigned on the devices, int64 and double are 8-aligned, `int32_t` is `long` (56 ABI facts listed); device runs of the suites | (done: a Clang AST of the device configuration, `clang-ast.sh --device`, for the functions the devices compile otherwise) open: a rendering of the copying mode's allocation path from a build configuration with the proved collector, and a gate that compares every rendering under each claimed option (both on branch gc/alloc-sandbox-render, not merged) |
+| What the AST is of | the C++ was rendered from Clang's AST of the **host** build with the default options (`-DTOIT_DEPLOY -DTOIT_VERIFIED_CORE`, x86-64 and i686: without the proved collector); the device compilers are not what was proved, and neither is the code that only a build with the proved collector compiles (its allocation path and its C++ glue) | since 2026-11-28 `verified/check.sh` section `cxx-device` compares on every change every rendered function's preprocessed tokens, host i686 against the ESP32, ESP32-C6 and ESP32-S3 firmware configurations (`verified/tools/device_config.sh`: the firmware's GCC and flags), the renderings' constant checks compiled for each device, and the ABI facts; every difference is listed in `verified/cxx/annotated/device-differences.toml` (an unlisted or stale one fails). Of 571 definitions 4 differ, alike on all chips (5 until branch proofs/primitive-leftovers): `v2_validate` (empty on the device), `OS::get_platform` and `OS::get_architecture` (host OS layer; the device's, in os_esp32.cc, are rendered from each firmware configuration's own Clang AST and proved with the two primitives: `prims/platform_esp32*.render`, `@device` sidecars), `shortest_significand` (trusted either way); `primitive_seconds_since_epoch_local` differed (errno instead of the tm_wday sentinel) and was a device bug (newlib sets no errno when mktime fails; fixed, the device compiles the proved text). The page size (4 KB on the devices, 32 KB on every host build) and newlib's 64-bit `time_t` are proved with the device values too (`run.sh` `device_entries`: heap/limits, heap/object_move, heap/scavenge_roots, model/objects, and since branch audit/device-config-coverage the 14 renderings that use a page-derived name of the model (the decoder, the encoder and its two traversals, ffi, sender, young-allocation, gc-mark-roots, gc-mark-process, gc-overflow-card, scheduler-gc-targets, array-new, array-new-allocation, process-ids: until then proved with the hosts' 32 KB only, although this row said nothing was); prims/local_epoch, prims/time_info). **Proved for the host configuration only** (against the device firmware of the same options): nothing any more among the renderings (was: `primitive_seconds_since_epoch_local`, `OS::get_platform`, `OS::get_architecture`, the local-time proofs, and until branch audit/device-config-coverage the page size of the 14 renderings above). **Not proved: the raw allocation of a heap in the copying mode.** A build with the proved collector (host `-DTOIT_SANDBOX_RUST_GC=ON`, with or without `TOIT_SANDBOX_RUST_GC_GEN` and `_SWEEP`; `_EVACUATE` was removed on 2026-12-26; device Kconfig `TOIT_SANDBOX_RUST_GC`; all default off) defines `TOIT_SANDBOX_COPYING_HEAP`. In it a heap in the copying mode (`TwoSpaceHeap::is_copying`) allocates with `TwoSpaceHeap::copying_allocate`, `allocate_new_space`, `copying_allocate_slow` and, with `_GEN`, `rust_gen_fresh_page` (two_space_heap.h, src/sandbox_gc.cc), not with `ObjectHeap::_allocate_raw`. In the copying mode are the heaps of untrusted processes (on the devices; on the hosts with `TOIT_SANDBOX_GC` naming the proved collector: `rust-inplace`, `rust-sweep`, `rust-inplace-minor`, `rust-minor-sweep`; the modes `rust-evacuate` and `rust-minor-evacuate` were removed on 2026-12-26), those of all format-2 processes, trusted ones included, with Kconfig `TOIT_SANDBOX_RUST_GC_ALL` or, on the hosts, one of these names with `-all`, and none on a host with `TOIT_SANDBOX_GC` unset. Of that path only the bump inside the allocation window is proved (`SemiSpace::try_allocate`, heap/semispace.render), and its accounting is model-checked (`heap-quota-rust-*`, section 1.2); that the words it hands out are the caller's alone is not proved. heap/young_allocation.render proves `ObjectHeap::_allocate_raw`, the allocation of the heaps not in the copying mode. The renderings that allocate (ffi/interpreter_v2.render, the message decoder, the allocating primitives) call `ObjectHeap::allocate_*` and `Process::allocate_*` by contract in every configuration; those contracts rest on the raw allocation. **The rendered functions under the option** (compared once, on 93a24ebd6, 2026-12-22; not a gate on this line): none of the 661 functions rendered from the host's AST has other preprocessed text in the host builds with these options (i686: the option alone, with `_SWEEP`, with `_SWEEP` and `_EVACUATE` (an option until 2026-12-26), with `_GEN`, with all of them) or in the ESP32, ESP32-C6 and ESP32-S3 firmware with `TOIT_SANDBOX_RUST_GC` or `_ALL` (each against its chip's default firmware); constants were not compared under these options; the experimental device build, outside this document's scope, has another `Process::should_allow_external_allocation`. Of the classes only `ObjectHeap`, `TwoSpaceHeap` and `Process` have another layout with the option (hosts, both widths, six units), and no rendering's constants depend on theirs. A function that a rendering calls by contract can have another body with the option: `Scheduler::gc`, under `v2_gc` in ffi/interpreter_v2.render, has. For the options of the model-checker jobs see 1.5; `device-mc-check.sh` (section `cxx-device`) fails when a rendering with a page-derived name is not verified with the devices' page size. For the model-checker jobs see 1.5. Reviewed, not mechanically checked: plain `char` is unsigned on the devices, int64 and double are 8-aligned, `int32_t` is `long` (56 ABI facts listed); device runs of the suites | (done: a Clang AST of the device configuration, `clang-ast.sh --device`, for the functions the devices compile otherwise) open: a rendering of the copying mode's allocation path from a build configuration with the proved collector, and a gate that compares every rendering under each claimed option (both on branch gc/alloc-sandbox-render, not merged) |
 
 **What "proved" means: the Verus invocations.** A Rust proof of this
 document holds when every one of the following invocations reports 0
@@ -2127,24 +2116,27 @@ tier (`--slow`) cannot pass today (section 2.6).
 
 ### 2.3 Trusted Rust (`verified/TRUSTED.toml`)
 
-247 allowlisted items with 301 occurrences in four crates (each with a
+247 allowlisted items with 300 occurrences in four crates (each with a
 justification and an exact count; unlisted occurrences fail the gate;
-counted 2026-12-19 from the file's entries and their `count` fields):
-core 136 items (146 occurrences), spec 60 (60), vmverify 42 (44), gc 9
-(51); before the proved minor, sweeping and evacuating collections
+counted 2026-12-29 from the file's entries and their `count` fields at
+4ba75b7be): core 137 items (147 occurrences), spec 60 (60), vmverify 42
+(44), gc 8 (49); before the commits of 2026-12-26 247 items with 301
+occurrences (core 136 items, 146 occurrences; gc 9 items, 51
+occurrences); before the proved minor, sweeping and evacuating collections
 242 items with 271 occurrences (core 147 occurrences: stage D of the
 generational collector took one `assume_new` from `Heap::new`, the
 card-byte permissions now being part of the heap model; gc 4 items with
 20 occurrences); before branch loader/proved 228 items (core 128, spec 52, vmverify
-44, gc 4), before branch loader/entry-cost 238 (core 132). The gc
-crate's five new items are linked only into host VMs built with the CMake
-options TOIT_SANDBOX_RUST_GC_GEN (`entry::derive_minor`, `external_body`
-and `assume_new` with 27 occurrences: the minor collection's derivation
-point, text T1, gc/TRUSTED.md section 11; the C entry
-`toit_gc_collect_minor`), TOIT_SANDBOX_RUST_GC_SWEEP (the C entry
-`toit_gc_collect_sweep`) and TOIT_SANDBOX_RUST_GC_EVACUATE (the C entry
-`toit_gc_collect_evacuate`), each default off; they are in force since
-2026-12-19 (section 2.8). Branch
+44, gc 4), before branch loader/entry-cost 238 (core 132). Of the gc
+crate's items, four are linked only into host VMs built with the CMake
+options TOIT_SANDBOX_RUST_GC_GEN (`entry::derive_scavenge`, `external_body`
+and `assume_new` with 24 occurrences: the minor collection's derivation
+point, gc/TRUSTED.md section 11, which hands over permissions and no heap
+model; the C entry `toit_gc_collect_minor`) and TOIT_SANDBOX_RUST_GC_SWEEP
+(the C entry `toit_gc_collect_sweep`), each default off (and into the
+experimental device build, Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT, which
+never calls them); the collections
+behind them are proved memory-safe only (section 2.8) [after gc/scavenger-fixes] [after gc/sweep-fl-proof]. Branch
 loader/entry-cost (the load record, format note 24) added four core
 items: `toit_v2_prepare` (`plain_rust_item` and `unsafe`: the image and
 policy derivation `toit_v2_run` had, moved to the group's creation),
@@ -2169,7 +2161,7 @@ of trusted programs).
 | core (136) | 45 `external_body`, 43 `plain_rust_item`, 35 `unsafe`, 8 `assume_new`, 2 `assume_specification`, 1 `plain_rust_file` (`machine.rs`, the checked loop, not built on devices), 1 `global_layout`, 1 `exec_allows_no_decreases_clause` (the run loop: no termination claimed) |
 | spec (60) | 17 `plain_rust_file` (the reference interpreter, command-line tools, certificate inference and encoder for hosts), 16 `external_body` (9 in `xvec.rs`, 3 in format 1's `exec_step.rs`, 4 `image::cast_*`), 12 `unsafe` (`xvec.rs`, `image::cast_*`), 7 `cfg`, 5 `plain_rust_item`, 3 `uninterp` |
 | vmverify (42) | 11 `plain_rust_file` (FFI, diagnostics, test support; no conversion any more), 30 `unsafe`, 1 `cargo_metadata` |
-| gc (9; 4 in a VM built without the hosts' options TOIT_SANDBOX_RUST_GC_GEN, _SWEEP and _EVACUATE) | 2 `external_body` (`entry::derive`, the in-place collector's derivation point, gc/TRUSTED.md section 10; `entry::derive_minor`, the minor collection's, section 11, TOIT_SANDBOX_RUST_GC_GEN), 2 `assume_new` (16 occurrences: the ghost state of `derive`; 27: that of `derive_minor`, `derive`'s 16 for the young pages and 11 for the old space), 4 `plain_rust_item` (the C entry `toit_gc_collect_inplace`; and `toit_gc_collect_sweep`, `toit_gc_collect_evacuate`, `toit_gc_collect_minor` in the hosts' sweeping, evacuating and generational builds), 1 `global_layout` (2 occurrences) |
+| gc (8; 4 in a VM built without the hosts' options TOIT_SANDBOX_RUST_GC_GEN and _SWEEP) | 2 `external_body` (`entry::derive`, the full collections' derivation point, gc/TRUSTED.md section 10; `entry::derive_scavenge`, the minor collection's, section 11, TOIT_SANDBOX_RUST_GC_GEN), 2 `assume_new` (18 occurrences: the ghost state of `derive`, among them the FreeRun output buffer of a sweep; 24: the permissions of `derive_scavenge`, no heap model), 3 `plain_rust_item` (the C entry `toit_gc_collect_inplace`; and `toit_gc_collect_sweep`, `toit_gc_collect_minor` in the hosts' sweeping and generational builds), 1 `global_layout` (2 occurrences) |
 
 What they amount to (verified/core/TRUSTED.md section 0 and 6):
 
@@ -2300,16 +2292,16 @@ section at this commit.
 
 | Component | Proved | Assumed or only tested |
 |---|---|---|
-| Collector | VeriFast (unbounded, both widths): marking, scavenging, root processing, object moves, stack relocation, mark bits; Frama-C/WP: page scan; many ESBMC fixtures (bounded) | **that a collection is `gc_steps`**: root completeness, preservation of the reachable graph, all live references registered; the assumptions `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`; the heap and stack bridges of CONTRACTS.toml. A Rust young-generation copy was proved in a pilot (`gcbridge::lemma_collected`); the plan is a Rust+Verus collector, present as `verified/gc` behind the opt-in TOIT_SANDBOX_RUST_GC (default off; assumptions `sandbox_gc_roots`, `sandbox_gc_verdicts`), and on hosts its minor, sweeping and evacuating collections behind the CMake options TOIT_SANDBOX_RUST_GC_GEN, TOIT_SANDBOX_RUST_GC_SWEEP and TOIT_SANDBOX_RUST_GC_EVACUATE (default off; the texts T1, T2, `sandbox_gc_sweep_verdicts` and its extension, in force since 2026-12-19: section 2.8, with what of them is UNPROVED) |
+| Collector | VeriFast (unbounded, both widths): marking, scavenging, root processing, object moves, stack relocation, mark bits; Frama-C/WP: page scan; many ESBMC fixtures (bounded) | **that a collection is `gc_steps`**: root completeness, preservation of the reachable graph, all live references registered; the assumptions `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`; the heap and stack bridges of CONTRACTS.toml. A Rust young-generation copy was proved in a pilot (`gcbridge::lemma_collected`); the plan is a Rust+Verus collector, present as `verified/gc` behind the opt-in TOIT_SANDBOX_RUST_GC (default off; assumptions `sandbox_gc_roots`, `sandbox_gc_verdicts`), whose compacting collection is proved to be `gc_steps` (the only one a device build reaches), and on hosts its minor and sweeping collections behind the CMake options TOIT_SANDBOX_RUST_GC_GEN and TOIT_SANDBOX_RUST_GC_SWEEP (default off; proved memory-safe only, their `gc_steps` UNPROVED [after gc/scavenger-fixes] [after gc/sweep-fl-proof]; assumptions `sandbox_gc_sweep_verdicts`, `sandbox_gc_minor_verdicts`; section 2.8) |
 | Allocator | VeriFast: semispace, young allocation (heaps not in the copying mode), free lists, remembered cards, limits; ESBMC fixtures (of the default options, 1.5; of the copying mode's allocation the accounting only, `heap-quota-rust-*`) | with the proved collector the copying mode's raw allocation (`TwoSpaceHeap::copying_allocate`, `copying_allocate_slow`: that the words handed out are the caller's alone; 2.1, "What the AST is of"); raw space and its relation to the abstract heap (establishing `heap_model_ok`), address-to-metadata mapping, OS page providers, contract-only `allocate_instance`, `allocate_double`, `allocate_large_integer` |
 | Scheduler | VeriFast: ready queue, workers, targets; ESBMC (bounded): GC barrier, delivery, teardown, spawn, notify, timer dispatch | `resumed` as a whole; notifier locking and lifetime; locks and the OS modelled at call boundaries |
 | Messages | VeriFast: encoder (every write checks the buffer it is given), decoder (any message: the header bounds every read, the table every block), receive ownership, sender; since branch ipc/prove-assumptions without the seven IPC assumptions (`two_pass_room`, `ipc_begin`, `ipc_room`, `ipc_pointer`, `ipc_external`, `ipc_length`, `ipc_end`), replaced by a message format with a header and a table of blocks (docs: verified/cxx/annotated/README.md, "The message format") | `gc_owns` (GC-class); after a failed decoding, that the blocks of the objects already made are the message's again (the contract of `HeapObject::clear_has_active_finalizer` is assumed: it gives the block back while the object stays in the heap of the proof with its content's bytes, more than the body gives; right only because nothing refers to the object any more, by review); the mailbox model handing a message (`msg_whole`: buffer, header and table, blocks) from sender to receiver; the encoders of `process_send` and spawn (their buffer and hand-over not rendered; their writes are proved to stay in the buffer they give the encoder) |
 | Install-time checks | VeriFast: `builtin_classes_error`, `has_valid_error_roots`; ESBMC: the builtin-class check on both widths; Frama-C/WP: the record validation loop; Verus: the whole verifier, since format note 24 including the reading of the image (`image::verify_image` accepts only if `image_ok`: the layout of every table, every object decoded in place, no overlapping tables or objects, the builtin roots, `loaded_ok`, `table_ok` and `accepts` by the single-pass `v2::walk`), and the C++ runs the same proven layout check (`toit_vmverify_layout`) before it reads an image | that every untrusted process runs a table that passed `v2_verify` (reviewed); the deleted `builtin_roots_error` (no verdict) and `image_layout_error` (no LP64 verdict) are not needed any more |
 | FFI glue | VeriFast: `interpreter_v2` glue; ESBMC: core entry (bounded) | `gc_allocate_exception` and the exception encoder (not rendered) |
-| Primitives (150 in the untrusted set) | 106 are ported to Rust and proved in Verus against `prim_spec`; of their C++ fallbacks, 64 are proved with VeriFast (62 before branch proofs/primitive-leftovers; `number_to_integer` and `smi_multiply` with one conversion each whose contract an ESBMC job proves against its body for every input, both widths) and 42 are proved unreachable from untrusted code (the list `prims::never_falls_back` has 45 ports, 3 of them with VeriFast-proved C++ too; 35 and 34 before branch prims/trust-round); of the 44 primitives that stay in C++, 33 are VeriFast-proved and 11 have bounded ESBMC body checks | no reachable contract-only fallback (2 before branch proofs/primitive-leftovers, `number_to_integer` and `smi_multiply`; 10 before branch prims/trust-round, which made the ports of `blob_equals`, `blob_index_of`, `byte_array_at`, `byte_array_length`, `compare_simple_json_string`, `list_add`, `size_of_json_number` and `string_rune_count` total, the `list_add` one fixing a VM crash in the C++ `Interpreter::fast_at`); open parts of proved ones (`process_send`'s graph correspondence, byte preservation in three string conversions) |
-| Read-only objects (`prim_heap_ok` keeps them, since 2026-11-26) | the 106 Rust ports (Verus: every heap update of a port goes through `prims::lemma_post_update`/`lemma_post_content`/`array::lemma_post_set_*`, which require a mutable object, and a writable content view is of a mutable object, `view::content_ok`). Since 2026-11-29 (branch proofs/prims-read-only) the C++ primitives per primitive, for the objects: the postcondition `ro_kept(process, objs, H, H2)` (`model/objects.render`: every object of the heap before the call that lies in the program heap, `Process::on_program_heap`, has the same header, length, fields or elements, auxiliary words and number after it, for every result) in the VeriFast contract of all 97 rendered C++ bodies an untrusted program can reach (stated, or the heap handed back unchanged, or no heap held; the writers derive it from `mutable_byte_content`'s program-heap check, the fills of new arrays from the new object, the finalizer primitives from their keys; 34 mutants `ro-kept-*`, one per rendering, each writing a program-heap object on a success path), and `CXXV_RO_KEPT` snapshot properties in the ESBMC jobs of the 11 bodies VeriFast does not render (process_send, timer.init/create/arm/delete, events.read_state/register_monitor_notifier/unregister_monitor_notifier, task_new, task_transfer, encode_error: the arguments that can be program-heap objects compared word for word on every path; a program-heap object is never a resource proxy, the image check admitting external bytes only tagged RawByteTag; 5 mutants, one per family); the other 42 C++ bodies never run for untrusted code (`prims::never_falls_back`). Machine-checked tally: `contract_check.toit`, CONTRACTS.toml `[prim_readonly]` (objects: 97 verifast, 11 esbmc, 42 unreachable, 0 assumed). Since 2026-11-30 (branch proofs/ro-bytes) the bytes of read-only strings and byte arrays too, which `oinfo` does not hold: VeriFast's heap predicate holds the body of every program-heap string and byte array (its bytes, internal or external, its length, address and hash words) at half (`model/objects.render` `body_share`; the process predicate ties the range to `in_program_heap`), so no rendered body can write it and the half it returns is unchanged on every path (the soundness argument: README "The read-only clause", the bytes); the 9 primitives that write bytes of an existing object (`byte_array_at_put`, `byte_array_replace`, `put_uint_*`, `put_float_*`, `string_write_to_byte_array`, `byte_zap`, `blit`) obtain a whole content chunk only for a destination outside the program heap (`mutable_result`, `byte_array_at_put`'s check), the fills of new strings and byte arrays only for the new object (one ghost step each); 34 mutants `ro-bytes-*` (a program-heap byte written: "Assignment requires full permission"), with a control that verifies after the program-heap check; the 11 ESBMC jobs compare the bytes of every argument that can be a program-heap string or byte array (process_send's int arguments since this branch three words of each kind; mutant ro-bytes-process-send), and timer.arm's deadline (a large integer it only reads) by the job timer-arm-deadline (LP64 in the slow tier). Tally (bytes): 97 verifast, 11 esbmc, 42 unreachable, 0 assumed | the allocators that the primitives call (contract only, TRUSTED.md V2, as for the objects) write no program-heap byte: they receive the heap, and with it half of every program-heap blob's body. And, as for every clause of the primitive contract, the seam: that a C++ primitive's VeriFast contract (over `H` and `in_program_heap`) is the spec's completion (over `h[i]` and `ro`), `gc_call_primitive` (the `heap` bridge of CONTRACTS.toml; `heap_model_ok`: read-only objects are exactly those in the program-heap range). The run-level theorem `theorem_process_program_heap` (clause 7) consumes exactly this clause (`h[i].ro ==> h2[i] == h[i]` of `prim_heap_ok`, with `h.len() <= h2.len()`). Hardening tests: `tests/sandbox/cli/program-heap-write-main.toit` (every writer aimed at program-heap bytes and string literals: refused, unchanged). Before this branch (branch proofs/read-only-theorem's survey): 11 primitives showed it at their write sites, 12 handed the heap back unchanged or held none, about 74 had only `grows` (no constraint on fields), the 11 ESBMC-only ones had no proof of it. |
-| Remembered-set cards (for the proved generational collector; relied on since 2026-12-19, in force by independent review, in the hosts' builds with TOIT_SANDBOX_RUST_GC_GEN, as the primitive part of H-CARDS-U, section 2.8; the proofs since 2026-12-04, branch gc/generational-stage-e) | per C++ primitive: after the call every object of the heap before it whose reference words changed has its header's card marked (NEW_SPACE_POINTERS at `(a >> CARD_SIZE_LOG_2) + remembered_set_bias_`, gc_metadata.h) and no card byte was cleared. VeriFast: `refs_kept` (writes no reference: every object keeps its words) for 89 rendered bodies; `card_table` in the requires and `marks_kept` + `carded` in the ensures for the 8 copy-on-write writers (byte_array_replace, put_uint_*, put_float_*, string_write_to_byte_array, byte_zap, blit: Object::mutable_byte_content's Instance::at_put verified with the real barrier body over the card bytes of `model/card_table.h`, tied to the published table by `published_card_address`); ESBMC `card:` groups (since 2026-12-04, branch gc/generational-stage-e2, also for the 10 other model-checker-only bodies: process_send, task_new, encode_error, timer.init/create/arm/delete, events.*, over snapshots of every object their jobs hand in; mutants card-task-new-running-store, card-encode-error-task-store; elsewhere implied by the ro_kept snapshots) and for task_transfer (the stacks it writes and the saved stack carded, card bytes arbitrary at entry; LP64, ILP32, ILP32-abi); 42 unreachable (Rust ports: the core's stores, stage D). Mutants: card-at-put-no-barrier, card-at-put-wrong-card, card-barrier-granularity, card-task-transfer-no-start-barrier, refs-kept-{integers,floats,blobs,arrays,system,finalizers}. Tally: CONTRACTS.toml `[prim_cards]`. No defect found | the hypothesis `covered` (every instance outside the program heap has its card byte in the published table: supplied by the caller like `heap`; review note in verified/cxx/annotated/README.md "The card clause": the table published once by GcMetadata::set_up over the heap range, every chunk admitted into it (jobs gc-host-pages, freertos-chunk-admission; lemma chunk_card), unbacked: objects lie in their heap's chunks (the heap bridge)); the consumer (the derivation clause E7 of T1, verified/gc/GENERATIONAL.md section 9, in force since 2026-12-19) |
-| Retry rule (a primitive that ran out of memory, a GC, the retry: one completion) | all 150: the 88 that can fail for want of memory proved to leave no visible effect when they do, 82 by VeriFast (`oom_clean`, `oom_unchanged`; the receive primitives task_receive_message, main_arguments and spawn_arguments since branch proofs/receive-retry: the message stays in the mailbox or the arguments slot, whole, its out-of-line blocks given back by the decoded objects, every object of the heap before the call unchanged), 6 by ESBMC jobs of the body on both widths (process_send, timer.init, timer.create, events.register_monitor_notifier, task_new, encode_error: the caller process and every object the primitive reaches unchanged after an out-of-memory result, nothing registered, sent or kept; branch proofs/retry-rules); the 62 that cannot (class (a)) proved never to return an out-of-memory error (branch proofs/never-oom; a textual check of their bodies before): 15 by VeriFast (`not_oom`, `not_oom_in` in the ensures, LP64 and ILP32, from which `not_oom_no_retry` derives `oom_error(prog, result) == false` with the loader-checked distinct error roots), 5 by ESBMC jobs of the body on both widths (timer.arm, timer.delete, events.read_state, events.unregister_monitor_notifier, task_transfer: `CXXV_NOT_OOM` after each call; task_transfer's transfer result is the marked task, no error root since the roots are strings, the image verifier's `roots_ok`), 42 unreachable (the C++ behind ports of `never_falls_back`) | 0 by a textual check only (62 before branch proofs/never-oom; the textual check stays as a cross-check), 0 by test only (3 before branch proofs/receive-retry), 0 by review; the ESBMC jobs' stubbed callees are contracts (each harness names its proof: the encoder's VeriFast proof, the allocator's contract, event-monitor code included as is; encode_error's trace traversal is proved read-only on the heap by 11 ESBMC jobs of its functions, both widths, branch proofs/receive-retry; format-1 traces, unreachable from untrusted processes, only for a 3-slot stack); the composition itself is the assumption `prim_retry` |
+| Primitives (the untrusted set) | Since 2026-12-26 the ported primitives (`prims::never_falls_back`, 117 entries) never run their C++ body for untrusted code: `rust_primitive_r` proves `!(res is Fallback)` for them, a port that needs memory returns `NeedsGc` with the machine unchanged, and the caller collects and runs the port again. Each port is proved in Verus to be memory-safe, to keep read-only objects (`prim_heap_ok`) and the accounting, and to return a well-formed value (`prim_post`, `res_ok`); a port's RESULT is proved only where `core_contract` (`verified/spec/src/v2/prim_core.rs`) has a case for it, 68 of the 117: the smi and large-integer binary operations, comparisons and unary operations, `count_leading_zeros`, `popcount`, `object_class_id`; `float_unary_minus`, `float_ceil`, `float_floor`, `float_trunc`, `float_sign`, `float_is_nan`, `float_is_finite`, `float_to_raw`, `raw_to_float`, `float_to_raw32`, `raw32_to_float`, the five float comparisons, `compare_to`, `min_special_compare_to`, `number_to_float`, `number_to_integer`; `array_new`, `array_expand`, `array_replace`, `array_length`, `array_at`, `array_at_put`; `byte_array_at`, `byte_array_at_put`, `string_length`. For the other 49 `core_contract` is `true` (memory-safe with a well-formed result only) [after core/prim-contracts]: `word_size`; `float_sqrt`, `float_add`, `float_subtract`, `float_multiply`, `float_divide`, `float_mod`; `rebuild_hash_index`, `list_add`; `byte_array_is_raw_bytes`, `byte_array_length`, `byte_array_new`, `byte_array_replace`, `byte_array_is_valid_string_content`, `byte_array_convert_to_string`, `string_hash_code`, `blob_hash_code`, `string_rune_count`, `concat_strings`, `string_at`, `string_raw_at`, `blob_equals`, `string_compare`, `string_add`, `string_slice`, `string_from_rune`, `string_write_to_byte_array`, `string_to_utf_16`, `utf_16_to_string`, `blob_index_of`, `int_vector_equals`, `json_skip_whitespace`, `hash_simple_json_string`, `size_of_json_number`, `compare_simple_json_string`, the four endian reads, the two `put_uint_*` and two `put_float_*` primitives, `int64_to_string`, `uint64_to_string`, `printf_style_int64_to_string`, `smi_to_string_base_10`, `int_parse`, `crc`. The VeriFast renderings of their former C++ fallbacks were deleted. The primitives that are not ported keep their C++ bodies and the VeriFast or ESBMC checks of section 2.4 | UNPROVED: the result of the 49 ports without a `core_contract` case (plan: restore the functional contracts in `core_contract`, branch core/prim-contracts) [after core/prim-contracts]; open parts of proved ones (`process_send`'s graph correspondence) |
+| Read-only objects (`prim_heap_ok` keeps them, since 2026-11-26) | the Rust ports of `prims::never_falls_back` (Verus: every heap update of a port goes through `prims::lemma_post_update`/`lemma_post_content`/`array::lemma_post_set_*`, which require a mutable object, and a writable content view is of a mutable object, `view::content_ok`). Since 2026-11-29 (branch proofs/prims-read-only) the C++ primitives per primitive, for the objects: the postcondition `ro_kept(process, objs, H, H2)` (`model/objects.render`: every object of the heap before the call that lies in the program heap, `Process::on_program_heap`, has the same header, length, fields or elements, auxiliary words and number after it, for every result) in the VeriFast contract of all 97 rendered C++ bodies an untrusted program can reach (stated, or the heap handed back unchanged, or no heap held; the writers derive it from `mutable_byte_content`'s program-heap check, the fills of new arrays from the new object, the finalizer primitives from their keys; 34 mutants `ro-kept-*`, one per rendering, each writing a program-heap object on a success path), and `CXXV_RO_KEPT` snapshot properties in the ESBMC jobs of the 11 bodies VeriFast does not render (process_send, timer.init/create/arm/delete, events.read_state/register_monitor_notifier/unregister_monitor_notifier, task_new, task_transfer, encode_error: the arguments that can be program-heap objects compared word for word on every path; a program-heap object is never a resource proxy, the image check admitting external bytes only tagged RawByteTag; 5 mutants, one per family); the other 42 C++ bodies never run for untrusted code (`prims::never_falls_back`). Machine-checked tally: `contract_check.toit`, CONTRACTS.toml `[prim_readonly]` (objects: 97 verifast, 11 esbmc, 42 unreachable, 0 assumed). Since 2026-11-30 (branch proofs/ro-bytes) the bytes of read-only strings and byte arrays too, which `oinfo` does not hold: VeriFast's heap predicate holds the body of every program-heap string and byte array (its bytes, internal or external, its length, address and hash words) at half (`model/objects.render` `body_share`; the process predicate ties the range to `in_program_heap`), so no rendered body can write it and the half it returns is unchanged on every path (the soundness argument: README "The read-only clause", the bytes); the 9 primitives that write bytes of an existing object (`byte_array_at_put`, `byte_array_replace`, `put_uint_*`, `put_float_*`, `string_write_to_byte_array`, `byte_zap`, `blit`) obtain a whole content chunk only for a destination outside the program heap (`mutable_result`, `byte_array_at_put`'s check), the fills of new strings and byte arrays only for the new object (one ghost step each); 34 mutants `ro-bytes-*` (a program-heap byte written: "Assignment requires full permission"), with a control that verifies after the program-heap check; the 11 ESBMC jobs compare the bytes of every argument that can be a program-heap string or byte array (process_send's int arguments since this branch three words of each kind; mutant ro-bytes-process-send), and timer.arm's deadline (a large integer it only reads) by the job timer-arm-deadline (LP64 in the slow tier). Tally (bytes): 97 verifast, 11 esbmc, 42 unreachable, 0 assumed | the allocators that the primitives call (contract only, TRUSTED.md V2, as for the objects) write no program-heap byte: they receive the heap, and with it half of every program-heap blob's body. And, as for every clause of the primitive contract, the seam: that a C++ primitive's VeriFast contract (over `H` and `in_program_heap`) is the spec's completion (over `h[i]` and `ro`), `gc_call_primitive` (the `heap` bridge of CONTRACTS.toml; `heap_model_ok`: read-only objects are exactly those in the program-heap range). The run-level theorem `theorem_process_program_heap` (clause 7) consumes exactly this clause (`h[i].ro ==> h2[i] == h[i]` of `prim_heap_ok`, with `h.len() <= h2.len()`). Hardening tests: `tests/sandbox/cli/program-heap-write-main.toit` (every writer aimed at program-heap bytes and string literals: refused, unchanged). Before this branch (branch proofs/read-only-theorem's survey): 11 primitives showed it at their write sites, 12 handed the heap back unchanged or held none, about 74 had only `grows` (no constraint on fields), the 11 ESBMC-only ones had no proof of it. |
+| Remembered-set cards (for the generational collection of verified/gc, hosts, TOIT_SANDBOX_RUST_GC_GEN; the proofs since 2026-12-04, branch gc/generational-stage-e; since 2026-12-26 no derivation point consumes them: `entry::derive_scavenge` states no remembered-set clause, H-CARDS-U is assumed by nobody, and the minor collection's correctness, which needs it, is UNPROVED, section 2.8; [after gc/scavenger-fixes]) | per C++ primitive: after the call every object of the heap before it whose reference words changed has its header's card marked (NEW_SPACE_POINTERS at `(a >> CARD_SIZE_LOG_2) + remembered_set_bias_`, gc_metadata.h) and no card byte was cleared. VeriFast: `refs_kept` (writes no reference: every object keeps its words) for 89 rendered bodies; `card_table` in the requires and `marks_kept` + `carded` in the ensures for the 8 copy-on-write writers (byte_array_replace, put_uint_*, put_float_*, string_write_to_byte_array, byte_zap, blit: Object::mutable_byte_content's Instance::at_put verified with the real barrier body over the card bytes of `model/card_table.h`, tied to the published table by `published_card_address`); ESBMC `card:` groups (since 2026-12-04, branch gc/generational-stage-e2, also for the 10 other model-checker-only bodies: process_send, task_new, encode_error, timer.init/create/arm/delete, events.*, over snapshots of every object their jobs hand in; mutants card-task-new-running-store, card-encode-error-task-store; elsewhere implied by the ro_kept snapshots) and for task_transfer (the stacks it writes and the saved stack carded, card bytes arbitrary at entry; LP64, ILP32, ILP32-abi); 42 unreachable (Rust ports: the core's stores, stage D). Mutants: card-at-put-no-barrier, card-at-put-wrong-card, card-barrier-granularity, card-task-transfer-no-start-barrier, refs-kept-{integers,floats,blobs,arrays,system,finalizers}. Tally: CONTRACTS.toml `[prim_cards]`. No defect found | the hypothesis `covered` (every instance outside the program heap has its card byte in the published table: supplied by the caller like `heap`; review note in verified/cxx/annotated/README.md "The card clause": the table published once by GcMetadata::set_up over the heap range, every chunk admitted into it (jobs gc-host-pages, freertos-chunk-admission; lemma chunk_card), unbacked: objects lie in their heap's chunks (the heap bridge)); the consumer (until 2026-12-26 the derivation clause E7 of T1, `entry::derive_minor`; since then none: section 2.8; [after gc/scavenger-fixes]) |
+| Retry rule (a primitive that ran out of memory, a GC, the retry: one completion) | the ported primitives (`prims::never_falls_back`, since 2026-12-26): a port that needs memory returns `NeedsGc` with the machine unchanged (`rust_primitive_r`'s ensures), the caller collects and runs the port again (`retry_rust_primitive_r`), so no C++ fallback runs. The rest of this cell describes the state before 2026-12-26, when untrusted code reached the C++ bodies of all 150 primitives of the untrusted set then counted; its counts include primitives that are ported now, and for the primitives that are not ported it still holds: all 150: the 88 that can fail for want of memory proved to leave no visible effect when they do, 82 by VeriFast (`oom_clean`, `oom_unchanged`; the receive primitives task_receive_message, main_arguments and spawn_arguments since branch proofs/receive-retry: the message stays in the mailbox or the arguments slot, whole, its out-of-line blocks given back by the decoded objects, every object of the heap before the call unchanged), 6 by ESBMC jobs of the body on both widths (process_send, timer.init, timer.create, events.register_monitor_notifier, task_new, encode_error: the caller process and every object the primitive reaches unchanged after an out-of-memory result, nothing registered, sent or kept; branch proofs/retry-rules); the 62 that cannot (class (a)) proved never to return an out-of-memory error (branch proofs/never-oom; a textual check of their bodies before): 15 by VeriFast (`not_oom`, `not_oom_in` in the ensures, LP64 and ILP32, from which `not_oom_no_retry` derives `oom_error(prog, result) == false` with the loader-checked distinct error roots), 5 by ESBMC jobs of the body on both widths (timer.arm, timer.delete, events.read_state, events.unregister_monitor_notifier, task_transfer: `CXXV_NOT_OOM` after each call; task_transfer's transfer result is the marked task, no error root since the roots are strings, the image verifier's `roots_ok`), 42 unreachable (the C++ behind ports of `never_falls_back`) | 0 by a textual check only (62 before branch proofs/never-oom; the textual check stays as a cross-check), 0 by test only (3 before branch proofs/receive-retry), 0 by review; the ESBMC jobs' stubbed callees are contracts (each harness names its proof: the encoder's VeriFast proof, the allocator's contract, event-monitor code included as is; encode_error's trace traversal is proved read-only on the heap by 11 ESBMC jobs of its functions, both widths, branch proofs/receive-retry; format-1 traces, unreachable from untrusted processes, only for a 3-slot stack); the composition itself is the assumption `prim_retry` |
 | The policy table | contract table checks it covers the same 150 primitives as the retry classification; since 2026-11-26 the core runs a primitive only where the verifier table of the policy allows it (proven) | `PrimitivePolicy::verifier_arities` lists the policy as intended (made by one function from `UNTRUSTED_CORE`, `UNTRUSTED_BITMAP` and the whole modules); index (m, i) names the C++ table's primitive at (m, i) (`PrimitivePolicy::at`, `build_partial_table`: an allowed entry is the VM's own); reviewed and tested |
 
 ### 2.5 Assumptions and trusted specifications
@@ -2319,13 +2311,13 @@ section at this commit.
   (`gc_equiv_trans`, `stack_copy_equiv`, `prim_retry`, `gc_owns`, and for
   the opt-in proved collector (TOIT_SANDBOX_RUST_GC) `sandbox_gc_roots`
   (root completeness of the C++ root array) and `sandbox_gc_verdicts`
-  (what the C++ does with the collector's results); since 2026-12-19, in
-  force by independent review and for host VMs built with the CMake
-  options of section 2.8 only, `sandbox_gc_sweep_verdicts` (what the C++
-  does with a sweep's or an evacuation's results, verified/gc/SWEEP.md
-  6.1 with its extension verified/gc/EVACUATE.md 9.8) and
-  `sandbox_gc_minor_verdicts` (T2, a minor collection's,
-  verified/gc/GENERATIONAL.md section 9); 11 before branch
+  (what the C++ does with the collector's results); since 2026-12-19, for
+  host VMs built with the CMake options TOIT_SANDBOX_RUST_GC_SWEEP or
+  TOIT_SANDBOX_RUST_GC_GEN only, `sandbox_gc_sweep_verdicts` (what the C++
+  does with a FreeListRegion sweep's results) and
+  `sandbox_gc_minor_verdicts` (what it does with a minor collection's
+  results; both rewritten for the code of 2026-12-26, section 2.8, which
+  also says where the minor one is known to be false, D1); 11 before branch
   ipc/prove-assumptions removed `two_pass_room` and the six `ipc_*`),
   each checked to be bodiless with exactly the listed contract; the gate
   fails on an unlisted bodiless lemma.
@@ -2410,185 +2402,263 @@ section at this commit.
   heap is per process, and the permissions the core gets are assumed to
   cover exactly that process' objects.
 
-### 2.8 The proved collector's texts in force (2026-12-19)
+### 2.8 The proved collector: what is proved, assumed and UNPROVED (code of 4ba75b7be)
 
 The owner decided on 2026-12-19 that a trusted text goes into force after
-an independent critical review instead of his approval, and that parts not
+an independent critical review instead of the owner's approval, and that parts not
 fully proved are acceptable when each has a written proof plan and is
-listed as UNPROVED. In force since that day, by independent review
-(reports under `opentoit-sandbox-artifacts/`: `trusted-review*/`,
-`review-consolidated-3/`, `review-pending-edits/`, `review-in-force/`,
-`review-split-promotion/`; for the bound rule's rows (the bound rule, the
-tails
-knob, the product risk) `review-bound-rule/`): T1, the minor
-collection's derivation point `entry::derive_minor`
-(verified/gc/GENERATIONAL.md section 9, verified/gc/TRUSTED.md section
-11), cases U (untrusted heaps) and T (trusted heaps); T2,
-`sandbox_gc_minor_verdicts` (GENERATIONAL.md section 9); the core's
-`Heap::set_word` contract (verified/core/TRUSTED.md); the aging sentences
-(`TOIT_SANDBOX_GC_AGE_PCT` > 0), the split sentences (with
-`TOIT_SANDBOX_GC_SPLIT` > 0) and the combined modes
-(`rust-minor-sweep[-all]`, `rust-minor-evacuate[-all]`,
-verified/gc/GENSWEEP.md 7.1); `sandbox_gc_sweep_verdicts`
-(verified/gc/SWEEP.md 6.1) and its extension for the evacuation
-(verified/gc/EVACUATE.md 9.8: (E0) and the deltas of S1-S6), with H-GC-R's
-evacuation variant (EVACUATE.md 9.8 scope change 5 (a)), and the
-scope changes of the approved texts they bring (this document's in clause
-10 and 1.2, heap jobs). They apply only to host VMs built with the CMake
-options TOIT_SANDBOX_RUST_GC_GEN, TOIT_SANDBOX_RUST_GC_SWEEP or
-TOIT_SANDBOX_RUST_GC_EVACUATE (each default off). The experimental device
-build (Kconfig `TOIT_SANDBOX_RUST_GC_EXPERIMENT`, default off) is outside
-their scope: nothing here is claimed for any device build. Exceptions:
-the rows "Product risk of the bound rule" and "The collections handed to
-a scheduler thread" and item (f) below concern device builds and all
-builds; they are listed for completeness and are no trusted texts; the
-hand-off's protocol had an independent review
-(opentoit-sandbox-artifacts/review-gc-handoff, its defects fixed on
-fix/gc-handoff) and is model-checked within bounds (`scheduler-gc-handoff`);
-the fixes had an independent review
-(opentoit-sandbox-artifacts/review-gc-handoff-fix). The ranked
-lists with full backing are the owner documents
-`opentoit-sandbox-artifacts/trusted-texts-for-approval/README-current.md`
-(section 1; section 7: what is proved and what remains review) and
-`SWEEP-EVACUATE-current.md` (section 2). One line per item: what is
-assumed; what backs it; for what is UNPROVED, its proof plan.
+listed as UNPROVED. The texts that went into force that day for the minor,
+sweeping and evacuating collections (T1 `entry::derive_minor`, aging,
+split promotion, the combined modes, the evacuation extension, the tails
+and bound-rule knobs) describe code that the commit of 2026-12-26
+(ce4e03ced) removed, and they are not in force for any code. This section
+states, for the code of 4ba75b7be, what is proved (with the function whose
+ensures, or the theorem, that states it), what is assumed (with what backs
+it), what is only tested, and what is UNPROVED (each with its plan). The
+sentences tagged [after gc/scavenger-fixes] or [after gc/sweep-fl-proof]
+change when those branches are merged.
+
+**Which builds reach which collection.**
+
+| Build | Collections of verified/gc reached | What is proved of them |
+|---|---|---|
+| Devices, Kconfig `TOIT_SANDBOX_RUST_GC` (default n), without `TOIT_SANDBOX_RUST_GC_EXPERIMENT` | the compacting full collection only (`toit_gc_collect_inplace`), for the untrusted heaps (with `TOIT_SANDBOX_RUST_GC_ALL` for every format-2 heap; a trusted heap rests on H-ROOTS-T, below); no minor and no sweeping collection is linked | functional: a spec collection (below) |
+| Devices with `TOIT_SANDBOX_RUST_GC_EXPERIMENT` (default n; measurement only) | none: `sandbox_gc_mode` reads no environment on embedded builds (`gc_getenv` returns null) and selects the C++ generational collector for every heap; the Kconfig string `TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV` is read by nothing (reviewed). Outside this section's scope; nothing is claimed for it | - |
+| Hosts, CMake `TOIT_SANDBOX_RUST_GC`, `TOIT_SANDBOX_GC=rust-inplace[-all]` | the compacting full collection | functional |
+| Hosts, also CMake `TOIT_SANDBOX_RUST_GC_SWEEP`, `rust-sweep[-all]` | the FreeListRegion sweep (`toit_gc_collect_sweep`) or the compacting collection, as `TwoSpaceHeap::rust_sweep_decide` chooses | sweep: memory safety only [after gc/sweep-fl-proof] |
+| Hosts, also CMake `TOIT_SANDBOX_RUST_GC_GEN`, `rust-inplace-minor[-all]` | the object-granular minor collection (`toit_gc_collect_minor`), with the compacting collection as the full one | minor: memory safety only [after gc/scavenger-fixes] |
+| Hosts, both options, `rust-minor-sweep[-all]` | minor, sweep and compacting collections | as above |
+
+Modes without `-all` collect the heaps of untrusted processes only. The
+removed modes `rust-evacuate[-all]`, `rust-inplace-gen[-all]` and
+`rust-minor-evacuate[-all]` and the CMake option
+`TOIT_SANDBOX_RUST_GC_EVACUATE` no longer exist. The minor and sweeping
+collections are host modes: they are not offered for devices, and they
+must not be presented as proved collections or enabled for untrusted code
+on a product build while the UNPROVED items U1 to U3 below are open.
+
+**What is proved, per collection** (Verus, both widths, `verified/gc/check.sh`;
+`verified/THEOREMS.txt` lists the entry points):
+
+* **Compacting full collection** (`entry::collect_inplace`): a spec
+  collection. Its proof block obtains `icollect::collect_ip`'s
+  `ip_collected` and `fin_done`, which `bridge::lemma_spec_collection_core_ip_w`
+  turns into the core's `gc_steps` (verified/CONTRACTS.toml
+  `gc_equiv_trans` (1)); its result keeps at most the pages it had
+  (`tn == 0 || 1 <= tn <= nf`). Unchanged by the commit of 2026-12-26.
+* **FreeListRegion sweep** (`entry::collect_sweep` calling
+  `freelist::collect_sw_fl`): memory safety only. Every read and write is
+  inside the permissions `entry::derive` hands over (Verus), every loop
+  terminates and no arithmetic overflows (Verus, also with the hosts' crate
+  features, `gc-host`, `gc32-host`), and no panic path is linked into its
+  C entry built for riscv32imac and thumbv7m with the crate's default
+  features (`verified/gc/check.sh` nopanic; the hosts that run it build
+  with `HOST_FEATURES`, which nopanic does not link). `collect_sw_fl`'s ensures state only bounds: the live words
+  `lw <= stops(..) <= nf*(pw-1)`, `lw < nf*pw`, and the run count. Inside,
+  `sweep_pages_fl` proves `rswept_all`, `lw == tlive` and
+  `free_run_valid`, but `collect_sw_fl` does not export them, and no
+  theorem has its result as a premise: `swbridge::lemma_sw_spec` requires
+  `sweepst::sw_done`, which only `sweepst::collect_sw` ensures, and no
+  product code calls `collect_sw` [after gc/sweep-fl-proof].
+* **Object-granular minor collection** (`entry::collect_minor` calling
+  `scav_run::scavenge_minor`): memory safety only, in the same sense, with
+  the permissions `entry::derive_scavenge` hands over. `scavenge_minor`'s
+  ensures state the shapes of the old-page tables, the FreeRuns
+  (`runs_ok`) and the spare pages (`src_inv`), `old_used <= pw - 1`, and,
+  on `Done`, that every old card byte is 0. Nothing states that every
+  survivor is copied, that contents are preserved, that references are
+  forwarded, or that weak-map and finalizer verdicts are right.
+  `fin::fate_gen`, `fin::theorem_old_key_keep`, `fin::lemma_fate_gen_full`
+  and `fin::lemma_fate_gen_frame` are proved but used by no executable code
+  [after gc/scavenger-fixes].
+* **Proofs that still verify but that no product path calls**:
+  `sweepst::collect_sw` with `swbridge::lemma_sw_spec`, `evst::collect_ev`
+  with `evbridge`'s `lemma_ev_spec`, `gmin::minor_collect` with
+  `gspec::theorem_minor_collection` and `gbridge::lemma_spec_minor`,
+  `gentry::check_octx`, `grun::mark_running`, and the chain theorems of
+  `gnext`, `gage`, `gpart` and `gmut`. They are theorems about code the VM
+  no longer links into any collection; THEOREMS.txt part 2 lists their
+  entry points as called by no verified code.
+
+**What the verified core assumes after a collection.** The core resumes
+after every collection on `gc_equiv_trans` (a collection is `gc_steps`)
+and `heap_model_ok` on the new heap. For a compacting collection that is
+proved, resting on the rows below. For a sweep or a minor collection it is
+UNPROVED and rests on tests [after gc/sweep-fl-proof] [after gc/scavenger-fixes]: if a reference were left pointing into a
+young page that the glue then frees, the core would read and write freed
+memory, which other processes reuse; no proof excludes it for these two
+collections. The tests are weaker than the commit of 2026-12-26 says:
+the review of 2026-12-29 registered 244 sandbox tests (not 226) and, in
+`rust-minor-sweep-all` with the verify mode, 241 passed; of the 3
+failures one was flaky, one fails in the default mode too, and
+`cli/large-array-chain-snapshot` timed out at 1800 s because the verify
+mode walks the whole heap at every minor collection (it passes in 11 s
+without the verify mode). The verify mode checks shapes and references
+after a collection, not that every reachable object survived with its
+contents.
 
 | Item | What is assumed | Backing | UNPROVED part and its proof plan |
 |---|---|---|---|
-| T1 E1-E5, case U | for an untrusted heap: the roots are complete, the heap is well formed between collections, the collector has exclusive access (as for the approved compacting entry `entry::derive`, gc/TRUSTED.md sections 5 and 10) | as approved for the compacting entry: reviewed; the verify mode (`TOIT_SANDBOX_GC_VERIFY=1`, a whole-heap walk after every collection) in the tests | unchanged by these texts (as approved) |
-| H-ROOTS-T (T1, case T) | for a trusted heap: no C++ reference into the heap outside the enumerated roots, the program heap refers to no process object, the heap is well formed between collections, the collector has exclusive access | tested: the verify mode's whole-heap checks after every collection; not argued beyond untrusted heaps | UNPROVED. Plan: an inventory of every C++ reference trusted code holds (like gc/TRUSTED.md section 5); a proof is large |
-| H-CARDS-U (T1 E7) | (a) a store by the VM's C++ outside the verified core, or by one of the 150 primitives, that puts a reference into an existing object marks its header's card; (b) a stack stops running only with its card marked; (c) no non-zero card byte of an old page becomes zero between collections | the primitives: `[prim_cards]` (97 VeriFast proofs, 11 bounded ESBMC jobs, 42 Rust ports on the verified loop; section 2.4); the VM's own stores and (b), (c): reviewed (the store-path table, verified/gc/SMALLHEAPS.md 5.10); the verify mode checks the remembered set before every minor collection in the tests | UNPROVED for the VM's stores and beyond the 11 jobs' bounds. Plan: VeriFast renderings of the 11 ESBMC primitives and of the store sites; medium |
-| H-CARDS-T (T1 E7, case T) | the trusted-only primitives and the trusted services' C++ keep (a) and (c) of H-CARDS-U, and nothing writes a reference to a process object into the program heap (with `TOIT_TRUSTED_CHECKED_LOOP`, hosts: also the 42 ports' C++ bodies) | reviewed: a sample of 11 stores; the verify mode's card check in the tests | UNPROVED. Plan: the per-primitive card proofs of `[prim_cards]` extended to about 900 more primitives and the services' C++; large |
-| E6, the old pages (T1) | the old-space tables (`otab`, `oused`, `cdtab`) describe the old pages; old objects do not change size in place and the C++ writes no word of an old page outside an object (E6 (ii)) | `octx_ok` run-time checked (`gentry::check_octx`); the tables' contents model-checked, bounded (`gen-glue-old-tables`, from the records `rust_gen_relink` and `rust_gen_after_full` write: `gen-glue-relink`, `gen-glue-full`); E6 (ii): the writers of header, length, stack-top and filler words gated (`size-writers`: every writer by name, each with its reviewed reason), its debug exception tested by hand, not in the gate (a 64-bit `TOIT_DEBUG` host build, `-Xshrink_stacks_a_lot`, minor-test `shrink` in the verify mode; item (d)); the pages' distinctness reviewed | UNPROVED beyond the jobs' bounds; E6 (ii) reviewed over the gate's list (writes not through the listed names: memory safety). Plan: unbounded renderings of the glue, medium |
-| T2, `sandbox_gc_minor_verdicts` | what the C++ does with a minor collection's results: the page list, the old records, the card clearing, the verdicts, the window | model-checked, bounded (the `gen-glue-*` jobs: at most 3 pages; 1 registered, 1 queued, 2 VM finalizer nodes); reviewed beyond the bounds | UNPROVED beyond the bounds. Plan: unbounded VeriFast renderings of the about 14 glue functions |
-| The policy obligation ("full collection owed", `rust_gen_full_next_`) | set whenever an old page's tail is reopened, when the system heap refuses a page, and by the "freed too little" knob (off by default); cleared only by a full collection that ran; a minor collection runs only when it is clear | run-time check (`collect_minor` refuses unless allowed); model-checked: setting in `copying_allocate_slow` (`heap-quota-rust-gen-grow`, from H-GEN-FRESH states), clearing (`gen-glue-skipped`, `gen-glue-full`); its persistence and the other places that set it reviewed | UNPROVED: the persistence. Plan: a model-checker job over `TwoSpaceHeap::collect`; medium |
+| `entry::derive` E1-E5 (full collections), untrusted heaps | the roots are complete, the heap is well formed between collections, the collector has exclusive access (gc/TRUSTED.md sections 5 and 10) | reviewed (as approved); tested: the verify mode (`TOIT_SANDBOX_GC_VERIFY=1`, hosts, `verify_pages`: after every collection the kept pages are tiled by objects up to their tops and every root and every reference slot of a kept object is an object start on a kept page; nothing is poisoned) | unchanged (as approved) |
+| `entry::derive` E6 (a sweep's FreeRun output buffer; 2 of its 18 `assume_new`) | permission for `3 * runs_cap` words and the count word | the glue's `take(3 * 256)` sized in `rust_gc_words`, reviewed | the glue's tables are no longer model-checked (U4) |
+| H-ROOTS-T (trusted heaps: the hosts' `-all` modes, the devices' Kconfig `TOIT_SANDBOX_RUST_GC_ALL`) | for a trusted heap: no C++ reference into the heap outside the enumerated roots, the program heap refers to no process object, the heap is well formed between collections, the collector has exclusive access | tested on hosts: the verify mode (devices: not tested); not argued beyond untrusted heaps | UNPROVED. Plan: an inventory of every C++ reference trusted code holds (like gc/TRUSTED.md section 5); a proof is large |
+| `entry::derive_scavenge` S1-S5 (minor collection; 24 `assume_new`) | permissions, and the shapes of the young page table and the class table (`ctx_ok`, `ftab_ok`, `ctab_ok`, as in `derive`'s E1): the young pages, class and page tables, roots and nodes (initialized), old pages `0..no` with their card bytes and tables `otab`/`oused`/`cdtab` of length `ocap`, the FreeRun and tail I/O words, `nspares` spare pages with their card bytes; table lengths and address bounds; exclusive access. Implied, not written: all these regions are pairwise disjoint (separate tracked permissions) | the glue takes distinct chunks and distinct slices of its tables (reviewed); run-time checks in `entry::collect_minor`: `check_ftab`, the table capacities, and per FreeRun `page < no`, `len >= 8`, `off + len <=` the page's used words (not that the run is free) | the C++ that builds these tables is not model-checked (U5) |
+| Assumed by nobody (minor collection) | `derive_scavenge` assumes nothing about the heap's contents: no `heap_ok`, no tiling of the old pages, no remembered-set invariant (H-CARDS-U, H-CARDS-T), nothing saying the FreeRuns are dead space, nothing about root completeness | tested only: the verify mode checks the remembered set before every minor collection (`verify_minor_cards`) and the page tiling and references after it | UNPROVED; needed for the minor collection to be correct. Plan: U2 stage S1 [after gc/scavenger-fixes] |
+| H-CARDS-U, H-CARDS-T (the remembered set) | (a) a store by the VM's C++ outside the verified core, or by a primitive, that puts a reference into an existing object marks its header's card; (b) a stack stops running only with its card marked; (c) no non-zero card byte of an old page becomes zero between collections | the primitives: `[prim_cards]` (section 2.4); the core's stores: `Heap::inv`'s `rs_held`, proved for every verified mutator; the VM's own stores reviewed for the code before 2026-12-26 (the store-path table, verified/gc/SMALLHEAPS.md 5.10, historical part); tested by `verify_minor_cards` | no derivation point consumes it since 2026-12-26 (U2 S1 restores a consumer); beyond that UNPROVED for the VM's stores and beyond the ESBMC jobs' bounds. Plan: VeriFast renderings of the 11 ESBMC primitives and of the store sites; medium |
+| `sandbox_gc_verdicts`, the verdict half | what the C++ does with the finalizer verdicts | model-checked, bounded (`gc-nodes*`, LP64 and ILP32) | UNPROVED beyond the bounds |
+| `sandbox_gc_verdicts`, the page half (**devices**) | `SandboxRustCollector::collect` and `TwoSpaceHeap::collect`: the page table in address order, the page list rebuilt from the result, sentinels, the spare page, the allocation window, freeing, the counters | reviewed; tested (verify mode, hosts). Its jobs `gc-rebuild`, `-empty`, `-two` were removed on 2026-12-26 and the function was rewritten | UNCHECKED: U4 |
+| `sandbox_gc_sweep_verdicts` | what the C++ does with a sweep's results: the kept pages, the spare page, freeing, mark bits, window, waste, the FreeRuns recorded for the minor collection | reviewed; tested (sweep-test, sweep-refusal-test, minor-test in `rust-minor-sweep-all`, verify mode). Its jobs `gc-rebuild-sweep*` were removed | UNCHECKED: U4 |
+| `sandbox_gc_minor_verdicts` | what the C++ does with a minor collection's results, and on its fallback | reviewed; tested (minor-test, verify mode). Its jobs `gen-glue-*` were removed. Known to be FALSE after a fallback from `OutOfOldSpace` (D1) [after gc/scavenger-fixes] | UNCHECKED: U5; D1 |
+| The policy obligation ("full collection owed", `rust_gen_full_next_`) | `copying_allocate_slow` sets it whenever it places an object in an old page's tail or a page is refused; only `rust_gen_after_full`, after a full collection that ran, clears it; a minor collection runs only when it is clear (`rust_gen_minor_allowed`) | the setting model-checked, bounded (`heap-quota-rust-gen-grow` at LP64, ILP32, ILP32-4k, ILP32-esp32, with its mutants); the clearing and the persistence reviewed (the jobs `gen-glue-skipped` and `gen-glue-full` were removed) | UNPROVED: the clearing and the persistence. Plan: a model-checker job over `TwoSpaceHeap::collect` with the collections stubbed; medium |
+| Allocation after a sweep, and the FreeRuns | nothing is allocated below a kept top; no object is allocated inside a recorded FreeRun before the next minor collection reads it | reviewed: `copying_allocate_slow` never allocates from a FreeRun (it allocates above `rust_tail_top_`, in a fresh page, or in the last old page's tail, which sets `rust_gen_full_next_`; the next full collection replaces the FreeRun list, `rust_gen_after_full`); only `scav_run::scavenge_minor` consumes FreeRuns. That a run is free when the sweep emits it is proved inside `freelist::sweep_pages_fl` (`free_run_valid`) but not exported (U1); its remapping to the kept pages (`rust_gen_after_full`) is reviewed (U7). The jobs `heap-quota-swept-*` were removed | UNCHECKED: U6; D4 |
+| The handover after a full collection (`rust_gen_after_full`, `rust-*-minor*` modes) | the kept pages become the old pages in table order with their tops, cards cleared, and the sweep's FreeRuns mapped to the kept pages' indices | reviewed; tested (minor-test). `harness/gen_sweep_glue.cc` is still in the tree but no job runs it (its script `mc-mutants/gen-sweep.sh` and the `gc-rebuild-gen-*` jobs were removed) | UNCHECKED: U7 |
 | `Heap::set_word` (verified core) | its `external_body` contract: the store and the card mark, nothing else changes | the body (one store, one card byte) reviewed; that its ensures imply `Heap::inv`'s remembered-set clause proved (`view::lemma_set_word_rs`); only the checked loop calls it (trusted programs, `TOIT_TRUSTED_CHECKED_LOOP`, hosts; not built on devices) | UNPROVED: that `obj` and `v` are values of the model rests on the checked loop's operand-stack integrity (reviewed, ASan runs). Plan: verifying the checked loop; large |
-| The card table seam (T1 E7, `cshape`) | the card bytes exist, nothing else touches them during the call, the core's bias names the same bytes as the C++; every card byte is 0 or 1 | existence: model-checked `gc-host-pages` (bounded) and the hosts' run-time chunk admission; the bias: VeriFast (`published_card_address`); exclusivity and the 0-or-1 writers: reviewed (the readings agree on such bytes: `gnext::lemma_cards01`, proved) | UNPROVED: exclusivity, the writers. Plan: a gate over the card table's writers (small); exclusivity is a concurrency argument (hard) |
-| `sandbox_gc_sweep_verdicts` | what the C++ does with a sweep's results: which pages it keeps, frees or keeps as the spare page, the sentinels, the allocation window, the counters | model-checked, bounded (`gc-rebuild-sweep*`: up to three pages, both widths); reviewed beyond; the verify mode in the tests | UNPROVED beyond the bounds. Plan: VeriFast renderings of `apply_sweep` with loop invariants; medium |
-| The evacuation extension (EVACUATE.md 9.8) | (E0): the target pages the glue adds before the call, each admitted against the quota and, with a floor configured, the floor's room less the start bytes (trusted heaps too, since 6ae5f8189); `want`, the number of targets, at most a quarter of the heap's pages plus 2; the deltas of S1-S6 | model-checked, bounded (`gc-rebuild-evac*`: one page with a target refused or added, two pages with a target, both widths; one page with two targets at ILP32); `want`'s cap and first case model-checked (ILP32 only), its formula after an evacuation that moved words reviewed; the trusted heaps' margin model-checked (mutant `gc-rebuild-evac-trusted-margin` killed); a test with a floor | UNPROVED beyond the bounds. Plan: unbounded proof of `add_targets` (small) and a VeriFast rendering of it |
-| Allocation after a sweep or an evacuation | nothing is allocated below a kept top (`copying_allocate_slow` appends pages or reopens the tail the glue names) | model-checked, bounded, by induction from the state a sweep or an evacuation leaves ((S4); with generations GENSWEEP.md 7.1 clause 5): `heap-quota-swept-grow` (sweep build) LP64 0/573, ILP32 0/573, ILP32-4k 0/573; `heap-quota-swept-comb-grow` (sweep, evacuation and generations) LP64 0/649, ILP32 0/649, ILP32-4k 0/649; mutant `-tail-start` (the tail reopened at its page's start) killed in all six; the base case is `gc-rebuild-sweep*`'s and `-evac*`'s group "window" and, with generations, the `handover` group (below) | UNPROVED beyond the bounds (one allocation step over the kept page before the allocation page, the allocation page and a fresh page; other kept pages are not reachable from the allocation path, reviewed). Plan: an unbounded rendering of `copying_allocate_slow`, with the T2 renderings |
-| Measured, not guaranteed (SWEEP.md 6.1, EVACUATE.md 9.8, the policy) | the refusal step equals compaction alone's up to page-tail packing (measured up to 0.25 %); a heap a cross-process collection does not reach keeps its last sweep's waste (measured at most 16.3 %); an evacuation holds system memory for its collection, never below the growth mark plus the start bytes with a floor | measurements; the margin model-checked (slow tier, item (e)) | stated as measured properties; no proof planned |
-| H-GC-R's evacuation variant (EVACUATE.md 9.8 scope change 5 (a)) | after an evacuation the pages kept may exceed those before, but then the pages kept plus the external memory before are within the quota (`kept <= N || (M > 0 && kept + E <= M)`) | model-checked, bounded (`heap-quota-rust-evac-step`, LP64, ILP32, ILP32-4k; the finding `heap-quota-rust-evac-slack` shows a weaker hypothesis breaks the bound; the glue's side: `gc-rebuild-evac*`, group quota) | UNPROVED beyond the bounds. Plan: as for `add_targets` |
-| Aging (`TOIT_SANDBOX_GC_AGE_PCT` > 0, capped at 50) | a minor collection that kept one sparse page keeps it young; its glue (`rust_gen_age`) rebuilds the page list, frees the other young pages, opens the window, writes no card byte, no old record, no page word; no card byte is cleared between collections (H-CARDS-U (c)) | model-checked, bounded (`gen-glue-age`, LP64 0/470, ILP32 0/471; up to 2 old and 3 young pages); the call site reviewed; the chain proved (`gmut::theorem_minor_chain_aging`) | UNPROVED beyond the bounds and the call site. Plan: unbounded renderings (the code is three short loops) |
-| Split promotion (`TOIT_SANDBOX_GC_SPLIT` = X > 0, capped at 50) | a minor collection that aging does not keep and whose last kept page is filled below X % promotes the other kept pages (every card byte set) and keeps the last one young; the old pages' card bytes are kept where a gathered slot refers to that page after the write-back and cleared elsewhere; the glue reads the gathered slots from the slot buffer it zeroed before the call | model-checked, bounded (`gen-glue-split` LP64 0/539, ILP32 0/547, ILP32-4k 0/547, up to 2 old and 3 young pages; `gen-glue-split-keep` 0/279, up to 3 entries; `gen-glue-split-set-cards` 0/246); the chain proved (`gpart::theorem_minor_chain_split`, `_next`); the slot buffer's count and contents proved (`gmin::minor_collect`'s postcondition `gscan::sbuf_post`, `gpart::lemma_split_keep_cards`; the zeroing before the call reviewed), `collect_minor`'s decision and order reviewed; tested (`verify_minor_split`) | UNPROVED: the zeroing of the slot buffer before the call (one `memset`, reviewed); the decision and order in `collect_minor`. Plan: a model-checker job of its tail with the call stubbed by `minor_collect`'s ensures (medium). Beyond the bounds: unbounded renderings of the five functions |
-| The combined modes (GENSWEEP.md 7.1) | after a sweep or an evacuation the glue (`apply_sweep`'s generational block, `rust_gen_after_full`) hands over the pages with a non-zero top as the old pages in table order with their tops, cards cleared | the old pages' tiling proved (`gsweep::theorem_sw_next_minor`, `theorem_ev_next_minor`; `gnext::theorem_chain_after_sweep`, `theorem_chain_after_evacuation`); the memory link proved (`gnext::lemma_sw_after_linked`, `lemma_ev_after_linked`: every copy holds the words of `obj(swept_heap(hf, st), j)` at `swept_heap`'s addresses), with the copies at the coordinates `sw_next_old` / `ev_next_old` name (after a sweep `gnext::lemma_sw_after_placed`, from `sweepst::collect_sw`'s `sw_done_mbk`: each marked object on its own page and offset, `sw_next_old`; after an evacuation `lemma_placed_at`: at the evacuation's placement, `ev_next_old`); that the glue hands over that old space is not proved but model-checked, bounded: the glue alone on a sweep's result (`gen-glue-full-sweep`, three pages, every position of a page of top 0: LP64 0/734, ILP32 0/734; mutants `-unmoved`, `-kept-tn`, `-cards`, `-young-cards`, `-tail`, `-young`, `-open`, `-owed`, `-no-room`, `-spare-first` killed at both widths, 20/20), with the VM's `TwoSpaceHeap::collect`, a minor collection stubbed to fall back to the full one (slow tier: `gc-rebuild-gen-empty`, no page, LP64 0/1847, ILP32 0/1848; `-sweep`, one page, LP64 0/2004, ILP32 0/2005; at ILP32 only `-sweep-two`, two pages, 0/2008, `-evac`, one page and no target page, 0/2178, `-evac-target`, one page and one target page, 0/2178; all 14 mutants killed); the heap quota in the combined build (`heap-quota-rust-comb-grow` 0/663, `-comb-step` 0/544 at LP64, ILP32, ILP32-4k; mutants killed); the counter-access check's `host-rgc-all` (all four options) passes | UNPROVED: beyond the bounds. Plan: the renderings of (b) |
-| The tails-as-waste knob (`TOIT_SANDBOX_GC_WASTE_TAILS`) | policy only, no trusted text: it can only turn a sweep into a compaction or an evacuation, or a compaction into an evacuation; except for the system process's heap, for which the tails counted (the knob 1 or 2, generations active for that heap) also let the bound rule apply (next row) | model-checked (`gc-sweep-tails`, LP64 0/103, ILP32 0/103 at ae4282088 (`gc/device-combined`) and on this line (harness and code since d81eb7d62): the real `rust_sweep_decide` with the knob off and on, the bound rule, the process kind and whether the tails count for the heap (`=2`) and whether generations are active any values; property `tails_system_rule` and mutants `gc-sweep-tails-system-rule`, `gc-sweep-tails-system-knob` (the exception lifted by the knob alone) for the system process's exception; with the predicate of 2026-12-20: LP64 0/103, ILP32 0/103, both mutants killed at both widths, SWEEP.md 6.1 (d)) | none |
-| The bound rule (`TOIT_SANDBOX_GC_BOUND_RULE`, default 1) | policy only, no trusted text: for a trusted heap's full collection that neither tries hard nor is made for another process the system below the growth mark (value 2: also a page refused to the heap) is no compaction bound; sandboxed heaps unchanged; the system process's heap keeps every bound unless the waste rule counts its tails (`TOIT_SANDBOX_GC_WASTE_TAILS` 1 or 2 in a VM built with generations, and generations active for that heap; the same predicate decides both since 2026-12-20; review of the bound rule, A6 (b)); no evacuation right after a refused page | model-checked (`gc-rebuild-sweep/ILP32` 0/1643 at e425b506a, 0/1644 with the system process's property at ae4282088, 0/1644 on this line (harness and code since d81eb7d62); mutants killed, `-system-rule` among them); the slow sweep jobs, and "no evacuation right after a refused page" by the `gc-rebuild-evac*` jobs (mutants `gc-rebuild-evac-nopage`, `-evac-nopage-forced` killed): slow tier, item (e) | none for the sandbox guarantee (trusted heaps are outside it; on hosts they are outside the simulated system heap). UNPROVED: that every refusal follows a try-hard compaction rests on the retry loops, reviewed and tested, not model-checked. Plan: a model-checker job of the loop itself (`v2_allocate`'s attempts and `Scheduler::gc`'s try-hard path extracted, the collection reduced to `rust_sweep_decide` and a stub; verified/gc/DEVICE-GEN.md section 67); 2-3 days |
-| Product risk of the bound rule (devices: the experimental build only) | not an assumption: under the bound rule a trusted heap below the growth mark holds more (its sweeps' fillers and its kept pages' tails) until a collection for another process reaches it; allocations outside the VM (WiFi, lwIP) get no collection; TLS and BLE ask for a cross-process collection, handed to a scheduler thread (none for mbedTLS calls on threads the VM did not create) | measured on the classic ESP32 without WiFi or BLE (verified/gc/DEVICE-GEN.md sections 63, 68, 70; review of the bound rule, A7): stage 11 (A1h): least free memory at a collection 2.4-2.5 KB (rule 0: 1.6-2.2; the C++ collector 3.5-4.1), the workloads' peaks 40-75 KB above rule 0; stage 12, the Kconfig default A1h512: 1.6-2.5 KB (rule 0: 0.3-1.2; the C++ collector 5.9), the peaks 190-200 KB above the default firmware | UNMEASURED: driver allocation failures. Plan: before any product configuration, a run with WiFi, TLS and a sandbox under memory pressure at once (Kconfig help of `TOIT_SANDBOX_RUST_GC_EXPERIMENT`) |
+| The sweep policy (`TwoSpaceHeap::rust_sweep_decide`; policy only, no trusted text) | a try-hard collection, a suspended owner, a refusal reason (floor, no page, out of memory, system refusal, below the growth mark) or the quota's last page gives a compaction; otherwise heaps below `TOIT_SANDBOX_GC_SWEEP_MIN_KB` (default 128 KB) and heaps whose waste is at least the larger of one page and an eighth of the kept pages are compacted, the others swept | reviewed. The policy's jobs (`gc-sweep-tails`, the policy groups of `gc-rebuild-sweep*`) were removed; the measurements of SWEEP.md 6.1 are of the removed sweep | none for the sandbox guarantee (a policy choice changes which proved or unproved collection runs, not what a collection does) |
+| Device policy knobs | 18 Kconfig options `TOIT_SANDBOX_RUST_GC_*` (among them `SOFT_KB`, `SPARE_PAGE`, `REUSE_TAIL`, `CROSS_MS`, `ALL_CROSS_MS`, `TRUSTED_*`) are offered with their help texts but read by nothing since 2026-12-26; devices run with the defaults in `src/sandbox_gc.cc` | not an assumption: device behaviour changed without a text saying so | none (policy); the Kconfig help texts are to be corrected or the options removed |
 | The collections handed to a scheduler thread (`Scheduler::gc_on_scheduler_thread`, `serve_gc_request`, the scheduler loop's new branch; all builds, common code) | a thread that is no scheduler thread (a driver's task, a foreign thread) hands its collection to a scheduler thread and waits; it never collects on its own stack once a scheduler thread has started (on hosts before the first one starts it collects in place); `toit_gc` without timed-wait resources and every call once the VM exits get no collection (`gc_on_scheduler_thread` returns false; `toit_gc` returns TOIT_OK); a call made while a collection of every process holds the barrier (also a served one) waits for that one to finish; every requester returns within 3 s on the monotonic clock (1 s while its request is untaken), and at once at exit (terminate_execution, a scheduler thread leaving its loop); true only after a collection finished that started after its request (or, for a call made while a collection held the barrier, that one) and that held the barrier itself or waited for one that held it since the serve began; at most one requested collection at a time; a request is withdrawn with its last untaken waiter, so no thread starts a collection nobody waits for (a started one finishes even if its waiters gave up); no lock a requester holds is taken in the collection | the collection itself is the one the requester ran before (`Scheduler::gc(null, true, true)`, its targets suspended by `claim_gc_target`, each under its heap's lock: no trusted text changes); `gc()`'s part of the protocol (it reports whether it held the barrier and counts the collection when it releases it) model-checked in `scheduler-gc-scan`; the protocol independently reviewed (opentoit-sandbox-artifacts/review-gc-handoff), its defects A2-A5, B3, B4 fixed, and the fixes independently reviewed (opentoit-sandbox-artifacts/review-gc-handoff-fix); model-checked over the real steps (`scheduler-gc-handoff`, `scheduler-gc-handoff-steps`: LP64, ILP32, ILP32-abi; `scheduler-gc-handoff-second`: LP64; `start_gc_hand_off`, `continue_gc_hand_off`, `serve_gc_request`, a turn of the scheduler loop, `terminate_execution`; up to two requesters and two scheduler threads, a third party taking and releasing the barrier, exit, both timeouts, at most one spurious wake-up per run (more are equivalent: the deadlines are absolute and the steps change nothing until a give-up; the ESP32's condition variable has none; review), counters anywhere in their 32-bit range; condition variables precise: a waiter wakes on a signal sent after it began, at its deadline or on that spurious wake-up), properties: the review's invariants I2-I4, I6, the lock (P1), the result (P5, B3, also for the serving thread's wait), the bounds (P7, G), no lost wake-up (L: a requester woken by its deadline finds nothing finished; the serving thread waits only while a collection holds the barrier), exit (E: waiters are signalled and none waits again; P9), no unrequested collection (U); a mutant for every condition, wait and signal of the hand-off in the four functions, each killed by a named property (or equivalent, listed), among them mutants that put back A2, A3 and A4; bounded: a serve with two steps before and after it and two during its collection and its wait (scheduler-gc-handoff), eight steps without a serve (scheduler-gc-handoff-steps), two serves on one scheduler thread with a step around each and two during each wait (scheduler-gc-handoff-second, LP64); larger bounds in the slow tier, LP64 only (2026-12-23, 0 of 711 properties failed each): one serve with three steps before and after it and three during its collection and its wait (scheduler-gc-handoff-long), two serves with two scheduler threads (scheduler-gc-handoff-two); also the loop's end wakes the waiters in `scheduler-worker-handoff`; tested (`external-gc-hand-off-toit-run`, `external-foreign-thread-toit-run`, `condition-wait-clock-test`); device soaks, DEVICE-GEN.md section 58 (on the hand-off before these fixes, e6bb5f500 and earlier; not repeated since: the A2 wait, the exit path and the strict ticket have run on no device) | BOUNDED MODEL CHECK (the bounds in the evidence column; a request posted during a serve is served by a second serve only with one scheduler thread (`-second`); with two, only in the slow `-two` job); the glue around the steps (`gc_on_scheduler_thread`'s wait loop) is pinned by run.sh's extraction (a change fails the job), not checked; the wait itself (`OS::wait_us`) trusted (on the monotonic clock since this branch: Linux tested by `condition-wait-clock-test`; Windows only cross-compiled, macOS not built; the ESP32's esp_timer was monotonic already). UNPROVED, plan in DEVICE-GEN.md section 59 (2): lock reachability (the deadlock argument): every `Locker` reachable from `Scheduler::gc` listed from the stack study's call graph and checked against an allow-list in a script, half a day. Plan (3) is replaced by the hand-off jobs (they run the loop's branch with a request pending). UNMEASURED: how often a served collection gives up on a device (B1: the 1 s preemption wait of `gc()`; the heartbeat's `[gc-hand-off]` line counts give-ups and preemption timeouts); the fixes on a device (no soak since them) |
 
-What is UNPROVED in these texts, each with its plan:
+**Known defects** (open; an engineer fixes them on branch
+`gc/scavenger-fixes`; each sentence below changes then
+[after gc/scavenger-fixes]):
 
-* (a) **The refinement link.** The chain theorems are proved for any run
-  of the mutator step model `gmut::vstep`; that the VM's steps are such
-  steps (the store-path mapping, SMALLHEAPS.md 5.10) and that the
-  derivation and the chain's last state describe the same memory
-  (`gnext::embeds`, SMALLHEAPS.md 5.11) is review (the authors', and
-  independently `trusted-review-mutator/`, `trusted-review-package/`).
-  Plan: prove the embedding from memory (README-current item 3, the
-  review's G1): renderings (VeriFast) of the stack-switch and set-up
-  sites, an abstraction function from memory to the model; medium to
-  hard.
-* (b) **The glue beyond the model checker's bounds** (larger heaps, more
-  roots and nodes). Plans, per item: unbounded VeriFast renderings of the
-  about 14 glue functions of the minor collection (T1, T2); VeriFast
-  renderings of `apply_sweep` and `add_targets` with loop invariants,
-  medium; an unbounded proof of `add_targets` (`want`, the evacuation
-  variant of H-GC-R), small; a model-checker job over
-  `TwoSpaceHeap::collect` (the policy obligation), medium (its skipped
-  and paid cases are the `handover` group of the `gc-rebuild-gen-*`
-  jobs, bounded, slow tier); "nothing is allocated below a kept top"
-  is model-checked from a sweep's state (`heap-quota-swept-*`, bounded),
-  an unbounded rendering of `copying_allocate_slow` remains.
-* (c) **The combined modes' handover** after a sweep or an evacuation
-  (`gsweep::sw_next_old` / `ev_next_old`; that the memory after a sweep
-  holds `gnext::swept_heap`): the memory link proved, with the copies'
-  coordinates (`gnext::lemma_sw_after_placed`, from `sweepst::
-  collect_sw`'s `sw_done_mbk`, and `lemma_sw_after_linked`;
-  `lemma_ev_after_linked` with `lemma_placed_at`): after a sweep or an
-  evacuation every copy holds the words of its object in the swept heap
-  at that heap's addresses, on the page and at the offset that
-  `sw_next_old` / `ev_next_old` name; that the glue hands over that old
-  space is not proved but model-checked, bounded (`gen-glue-full-sweep`,
-  fast tier; `heap-quota-rust-comb-*`, `heap-quota-swept-comb-grow`; the
-  counter-access configuration `host-rgc-all`); the job variants of
-  GENSWEEP.md 7.2 with the VM's collection, at most two pages
-  (`gc-rebuild-gen-*`, covering `gc-rebuild-sweep*` and `-evac*` with
-  generations on,
-  `gen-glue-skipped` with the sweep's policy and `gen-glue-fresh` after a
-  sweep) pass in the slow tier (0 properties failed). UNPROVED: beyond
-  the bounds (as everywhere, the memory at the next call is (a)'s
-  `gnext::embeds`).
-* (d) **The writers of E6 (ii) are gated, not proved.** The debug
-  configuration of the generational heap runs (branch fix/gen-debug-build:
-  the shared semispace code's `SemiSpace::flush` and `Space::size`
-  assertions now admit the copying heap's closed window and its many
-  pages; assertion-only, release object code unchanged by the author's
-  comparison). Run by hand in round 4a (2026-12-23), in a 64-bit host
-  `TOIT_DEBUG` build: the sandbox ctests pass, 264 of 264 each, in the
-  default mode and, with the verify mode on, in `rust-minor-sweep-all` and
-  `rust-minor-evacuate-all`. No gate runs the ctests of a `TOIT_DEBUG`
-  build, and the other generational modes, 32-bit words and 4 KB pages had
-  no such run. Among those tests is minor-test's mode `shrink`, run with
-  `-Xshrink_stacks_a_lot` (a release build ignores the flag), in which
-  verify walks shrink stacks in place (the exception of T1 E6 (ii)):
-  observed in `verify_minor_before` (a suspended task's stack),
-  `verify_minor_after` and a full collection's `verify_sweep`; not observed
-  in `verify_and_poison` (reviewed). The old pages' tiling and the
-  remembered set hold at every later check. The gate `size-writers`
-  (`verified/cxx/annotated/size-writer-check.sh`, table
-  `size-writers.txt`) lists every C++ writer, by name, of a header word, an
-  array's, byte array's or string's length, a stack's length or top and a
-  one-word filler's header, each with why it cannot change an old
-  object's size in place or that it is the debug exception; a new writer
-  fails. It parses the host and device configurations, not a `TOIT_DEBUG`
-  one. What it does not see: writes not through those names (raw
-  `uword*` stores, memcpy over objects): memory safety and review. Plan:
-  none beyond the gate; the reasons stay reviewed.
-* (e) **The slow tier is not in the gate.** The slow model-checker jobs
-  run apart from it, so a change can outrun their verdicts; which verdicts
-  hold for a tree is decided per round by comparing the jobs' programs. The
-  last full run of the proved collector's slow jobs (2026-12-20 and
-  2026-12-21, on 93a24ebd6;
-  `opentoit-sandbox-artifacts/collectors-3-slow/work/acxx-slow/logs/model-check-slow.tsv`)
-  gave: 0 properties failed in `gc-rebuild` (LP64, ILP32-esp32),
-  `gc-rebuild-two` (LP64, ILP32, ILP32-abi, ILP32-esp32),
-  `gc-rebuild-sweep/LP64`, `gc-rebuild-sweep-two` and `-sweep-three` (LP64,
-  ILP32), `gc-rebuild-evac`, `-evac-target`, `-evac-two` (LP64, ILP32),
-  `gc-rebuild-evac-slots/ILP32`, `heap-quota-rust-external` (ILP32,
-  ILP32-abi, ILP32-4k, ILP32-esp32), `gc-nodes-array` and `gc-nodes-wide`
-  (LP64, ILP32), `gen-glue-nodes` (LP64, ILP32) and `gen-glue-apply/LP64`;
-  and all 29 slow mutants of these families killed,
-  `gc-rebuild-evac-trusted-margin`, `gc-rebuild-evac-nopage` and
-  `gc-rebuild-evac-nopage-forced` (P5, "no evacuation right after a refused
-  page") among them. In round 4a (`integrate/round-4a`) these jobs were not
-  run again: their GOTO programs were compared once, by a script that is
-  not a gate
-  (`opentoit-sandbox-artifacts/integrate-collectors/logs-4a/goto-cmp.log`),
-  and differ only in the number of primitive modules, class tag numbers,
-  four new static counters of the scheduler, line numbers and assertions
-  that are compiled out; the comparison does not show class layouts
-  (reviewed). On that basis the verdicts are taken to hold there. Of the
-  mutants, the 21 of `gc-rebuild*`, whose harness text changed, were run
-  again in round 4a and killed; the texts of the other 8 are unchanged (the
-  mutant ledger). Without a verdict: `heap-quota-rust-external/LP64` (none
-  in 3600 s of CPU time; a known no-verdict: that clause rests on the
-  32-bit configurations and review at LP64, section 1.2). The combined
-  modes' hand-over (`gc-rebuild-gen-empty` and `-sweep` at LP64 and ILP32,
-  `-sweep-two`, `-evac` and `-evac-target` at ILP32) got its first verdicts
-  in round 4a (2026-12-23): 0 properties failed, its 14 mutants killed; the
-  last three have no LP64 job. Plan: a slow-tier run on each line's head
-  before a release; a failure reopens the clause it backs.
-* (f) **The device streams' C++ outside the proved collector** (all
-  builds; rows above): the hand-off of collections to a scheduler thread (that
-  no lock a requester holds is reachable from `Scheduler::gc`; the protocol
-  and the loop's branch are model-checked within small bounds since
-  fix/gc-handoff: `scheduler-gc-handoff`, `scheduler-gc-handoff-steps`,
-  `scheduler-gc-handoff-second`), and the retry loops on which "every refusal
-  follows a try-hard compaction" rests (reviewed and tested, not
-  model-checked). Plans: verified/gc/DEVICE-GEN.md sections 59 (a
-  lock-reachability script over the stack study's call graph, half a day) and
-  67 (a model-checker job of the retry loop, 2-3 days).
+* **D1. The minor collection's fallback from `OutOfOldSpace` corrupts the
+  heap.** `scav_run::scavenge_minor` copies survivors into spare pages,
+  FreeRuns and old tails, rewrites old slots and installs forwarding
+  pointers in young headers as it goes; when `old_alloc` later fails it
+  returns `OutOfOldSpace` without undoing anything, and its ensures say
+  nothing about the heap in that case. `entry::collect_minor` then returns
+  `RUST_MINOR_FULL` without writing the tables back, and
+  `SandboxRustCollector::collect_minor` frees every spare and returns
+  false, after which `TwoSpaceHeap::collect` runs a full collection on that
+  heap: old slots may point into freed spares, copies above an old page's
+  recorded used words are not recorded, young weak maps hidden by step 0
+  stay hidden, and young headers hold forwarding pointers, so
+  `entry::derive`'s E1 is false and the compacting collection's proof says
+  nothing. Reported with a reproducing unit test by the review of 2026-12-29
+  (`opentoit-sandbox-artifacts/review-2026-12-26-commits/gc/logs/review_scav.rs.txt`).
+  Not shown reachable end to end in the VM, and not shown unreachable.
+* **D2. Decoding failures are skipped silently.** `scav_forward` leaves a
+  young reference unchanged when `decode_obj_checked` fails;
+  `scav_old_page` stops scanning a page at a decode failure or a bad free
+  region; `scav_drain` stops on a decode failure or when its fuel runs
+  out. Each returns `Done`, and the glue then frees the young pages. With
+  a well-formed heap these paths should be dead, but nothing proves it
+  (no `heap_ok` is assumed).
+* **D3. Wrong finalizer verdicts free external memory.** `scav_fin_pass`
+  gives a young key that was not forwarded `DELETE`, or `FREE` for a VM
+  node; any miss of D2 on a key makes the glue free a live object's
+  external memory.
+* **D4. FreeRuns are trusted to be free.** `entry::collect_minor` loads
+  the runs with numeric checks only and `old_alloc` overwrites them with
+  promoted objects. That they are free rests on three links, none of them
+  checked where it is used: the sweep emits free runs (proved inside
+  `freelist::sweep_pages_fl`, `free_run_valid`, but not exported by
+  `collect_sw_fl`: U1), `rust_gen_after_full` maps them to the kept
+  pages' indices (reviewed: U7), and nothing allocates in a run before
+  the minor collection that consumes it (reviewed: `copying_allocate_slow`
+  allocates from no FreeRun; row "Allocation after a sweep", U6).
+* **D5. The cards are those of headers, and nobody assumes the
+  remembered set.** `scav_old_page` tests the card of an object's start
+  only; that matches the barrier (`GcMetadata::insert_into_remembered_set`
+  marks the header's card) if every writer uses it, which is H-CARDS, now
+  assumed by no derivation point and checked only in the verify mode.
+
+**What is UNPROVED or UNCHECKED, each with its plan:**
+
+* **U1. The sweep is not proved to be a spec collection**
+  [after gc/sweep-fl-proof]. Plan (small to medium; the review of
+  2026-12-29 estimates one to two weeks): (1) export from
+  `collect_sw_fl` a `sw_fl_done`, which is `sweepst::sw_done` with `swept`
+  replaced by `rswept` (the trace's hide, weak and finalizer results that
+  `collect_sw_fl` now discards, `sweep_pages_fl`'s `rswept_all`,
+  `lw == tlive`, `free_run_valid`); (2) prove that `rswept` gives the part
+  of `swept` that `swbridge::lemma_sw_spec` uses (live objects unchanged
+  at their places, the page tops), or generalize the lemma to take either
+  (`lemma_rswept_rtiled` exists); (3) re-point `entry::collect_sweep`'s
+  proof block, as `collect_inplace`'s.
+* **U2. The minor collection is not proved to be a spec collection**
+  [after gc/scavenger-fixes]. Plan (large; the review of 2026-12-29
+  estimates six to ten weeks, S3 alone three to four), in stages: S1 `derive_scavenge`
+  ensures a generational heap model with `heap_ok`, the old pages
+  `rtiled`, the FreeRuns as dead regions, the young pages `from_ok` and
+  the remembered-set invariant `rs_ok` (as `derive_minor`, removed on 2026-12-26,
+  did in its E7), with
+  the texts for H-CARDS and the old tables (E6) re-instated and the glue
+  that builds the tables model-checked again (U5); S2 under `heap_ok`,
+  `decode_obj_checked` succeeds on every object start and free regions
+  parse, which makes D2's paths unreachable; S3 the Cheney invariant with
+  a ghost forwarding map (copies equal to the originals modulo forwarded
+  references, scanned segments black, the rest grey, the to-space still
+  `rtiled`, termination by the count of grey words instead of fuel); S4
+  roots and dirty cards complete, so that after the drain no reachable
+  object refers to a young page; S5 the weak-map passes against
+  `hide_ok`/`weak_ok` and `scav_fin_pass` against `fin::fate_gen` (using
+  `theorem_old_key_keep`); S6 postconditions from which
+  `gbridge::lemma_spec_minor` / `gspec::theorem_minor_collection` apply;
+  S7 the fallback (U3).
+* **U3. The fallback leaves the heap changed** (D1)
+  [after gc/scavenger-fixes]. Plan (small): make `OutOfOldSpace`
+  impossible after the first write (reserve enough spares before the first
+  copy, or return before it), turn D2's paths into a return before any
+  write, and add `ensures r == OutOfOldSpace ==> state unchanged`.
+* **U4. The full collection's page half and the sweep's glue are no
+  longer model-checked** (`SandboxRustCollector::collect`,
+  `TwoSpaceHeap::collect`; on devices too). Plan: port
+  `verified/cxx/harness/gc_rebuild.cc` and `mc-mutants/gc-rebuild.sh`,
+  removed on 2026-12-26 (`git show b94da5f3e:...`), to the rewritten function, with the groups
+  of the compacting branch (LP64, ILP32, the ESP32 configuration and the
+  devices' struct layout, which restores the device coverage records) and
+  of the sweep branch; medium. Beyond the bounds: VeriFast renderings with
+  loop invariants.
+* **U5. The minor collection's glue is not model-checked**
+  (`SandboxRustCollector::collect_minor`: the young table sort, the old
+  tables, the spare reserve and its admission, `rust_gen_fresh_page`, the
+  card clearing, the fallback path). Plan: port the groups of
+  `harness/gen_glue.cc`, removed on 2026-12-26 (`gen-glue-young-table`, `-old-tables`, `-cards`,
+  `-reserve`, `-fresh`, `-full`) to `collect_minor`, with the call stubbed
+  by `entry::collect_minor`'s ensures; medium.
+* **U6. Allocation after a sweep and the FreeRuns** (D4). Plan: port
+  `harness/heap_quota_swept.cc`, removed on 2026-12-26 ("nothing is allocated below a
+  kept top") to the current `copying_allocate_slow`, adding the property
+  that no allocation lands in a recorded FreeRun; small to medium.
+* **U7. The handover after a full collection in the generational modes**
+  (`rust_gen_after_full`). Plan: a job for the orphaned
+  `harness/gen_sweep_glue.cc`, adapted to the FreeRun mapping, and the
+  `gc-rebuild-gen-*` handover group, removed on 2026-12-26; medium.
+* **U8. The writers of "old objects do not change size in place" are
+  gated, not proved** (needed by U2 S1): the gate `size-writers`
+  (`verified/cxx/annotated/size-writer-check.sh`, table `size-writers.txt`)
+  lists every C++ writer, by name, of a header word, a length, a stack's
+  top and a one-word filler's header, each with its reviewed reason; it
+  does not see raw stores. Plan: none beyond the gate.
+* **U9. The slow tier is not in the gate.** Of the proved collector's
+  glue jobs the slow tier holds `heap-quota-rust-external` (four 32-bit
+  configurations; LP64 is a known no-verdict),
+  `heap-quota-rust-failed-external-charge`, and `gc-nodes-array`,
+  `-array-fill`, `-array-count`, `gc-nodes-wide` and `-wide-keep`; this
+  review did not find a verdict of them on the code of 4ba75b7be. Plan: a slow-tier run on
+  each line's head before a release; a failure reopens the clause it
+  backs.
+* **U10. The device streams' C++ outside the proved collector** (all
+  builds): that no lock a requester holds is reachable from
+  `Scheduler::gc`, and the retry loops on which "every refusal follows a
+  try-hard compaction" rests (reviewed and tested, not model-checked).
+  Plans: verified/gc/DEVICE-GEN.md (historical; its plans still apply) sections 59 (a lock-reachability script
+  over the stack study's call graph, half a day) and 67 (a model-checker
+  job of the retry loop, 2-3 days).
+* **U11. The heap bound (clause 10) with a minor collection.** H-GC-R
+  states that a collection keeps a subset of the heap's pages; a minor
+  collection (hosts, TOIT_SANDBOX_RUST_GC_GEN) takes up to min(2 nf, 64)
+  spare pages before the call, admitted together against
+  `TwoSpaceHeap::max_external_allocation` (the quota and the floor's
+  room), and keeps the used ones. That the bound and the floor hold
+  across a minor collection is reviewed only (no `heap-quota-rust-*` or
+  `heap-quota-floor-*` job runs `collect_minor`). Plan: state the minor
+  collection's contract (the page list becomes the old pages, the used
+  spares and at most one young page; the spares are admitted against the
+  room before any is taken) as a variant of H-GC-R, and add a
+  `heap-quota-rust-gen-minor` job over the admission and that contract,
+  with mutants; small to medium.
 
 ## 3. What the claim does not cover
 
@@ -2611,17 +2681,20 @@ What is UNPROVED in these texts, each with its plan:
   (noninterference). Integrity follows from memory safety only under the
   assumptions of section 2. Confidentiality does not follow from them:
   **not proved: that a primitive that returns a new string has written
-  every byte of it.** The allocator hands out a string's content bytes as
-  the memory holds them (a heap page or a malloced block can still hold
-  what its previous owner, also another process, left there), and no
-  contract of a string-producing primitive, Rust port or C++, states that
-  it writes them all: one that did not would verify, and would show the
-  old bytes to the program. The same holds for a byte array that the C++
-  makes around an existing buffer (a message's bytes, a file's, a
-  device's: `allocate_external_byte_array` without clearing). That the
-  string primitives write all bytes is shown by reading only. (Arrays,
-  instances and the byte arrays of `Process::allocate_byte_array` are
-  filled when they are allocated.)
+  every byte it means to write.** Since 2026-12-26 the allocator zeroes a
+  new string's content bytes (`ObjectHeap::allocate_internal_string`, the
+  external path of `Process::allocate_string`; reviewed; the model-checker
+  mutants `internal-string-allocation-unzeroed` and
+  `process-blob-allocation-string-unzeroed` are recorded killed in
+  verified/cxx/annotated/mutant-ledger.tsv), so a primitive that skips a
+  byte shows a zero, not another owner's bytes. No contract of a
+  string-producing primitive, Rust port or C++, states its content: one
+  that wrote a wrong or no byte would verify [after core/prim-contracts].
+  A byte array that the C++ makes around an existing buffer (a received
+  message's adopted external blocks, the config bytes, a device's) holds
+  what that buffer holds, by design. (Arrays, instances and the byte
+  arrays of `Process::allocate_byte_array` are filled when they are
+  allocated.)
 * **What primitives and services do**: their correctness, their effects
   on devices, files, network, other processes.
 * **Trusted code**: the system process and trusted containers are not
@@ -2725,20 +2798,20 @@ the effort. Sizes: small (hours to a day), days, weeks.
 | 1 | Done: `-Xuntrusted_format1` / `TOIT_UNTRUSTED_FORMAT1` removed from every build (untrusted format-1 programs are refused at install, spawn and launch); a build without the core refuses every untrusted program (it still builds, with a warning, when cargo is missing) | drops "unless configured otherwise" | small | – | code removal |
 | 2 | Decide whether the verified core is the default for device firmware (`TOIT_VERIFIED_CORE`) | the claim applies to the shipped firmware, not a variant | small (decision), size issue on classic ESP32 | none | decision |
 | 3 | ~~Check the allowed primitive set in the verifier~~ **Done 2026-11-26** (branch verifier/single-pass): `accepts` checks every PRIMITIVE against the policy's table (allowed with the arity, denied or absent: programs contain denied calls by design, so they are completed with PERMISSION_DENIED or PRIMITIVE_LOOKUP_FAILED by the core, not rejected); the core runs a primitive only where the table allows it (`prim_allowed` required by `gc_call_primitive` and `prims::call`) | "can call only the primitives of its policy" is a theorem; the `core_arities` trust is gone (replaced by `policy_rel`: the core gets the table the verdict was computed with) | days | new epoch | proof, verifier change |
-| 4 | ~~Strengthen `prim_heap_ok`: read-only objects and the `ro` flag unchanged~~ **Done 2026-11-26** (branch prims/trust-round): `prim_heap_ok` keeps every read-only object and every `ro` flag; the 106 Rust ports are proved against it, for the C++ primitives it is part of the assumed contract (section 2.4); hardening tests of the refusal. **Run-level theorem done 2026-11-29** (branch proofs/read-only-theorem): `theorem_process_program_heap` (clause 7), a separate proof layer (`verified/core/src/readonly.rs`: the invariant "the heap starts with the program heap, unchanged" over `reaches`, a lemma per transition kind, collections included); no change to `refines`, `loaded`, the spec or executable code, no new epoch | "never modifies read-only program data" holds over whole runs for primitives within their contract (Rust ports proved; C++ primitives proved for the objects since branch proofs/prims-read-only and for the bytes of read-only blobs since branch proofs/ro-bytes, item 4a) | small | new epoch (taken on the branch) | spec change |
+| 4 | ~~Strengthen `prim_heap_ok`: read-only objects and the `ro` flag unchanged~~ **Done 2026-11-26** (branch prims/trust-round): `prim_heap_ok` keeps every read-only object and every `ro` flag; the Rust ports are proved against it, for the C++ primitives it is part of the assumed contract (section 2.4); hardening tests of the refusal. **Run-level theorem done 2026-11-29** (branch proofs/read-only-theorem): `theorem_process_program_heap` (clause 7), a separate proof layer (`verified/core/src/readonly.rs`: the invariant "the heap starts with the program heap, unchanged" over `reaches`, a lemma per transition kind, collections included); no change to `refines`, `loaded`, the spec or executable code, no new epoch | "never modifies read-only program data" holds over whole runs for primitives within their contract (Rust ports proved; C++ primitives proved for the objects since branch proofs/prims-read-only and for the bytes of read-only blobs since branch proofs/ro-bytes, item 4a) | small | new epoch (taken on the branch) | spec change |
 | 4a | Narrow the read-only contract. (a) **Done for the objects 2026-11-29** (branch proofs/prims-read-only): `ro_kept` in the VeriFast contract of every rendered C++ primitive (97), `CXXV_RO_KEPT` in the ESBMC jobs of the other 11 reachable ones, a machine-checked tally (CONTRACTS.toml `[prim_readonly]`); **the bytes done 2026-11-30** (branch proofs/ro-bytes): the heap predicate holds the program heap's strings and byte arrays at half (`body_share`), so no rendered C++ primitive can write their bytes (97), the ESBMC jobs compare them (11), mutants `ro-bytes-*`, tally column `bytes`; open: the seam `gc_call_primitive` as for the whole contract, and the allocators' contracts (V2); section 2.4. (b) Add "new objects are not read-only" to `prim_heap_ok` (and so to `heap_extended`), true of every C++ and Rust allocation (they allocate outside the program heap), so that the theorem can say every read-only object is a program-heap object | (a) narrowed "C++ primitives assumed" in clause 7 to the seam and the allocators' contracts; (b) "no read-only object refers to a mutable one" for all objects, not only the program heap's | (a) done; (b) small | (b) re-proving the 106 ports' allocations | (a) proof engineering; (b) spec change, new epoch |
 | 5 | ~~Export what `step_post` already proves into `run_post`: a run never stops on a spec-stuck state, only on the resource limit~~ **Done 2026-11-26** (branch prims/trust-round): `run_loop` returns a ghost `RunEnd` (an exit of a step, or the reason of its one stuck report) and `run_post` says a stuck report is `stuck::LIMIT`, or `stuck::FATAL` before the first instruction for a program heap whose address range wraps (`stop_ok`); what remains is that wrap check, which the C++ loader's allocation never triggers | the theorem says the defensive checks never fire, not only that every reported state is fine | small | `run_loop` change | proof |
-| 6 | ~~The reachable contract-only fallbacks~~ (10; 2 since branch prims/trust-round: eight ports made total; **0 since branch proofs/primitive-leftovers**, 2026-11-29: `number_to_integer` and `smi_multiply` VeriFast-proved, each with its one conversion, which VeriFast cannot express (floating point; `__builtin_mul_overflow`), split into a function whose contract an ESBMC job proves against the body for every input, both widths: `prims/checked_conversions.render`, `checked-by`), the test-only retry rules (**0 since branch proofs/receive-retry**, which proved the 3 receive primitives with VeriFast; 9 before branch proofs/primitive-leftovers, 7 before branch proofs/retry-rules, which proved process_send, timer.init, timer.create and events.register_monitor_notifier by ESBMC jobs of their bodies; the 2 review-only rules, task_new and encode_error, likewise: 0 left), the textually classified "cannot fail for want of memory" primitives (**0 since branch proofs/never-oom**, 2026-11-30: 62 before; 15 VeriFast-proved `not_oom`, 5 by ESBMC jobs, 42 unreachable; contract_check.toit takes the class from the proofs and fails on a primitive with none) | "every primitive an untrusted program can reach is proved against its contract" | days to weeks | none | proof, or code removal (port to Rust, or make the fallback unreachable) |
+| 6 | ~~The reachable contract-only fallbacks~~ (10; 2 since branch prims/trust-round: eight ports made total; **0 since branch proofs/primitive-leftovers**, 2026-11-29: `number_to_integer` and `smi_multiply` VeriFast-proved, each with its one conversion, which VeriFast cannot express (floating point; `__builtin_mul_overflow`), split into a function whose contract an ESBMC job proved against the body for every input, both widths: `prims/checked_conversions.render`, `checked-by`; that rendering was deleted on 2026-12-26: both primitives are ported and never fall back, `number_to_integer` with a `core_contract` case, `smi_multiply` as an integer binop), the test-only retry rules (**0 since branch proofs/receive-retry**, which proved the 3 receive primitives with VeriFast; 9 before branch proofs/primitive-leftovers, 7 before branch proofs/retry-rules, which proved process_send, timer.init, timer.create and events.register_monitor_notifier by ESBMC jobs of their bodies; the 2 review-only rules, task_new and encode_error, likewise: 0 left), the textually classified "cannot fail for want of memory" primitives (**0 since branch proofs/never-oom**, 2026-11-30: 62 before; 15 VeriFast-proved `not_oom`, 5 by ESBMC jobs, 42 unreachable; contract_check.toit takes the class from the proofs and fails on a primitive with none) | "every primitive an untrusted program can reach is proved against its contract" | days to weeks | none | proof, or code removal (port to Rust, or make the fallback unreachable) |
 | 6a | ~~Make the epoch's inputs the whole contract the core assumes~~ **Done 2026-11-26**: `abs.rs`, `exec.rs`, `view.rs`, `layout.rs`, `src/interpreter_v2.cc` and `src/primitive_policy.*` are inputs; **coverage audit 2026-11-28** (branch gate/hardening): `src/top.h`, `src/entry_points.h`, `src/objects_inline.h` added, every other header of the C++ inputs' include closure reviewed with its reason in verified/verification-epoch.cmake, checked against the closure by the epoch self-test (new epoch f27c03c6, 5b1bb88e after the merge of a598374dc) | "a verdict is used only by the checks and contract that computed it" without a manual step | small | one epoch change | gate |
 | 6b | ~~Run the layout check on device builds~~ **Done 2026-11-28** (branch gate/hardening): section `layout-device` compares the core's layout table built by each device's Rust toolchain with the C++ compiled by the firmware's GCC and flags, without hardware (ESP32, ESP32-S3, ESP32-C6: all 398 values and 186 arities agree, equal to i686) | removes "device layout from the i686 check" | days | device toolchains in the gate | gate |
 | 7 | ~~Run the Xtensa code-generation check in the gate; record its rules in TRUSTED.md~~ **Done 2026-11-28** (branch gate/hardening): section `xtensa-codegen`, every default firmware configuration of both chips, toolchain pinned, a self-test per rule; it had checked a library built without the firmware's rustflags | the Xtensa compiler item from "checked once" to "checked on every change" | small | toolchain in the gate machine | gate |
 | 8 | ~~Close the install-time checks~~ **Done 2026-11-28** (branch loader/proved, format note 24): the layout check is the proven `image::x_layout` (Verus, both widths), run by the C++ before it reads an image and by the verifier and the core on the bytes they read; the builtin roots are checked by the proven `image::roots_ok`; the C++ `image_layout_error` and `builtin_roots_error` and the ESBMC job `install-image-layout` (and its `known_noverdict` entry) are deleted. `builtin_classes_error` stays (VeriFast) | "the install-time checks are proved" without word-size qualification | days | none | proof (no format change was needed) |
 | 9 | ~~Prove the loader conversion `from_vm.rs`~~ **Done 2026-11-28** (branch loader/proved, format note 24), by removing it: one proven reader (`toit_spec::v2::image`) shared by the verifier and the core reads the image in place; the core's tables are views of the same bytes (`loader::load_accepted`), and `theorem::loaded` is derived (`loader::theorem_loaded`, `theorem_process_image`). Remaining: the verdict record's meaning (`Recorded::untrusted`: flash binding, epoch, checksum), the image derivation (one byte slice per side, `image::cast_*`, `Table::from_slice`) and the C++ initial state (`loader::started`) | the loader contract from trusted to proved, except the flash binding and the initial state | weeks | none | proof; no format change |
 | 10 | Rendering trust: ~~record mutant verdicts at every gate run~~ (**done 2026-11-28**: `cxx-evidence.txt` per gate run, the gate fails unless every mutant is killed); ~~render the device configuration~~ (**compared 2026-11-28**: section `cxx-device`, 5 of 571 definitions differ, all listed, the page-size proofs run with the device values; host-only: 3 primitives and the local-time proofs); ~~render the differing device variants~~ (**done 2026-11-29**, branch proofs/primitive-leftovers: the local-time primitive's device branch was a bug and is gone, newlib's 64-bit `time_t` is a device type of `device-constants.txt`, the device OS layer of platform and architecture is rendered from each firmware configuration's Clang AST (`@device` sidecars); nothing is proved for the host configuration only); open: extend the machine-code comparison, reduce `-assume_left_to_right_evaluation` dependence | the C++ proofs mean what they say for device builds | days | none | gate, proof hygiene |
-| 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign; **in progress**: the proved collector crate `verified/gc` (Verus, both widths; `verified/gc/check.sh`) is in the tree behind the opt-in TOIT_SANDBOX_RUST_GC (default off), resting on the assumptions `sandbox_gc_roots` and `sandbox_gc_verdicts` and the derivation point `entry::derive`; on hosts, since 2026-12-19, also its minor, sweeping and evacuating collections (CMake TOIT_SANDBOX_RUST_GC_GEN, _SWEEP, _EVACUATE, default off), resting on T1 `entry::derive_minor`, T2 `sandbox_gc_minor_verdicts` and `sandbox_gc_sweep_verdicts` with its extension (section 2.8, the UNPROVED parts with their plans) |
+| 11 | The collector and allocator in Rust and Verus, delivering `gc_steps` and establishing `heap_model_ok` | removes `gc_equiv_trans`, `stack_copy_equiv`, `gc_owns`, the heap and stack bridges, the GC part of `resumed`, the derivation points after collections | weeks to months | the pilot (`gcbridge`) | redesign; **in progress**: the proved collector crate `verified/gc` (Verus, both widths; `verified/gc/check.sh`) is in the tree behind the opt-in TOIT_SANDBOX_RUST_GC (default off), resting on the assumptions `sandbox_gc_roots` and `sandbox_gc_verdicts` and the derivation point `entry::derive`; on hosts also its minor and sweeping collections (CMake TOIT_SANDBOX_RUST_GC_GEN, _SWEEP, default off; since 2026-12-26 the object-granular minor collection and the FreeListRegion sweep, proved memory-safe only [after gc/scavenger-fixes] [after gc/sweep-fl-proof]), resting on `entry::derive_scavenge`, `sandbox_gc_minor_verdicts` and `sandbox_gc_sweep_verdicts` (section 2.8: the UNPROVED parts with their plans, and the defects D1 to D5) |
 | 12 | ~~IPC: prove the 7 decoder assumptions and `two_pass_room`, or a message format that a single-pass encoder and a self-bounding decoder handle~~ **Done 2026-11-28** (branch ipc/prove-assumptions): a message format with a header (the encoding's length, the number of blocks) and a table of the out-of-line blocks; the writers check their room, the decoder checks every read against the length and every block against the table, deallocate frees the table; 7 assumptions removed (`gc_owns` stays: GC-class, item 11) | removes 7 of the 11 assumptions | weeks | none | new message format, proof |
 | 13 | The 4 no-verdict LP64 jobs (5 before branch loader/proved retired `image_layout_error`) and the ILP32 slow tier in a regular run | removes "for 32-bit words only" from the host statement | days (restructure fixtures) | none | proof engineering |
-| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); ~~**14c** export the run-level statement~~ **done 2026-11-30, (iv) done 2026-12-01** (branch proofs/cpu-run-level: (i) `step::read_post` in every reading handler and `rread_post` in `step_r`/`step_c`/`step_cold`, (ii) `step_post` gives `ran || grew || dretry`, (iii) `cpu_run::run_inv` as `run_loop`'s loop invariant with `theorem_run_bounded` and `theorem_run_preempted` (hypothesis H-store; `nd` double-operator retries counted, 0 under H-room); ghost only, device code identical, no epoch change; (iv) the cross-task sum for the transfers ~~open~~ done 2026-12-01 (branch proofs/cpu-transfers: the measure of all tasks `cpu_tasks::gpsi`, `theorem_cpu_step_tasks`, `theorem_transfer_tasks`, `theorem_gc_tasks`, `theorem_cpu_quiet_tasks`, and `run_inv_tasks` in `run_inv` with `theorem_run_bounded_tasks`, `theorem_run_preempted_tasks`: no task-transfer exception; the bound counts the tasks in the heap at the last read, whose number only the heap quota limits; task creation needs no term; ghost only, device code identical, no epoch change); (v) the reads at the checked points as a stated conclusion, no longer by inspection of the handlers: done 2026-12-03 (branch proofs/cpu-read-coverage: `theorem_checked_ops`, the opcodes of the checked points; `cpu_run::run_reads` as a second loop invariant of `run_loop` with `theorem_run_checked_reads`, every checked point of the run so far came with a read in its own iteration that found no request; ghost only, no epoch change). (vi) the core's part of H-store: done 2026-12-03 (branch proofs/cpu-clear-discipline: a ghost `cleared` flag in `view::ReadLog`, set only by the logged `Preemption::clear(log)`, which requires a log that is not cleared whose last read found a request; the reads require a log that is not cleared; `step::clear_post` in the contracts of the 31 functions that take the log, `!log.cleared()` as a loop invariant of `run_loop`, `step::exit_clear` at its exits; `theorem_clear_discipline`; ghost only, device code identical, new epoch b66373fe for view.rs): in every run the core clears the word at most once, after the run's last read, which found a request, in the iteration that leaves the run with `RESULT_PREEMPTED`; H-store is now about the C++ alone (1.2)). History of 14c: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". The second part is done without a trusted item since branch proofs/cpu-gaps: every read is an event of the ghost `view::ReadLog`, and the read sites' verified contracts say they read once and leave the run loop exactly when the read found a request (`step::read_once`; 1.2); the run-level statement can then take "every read after the request finds it" as its hypothesis about the C++. Still open (ghost only, about a week): (i) every handler's post (`step_post`/`rpost`) states that a transition that is a checked point read the word (push handlers, tail calls, BRANCH_BACK arms; a slow path may read twice: "at least one read, and the last decides"); (ii) every `Ctl::Next` is a `quiet3` step, a checked point, or a collection-only step that is not repeated (the grow-and-retry paths: a retry after a successful grow has room, so at most one per instruction; state it with a ghost "grown" flag in the run loop); (iii) the run loop's invariant carries `psi` of the state at the last read and the step count since, and its post gives "after the first read that finds a request, `run_loop` returns; between two reads at most `psi` steps, each at most one primitive call"; (iv) the cross-task sum for the transfers (clause 8). (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 and H2 (H3 dropped 2026-11-30: the counter guard of item 13); open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: **the C++ accounting part done 2026-11-30** (branch proofs/heap-accounting, clause 10): the allocator's accounting as an inductive invariant over its entry points (ESBMC jobs `heap-quota-*`, both widths: base case, step per entry point, the floor at its two checking sites), with the exact slack `max(0, 1 page - M)` (since the fix of item 15; `max(0, 2 pages - M)` before); it found that a received message's blocks are not charged against the quota (section 7, item 14; **fixed 2026-12-01**, branch fix/receive-quota: the receipt is admitted against the quota, `Process::adopt_external_allocations`, and the jobs no longer assume H-RECV) and the first-limit slack (item 15; **fixed 2026-12-01**, the same branch). **The heap bound theorem done 2026-12-03** (branch proofs/heap-bound, clause 10): `quota::theorem_process_heap_bound` (Verus, both widths) over whole runs, the accounting clause in the contracts at the C++ boundary (`Machine::refines`, `prims::heap_inv`, `loader::started`, the `ffi::Allocator` contracts; new epoch 4347fb1f (c5ae707e before the merge of wip/collector-proofs)), backed by the C++ jobs: the default build's `heap-quota-*` (with the new property that a failed allocation changes no counter) and, for TOIT_SANDBOX_RUST_GC, `heap-quota-rust-*` (the copying mode's growth `copying_allocate_slow`, its external allocation, the glue's refund and the limit; the collection's contract H-GC-R a narrowed hypothesis: the collector is proved to add no page, `tn <= nf`, `verified/gc` `entry::collect_inplace`; its C++ glue's verdict surgery and page half (tables and page-list rebuild) are model-checked, bounded (ESBMC jobs `gc-nodes-*`, `gc-rebuild-*`: heaps of up to two pages)). The to-space: the proved in-place collector has none (its reservation of pages is 0, proved), the proved copying collector's (`statement::collect`, not linked into the VM) is at most `2 nf + 1` pages within its `PageSource::reserve` (proved), and the generational collector's is the spare page, outside the quota. Remaining: H-GC for the generational collector (the default build) as a proof instead of a hypothesis: **its accounting part done 2026-12-09** (branch proofs/h-gc-default, 1.2 heap jobs): the frame property, that a collection changes the counters only through the proved steps, is now the access check `counter-access` (Clang AST of every VM unit, host and esp32, each also with TOIT_SANDBOX_RUST_GC since branch proofs/review-mainline: the counters written only by the listed functions, called only as listed) and the ESBMC families `heap-quota-gc-old`, `-old-grow`, `-scavenge`, `-freertos` (the real driver of `two_space_heap.cc` and `ObjectHeap::gc` over the real chunk lists, from any state satisfying the invariant, bounded: two old chunks, one object, one GROW step, one registration; the inner loops by the step and phase jobs' contracts); what stays assumed is the collector's memory safety (no counter, list link or chunk descriptor written through a stray pointer; registrations refunded live and once) and the heaps beyond the bounds; a `PageSource` implementation that charges `reserve` to the quota, if the copying collector is ever linked (its contract then needs the clause); charging the generational collector's spare page (an owner decision: one page per heap on hosts, one per VM on devices); that each C++ seam is a sequence of the jobs' entry points (reviewed, as for the read-only clause); the floor as a VM-wide invariant over the sites listed in 1.2 (heap jobs) that the floor jobs do not cover (the per-heap spare page, the VM finalizer nodes of external objects, timers, groups and notifiers, chunk descriptors, `float_parse`'s transient copy: the inventory of branch proofs/uncharged-memory, which bounds each by a constant or a fraction of M; the callable finalizer nodes, unbounded before, are charged to the quota and floor-checked since that branch, step NODE, jobs `heap-quota-node`, `heap-quota-floor-node`, section 7 item 17; the copying mode's growth checks the floor through `max_external_allocation`, but no floor job runs in the TOIT_SANDBOX_RUST_GC configuration). The plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
+| 14 | Resource bounds as theorems (heap quota, mailbox, run time). **Partly done 2026-11-30** (branch proofs/resource-bounds): (a) CPU, clause 8: the spec-level theorem `theorem_cpu_step`/`theorem_cpu_quiet` (work between repeat points); ~~**14a** close the LOOP hole (section 7, item 12)~~ **done 2026-11-30** (branch fix/loop-preemption: the verifier rule `loop_calls`, a loop step's target is an INVOKE_BLOCK; new epoch 108fb4ca; no core change; +28 B of device verifier code, riscv32imac -Os; `theorem_loop_calls`, `theorem_cpu_step_checked`, `theorem_cpu_quiet_checked`); ~~**14b** the UNWIND amortization as a theorem~~ **done 2026-11-30** (branch proofs/cpu-gaps: a count of own tokens at home over the stack's values, not the verifier's kinds, since a TRY's resource throw makes token kinds without a pop; `theorem_cpu_step_bounded`, `theorem_cpu_quiet_bounded`, bound `frames * (4C + 3) + (C + 1) * stack`; the task transfer's step `theorem_transfer_step`; the cross-task sum of the transfers argued, about a week; proof only, no code or epoch change); ~~**14c** export the run-level statement~~ **done 2026-11-30, (iv) done 2026-12-01** (branch proofs/cpu-run-level: (i) `step::read_post` in every reading handler and `rread_post` in `step_r`/`step_c`/`step_cold`, (ii) `step_post` gives `ran || grew || dretry`, (iii) `cpu_run::run_inv` as `run_loop`'s loop invariant with `theorem_run_bounded` and `theorem_run_preempted` (hypothesis H-store; `nd` double-operator retries counted, 0 under H-room); ghost only, device code identical, no epoch change; (iv) the cross-task sum for the transfers ~~open~~ done 2026-12-01 (branch proofs/cpu-transfers: the measure of all tasks `cpu_tasks::gpsi`, `theorem_cpu_step_tasks`, `theorem_transfer_tasks`, `theorem_gc_tasks`, `theorem_cpu_quiet_tasks`, and `run_inv_tasks` in `run_inv` with `theorem_run_bounded_tasks`, `theorem_run_preempted_tasks`: no task-transfer exception; the bound counts the tasks in the heap at the last read, whose number only the heap quota limits; task creation needs no term; ghost only, device code identical, no epoch change); (v) the reads at the checked points as a stated conclusion, no longer by inspection of the handlers: done 2026-12-03 (branch proofs/cpu-read-coverage: `theorem_checked_ops`, the opcodes of the checked points; `cpu_run::run_reads` as a second loop invariant of `run_loop` with `theorem_run_checked_reads`, every checked point of the run so far came with a read in its own iteration that found no request; ghost only, no epoch change). (vi) the core's part of H-store: done 2026-12-03 (branch proofs/cpu-clear-discipline: a ghost `cleared` flag in `view::ReadLog`, set only by the logged `Preemption::clear(log)`, which requires a log that is not cleared whose last read found a request; the reads require a log that is not cleared; `step::clear_post` in the contracts of the 31 functions that take the log, `!log.cleared()` as a loop invariant of `run_loop`, `step::exit_clear` at its exits; `theorem_clear_discipline`; ghost only, device code identical, new epoch b66373fe for view.rs): in every run the core clears the word at most once, after the run's last read, which found a request, in the iteration that leaves the run with `RESULT_PREEMPTED`; H-store is now about the C++ alone (1.2)). History of 14c: `step_post`/`steps_post` allow a `Next` that does not advance and slow paths that are `reaches`, so a count of `run_loop` iterations needs a ghost step relation in their contracts (ghost only, no code change, about a week), and a contract for the preemption word (a new trusted item: the owner's decision) to state "returns within N steps of a request" rather than "N steps between repeat points". The second part is done without a trusted item since branch proofs/cpu-gaps: every read is an event of the ghost `view::ReadLog`, and the read sites' verified contracts say they read once and leave the run loop exactly when the read found a request (`step::read_once`; 1.2); the run-level statement can then take "every read after the request finds it" as its hypothesis about the C++. Still open (ghost only, about a week): (i) every handler's post (`step_post`/`rpost`) states that a transition that is a checked point read the word (push handlers, tail calls, BRANCH_BACK arms; a slow path may read twice: "at least one read, and the last decides"); (ii) every `Ctl::Next` is a `quiet3` step, a checked point, or a collection-only step that is not repeated (the grow-and-retry paths: a retry after a successful grow has room, so at most one per instruction; state it with a ghost "grown" flag in the run loop); (iii) the run loop's invariant carries `psi` of the state at the last read and the step count since, and its post gives "after the first read that finds a request, `run_loop` returns; between two reads at most `psi` steps, each at most one primitive call"; (iv) the cross-task sum for the transfers (clause 8). (b) Mailbox, clause 9: the inductive invariant of the C++ mailbox (ESBMC, both widths) under H1 and H2 (H3 dropped 2026-11-30: the counter guard of item 13); open: per-sender scope (policy decision), H2 by proving the encoder's error reply (the delegating-constructor work-around of process_send). (c) Heap: **the C++ accounting part done 2026-11-30** (branch proofs/heap-accounting, clause 10): the allocator's accounting as an inductive invariant over its entry points (ESBMC jobs `heap-quota-*`, both widths: base case, step per entry point, the floor at its two checking sites), with the exact slack `max(0, 1 page - M)` (since the fix of item 15; `max(0, 2 pages - M)` before); it found that a received message's blocks are not charged against the quota (section 7, item 14; **fixed 2026-12-01**, branch fix/receive-quota: the receipt is admitted against the quota, `Process::adopt_external_allocations`, and the jobs no longer assume H-RECV) and the first-limit slack (item 15; **fixed 2026-12-01**, the same branch). **The heap bound theorem done 2026-12-03** (branch proofs/heap-bound, clause 10): `quota::theorem_process_heap_bound` (Verus, both widths) over whole runs, the accounting clause in the contracts at the C++ boundary (`Machine::refines`, `prims::heap_inv`, `loader::started`, the `ffi::Allocator` contracts; new epoch 4347fb1f (c5ae707e before the merge of wip/collector-proofs)), backed by the C++ jobs: the default build's `heap-quota-*` (with the new property that a failed allocation changes no counter) and, for TOIT_SANDBOX_RUST_GC, `heap-quota-rust-*` (the copying mode's growth `copying_allocate_slow`, its external allocation, the glue's refund and the limit; the collection's contract H-GC-R a narrowed hypothesis: the collector is proved to add no page, `tn <= nf`, `verified/gc` `entry::collect_inplace`; its C++ glue's verdict surgery is model-checked, bounded (ESBMC jobs `gc-nodes-*`), and its page half (tables and page-list rebuild) was, for heaps of up to two pages, until its `gc-rebuild-*` jobs were removed on 2026-12-26; reviewed since, section 2.8 U4). The to-space: the proved in-place collector has none (its reservation of pages is 0, proved), the proved copying collector's (`statement::collect`, not linked into the VM) is at most `2 nf + 1` pages within its `PageSource::reserve` (proved), and the generational collector's is the spare page, outside the quota. Remaining: H-GC for the generational collector (the default build) as a proof instead of a hypothesis: **its accounting part done 2026-12-09** (branch proofs/h-gc-default, 1.2 heap jobs): the frame property, that a collection changes the counters only through the proved steps, is now the access check `counter-access` (Clang AST of every VM unit, host and esp32, each also with TOIT_SANDBOX_RUST_GC since branch proofs/review-mainline: the counters written only by the listed functions, called only as listed) and the ESBMC families `heap-quota-gc-old`, `-old-grow`, `-scavenge`, `-freertos` (the real driver of `two_space_heap.cc` and `ObjectHeap::gc` over the real chunk lists, from any state satisfying the invariant, bounded: two old chunks, one object, one GROW step, one registration; the inner loops by the step and phase jobs' contracts); what stays assumed is the collector's memory safety (no counter, list link or chunk descriptor written through a stray pointer; registrations refunded live and once) and the heaps beyond the bounds; a `PageSource` implementation that charges `reserve` to the quota, if the copying collector is ever linked (its contract then needs the clause); charging the generational collector's spare page (an owner decision: one page per heap on hosts, one per VM on devices); that each C++ seam is a sequence of the jobs' entry points (reviewed, as for the read-only clause); the floor as a VM-wide invariant over the sites listed in 1.2 (heap jobs) that the floor jobs do not cover (the per-heap spare page, the VM finalizer nodes of external objects, timers, groups and notifiers, chunk descriptors, `float_parse`'s transient copy: the inventory of branch proofs/uncharged-memory, which bounds each by a constant or a fraction of M; the callable finalizer nodes, unbounded before, are charged to the quota and floor-checked since that branch, step NODE, jobs `heap-quota-node`, `heap-quota-floor-node`, section 7 item 17; the copying mode's growth checks the floor through `max_external_allocation`, but no floor job runs in the TOIT_SANDBOX_RUST_GC configuration). The plan is in `opentoit-sandbox-artifacts/resource-bounds/README.md` ("Heap plan"): the wanted theorem is "a sandboxed process' heap (object pages plus external memory charged to it) never exceeds `max_heap_bytes`, and no allocation of any process takes the system below the sandbox floor"; it needs the allocator's contract to state its accounting (`ObjectHeap::reserved_heap_bytes`, `limit_`, `max_heap_size_`) as an invariant over its entry points (allocation, external allocation and free, GC page reservation `PageSource::reserve` counted against the quota, page release), the collector proof's to-space reservation bound (`2 * nf + 1` pages, proved) charged before it writes, and the floor check on every page the C++ allocates for a sandbox; ESBMC-style inductive jobs for the C++ accounting (1 to 2 weeks), the Rust collector's reservation against the quota in Verus (1 week, after item 11 lands as the default), the floor as a VM-wide invariant (1 to 2 weeks: every allocation site, external memory included) | moves quotas from "enforced and tested" to "proved" | weeks | 11 for the heap | proof; 14a a verifier or run-loop change |
 
 ## 6. Decisions for the owner
 
@@ -2787,15 +2860,24 @@ the effort. Sizes: small (hours to a day), days, weeks.
   the owner's approval; the proved collector should become the default
   where possible; parts not fully proved are acceptable when each has a
   written proof plan and is listed as UNPROVED. T1 (`entry::derive_minor`),
-  T2 (`sandbox_gc_minor_verdicts`), `Heap::set_word`, the aging sentences,
+  T2 (`sandbox_gc_minor_verdicts`), the aging sentences,
   the combined modes, `sandbox_gc_sweep_verdicts` with its evacuation
-  extension and H-GC-R's evacuation variant are in force since that day
+  extension and H-GC-R's evacuation variant were in force from that day until 2026-12-26
   by independent review, for the hosts' builds with the CMake options
   TOIT_SANDBOX_RUST_GC_GEN, _SWEEP or _EVACUATE (section 2.8, with the
   UNPROVED parts and their plans). H-GC-R's evacuation variant amends the
   heap-quota argument of clause 10, whose accounting clause is still
   AWAITING THE OWNER (above): clause 10's bound for the evacuating build
   has that clause's status.
+  The commit of 2026-12-26 removed the code that T1, the aging and split
+  sentences, the combined modes with an evacuation, the evacuation
+  extension and H-GC-R's evacuation variant describe: they are no longer
+  in force. `sandbox_gc_minor_verdicts` and `sandbox_gc_sweep_verdicts`
+  were rewritten for the new code, with what of it is UNPROVED (section
+  2.8); under this decision the rewritten texts go into force after their
+  own independent review. The extension of `Heap::set_word`'s contract
+  (verified/core/TRUSTED.md), put into force the same day, stays in force:
+  its code did not change.
 
 ## 7. Discrepancies found while writing this
 

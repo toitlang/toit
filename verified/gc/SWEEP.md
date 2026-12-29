@@ -1,5 +1,31 @@
 # A non-compacting full collection for the proved collector (design, stage 1)
 
+## Status since 2026-12-26 (read first)
+
+The commit of 2026-12-26 (ce4e03ced) replaced the sweep this document
+describes (`sweepst::collect_sw`: one-word fillers, no reuse until
+compaction) by `freelist::collect_sw_fl` (FreeListRegion headers and
+reusable FreeRuns), proved memory-safe only; what is proved, assumed and
+UNPROVED for it is verified/gc/TRUSTED.md section 12 and
+docs/sandbox-guarantee.md section 2.8 (U1). For this document, per
+section:
+
+- Section 8 (stage S2, the marker): still true; the marker
+  (`itrace`/`mark`) is shared by the compacting collection and the
+  current sweep and did not change.
+- Sections 3, 4 and 9.1 (the abstract statement and the proofs of
+  `collect_sw`, `swbridge::lemma_sw_spec`): the proofs still verify, but
+  no product path calls `collect_sw` (verified/THEOREMS.txt part 2); they
+  are the starting point of the plan U1.
+- Sections 1, 2, 5, 6, 7 and 9.2 to 9.9 (measurements, design, plan, the
+  trusted text, checks, the prototype's glue, tests, model-checker jobs
+  and reviews):
+  about removed code and jobs. **Section 6.1 (`sandbox_gc_sweep_verdicts`,
+  clauses S1-S6) is not in force for any code**; the assumption of that
+  name in verified/CONTRACTS.toml is a different text, for the new glue.
+
+## Historical: describes the collector before 2026-12-26; not in force
+
 Branch `gc/full-nocompact-design` from `wip/collector-proofs` 9897dd143.
 Copy: `opentoit-sandbox-artifacts/gc-sweep/README.md`. Measurements, scripts
 and the measurement-only patch: `opentoit-sandbox-artifacts/gc-sweep/`.
@@ -556,7 +582,7 @@ TRUSTED.md (sections 1, 10 and 12) and docs/sandbox-guarantee.md (branch
 `verified/cxx/harness/heap_quota_rust.cc` is in force in the wording of
 EVACUATE.md 9.8 scope change 5 (a).
 
-### 6.1 The assumption `sandbox_gc_sweep_verdicts` (in force since 2026-12-19)
+### 6.1 The assumption `sandbox_gc_sweep_verdicts` (in force 2026-12-19 to 2026-12-26 for `sweepst::collect_sw`; not in force since: the name now denotes a different text, verified/CONTRACTS.toml)
 
 **Scope.** A VM built with CMake TOIT_SANDBOX_RUST_GC_SWEEP (hosts only:
 `verified/CMakeLists.txt` refuses the option for embedded builds, there is

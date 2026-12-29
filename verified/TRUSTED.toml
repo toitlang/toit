@@ -13,6 +13,11 @@
 # The license can be found in the file `LICENSE` in the top level
 # directory of this repository.
 
+# A justification tagged [after BRANCH] (here [after gc/scavenger-fixes] or
+# [after gc/sweep-fl-proof])
+# describes the code without that branch and changes when it is merged
+# (docs/sandbox-guarantee.md section 2.8).
+#
 # Allowlist of Verus escape hatches in verified/core and verified/spec:
 # every place where code is trusted instead of proven. Checked by
 # verified/check.sh (verified/tools/trust_audit.toit); unlisted occurrences,
@@ -134,7 +139,7 @@ file = "src/ffi.rs"
 item = "Allocator::string"
 kind = "external_body"
 count = 1
-justification = "ASSUMED: toit_v2_try_allocate_string (Process::allocate_string, uninitialized bytes the primitive then writes) never collects and appends exactly one string of the length or changes nothing (its counters included); it keeps the C++ heap's accounting invariant (quota::acct_ok, the accounting clause: ESBMC heap-quota-grow and -external, heap-quota-rust-grow and -external; TRUSTED.md section 6); TRUSTED.md section 8."
+justification = "ASSUMED: toit_v2_try_allocate_string (Process::allocate_string, which zeroes the content bytes: reviewed, the ESBMC mutants internal-string-allocation-unzeroed and process-blob-allocation-string-unzeroed recorded killed; no contract states that the primitive then writes them) never collects and appends exactly one string of the length or changes nothing (its counters included); it keeps the C++ heap's accounting invariant (quota::acct_ok, the accounting clause: ESBMC heap-quota-grow and -external, heap-quota-rust-grow and -external; TRUSTED.md section 6); TRUSTED.md section 8."
 
 [[trusted]]
 crate = "core"
@@ -1134,7 +1139,7 @@ file = "src/entry.rs"
 item = "derive"
 kind = "external_body"
 count = 1
-justification = "TRUSTED derivation point 1 of 2 (full collections: collect_inplace and collect_sweep; gc/TRUSTED.md section 10): the C++ caller (src/sandbox_gc.cc; Kconfig/CMake TOIT_SANDBOX_RUST_GC) hands over a heap satisfying entry::entry_ok, which is collect_ip's / collect_sw_fl's precondition: E1 the heap well formed (heap_ok, from_ok, the pages in address order), E2 the roots complete (sandbox_gc_roots), E3 each page's mark and line words (GcMetadata) and exclusive access to everything described for the call, E4 the finalizer nodes complete with their kinds, E5 the new-top table, E6 optional FreeRun output buffer; the contexts' executable fields are the arguments (postcondition). What the C++ does with the results is the assumption sandbox_gc_verdicts (CONTRACTS.toml)."
+justification = "TRUSTED derivation point 1 of 2 (full collections: collect_inplace and collect_sweep; gc/TRUSTED.md section 10): the C++ caller (src/sandbox_gc.cc; Kconfig/CMake TOIT_SANDBOX_RUST_GC) hands over a heap satisfying entry::entry_ok, which is collect_ip's / collect_sw_fl's precondition: E1 the heap well formed (heap_ok, from_ok, the pages in address order), E2 the roots complete (sandbox_gc_roots), E3 each page's mark and line words (GcMetadata) and exclusive access to everything described for the call, E4 the finalizer nodes complete with their kinds, E5 the new-top table, E6 optional FreeRun output buffer; the contexts' executable fields are the arguments (postcondition). What the C++ does with the results is the assumption sandbox_gc_verdicts, after a sweep sandbox_gc_sweep_verdicts (CONTRACTS.toml). E6 and its two assume_new (the runs buffer and its count word) are backed by the glue's take(3*256) of its tables (src/sandbox_gc.cc, rust_gc_words), reviewed; the model-checker job that covered this glue (gc-rebuild) was removed on 2026-12-26. Only collect_inplace's result is proved to be a spec collection; collect_sw_fl's is proved memory-safe only (CONTRACTS.toml gc_equiv_trans (2)) [after gc/sweep-fl-proof]."
 
 [[trusted]]
 crate = "gc"
@@ -1158,7 +1163,7 @@ file = "src/entry.rs"
 item = "derive_scavenge"
 kind = "assume_new"
 count = 24
-justification = "The ghost and tracked permissions of derive_scavenge's postcondition (object-granular minor scavenge; gc/TRUSTED.md section 11): young page context (3), read-only tables/pages/old pages/cards/roots/nodes (6), old & spare ghost sequences (5), old/FreeRun/spare table permissions and spare page/card permissions (10)."
+justification = "The ghost and tracked permissions of derive_scavenge's postcondition (object-granular minor collection; gc/TRUSTED.md section 11): the context's ghost fields (3: null id, page starts, class bits), the permissions of the read-only tables and the program heap headers (Ro) and of the young page words, old page words, old card bytes, root words and node words, all written by the collection (6), the ghost sequences of the old pages' starts, used words and card addresses and of the spares' starts and card addresses (5), and the permissions of the old-page tables, the FreeRun and tail I/O words, the spare tables and the spare pages' words and card bytes (10). No ghost heap: derive_scavenge hands over no H and no heap_ok (gc/TRUSTED.md section 11)."
 
 [[trusted]]
 crate = "gc"
@@ -1166,7 +1171,7 @@ file = "src/entry.rs"
 item = "derive_scavenge"
 kind = "external_body"
 count = 1
-justification = "TRUSTED derivation point 2 of 2 (object-granular minor scavenge; gc/TRUSTED.md section 11, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN): the C++ caller (src/sandbox_gc.cc) hands over a generational heap split into young pages (ftab[0..nf]), rtiled old pages (otab[0..no]), swept FreeRuns (runs_io), and pre-reserved spare old pages (sp_bases[0..nspares]) satisfying entry::entry_scav_ok, with exclusive access for the call. Replaces whole-page-promotion derive_minor with fewer assume_new items, zero sbuf overflow aborts, native generational finalizers (fin::fate_gen), and 100% young reclamation. What the C++ does with the results is sandbox_gc_minor_verdicts (verified/CONTRACTS.toml)."
+justification = "TRUSTED derivation point 2 of 2 (object-granular minor collection; gc/TRUSTED.md section 11, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN, hosts): the C++ caller (SandboxRustCollector::collect_minor, src/sandbox_gc.cc) hands over the young pages (ftab[0..nf]), the old pages (otab[0..no]) with their used words and card bytes, the FreeRun and tail I/O words, the roots, the finalizer nodes and nspares spare pages with their card bytes, satisfying entry::entry_scav_ok (S1-S5): permissions, table lengths and address bounds only, with exclusive access for the call. Because the permissions are separate tracked values, it also implies that all these regions are pairwise disjoint (not written in entry_scav_ok; backed by the glue taking distinct chunks and distinct table slices, reviewed). It assumes nothing about the heap's contents: no heap_ok, no tiling of the old pages, no remembered-set invariant, nothing saying that the FreeRuns are free or that the roots are complete; so scav_run::scavenge_minor is proved memory-safe only, and no theorem states that the minor collection is a spec collection (CONTRACTS.toml gc_equiv_trans (3)) [after gc/scavenger-fixes]. Backed: entry::collect_minor checks at run time check_ftab (the young pages' order and bounds), the table capacities and, per run, page < no, len >= 8 and off + len <= the page's used words, but not that a run is free; the C++ that builds the tables is no longer model-checked (the gen-glue-* jobs were removed on 2026-12-26). It replaced entry::derive_minor (removed on 2026-12-26; 27 assume_new, which handed over a well-formed generational heap that gmin::minor_collect's functional proof used). What the C++ does with the results is sandbox_gc_minor_verdicts (verified/CONTRACTS.toml)."
 
 [[trusted]]
 crate = "gc"
