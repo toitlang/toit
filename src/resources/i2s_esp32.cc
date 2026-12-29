@@ -30,6 +30,7 @@
 #include "../vm.h"
 
 #include "gpio_esp32.h"
+#include "i2s_event_state.h"
 
 #include "../event_sources/system_esp32.h"
 #include "../event_sources/ev_queue_esp32.h"
@@ -41,9 +42,9 @@ namespace toit {
 static_assert(2 * I2S_LL_GET(INST_NUM) <= I2S_EVENT_QUEUE_SIZE,
               "Increase I2S_EVENT_QUEUE_SIZE");
 
-const int kReadState = 1 << 0;
-const int kWriteState = 1 << 1;
-const int kErrorState = 1 << 2;
+const int kReadState = I2sEventState::READ;
+const int kWriteState = I2sEventState::WRITE;
+const int kErrorState = I2sEventState::ERROR;
 
 class I2sResourceGroup : public ResourceGroup {
  public:
@@ -53,10 +54,7 @@ class I2sResourceGroup : public ResourceGroup {
       : ResourceGroup(process, event_source) {}
 
   uint32_t on_event(Resource* r, word data, uint32_t state) {
-    if (data == kReadState || data == kWriteState || data == kErrorState) {
-      state |= data;
-    }
-    return state;
+    return I2sEventState::merge(state, data);
   }
 };
 
@@ -201,7 +199,7 @@ PRIMITIVE(init) {
 
 IRAM_ATTR static bool channel_send(I2sResource* resource) {
   auto queue = resource->queue();
-  BaseType_t higher_was_woken;
+  BaseType_t higher_was_woken = pdFALSE;
   word payload = 0;  // The value isn't used.
   // We don't use the return value of the queue-send.
   // If it fails, it's probably because the queue was full, and we don't
