@@ -1061,7 +1061,9 @@ message_err_t ExternalSystemMessageHandler::send_(int pid, int type, MessageEnco
 }
 
 Interpreter::Result ExternalSystemMessageHandler::run() {
+  static const int MAX_ALLOCATION_RETRIES = 3;
   Process* process = process_;
+  int retries = 0;
   while (true) {
     Message* message = process->peek_message();
     if (message == null) {
@@ -1091,7 +1093,11 @@ Interpreter::Result ExternalSystemMessageHandler::run() {
       // allocation. If so, we leave the message in place and try again. Otherwise,
       // we remove it but do not call on_message.
       bool allocation_failed = !success && decoder.allocation_failed();
-      if (allocation_failed && on_failed_allocation(length)) continue;
+      if (allocation_failed && retries < MAX_ALLOCATION_RETRIES && on_failed_allocation(length)) {
+        retries++;
+        continue;
+      }
+      retries = 0;
 
       if (success) {
         system_message->free_data_but_keep_externals();
@@ -1103,6 +1109,10 @@ Interpreter::Result ExternalSystemMessageHandler::run() {
         } else {
           on_message(pid, type, data, length);
         }
+      } else if (id >= 0) {
+        // The sender waits for a reply.
+        const char* error = allocation_failed ? "OUT_OF_MEMORY" : "INVALID_ARGUMENT";
+        reply_rpc(pid, id, true, error, null, 0, false);
       }
     }
   }
@@ -1151,8 +1161,10 @@ class ExternalMessageHandler : public ExternalSystemMessageHandler {
   }
 
   void on_message(int pid, int type, void* data, int length) override {
-    if (callbacks_.on_message == null) return;
-    if (type != SYSTEM_EXTERNAL_NOTIFICATION) return;
+    if (callbacks_.on_message == null || type != SYSTEM_EXTERNAL_NOTIFICATION) {
+      free(data);
+      return;
+    }
     callbacks_.on_message(user_context_, pid, unvoid_cast<uint8_t*>(data), length);
   }
 
@@ -1163,7 +1175,11 @@ class ExternalMessageHandler : public ExternalSystemMessageHandler {
   bool supports_rpc_requests() const override { return true; }
 
   void on_request(int sender, int id, int name, void* data, int length) override {
-    if (callbacks_.on_rpc_request == null) return;
+    if (callbacks_.on_rpc_request == null) {
+      free(data);
+      reply_rpc(sender, id, true, "UNIMPLEMENTED", null, 0, false);
+      return;
+    }
     toit_msg_request_handle_t rpc_handle = {
       .sender = sender,
       .request_handle = id,
