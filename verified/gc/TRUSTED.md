@@ -647,7 +647,8 @@ item U4 (port the removed harness to the rewritten function).
 full collection takes `5 nf + 2 nroots + 6 max(nn, 1) + 2 nvm` words
 (`nvm` the VM nodes among the `nn` finalizer nodes; a 64 kB heap of 4 kB
 pages: 80 words, plus two per root, the globals included, six per
-finalizer node and two more per VM node), and in a VM built with
+finalizer node (counted as one when there is none) and two more per VM
+node), and in a VM built with
 TOIT_SANDBOX_RUST_GC_SWEEP (hosts) `nf + 768` words more (the kept-page
 map and the FreeRun buffer; for that heap 864 words in all, plus the
 roots' and nodes'). In a VM built with

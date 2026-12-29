@@ -21,7 +21,8 @@ try-hard compaction"). They are cited as evidence and plans for code that
 still runs (the hand-off was fixed after section 58; its current statement
 is that row); the
 backing that section 67 lists for G1 ("(P1) model-checked") is gone
-with the bound rule's jobs.
+with the sweep policy's model-checker jobs (`gc-rebuild-sweep*`,
+`gc-sweep-tails`), removed on 2026-12-26.
 
 ## Historical: describes the collector before 2026-12-26; not in force
 
