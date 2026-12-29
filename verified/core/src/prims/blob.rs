@@ -52,6 +52,8 @@ use crate::prims::fp;
 use toit_spec::types::{Value, HeapObj, Body};
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::sound::good;
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::prim_core_misc::rune_utf8;
 
 verus! {
 
@@ -581,6 +583,7 @@ pub fn new_string(heap: &mut Heap, c: &Ctx, n: usize) -> (r: Option<(usize, Ghos
             &&& final(heap).objs()[id@].body is Str
             &&& !final(heap).objs()[id@].ro
             &&& content(final(heap).objs()[id@]).len() == n
+            &&& final(heap).objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_STRING as int]
         }),
 {
     if builtin_with_tag(c.p, heap, BUILTIN_STRING, STRING_TAG).is_none() { return None; }
@@ -614,6 +617,8 @@ pub fn new_byte_array(heap: &mut Heap, c: &Ctx, n: usize) -> (r: Option<(usize, 
             &&& final(heap).objs()[id@].body is Bytes
             &&& !final(heap).objs()[id@].ro
             &&& content(final(heap).objs()[id@]).len() == n
+            &&& final(heap).objs()[id@] == (HeapObj { class_id: c.p.ap@.builtin[BUILTIN_BYTE_ARRAY as int],
+                ro: false, body: Body::Bytes(Seq::new(n as nat, |i: int| 0u8)) })
         }),
 {
     if n >= crate::abs::MAX_BLOB_LENGTH { return None; }
@@ -892,6 +897,8 @@ pub fn byte_array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        toit_spec::v2::prim_core_misc::byte_array_new_contract(c.p.ap@, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
     let n = match int32_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Ok(n) => n,
@@ -910,6 +917,10 @@ pub fn byte_array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
             return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
         },
     };
+    // The bytes of the result: `n` copies of the filler's low byte.
+    let ghost bytes = Seq::new(n as nat, |i: int| filler as u8);
+    let ghost obj = HeapObj { class_id: c.p.ap@.builtin[BUILTIN_BYTE_ARRAY as int], ro: false,
+        body: Body::Bytes(bytes) };
     if filler != 0 {
         let ghost h1 = *heap;
         let ct = heap.byte_array_content(w, id, true);
@@ -919,10 +930,14 @@ pub fn byte_array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
             assert(heap.objs() == h1.objs().update(id@, with_content(h1.objs()[id@], s)));
             lemma_post_content(c.p, &h1, heap, id@, s);
             lemma_post_trans(c.p, &h0, &h1, heap);
+            assert(s =~= bytes);
+            assert(heap.objs()[id@] == obj);
         }
     }
     proof {
+        if filler == 0 { assert(bytes =~= Seq::new(n as nat, |i: int| 0u8)); }
         assert(heap.addrs()[id@] == w);
+        assert(heap.objs() =~= h0.objs().push(obj));
     }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
@@ -1953,6 +1968,8 @@ pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        toit_spec::v2::prim_core_misc::string_from_rune_contract(c.p.ap@, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
     let rune = match int32_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Ok(x) => x,
@@ -1979,6 +1996,13 @@ pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
             k <= n, n <= 4, dst.id() == id@,
             id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
             w == heap.addrs()[id@],
+            // The bytes written so far are the rune's encoding.
+            r <= 0x10ffff, n == rune_len(r), rune_utf8(r).len() == n,
+            heap.objs().subrange(0, id@) == h0.objs(),
+            heap.objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_STRING as int],
+            !heap.objs()[id@].ro, heap.objs()[id@].body is Str,
+            content(heap.objs()[id@]).len() == n,
+            forall|j: int| 0 <= j < k ==> content(heap.objs()[id@])[j] == rune_utf8(r)[j],
         decreases n - k,
     {
         // Byte k: the prefix (k == 0) or a continuation byte.
@@ -1989,6 +2013,7 @@ pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
             else if n == 2 { (0xc0 | (bits & 0x1f)) as u8 }
             else if n == 3 { (0xe0 | (bits & 0x0f)) as u8 }
             else { (0xf0 | (bits & 0x07)) as u8 };
+        proof { lemma_rune_byte(r, n, k, shift, bits, byte); }
         let ghost h1 = *heap;
         heap.content_set(&dst, k, byte);
         proof {
@@ -1998,8 +2023,71 @@ pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
         }
         k += 1;
     }
-    proof { lemma_new_res(&h0, heap, w, id@); }
+    proof {
+        lemma_new_res(&h0, heap, w, id@);
+        assert(content(heap.objs()[id@]) =~= rune_utf8(r));
+        assert(heap.objs() =~= h0.objs().push(HeapObj { class_id: c.p.ap@.builtin[BUILTIN_STRING as int],
+            ro: false, body: Body::Str(rune_utf8(r)) }));
+    }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
+}
+
+/// The length of the UTF-8 encoding of a code point.
+spec fn rune_len(r: u32) -> usize {
+    if r <= 0x7f { 1 } else if r <= 0x7ff { 2 } else if r <= 0xffff { 3 } else { 4 }
+}
+
+/// Byte `k` of `string_from_rune`'s loop is byte `k` of the encoding.
+proof fn lemma_rune_byte(r: u32, n: usize, k: usize, shift: u32, bits: u32, byte: u8)
+    requires
+        r <= 0x10ffff, k < n, n == rune_len(r),
+        shift as int == 6 * (n - 1 - k), bits == r >> shift,
+        byte == (if k > 0 { (0x80 | (bits & 0x3f)) as u8 }
+            else if n == 1 { (bits & 0x7f) as u8 }
+            else if n == 2 { (0xc0 | (bits & 0x1f)) as u8 }
+            else if n == 3 { (0xe0 | (bits & 0x0f)) as u8 }
+            else { (0xf0 | (bits & 0x07)) as u8 }),
+    ensures
+        rune_utf8(r).len() == n,
+        byte == rune_utf8(r)[k as int],
+{
+    if n == 1 {
+        assert(byte == r as u8) by (bit_vector)
+            requires r <= 0x7f, bits == r >> 0u32, byte == (bits & 0x7f) as u8;
+    } else if n == 2 {
+        if k == 0 {
+            assert(byte == (0xc0 | (r >> 6)) as u8) by (bit_vector)
+                requires r <= 0x7ff, bits == r >> 6u32, byte == (0xc0 | (bits & 0x1f)) as u8;
+        } else {
+            assert(byte == (0x80 | (r & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 0u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        }
+    } else if n == 3 {
+        if k == 0 {
+            assert(byte == (0xe0 | (r >> 12)) as u8) by (bit_vector)
+                requires r <= 0xffff, bits == r >> 12u32, byte == (0xe0 | (bits & 0x0f)) as u8;
+        } else if k == 1 {
+            assert(byte == (0x80 | ((r >> 6) & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 6u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        } else {
+            assert(byte == (0x80 | (r & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 0u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        }
+    } else {
+        if k == 0 {
+            assert(byte == (0xf0 | (r >> 18)) as u8) by (bit_vector)
+                requires r <= 0x10ffff, bits == r >> 18u32, byte == (0xf0 | (bits & 0x07)) as u8;
+        } else if k == 1 {
+            assert(byte == (0x80 | ((r >> 12) & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 12u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        } else if k == 2 {
+            assert(byte == (0x80 | ((r >> 6) & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 6u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        } else {
+            assert(byte == (0x80 | (r & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 0u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

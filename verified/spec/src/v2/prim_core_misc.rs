@@ -1,0 +1,154 @@
+// Copyright (C) 2026 Toit contributors.
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; version
+// 2.1 only.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// The license can be found in the file `LICENSE` in the top level
+// directory of this repository.
+
+//! Contracts of further core primitives (`prim_core::core_contract`):
+//! `word_size`, the float arithmetic `float_add` .. `float_mod`,
+//! `byte_array_new` and `string_from_rune`. They follow the C++ primitives
+//! of src/primitive_core.cc, including the order in which `ARGS` decodes
+//! the arguments.
+
+use vstd::prelude::*;
+use crate::types::*;
+use crate::v2::types::*;
+use crate::v2::prim::*;
+use crate::v2::prim_core::*;
+
+verus! {
+
+pub spec const I_FLOAT_ADD: int = 56;
+pub spec const I_FLOAT_SUBTRACT: int = 57;
+pub spec const I_FLOAT_MULTIPLY: int = 58;
+pub spec const I_FLOAT_DIVIDE: int = 59;
+pub spec const I_FLOAT_MOD: int = 60;
+pub spec const I_BYTE_ARRAY_NEW: int = 122;
+pub spec const I_STRING_FROM_RUNE: int = 129;
+pub spec const I_WORD_SIZE: int = 177;
+
+// ---------------------------------------------------------------------------
+// word_size.
+
+/// `WORD_SIZE` of the target the spec is compiled (and verified) for: the
+/// size of a machine word in bytes.
+#[cfg(not(target_pointer_width = "32"))]
+pub spec const WORD_BYTES: i64 = 8;
+
+#[cfg(target_pointer_width = "32")]
+pub spec const WORD_BYTES: i64 = 4;
+
+/// `word_size`: the word size in bytes, heap unchanged.
+pub open spec fn word_size_contract(p: Program2, args: Seq<Value>,
+    h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
+{
+    args.len() == 0 ==> h2 == h && r == PrimRet::Success(Value::Smi(WORD_BYTES))
+}
+
+// ---------------------------------------------------------------------------
+// Float arithmetic.
+
+/// `float_add` (op 0), `float_subtract` (1), `float_multiply` (2),
+/// `float_divide` (3), `float_mod` (4): `ARGS(double, receiver, double,
+/// arg)`, so WRONG_OBJECT_TYPE unless both arguments are doubles (an
+/// integer argument is not converted); else a freshly boxed double or the
+/// allocation failure with the heap unchanged.
+pub open spec fn float_arith_contract(p: Program2, op: u8, args: Seq<Value>,
+    h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
+{
+    args.len() == 2 ==> match (double_val(h, args[0]), double_val(h, args[1])) {
+        (Some(x), Some(y)) => exists|bits: u64|
+            #[trigger] boxed_result(p, h, h2, r, crate::spec_common::DOUBLE_CLASS, Body::Double(bits)),
+        _ => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// byte_array_new.
+
+/// `byte_array_new(length, filler)`: `ARGS(int, length, int, filler)` (both
+/// decoded before any check), OUT_OF_BOUNDS for a negative length, else a
+/// new byte array of `length` bytes, each the low byte of the filler (the
+/// `memset`; zero for a zero filler), or the allocation failure with the
+/// heap unchanged (also for a length the heap cannot hold).
+pub open spec fn byte_array_new_contract(p: Program2, args: Seq<Value>,
+    h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
+{
+    args.len() == 2 ==> match int32_val(args[0]) {
+        None => fails(p, h, h2, r, int32_error(h, args[0])),
+        Some(n) => match int32_val(args[1]) {
+            None => fails(p, h, h2, r, int32_error(h, args[1])),
+            Some(f) => if n < 0 { fails(p, h, h2, r, R_OUT_OF_BOUNDS) } else {
+                boxed_result(p, h, h2, r, crate::spec_common::BYTE_ARRAY_CLASS,
+                    Body::Bytes(Seq::new(n as nat, |i: int| f as u8)))
+            },
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// string_from_rune.
+
+/// The bytes the C++ primitive writes for code point `c` (UTF-8: one byte
+/// up to 0x7f, two up to 0x7ff, three up to 0xffff, else four; each
+/// `static_cast<char>` keeps the low byte).
+pub open spec fn rune_utf8(c: u32) -> Seq<u8> {
+    if c <= 0x7f {
+        seq![c as u8]
+    } else if c <= 0x7ff {
+        seq![(0xc0 | (c >> 6)) as u8, (0x80 | (c & 0x3f)) as u8]
+    } else if c <= 0xffff {
+        seq![(0xe0 | (c >> 12)) as u8, (0x80 | ((c >> 6) & 0x3f)) as u8, (0x80 | (c & 0x3f)) as u8]
+    } else {
+        seq![(0xf0 | (c >> 18)) as u8, (0x80 | ((c >> 12) & 0x3f)) as u8,
+            (0x80 | ((c >> 6) & 0x3f)) as u8, (0x80 | (c & 0x3f)) as u8]
+    }
+}
+
+/// `string_from_rune(rune)`: `ARGS(int, rune)`; INVALID_ARGUMENT outside
+/// [0, 0x10ffff] (`Utils::MAX_UNICODE`) and for a surrogate (0xd800 ..
+/// 0xdfff); else a new string whose bytes are exactly the rune's UTF-8
+/// encoding, or the allocation failure with the heap unchanged.
+pub open spec fn string_from_rune_contract(p: Program2, args: Seq<Value>,
+    h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
+{
+    args.len() == 1 ==> match int32_val(args[0]) {
+        None => fails(p, h, h2, r, int32_error(h, args[0])),
+        Some(c) => if c < 0 || c > 0x10ffff || (0xd800 <= c && c <= 0xdfff) {
+            fails(p, h, h2, r, R_INVALID_ARGUMENT)
+        } else {
+            boxed_result(p, h, h2, r, crate::spec_common::STRING_CLASS, Body::Str(rune_utf8(c as u32)))
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The family.
+
+pub open spec fn is_misc_index(index: int) -> bool {
+    index == I_WORD_SIZE || (I_FLOAT_ADD <= index <= I_FLOAT_MOD)
+        || index == I_BYTE_ARRAY_NEW || index == I_STRING_FROM_RUNE
+}
+
+/// The contract of core primitive `index` of this family (`is_misc_index`).
+pub open spec fn misc_contract(p: Program2, index: int, args: Seq<Value>,
+    h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
+{
+    if index == I_WORD_SIZE { word_size_contract(p, args, h, h2, r) }
+    else if I_FLOAT_ADD <= index <= I_FLOAT_MOD {
+        float_arith_contract(p, (index - I_FLOAT_ADD) as u8, args, h, h2, r)
+    }
+    else if index == I_BYTE_ARRAY_NEW { byte_array_new_contract(p, args, h, h2, r) }
+    else { string_from_rune_contract(p, args, h, h2, r) }
+}
+
+} // verus!

@@ -118,6 +118,8 @@ pub fn float_binop(op: u8, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutco
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        toit_spec::v2::prim_core_misc::float_arith_contract(c.p.ap@, op, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
     let x = match double_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(x) => x,
