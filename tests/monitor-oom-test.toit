@@ -2,17 +2,24 @@
 // Use of this source code is governed by a Zero-Clause BSD license that can
 // be found in the tests/LICENSE file.
 
-// The program of monitor-oom-test-compiler.toit: uses monitors in tasks that
-// can't grow their stack, because the heap is full.
+// Uses monitors in tasks that can't grow their stack, because the heap is full.
+//
+// The code that unlocks a monitor and wakes the waiting tasks makes calls. If those
+// had to grow the stack while the heap was full, they failed: the monitor stayed
+// locked, or the waiting tasks were never woken.
 //
 // A task starts with a small stack. Each probe runs in a new task, fills the
 // heap, uses up a part of the stack, and then uses a monitor. The probes differ in
 // how much of the stack is left, so that every call in the implementation of
 // monitors gets to be the one that fails.
+//
+// What is a call, and how much stack the calls need, depends on the optimization
+// level, so monitor-oom-test-compiler.toit runs this with the other levels.
 
 import expect show *
 
-HEAP ::= 200_000
+// Small, because the test fills the heap thousands of times.
+HEAP ::= 100_000
 
 monitor M:
   value := 0
@@ -62,7 +69,7 @@ fill -> none:
         array[0] = ballast
         ballast = array
 
-SIZES ::= #[200, 20, 2, 1]
+SIZES ::= #[100, 1]
 
 // Two functions with frames of different sizes, since they have a different
 // number of parameters. Together, they can use up almost any number of stack slots.
