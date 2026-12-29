@@ -19,7 +19,7 @@ See https://en.wikipedia.org/wiki/Cyclic_redundancy_check
 class Crc extends Checksum:
   width/int
   polynomial/int
-  table_ := null  // List or ByteArray or null.
+  table_/ByteArray? := null
   little-endian/bool
   xor-result/int
   static cache_ := {:}
@@ -62,7 +62,7 @@ class Crc extends Checksum:
   */
   constructor.little-endian .width/int --.polynomial/int --initial-state/int=0 --.xor-result/int=0:
     if not 3 <= width <= 64: throw "INVALID_ARGUMENT"
-    if width < 64 and polynomial > (1 << width): throw "Polynomial and width don't match"
+    if width < 64 and polynomial >>> width != 0: throw "Polynomial and width don't match"
     little-endian = true
     sum_ = initial-state
     table_ = cache_.get this
@@ -88,7 +88,7 @@ class Crc extends Checksum:
     for i := 0; i < width; i++:
       if (normal-polynomial >> i) & 1 == 1:
         poly |= 1 << (width - 1 - i)
-    if width < 64 and poly > (1 << width): throw "Polynomial and width don't match"
+    if width < 64 and poly >>> width != 0: throw "Polynomial and width don't match"
     polynomial = poly
     little-endian = true
     sum_ = initial-state
@@ -140,7 +140,7 @@ class Crc extends Checksum:
   */
   constructor.big-endian .width/int --.polynomial/int --initial-state/int=0 --.xor-result/int=0:
     if not 8 <= width <= 64: throw "INVALID_ARGUMENT"
-    if width < 64 and polynomial > (1 << width): throw "Polynomial and width don't match"
+    if width < 64 and polynomial >>> width != 0: throw "Polynomial and width don't match"
     little-endian = false
     sum_ = initial-state
     table_ = cache_.get this
@@ -169,12 +169,16 @@ class Crc extends Checksum:
         polynomial |= 1 << it
     return Crc.big-endian width --polynomial=polynomial --initial-state=initial-state --xor-result=xor-result
 
-  calculate-table-little-endian_ width/int polynomial/int -> any:
-    result := ?
-    if width <= 8:
-      result = ByteArray 256 --initial=0
-    else:
-      result = List 256: 0
+  /**
+  Returns a table with 256 little-endian entries.
+
+  A byte array is much smaller than a list, as integers that don't fit into
+    31 bits (the common case for CRC-32) are separate objects on the heap of
+    a 32-bit system.
+  */
+  static calculate-table-little-endian_ width/int polynomial/int -> ByteArray:
+    entry-size := table-entry-size_ width
+    result := ByteArray 256 * entry-size
     crc := 1
     for i := 128; i > 0; i >>= 1:
       if crc & 1 == 0:
@@ -182,15 +186,13 @@ class Crc extends Checksum:
       else:
         crc = (crc >>> 1) ^ polynomial
       for j := 0; j < 256; j += i + i:
-        result[i + j] = crc ^ result[j]
+        copy-table-entry_ result entry-size --from=j --to=(i + j) --xor=crc
     return result
 
-  calculate-table-big-endian_ width/int polynomial/int -> any:
-    result := ?
-    if width <= 8:
-      result = ByteArray 256 --initial=0
-    else:
-      result = List 256: 0
+  /** Variant of $calculate-table-little-endian_ for big-endian CRCs. */
+  static calculate-table-big-endian_ width/int polynomial/int -> ByteArray:
+    entry-size := table-entry-size_ width
+    result := ByteArray 256 * entry-size
     hi-bit := 1 << (width - 1)
     mask := width == 64 ? -1 : ((1 << width) - 1)
     crc := hi-bit
@@ -201,54 +203,31 @@ class Crc extends Checksum:
         crc = (crc << 1) ^ polynomial
       crc &= mask
       i.repeat:
-        result[i + it] = crc ^ result[it]
+        copy-table-entry_ result entry-size --from=it --to=(i + it) --xor=crc
     return result
+
+  static table-entry-size_ width/int -> int:
+    if width <= 8: return 1
+    if width <= 16: return 2
+    if width <= 32: return 4
+    return 8
+
+  static copy-table-entry_ table/ByteArray entry-size/int --from/int --to/int --xor/int -> none:
+    from *= entry-size
+    to *= entry-size
+    entry-size.repeat:
+      table[to + it] = table[from + it] ^ (xor >>> (8 * it))
 
   /** See $super. */
   add data/io.Data from/int to/int -> none:
-    if little-endian:
-      sum_ = calculcate-crc-little-endian_ sum_ 0 data from to table_
-    else:
-      sum_ = calculcate-crc-big-endian_ sum_ width data from to table_
+    // A width of zero indicates to the primitive that this is a little-endian CRC.
+    sum_ = calculcate-crc_ sum_ (little-endian ? 0 : width) data from to table_
 
-  // The zero argument should be zero to indicate to the primitive that
-  // this is a little-endian CRC.
-  static calculcate-crc-little-endian_ sum/int zero/int data/io.Data from/int to/int table -> int:
+  static calculcate-crc_ sum/int width/int data/io.Data from/int to/int table/ByteArray -> int:
     #primitive.core.crc:
-      if it == "WRONG_BYTES_TYPE":
-        // TODO(florian): we could chunk the data so there isn't a full copy of it.
-        return calculcate-crc-little-endian_ sum zero (ByteArray.from data from to) 0 (to - from) table
-
-      if data is string:
-        str := data as string
-        (to - from).repeat:
-          b := str.at --raw from + it
-          sum = (sum >>> 8) ^ table[(b ^ sum) & 0xff]
-      else:
-        bytes := data as ByteArray
-        (to - from).repeat:
-          b := bytes[from + it]
-          sum = (sum >>> 8) ^ table[(b ^ sum) & 0xff]
-      return sum
-
-  static calculcate-crc-big-endian_ sum/int width/int data/io.Data from/int to/int table -> int:
-    #primitive.core.crc:
-      if it == "WRONG_BYTES_TYPE":
-        // TODO(florian): we could chunk the data so there isn't a full copy of it.
-        return calculcate-crc-big-endian_ sum width (ByteArray.from data from to) 0 (to - from) table
-
-      mask := width == 64 ? -1 : ((1 << width) - 1)
-      if data is string:
-        str := data as string
-        (to - from).repeat:
-          b := str.at --raw from + it
-          sum = ((sum << 8) & mask) ^ table[b ^ (sum >>> (width - 8))]
-      else:
-        bytes := data as ByteArray
-        (to - from).repeat:
-          b := bytes[from + it]
-          sum = ((sum << 8) & mask) ^ table[b ^ (sum >>> (width - 8))]
-      return sum
+      if it != "WRONG_BYTES_TYPE": throw it
+      // TODO(florian): we could chunk the data so there isn't a full copy of it.
+      return calculcate-crc_ sum width (ByteArray.from data from to) 0 (to - from) table
 
   /**
   See $super.
