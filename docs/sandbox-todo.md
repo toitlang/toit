@@ -280,6 +280,21 @@ verification-epoch bump or slow-tier ESBMC re-runs.
   - **Verified:** `check.sh --only verus,verus32,epoch,epoch-self-test` and
     64-bit/32-bit `install-verdict-test.toit`, `verdict-epoch-test.toit`,
     `verdict-epoch-test.cc`, and `verification-epoch-gate` all **PASSED**.
+  - **Correction (2026-12-29, branch `fix/epoch-raw-bytes`, after the
+    independent review `review-2026-12-26-commits/ota`, finding 4):** item 2
+    was unsound and is reverted. The regular expressions are not a lexer:
+    13 pairs of edits that mean different things (code after a `"//"`
+    string literal, code between string literals that contain `/*` and
+    `*/`, a `//` comment ending in a backslash, newlines that end a
+    `#define` or `#endif`, whitespace inside string and character literals,
+    `#` inside TOML strings) got the same epoch, so a change of the
+    verified sources could ship under an unchanged epoch. The epoch hashes
+    the raw bytes of every input again (as at b94da5f3e; the input list is
+    unchanged), so any edit, also of a comment, gives a new epoch; the 13
+    pairs and the review's three controls are permanent cases of
+    `verified/tools/verification-epoch-self-test.cmake`. A new epoch no
+    longer costs a reinstall for images that kept their certificate
+    (item 3). The recorded epoch went from 7655c51e to 1ce4adbe.
 
 - [x] **T2.4 — Sender-attributed outbound mailbox quotas**
   - **Problem:** `restricted_count_` and `restricted_bytes_` (`src/process.cc`)

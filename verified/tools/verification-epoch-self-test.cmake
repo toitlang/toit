@@ -17,12 +17,13 @@
 # verified/check.sh sections `epoch` and `epoch-self-test`).
 #
 # On a copy of the epoch's inputs in WORK: the gate passes on the copy as it
-# is; it fails after an input changes (an edit, a new file under a glob, a
-# removed file) or the manual component is bumped, until the new epoch is
-# recorded (MODE=update), which gives another epoch; a file in an excluded
-# directory does not change the epoch. With EXPECTED_EPOCH (the epoch a build
-# was configured with), also checks that the build's epoch is the one of the
-# sources.
+# is; it fails after an input changes (an edit, even of a comment or of
+# whitespace only, a new file under a glob, a removed file) or the manual
+# component is bumped, until the new epoch is recorded (MODE=update), which
+# gives another epoch; a file in an excluded directory does not change the
+# epoch; pairs of edits that mean different things give different epochs.
+# With EXPECTED_EPOCH (the epoch a build was configured with), also checks
+# that the build's epoch is the one of the sources.
 #
 # Usage: cmake -DWORK=DIR [-DEXPECTED_EPOCH=HEX] -P verified/tools/verification-epoch-self-test.cmake
 
@@ -96,13 +97,17 @@ if (NOT start STREQUAL source_epoch)
   math(EXPR failures "${failures} + 1")
 endif()
 
-# Comment-only and whitespace-only edits in a C++ input preserve the epoch;
-# a semantic edit changes it.
-file(APPEND "${WORK}/src/verifier_v2.cc" "// A comment-only edit.\n/* Block comment with // and src/*.rs */\n   \n")
-gate(check pass "comment-only edit in src/verifier_v2.cc preserves epoch")
-
+# The epoch hashes the raw bytes: an edit of a C++ input changes it, even an
+# edit of a comment or of whitespace only (a stripper that is not a full
+# lexer misses changes of meaning: the pairs below).
+file(APPEND "${WORK}/src/verifier_v2.cc" "// A comment-only edit.\n")
+gate(check fail "comment-only edit of src/verifier_v2.cc" MESSAGE "verification epoch changed")
+gate(update pass "record the comment edit")
+file(APPEND "${WORK}/src/verifier_v2.cc" "   \n")
+gate(check fail "whitespace-only edit of src/verifier_v2.cc" MESSAGE "verification epoch changed")
+gate(update pass "record the whitespace edit")
 file(APPEND "${WORK}/src/verifier_v2.cc" "\nint epoch_self_test_symbol = 1;\n")
-gate(check fail "semantic edit in src/verifier_v2.cc" MESSAGE "verification epoch changed")
+gate(check fail "edit of the code of src/verifier_v2.cc" MESSAGE "verification epoch changed")
 gate(update pass "record after the edit")
 gate(check pass "recorded after the edit")
 recorded(after_edit)
@@ -120,11 +125,12 @@ gate(update pass "record the new file")
 file(WRITE "${WORK}/verified/spec/src/bin/new_tool.rs" "fn main() {}\n")
 gate(check pass "new file in verified/spec/src/bin (excluded)")
 
-# A Rust spec input: comment-only edit preserves epoch, semantic edit changes it.
-file(APPEND "${WORK}/verified/spec/src/v2/check.rs" "// A comment-only spec edit.\n/// Doc comment.\n")
-gate(check pass "comment-only edit in verified/spec/src/v2/check.rs preserves epoch")
+# A Rust spec input edited (a comment, then code).
+file(APPEND "${WORK}/verified/spec/src/v2/check.rs" "// A comment-only spec edit.\n")
+gate(check fail "comment-only edit of verified/spec/src/v2/check.rs" MESSAGE "verification epoch changed")
+gate(update pass "record the spec comment edit")
 file(APPEND "${WORK}/verified/spec/src/v2/check.rs" "\npub const EPOCH_SELF_TEST_SPEC: u32 = 7;\n")
-gate(check fail "semantic edit in verified/spec/src/v2/check.rs" MESSAGE "verification epoch changed")
+gate(check fail "edit of the code of verified/spec/src/v2/check.rs" MESSAGE "verification epoch changed")
 gate(update pass "record the spec edit")
 
 # The manual component bumped.
@@ -134,6 +140,88 @@ file(WRITE "${manifest}" "${content}")
 gate(check fail "manual component bumped" MESSAGE "verification epoch changed")
 gate(update pass "record the bump")
 gate(check pass "recorded after the bump")
+
+# Pairs of edits that mean different things must give different epochs.
+# From the review of 2026-12-29 (review-2026-12-26-commits/ota, finding 4):
+# the 13 pairs that a comment and whitespace stripper (d5a355134) mapped to
+# the same epoch, and its three controls. Each pair appends A, then B, to a
+# copy of a real input and computes the epoch of the copy with the real
+# toit_verification_epoch().
+function(distinct name target a b)
+  file(READ "${WORK}/${target}" original)
+  file(WRITE "${WORK}/${target}" "${original}${a}")
+  toit_verification_epoch("${WORK}" epoch_a digest_a ignored)
+  file(WRITE "${WORK}/${target}" "${original}${b}")
+  toit_verification_epoch("${WORK}" epoch_b digest_b ignored)
+  file(WRITE "${WORK}/${target}" "${original}")
+  if (digest_a STREQUAL digest_b)
+    message("FAIL: ${name}: the same epoch ${epoch_a} for both")
+    math(EXPR count "${failures} + 1")
+    set(failures ${count} PARENT_SCOPE)
+  else()
+    message("ok: distinct epochs: ${name}")
+  endif()
+endfunction()
+set(cc src/verifier_v2.cc)
+set(rs verified/spec/src/v2/cert.rs)
+set(toml verified/spec/Cargo.toml)
+# Code after a string literal that contains "//", on the same line.
+distinct("C++ code after a \"//\" string literal" ${cc}
+  "\nstatic const char* epoch_url = \"http://x\"; static bool epoch_check_enabled = true;\n"
+  "\nstatic const char* epoch_url = \"http://x\"; static bool epoch_check_enabled = false;\n")
+distinct("Rust code after a \"//\" string literal" ${rs}
+  "\npub const EPOCH_URL: &str = \"a//b\"; pub const EPOCH_LIMIT: u32 = 1;\n"
+  "\npub const EPOCH_URL: &str = \"a//b\"; pub const EPOCH_LIMIT: u32 = 4294967295;\n")
+# Code between string literals that contain "/*" and "*/".
+distinct("C++ code between \"/*\" and \"*/\" string literals" ${cc}
+  "\nstatic const char* epoch_a = \"/*\";\nstatic int epoch_max = 16;\nstatic const char* epoch_b = \"*/\";\n"
+  "\nstatic const char* epoch_a = \"/*\";\nstatic int epoch_max = 1 << 30;\nstatic const char* epoch_b = \"*/\";\n")
+distinct("Rust code between \"/*\" and \"*/\" string literals" ${rs}
+  "\npub const EPOCH_GLOB: &str = \"src/*\";\npub fn epoch_ok(x: u32) -> bool { x < 16 }\npub const EPOCH_END: &str = \"*/\";\n"
+  "\npub const EPOCH_GLOB: &str = \"src/*\";\npub fn epoch_ok(x: u32) -> bool { true }\npub const EPOCH_END: &str = \"*/\";\n")
+# A C++ line comment that ends in a backslash continues on the next line.
+distinct("C++ \"//\" comment ending in a backslash" ${cc}
+  "\n// check disabled \\\nstatic bool epoch_bounds_checked = true;\nstatic bool epoch_bounds_checked = false;\n"
+  "\n// check disabled\nstatic bool epoch_bounds_checked = true;\nstatic bool epoch_bounds_checked = false;\n")
+# Newlines end preprocessor directives.
+distinct("C++ newline that ends a #define" ${cc}
+  "\n#define EPOCH_LIMIT 16\nstatic int epoch_limit = EPOCH_LIMIT;\n"
+  "\n#define EPOCH_LIMIT 16 static int epoch_limit = EPOCH_LIMIT;\n")
+distinct("C++ newline that ends an #endif" ${cc}
+  "\n#if 0\n#endif\nstatic int epoch_x = 1;\n"
+  "\n#if 0\n#endif static int epoch_x = 1;\n")
+# Whitespace inside character and string literals.
+distinct("C++ tab or space in a character literal" ${cc}
+  "\nstatic bool epoch_is_sep(char c) { return c == '\t'; }\n"
+  "\nstatic bool epoch_is_sep(char c) { return c == ' '; }\n")
+distinct("C++ whitespace inside a string literal" ${cc}
+  "\nstatic const int epoch_n = sizeof(\"a b\");\n"
+  "\nstatic const int epoch_n = sizeof(\"a    b\");\n")
+distinct("Rust whitespace inside a byte string" ${rs}
+  "\npub const EPOCH_MAGIC: &[u8] = b\"TC B1\";\n"
+  "\npub const EPOCH_MAGIC: &[u8] = b\"TC\n\n\tB1\";\n")
+# A Rust raw string that contains "//".
+distinct("Rust code after a raw string r\"//\"" ${rs}
+  "\npub const EPOCH_R: &str = r\"//\"; pub const EPOCH_ACCEPT_ALL: bool = false;\n"
+  "\npub const EPOCH_R: &str = r\"//\"; pub const EPOCH_ACCEPT_ALL: bool = true;\n")
+# "#" inside TOML strings.
+distinct("TOML \"#\" inside a string" ${toml}
+  "\n[package.metadata.epoch]\nrev = \"abc#1\"\n"
+  "\n[package.metadata.epoch]\nrev = \"abc#2\"\n")
+distinct("TOML \"#\" inside a dependency URL" ${toml}
+  "\n[dependencies.epochdep]\ngit = \"https://example.invalid/a#x\"\nrev = \"1\"\n"
+  "\n[dependencies.epochdep]\ngit = \"https://example.invalid/a#y\"\nrev = \"1\"\n")
+# The review's controls (the stripper told these apart too).
+distinct("control: a + +b and a ++b" ${cc}
+  "\nstatic int epoch_t(int a, int b) { return a + +b; }\n"
+  "\nstatic int epoch_t(int a, int b) { return a ++b; }\n")
+distinct("control: Rust #[cfg] attributes" ${rs}
+  "\n#[cfg(feature = \"x\")]\npub const EPOCH_C: u32 = 1;\n"
+  "\n#[cfg(not(feature = \"x\"))]\npub const EPOCH_C: u32 = 1;\n")
+distinct("control: C++ #if 1 and #if 0" ${cc}
+  "\n#if 1\nstatic int epoch_y = 1;\n#endif\n"
+  "\n#if 0\nstatic int epoch_y = 1;\n#endif\n")
+gate(check pass "the pairs leave the copy's inputs as they were")
 
 # A listed input removed (renamed): the gate cannot compute the epoch.
 file(RENAME "${WORK}/src/verifier_v2.h" "${WORK}/src/verifier_v2_renamed.h")

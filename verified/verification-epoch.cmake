@@ -21,14 +21,21 @@
 # computed it, and a VM takes a verdict only if its own epoch is the same
 # (FlashAllocation::program_verified). After a firmware update to a build
 # with another epoch, an installed untrusted image is treated as one without
-# a verdict: it is refused (VERIFICATION_FAILED) until it is reinstalled.
+# a verdict of this firmware. If it was installed with its certificate by a
+# firmware that keeps the certificate in flash (FLAGS_PROGRAM_HAS_CERTIFICATE_MASK),
+# the new firmware verifies it again, with its own checks, when it is next
+# started (PRIMITIVE(spawn), src/primitive_programs_registry.cc); otherwise
+# it is refused (VERIFICATION_FAILED) until it is reinstalled.
 #
 # The epoch is computed from the sources, so it cannot be forgotten: it is
 # the first 32 bits of SHA-256 over the manual component below and the
-# semantic SHA-256 of every input file (comments and whitespace-only diffs
-# stripped, by path). Any semantic change of an input file gives a new epoch,
-# while comment and formatting edits preserve it. The inputs are the sources
-# that define:
+# SHA-256 of the raw bytes of every input file (by path). Any change of an
+# input file, even of a comment or of whitespace, gives a new epoch: the
+# hash does not try to tell which edits change the meaning (a comment and
+# whitespace stripper that is not a full lexer of C++, Rust and TOML misses
+# changes of meaning; see the pairs in
+# verified/tools/verification-epoch-self-test.cmake). The inputs are the
+# sources that define:
 #   - what the verifier accepts and what acceptance means: the spec crate
 #     (the format-2 opcodes, `accepts`, `loaded_ok`, the certificate format
 #     and its check, the image reader v2/image.rs) and the verifier glue
@@ -57,8 +64,9 @@
 # The gate (verified/check.sh section `epoch`, `cmake -DMODE=check -P
 # verified/verification-epoch.cmake`) fails when the epoch computed from the
 # sources differs from TOIT_VERIFICATION_EPOCH_RECORDED: a change of the
-# epoch, which makes every installed untrusted container need a reinstall
-# after the firmware update, is then visible in the change that causes it.
+# epoch (after the firmware update, every installed untrusted container is
+# verified again if its certificate was kept, else it needs a reinstall) is
+# then visible in the change that causes it.
 # `-DMODE=update` writes the new value; `-DMODE=print` prints the epoch and
 # the inputs.
 #
@@ -72,7 +80,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "7655c51e1222fc947ef8024e6e713afe24f75822975e1faf36dad58a042cd424")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "1ce4adbeca119317fae5e10e912169093e33d4ccff22dd667d8eea3b90f51247")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.
@@ -265,15 +273,7 @@ function(toit_verification_epoch root out_epoch out_digest out_files)
   list(SORT files)
   set(text "toit verification epoch\nmanual ${TOIT_VERIFICATION_EPOCH_MANUAL}\n")
   foreach(file ${files})
-    file(READ "${root}/${file}" content)
-    if (file MATCHES "\\.toml$")
-      string(REGEX REPLACE "#[^\r\n]*" " " normalized "${content}")
-    else()
-      string(REGEX REPLACE "(/\\*([^*]|\\*+[^*/])*\\*+/|//[^\r\n]*)" " " normalized "${content}")
-    endif()
-    string(REGEX REPLACE "[ \t\r\n]+" " " normalized "${normalized}")
-    string(STRIP "${normalized}" normalized)
-    string(SHA256 hash "${normalized}")
+    file(SHA256 "${root}/${file}" hash)
     string(APPEND text "${hash}  ${file}\n")
   endforeach()
   string(SHA256 digest "${text}")
@@ -303,8 +303,9 @@ if (CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
       string(SUBSTRING "${TOIT_VERIFICATION_EPOCH_RECORDED}" 0 8 recorded)
       message("verification epoch: ${recorded} recorded, ${epoch} computed: an input of the "
               "install-time checks changed (verified/verification-epoch.cmake lists them). Untrusted "
-              "containers installed by a firmware with the old epoch are refused after an update to "
-              "this one until they are reinstalled. If that is intended, record the new epoch with "
+              "containers installed by a firmware with the old epoch are verified again after an update "
+              "to this one (if their certificate was kept) or refused until they are reinstalled. If that "
+              "is intended, record the new epoch with "
               "'cmake -DMODE=update -P verified/verification-epoch.cmake', and bump "
               "TOIT_VERIFICATION_EPOCH_MANUAL if a change outside the inputs needs it.")
       message(FATAL_ERROR "verification epoch changed")
