@@ -644,7 +644,6 @@ PRIMITIVE(add_peer) {
       .ersu = false,
       .dcm = false,
     };
-    esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_LR);
     err = esp_now_set_peer_rate_config(peer.peer_addr, &rate_config);
     if (err != ESP_OK) {
       esp_now_del_peer(peer.peer_addr);
