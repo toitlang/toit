@@ -6,7 +6,10 @@ M4 of the plan in `opentoit-sandbox-artifacts/gc-stage1/README.md`
 (section 6) and the in-place collector of round 4. The in-place collector
 is linked into the VM with TOIT_SANDBOX_RUST_GC (CMake on hosts, Kconfig on
 devices; default off): `src/entry.rs`, TRUSTED.md section 10. The C++
-prototypes it ports are in `src/sandbox_gc.cc`.
+prototypes it ports were in `src/sandbox_gc.cc` until 2026-12-26 (hosts,
+CMake TOIT_SANDBOX_GC_PROTOTYPES); they were removed with the collector
+redesign of that day (commit ce4e03ced) and can be read with
+`git show b94da5f3e:src/sandbox_gc.cc`.
 
 - `src/model.rs`: the abstract heap (object ids stable; an object is its
   words, each a reference to an object id or a raw word), the from-space
@@ -68,7 +71,9 @@ prototypes it ports are in `src/sandbox_gc.cc`.
   independent reference (reachability, isomorphism up to renumbering, page
   structure).
 - `tests/difftest.rs`, `difftest.sh`: the differential test against the C++
-  prototype on heap dumps of real programs (TOIT_GC_DUMP, src/sandbox_gc.cc).
+  copying prototype on heap dumps of real programs. The prototype, its mode
+  `copying` and the dump knob TOIT_GC_DUMP were removed on 2026-12-26, so
+  `difftest.sh` cannot make dumps at this commit.
 - `nopanic/`: a C entry point, linked for riscv32imac and thumbv7m to show
   that no panic machinery survives and to measure the code size.
 
