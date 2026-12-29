@@ -8,7 +8,8 @@ import rmt
 import .variants
 
 BYTES-PER-PIXEL ::= 3
-FRAME-COUNT ::= 8
+// The frames for chips without DMA are short, so there is time for more of them.
+FRAME-COUNT ::= rmt.DMA-SUPPORTED ? 8 : 30
 RESOLUTION ::= 20_000_000
 TIMING-SLACK-TICKS ::= 3
 

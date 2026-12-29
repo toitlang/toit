@@ -49,6 +49,11 @@ uint32_t SubprocessResource::on_event(HANDLE event, uint32_t state) {
 
   DWORD exit_code;
   GetExitCodeProcess(handle_, &exit_code);
+  // Exit codes have 32 bits here, but the state only has space for 8. Don't let
+  // a failure look like a success if the lower bits are 0.
+  if (exit_code != 0 && (exit_code & PROCESS_EXIT_CODE_MASK) == 0) {
+    exit_code = PROCESS_EXIT_CODE_MASK;
+  }
 
   if (killed()) state |= PROCESS_SIGNALLED | (9 << PROCESS_SIGNAL_SHIFT);
   else state |= PROCESS_EXITED | ((exit_code & PROCESS_EXIT_CODE_MASK) << PROCESS_EXIT_CODE_SHIFT);
