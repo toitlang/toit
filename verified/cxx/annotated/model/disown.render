@@ -152,7 +152,8 @@ lemma void word_round_trip(uintptr_t x)
   }
 
 // --- The memory left to a new owner (a failed decode's objects).
-// An empty external byte array at address 0 (its tag is not touched).
+// An empty external byte array at address 0 (its tag is not touched): the
+// array ends as empty as a neutered one. Does not touch the accounting.
 @render src/objects.h toit::ByteArray::disown_external_memory tu=src/messaging.cc
   void disown_external_memory()
 /*@ requires 1 <= (uword)self &*& uintptr(raw(self) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, _) &*&
@@ -164,7 +165,9 @@ lemma void word_round_trip(uintptr_t x)
     _set_external_length(0);
   }
 
-// An empty external string at address 0 (still an external one).
+// An empty external string at address 0 (still an external one), only for
+// a string that
+// the program can't reach. Does not touch the accounting.
 @render src/objects.h toit::String::disown_external_memory tu=src/messaging.cc
   void disown_external_memory()
 /*@ requires addr_ok(self) == true &*& half_word((uint8 *)raw(self) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, _) &*&
