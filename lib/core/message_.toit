@@ -127,7 +127,10 @@ process-messages_:
       critical-do --no-respect-deadline:
         if message is Array_:
           type := message[0]
-          if type == SYSTEM-RPC-REQUEST_ or type == SYSTEM-RPC-REPLY_:
+          if type == SYSTEM-RPC-REQUEST_
+              or type == SYSTEM-RPC-REPLY_
+              or type == SYSTEM-RPC-CANCEL_:
+            // These handlers never block, so they don't need another task.
             MessageProcessor_.invoke-handler type message
             pending-rpc-reply_ = null
           else:
