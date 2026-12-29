@@ -43,7 +43,10 @@ Object* mbedtls_error(Process* process, int err);
 // when an allocation fails.
 void* tagging_mbedtls_calloc(size_t nelem, size_t size);
 void tagging_mbedtls_free(void* address);
-void install_mbedtls_allocator();
+
+// Installs the allocator (once) and initializes the PSA crypto core.
+// Used by the crypto primitives and the TLS code.
+int32_t ensure_psa_crypto_initialized();  // Returns a psa_status_t.
 
 // Detects that an allocation of MbedTLS failed on this thread since this object
 // was created. Failures on other threads don't count, as the errors of this
@@ -54,6 +57,9 @@ void install_mbedtls_allocator();
 // whatever the reason was. A primitive that reports a failed allocation as
 // such is run again after a garbage collection of its own process, which the
 // allocator itself can't do.
+//
+// Only sees allocations with the allocator that $ensure_psa_crypto_initialized
+// installs.
 class MbedTlsAllocationCheck {
  public:
   MbedTlsAllocationCheck();

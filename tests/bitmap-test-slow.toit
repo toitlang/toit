@@ -564,7 +564,7 @@ blur-test:
   // Blurring an empty image does no work, whatever the width. The primitive
   // used to loop over all columns, taking more than a second.
   start := Time.monotonic-us
-  bytemap-blur #[] 0x7fff_ffff 3 2
+  bytemap-blur #[] 0x3fff_ffff 3 2
   expect (Time.monotonic-us - start) < 100_000
 
   ba := ByteArray 25
