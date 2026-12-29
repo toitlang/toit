@@ -61,8 +61,10 @@ enum MessageFormat {
 //             their content lengths (below MESSAGING_ENCODING_MAX_SIZE);
 //   then L bytes: the encoding of the value, in which an out-of-line string
 //             or byte array is only its tag: its content is the next block.
-// The decoder checks every read against L and every block against k, so a
-// message needs no property of its encoding to be decoded safely, and a
+// The decoder checks every read against L and every block against k, so it
+// reads safely whatever the encoding is. It cannot check that block j is
+// written and has the size (a string's: one byte more) and the kind that the
+// lengths and the encoding say: only the encoder may make a message. A
 // message is freed from its header alone (MessageDecoder::deallocate).
 enum {
   MESSAGING_HEADER_SIZE = 8,
