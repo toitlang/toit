@@ -19,6 +19,7 @@
 
 #include <driver/i2s_std.h>
 #include <esp_log.h>
+#include <hal/i2s_ll.h>
 #include "freertos/FreeRTOS.h"
 #include <freertos/queue.h>
 #include <rom/ets_sys.h>
@@ -37,7 +38,7 @@ namespace toit {
 
 // Each I2S controller can have one TX and one RX resource, each with a
 // length-one event queue. A duplex resource uses only one of those entries.
-static_assert(2 * SOC_I2S_NUM <= I2S_EVENT_QUEUE_SIZE,
+static_assert(2 * I2S_LL_GET(INST_NUM) <= I2S_EVENT_QUEUE_SIZE,
               "Increase I2S_EVENT_QUEUE_SIZE");
 
 const int kReadState = 1 << 0;
