@@ -1547,35 +1547,49 @@ system process computes it while the image is written; the commit
 refuses another id, or relocation bits on any header word, with
 `INVALID_IMAGE_ID` before anything is verified or written. `toit tool
 snapshot-to-image --untrusted` writes that id (it differs between word
-sizes, so its UBJSON output gives every image its own "id"; without
+sizes, so its UBJSON output gives every image its own "id"); without
 `--untrusted` the tool writes the id it always wrote, derived from the
-snapshot, and such an image can only be installed trusted). So an untrusted image's author can't choose its id:
-a grant or a namespace keyed by an id is bound to the image's bytes, and
-an image can't take the id of an application a configuration names.
-Images installed trusted and images in the firmware keep the id their
-trusted builder gave them (the installer and the firmware build are
-trusted). At an untrusted commit the system process sets a header flag
-(bit 3 of the first metadata byte: "content id checked"), which it clears
-from the flags of every other commit, so no installer can set it; images
-in the firmware count as checked. The system reports the flag and
-whether the caller runs sandboxed with the identity, and the providers
-serve a sandboxed container by its image id only if the flag is set: a
-sandbox started from an image installed trusted, or installed untrusted
-by an earlier firmware (without the flag), gets no grants, no storage
-and no network (`PERMISSION_DENIED`, `NETWORK_DENIED`); such an image
-must be uninstalled and installed again untrusted. The image writer
-also gives a trusted installer the whole SHA-256 whose first 16 bytes
-are the content id (`ContainerImageWriter.content-digest`, after the
-last byte is written and before the commit), so that it can compare it
-with the digest computed the same way over the image file that was
-reviewed and commit only an image with the same bytes. The system
-process refuses to install an image with the id of
-an installed one (`ALREADY_INSTALLED`), except the same untrusted image
-with the same flags and data, which succeeds and changes nothing. At
-boot, of two installed images with one id (left by an older firmware)
-the last one in the flash registry is the image of the id and the
-others are freed. The install stamp (the first 16 bytes of the SHA-256
-of the id, the allocation's offset, the program pages and the assets,
+snapshot, and such an image can only be installed trusted. The header
+also holds the SDK's system uuid, so an image rebuilt for another SDK
+has another content id.
+
+At an untrusted commit the system process sets a header flag (bit 3 of
+the first metadata byte: "content id checked") and clears it from the
+flags of every other commit, so no installer can set it; images in the
+firmware count as checked. With the identity the system reports the
+flag and whether the caller runs sandboxed, and the providers serve a
+sandboxed container by its image id only if the flag is set. So a
+sandbox can't choose the id it is served by: a grant or a namespace
+keyed by an id goes to a sandbox only from an image with those bytes. A
+sandbox started from an image installed trusted (its id is what its
+installer wrote), or installed untrusted by an earlier firmware (without
+the flag), gets no grants, no storage and no network
+(`PERMISSION_DENIED`, `NETWORK_DENIED`); such an image must be
+uninstalled and installed again untrusted. A container run trusted is
+served by its image's id whatever it is: it is trusted code.
+
+The id is 128 bits of a SHA-256. A second image for a given id is out of
+reach, but an author who writes both images can look for two with one id
+(a chosen-prefix collision, for example in an asset or in padding):
+about 2^64 to 2^65 SHA-256 computations, roughly $100k to $300k of rented
+GPU time today. That matters for grants given to an image after it was
+reviewed (the author installs the hostile twin under the reviewed id),
+not for stored data (the twin has other bytes, so another stamp, and
+finds the namespace deleted). The image writer gives a trusted installer
+the whole SHA-256 (`ContainerImageWriter.content-digest`, after the last
+byte is written and before the commit); an installer that compares it
+with the digest computed the same way over the reviewed file commits only
+the reviewed bytes.
+
+The system process refuses to install an image with the id of an
+installed one (`ALREADY_INSTALLED`), except the same untrusted image with
+the same flags and data installed with the flag, which succeeds and
+changes nothing. At boot, of two installed images with one id (left by
+an earlier firmware, where ids were not checked), the last one in the
+flash registry's order (by offset, not by the time of the install: the
+registry reuses holes) is the image of the id, and the others are freed,
+their data lost. The install stamp (the first 16 bytes of the SHA-256 of
+the id, the allocation's offset, the program pages and the assets,
 computed once per image and boot) tells two installations of one id
 apart; it is all zeros for images in the firmware.
 
@@ -1591,9 +1605,11 @@ reinstall that an image without its certificate needs after an OTA that
 changes the verification epoch. An update of an application is a new
 image with a new id and starts empty: the provider only knows image ids,
 not which images are versions of one application (whether data should
-follow an update is an open decision). Limits: per namespace
-bytes (keys and values; 4 KB by default on small devices, every
-FreeRTOS or Zephyr device such as an ESP32 or an EC618, 16 KB on hosts), keys (64), key size (64 bytes) and value size (4 KB); for all
+follow an update is an open decision). So does every application after
+an SDK upgrade that needs its image rebuilt (see "Image ids"). Limits:
+per namespace bytes (keys and values; 4 KB by default on small devices,
+every FreeRTOS or Zephyr device such as an ESP32 or an EC618, 16 KB on
+hosts), keys (64), key size (64 bytes) and value size (4 KB); for all
 namespaces together 24 KB (plus 64 bytes per namespace) and 16
 namespaces; flash writes 64 KB per hour for all namespaces and 32 KB per
 hour per namespace (token buckets that hold at most an hour's bytes and
@@ -1619,7 +1635,12 @@ use when a policy lookup no longer grants its configuration. A released
 pin is disabled without pulls (high impedance, on an ESP32
 `gpio_pool_put`), unless its grant names another release state
 (`release=low`, `high`, `pull-down` or `pull-up`): then the provider
-configures it so and holds it until it is opened again.
+configures it so and holds it until it is opened again. `low` and `high`
+drive the pin (push-pull, also on a pin granted only open drain: the
+configuration's choice). A held pin stays so after `clear-policy` too,
+since nobody can open it any more, until the provider ends. Opening a
+held pin releases it first: it floats (or keeps only its pull) for a
+moment before the client's configuration applies.
 
 **I2C.** Pairs of a bus and a 7-bit address (0x08 to 0x77) per image id;
 the grants are not exclusive (two images may be granted one address).
@@ -1635,12 +1656,20 @@ provider's configuration.
   untrusted flag gives that author the choice of the id. Run sandboxed,
   such an image gets nothing by that id (see "Image ids"); run trusted,
   it runs with every right of a trusted container.
-- Grants stay in a provider's configuration when an image is uninstalled:
+- A 128-bit id can be shared by two images whose author looked for a
+  collision (about 2^64 to 2^65 SHA-256 computations, see "Image ids"):
+  grants given to a reviewed image go to its twin unless the installer
+  compares `content-digest` with the reviewed file's.
+- Every SDK upgrade that needs rebuilt images (the system uuid is in the
+  header) gives every sandbox application a new id: its storage starts
+  empty and its grants must be keyed by the new id.
+- Grants stay in a provider
+'s configuration when an image is uninstalled:
   an image installed later with the same id is the same bytes (content
   ids), so it gets them as intended; remove the grants of an application
   that should lose them.
 - Denial of service between sandboxes through the shared limits: with the
-  defaults one image may hold 16 KB of the 24 KB (on a classic ESP32 4 KB)
+  defaults one image may hold 16 KB of the 24 KB (on small devices 4 KB)
   and half of the device's write budget, so a few images can make the
   others' writes fail with `STORAGE_QUOTA_EXCEEDED` or
   `STORAGE_RATE_EXCEEDED`; the namespace count and the device's free
@@ -1831,9 +1860,10 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   quota-bounded arguments (docs/sandbox-primitive-audit.md); the Rust ports
   are proven safe, not bounded in time.
 - The capability services (storage, GPIO, I2C, network policies per
-  image) have the gaps listed in "Capability services": trusted installs
-  keep their installer's image id, denial of service between sandboxes
-  through the shared limits, a write burst per boot, no time bound per
+  image) have the gaps listed in "Capability services": a collision of
+  the 128-bit image id unless the installer compares the whole digest,
+  new ids (empty storage, grants to re-key) after an SDK upgrade, denial
+  of service between sandboxes through the shared limits, a write burst per boot, no time bound per
   storage request, raw I2C access, no heap quota on the providers started
   at boot.
 
@@ -1898,6 +1928,6 @@ and must be updated when the gap is closed.
 | Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and CR/ESC sanitization with `[sandbox <gid>] ` prefixing on leading-`[` lines | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
 | Read, overwrite or clear another container's stored data; take its pins, bus addresses or network policy (after a reboot with another set or order of containers, by a group id that named another container before) | data and grants go to the installed image they belong to | `sandbox-storage-identity`, `sandbox-grant-identity`, `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | fixed (branch fix/service-identity): the providers keyed namespaces and grants by group id (a per-boot counter in load order); a container started first after a reboot read the data of the one that had its group id before. Now keyed by image id, with the install stamp for stored data | see the next row for the image id itself |
 | Fill or wear out the flash partition behind the sandbox storage provider; grow the provider's memory | bounded for all namespaces together; deleted with the image | `sandbox-storage-limits`, `sandbox-storage-identity` | fixed (branch fix/service-identity): only a per-namespace quota; 128 KB stored in 8 namespaces, 78 MB written in a loop, every namespace cached, a failed write still served. Now 24 KB and 16 namespaces in all, 64 KB of writes per hour (32 KB per namespace), 4 KB cache, namespaces of uninstalled images deleted | 6 KB more per boot (the budgets start with a burst); one image may hold 16 of the 24 KB (4 KB on small devices) and half the write budget; the providers have no heap quota when started at boot |
-| Take the grants or stored data of another application by writing its image id into an image's header (claim a configured id before the application is installed, or between the uninstall of a version and the install of its update; then block the application's install with `ALREADY_INSTALLED`); same program with other assets under the victim's id | the id of an untrusted image is its content id; the stamp covers the assets | `sandbox-identity-claim` | fixed (branch fix/service-identity, after the review): the id was 16 bytes the author wrote, unchecked, and the stamp left out the assets. Now the image writer refuses an untrusted image whose id is not the SHA-256 of its bytes (`INVALID_IMAGE_ID`), and the stamp covers the assets | images installed trusted keep their installer's id |
+| Take the grants or stored data of another application by writing its image id into an image's header (claim a configured id before the application is installed, or between the uninstall of a version and the install of its update; then block the application's install with `ALREADY_INSTALLED`); same program with other assets under the victim's id | the id of an untrusted image is its content id; the stamp covers the assets | `sandbox-identity-claim` | fixed (branch fix/service-identity, after the reviews): the id was 16 bytes the author wrote, unchecked, and the stamp left out the assets; then an image installed trusted with the victim's id and run sandboxed got the victim's pin. Now the image writer refuses an untrusted image whose id is not the SHA-256 of its bytes (`INVALID_IMAGE_ID`) and marks the image checked; a sandbox from an unchecked image (installed trusted, or by an earlier firmware) gets no grants and no storage; the stamp covers the assets | a collision of the 128-bit id (about 2^64 SHA-256 computations) unless the installer compares `content-digest`; run trusted, an image is served by whatever id its installer wrote |
 | Configure a granted GPIO pin beyond its grant (pulls, open drain); keep pins or devices after the grant is revoked; open many I2C devices | refused; closed (also when only a pull or open drain is taken away); bounded per container | `sandbox-grant-identity`, `sandbox-grant-revocation`, `sandbox-hardware-services` | fixed (branch fix/service-identity; a narrowed pull or open drain stayed in force and the I2C bound was per service client, 20 devices through 5 clients, until the review) | raw I2C writes to a granted address can reprogram the device |
 | Timing and counting side channels | | | accepted: `Time.monotonic-us` shows the load of the machine; the own pid tells how many processes were created since boot | |

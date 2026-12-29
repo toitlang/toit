@@ -435,7 +435,10 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     also by install stamp). The id of an untrusted image is its content id
     (the SHA-256 of its bytes, checked at the install), so an image's
     author can't take another application's id; images installed trusted
-    keep their installer's id. The storage provider has device-wide byte,
+    keep their installer's id, and the providers serve a sandbox by its
+    image id only if the system checked it (a header flag set at an
+    untrusted install). New peripherals must map callers through
+    `ContainerIdentityCache`, which refuses the others. The storage provider has device-wide byte,
     namespace and write-rate limits and deletes namespaces of uninstalled
     images, GPIO pulls and open drain are checked, revocation closes open
     pins and devices. New peripherals must key grants by image, not by

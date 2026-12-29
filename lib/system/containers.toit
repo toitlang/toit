@@ -176,9 +176,8 @@ The $id comes from the image's header. For an image installed untrusted
   (`toit tool snapshot-to-image --untrusted` writes it; the system process
   refuses another id with INVALID_IMAGE_ID). So an untrusted image's
   author can't choose its id: it names the program, the assets and the
-  certificate. An
-  image installed trusted, or part of the firmware, has the id its trusted
-  installer or firmware build gave it. No two installed images share an id
+  certificate. An image installed trusted, or part of the firmware, has
+  the id its trusted installer or firmware build gave it. No two installed images share an id
   (a commit of an image with the id of an installed one is refused with
   ALREADY_INSTALLED). After an image is uninstalled, an image with the
   same id can be installed again.
