@@ -82,10 +82,10 @@
 // below, verified/gc/EVACUATE.md 9.8);
 // a refunded or
 // transferred buffer is a live registration ((A)); H-CFG, H-SIM as in
-// heap_quota_step; H-ROOM: the room the policy gives trusted heaps of the
-// proved collector (rust_gc_trusted_room, a configuration value in KB) is at
-// most INTPTR_MAX / 2 bytes (rust_gc_adjust_limit adds it to the heap's
-// bytes; trusted heaps only). Stubs, outside the property: S1 Space::size by
+// heap_quota_step; H-ROOM: none since the redesign of 2026-12-26
+// (rust_gc_adjust_limit adds no room for trusted heaps any more; it only
+// caps the pending limit at the maximum; the stub rust_gc_trusted_room_for
+// below is unused). Stubs, outside the property: S1 Space::size by
 // ghost counters (heap_quota.h), the page provider and the trusted heaps'
 // page pool (one page or nothing), the proved collector's table reservation
 // (malloc'ed tables outside the counters: any result), the diagnostics and
@@ -164,7 +164,8 @@ static int rust_gc_kind(Process* process) {
   int kind = process->policy()->kind();
   return (kind >= 0 && kind <= 2) ? kind : PrimitivePolicy::TRUSTED;
 }
-// H-ROOM: the configured room of trusted heaps.
+// Unused since the redesign of 2026-12-26 (was H-ROOM: the configured room of
+// trusted heaps).
 static word rust_gc_trusted_room_for(int) {
   word room = nondet_word();
   CXXV_ASSUME(room <= INTPTR_MAX / 2);

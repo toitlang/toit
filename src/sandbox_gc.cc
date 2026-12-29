@@ -13,14 +13,26 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
-// Thin C++ glue for the Verus-verified collector (verified/gc):
-// - Compacting in-place full GC (`toit_gc_collect_inplace`, 0-page overhead)
-// - O(1) FreeListRegion sweeping full GC (`toit_gc_collect_sweep`, emitting
-//   reusable FreeRuns >= 8 words for minor scavenging)
-// - Object-granular Cheney minor scavenger (`toit_gc_collect_minor`, scanning
-//   dirty rtiled old cards directly, promoting survivors into swept FreeRuns,
-//   open old tails, and pre-reserved spare pages, reclaiming 100% of young
-//   pages, with native generational finalizers and zero KIND_TOIT_QUEUED spoofing)
+// C++ glue for the Verus-verified collector (verified/gc), which collects the
+// heaps the mode selects (sandbox_gc_mode: on devices without the experimental
+// option only the compacting collection, for sandboxed heaps or with
+// TOIT_SANDBOX_RUST_GC_ALL for all; with it none, Kconfig help;
+// on hosts TOIT_SANDBOX_GC picks the modes below):
+// - Compacting in-place full collection (`toit_gc_collect_inplace`, no page
+//   of overhead).
+// - FreeListRegion sweeping full collection (`toit_gc_collect_sweep`, hosts,
+//   TOIT_SANDBOX_RUST_GC_SWEEP), which also emits the free runs (>= 8 words)
+//   that the next minor collection may fill (rust_gen_after_full keeps them;
+//   copying_allocate_slow never allocates in them).
+// - Object-granular minor collection (`toit_gc_collect_minor`, hosts,
+//   TOIT_SANDBOX_RUST_GC_GEN): the collector refuses before its first write
+//   when the spares might not hold the survivors (then a full collection runs
+//   on the unchanged heap), stops the VM (FATAL) when it finds the heap
+//   malformed, and otherwise promotes every young survivor into the free
+//   runs, open old tails and the pre-reserved spare pages, leaving every
+//   young page empty.
+// Verify mode (TOIT_SANDBOX_GC_VERIFY=1, hosts) checks the heap around every
+// collection (verify_pages, verify_minor_cards, RustVerifyCache).
 
 #include "sandbox_gc.h"
 #include "flags.h"
@@ -651,11 +663,27 @@ static uword rust_gen_min_old_bytes() {
   return static_cast<uword>(kb) * 1024;
 }
 
+// TOIT_SANDBOX_GC_YOUNG_KB: a fixed young space; without it the young space
+// is 64 KB or an eighth of the old space's used bytes, whichever is larger,
+// up to RUST_GEN_MAX_YOUNG_PAGES (rust_gen_young_pages).
+static bool rust_gen_young_fixed() {
+  static int fixed = -1;
+  if (fixed < 0) {
+    const char* v = gc_getenv("TOIT_SANDBOX_GC_YOUNG_KB");
+    fixed = (v != null && v[0] != '\0') ? 1 : 0;
+  }
+  return fixed == 1;
+}
+
 static uword rust_gen_young_bytes_limit() {
   static int kb = -1;
   if (kb < 0) kb = Utils::max<int>(gc_env_int("TOIT_SANDBOX_GC_YOUNG_KB", 64), 0);
   return static_cast<uword>(kb) * 1024;
 }
+
+// The most young pages collect_minor takes (its spare reservation, two pages
+// per young page, is at most 64 pages).
+static const uword RUST_GEN_MAX_YOUNG_PAGES = 32;
 
 static bool rust_gen_tail_skip_mode() {
   static int on = -1;
@@ -705,9 +733,16 @@ bool TwoSpaceHeap::rust_gen_active() const {
   return rust_gen_ && rust_gen_old_count_ > 0 && rust_gen_old_bytes_ >= rust_gen_min_old_bytes();
 }
 
+// A young space that grows with the old space (an eighth of it) makes the
+// minor collections' costs that grow with the old space (the old-page
+// tables handed over, the verify mode's checks: RustVerifyCache) amortized
+// over at least that much allocation, up to RUST_GEN_MAX_YOUNG_PAGES.
 uword TwoSpaceHeap::rust_gen_young_pages() const {
   uword bytes = rust_gen_young_bytes_limit();
-  return Utils::max<uword>((bytes + TOIT_PAGE_SIZE - 1) / TOIT_PAGE_SIZE, 1);
+  uword pages = Utils::max<uword>((bytes + TOIT_PAGE_SIZE - 1) / TOIT_PAGE_SIZE, 1);
+  if (rust_gen_young_fixed()) return pages;
+  uword grown = Utils::min<uword>((rust_gen_old_bytes_ / 8) / TOIT_PAGE_SIZE, RUST_GEN_MAX_YOUNG_PAGES);
+  return Utils::max<uword>(pages, grown);
 }
 
 bool TwoSpaceHeap::rust_gen_minor_allowed() const {
@@ -819,6 +854,120 @@ struct VerifyPageEntry {
   uword used;
 };
 
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+// Verify mode's page cache (one per heap with generations; hosts only).
+// Verify mode checks the whole old space at every minor collection: before
+// it, that every old object holding a young reference lies on a dirty card
+// (verify_minor_cards); after it, that every old page is tiled by objects
+// and that every reference of the runtime and of every object points at an
+// object (verify_pages). With a fixed young space the number of minor
+// collections grows with the allocation, so walking every object of the
+// old space at each made the run time quadratic in the heap
+// (cli/large-array-chain-snapshot: 1,000,000 objects, about 1500 s).
+//
+// The cache keeps, per old page, a copy of its used words and of its object
+// starts as the last check after a minor collection found them, and the
+// checks walk only the pages whose words changed since (an exact
+// comparison, no hash): the results of a page's walk depend only on its
+// words, its top and the pages its references point into. The checks stay
+// the same, by these arguments:
+// - Tiling: a page with the same words and top is tiled as before.
+// - References (verify_pages): an unchanged page's references pointed at
+//   object starts of the pages of the last check (or at the program heap).
+//   They still do if every page of the last check is still an old page at
+//   the same index with the same start, and every object start it had is
+//   still one (checked for every changed page). Otherwise every page is
+//   walked. The roots are always checked.
+// - Cards (verify_minor_cards): an unchanged page held no young reference
+//   at the last check (its references pointed into old pages, which stay
+//   old pages until a full collection; checked as above), so it holds none
+//   now.
+// A full collection moves objects: the pages differ (other words, starts or
+// indices) and are walked. The cache costs a copy of the old space (verify
+// mode only); the comparison is a memcmp of the old space per check.
+struct RustVerifyPage {
+  uword start;
+  uword size;
+  uword used;      // Words.
+  uword* words;    // Copy of the used words (size bytes allocated).
+  uint8* starts;   // Copy of the page's mark bits (size >> MARK_BITS_SHIFT bytes).
+};
+
+struct RustVerifyCache {
+  uword count;
+  uword capacity;
+  RustVerifyPage* pages;
+};
+
+void rust_verify_cache_free(void* raw) {
+  RustVerifyCache* cache = static_cast<RustVerifyCache*>(raw);
+  if (cache == null) return;
+  for (uword i = 0; i < cache->capacity; i++) {
+    free(cache->pages[i].words);
+    free(cache->pages[i].starts);
+  }
+  free(cache->pages);
+  free(cache);
+}
+
+static uword rust_verify_mark_bytes(const Chunk* chunk) {
+  return chunk->size() >> GcMetadata::MARK_BITS_SHIFT;
+}
+
+static uint8* rust_verify_mark_base(const Chunk* chunk) {
+  return reinterpret_cast<uint8*>(GcMetadata::mark_bits_for(chunk->start()));
+}
+
+// Whether the cache describes every one of its pages as an old page at the
+// same index and start now (no page of the last check has left).
+static bool rust_verify_cache_pages_kept(const RustVerifyCache* cache, Chunk** chunks, uword n) {
+  if (cache == null || cache->count == 0 || cache->count > n) return false;
+  for (uword p = 0; p < cache->count; p++) {
+    if (cache->pages[p].start != chunks[p]->start() || cache->pages[p].size != chunks[p]->size()) return false;
+  }
+  return true;
+}
+
+// Whether page p's words and top are those of the cache's copy.
+static bool rust_verify_cache_same(const RustVerifyCache* cache, uword p, Chunk* chunk, uword used) {
+  if (p >= cache->count) return false;
+  const RustVerifyPage* e = &cache->pages[p];
+  return e->start == chunk->start() && e->size == chunk->size() && e->used == used &&
+         memcmp(e->words, reinterpret_cast<void*>(chunk->start()), used << WORD_SHIFT) == 0;
+}
+
+// Records page p's words and mark bits (the object starts) in the cache.
+static void rust_verify_cache_store(RustVerifyCache* cache, uword p, Chunk* chunk, uword used) {
+  if (p >= cache->capacity) {
+    uword capacity = Utils::max<uword>(2 * cache->capacity, Utils::max<uword>(p + 1, 16));
+    RustVerifyPage* grown = static_cast<RustVerifyPage*>(realloc(cache->pages, capacity * sizeof(RustVerifyPage)));
+    if (grown == null) FATAL("sandbox Rust GC verify: out of memory");
+    for (uword i = cache->capacity; i < capacity; i++) grown[i] = { 0, 0, 0, null, null };
+    cache->pages = grown;
+    cache->capacity = capacity;
+  }
+  RustVerifyPage* e = &cache->pages[p];
+  if (e->words == null || e->size != chunk->size()) {
+    free(e->words);
+    free(e->starts);
+    e->words = static_cast<uword*>(malloc(chunk->size()));
+    e->starts = static_cast<uint8*>(malloc(rust_verify_mark_bytes(chunk)));
+    if (e->words == null || e->starts == null) FATAL("sandbox Rust GC verify: out of memory");
+  }
+  e->start = chunk->start();
+  e->size = chunk->size();
+  e->used = used;
+  memcpy(e->words, reinterpret_cast<void*>(chunk->start()), used << WORD_SHIFT);
+  memcpy(e->starts, rust_verify_mark_base(chunk), rust_verify_mark_bytes(chunk));
+}
+#endif
+
+static int verify_page_compare(const void* a, const void* b) {
+  uword x = static_cast<const VerifyPageEntry*>(a)->start;
+  uword y = static_cast<const VerifyPageEntry*>(b)->start;
+  return x < y ? -1 : (x > y ? 1 : 0);
+}
+
 class RustHeapVerifier : public RootCallback {
  public:
   RustHeapVerifier(Process* owner, const VerifyPageEntry* sorted, uword n)
@@ -860,18 +1009,46 @@ class RustHeapVerifier : public RootCallback {
   uword n_;
 };
 
-static void verify_pages(Program* program, ObjectHeap* roots, Chunk** chunks, const uword* used_words, uword n) {
+// The check after a collection: every page tiled, every reference of the
+// runtime and of every object an object start below its page's top (or on
+// the program heap). With `cache_slot` (minor collections, see
+// RustVerifyCache) the pages unchanged since the last check are not walked.
+static void verify_pages(Program* program, ObjectHeap* roots, Chunk** chunks, const uword* used_words, uword n,
+                         void** cache_slot = null) {
   if (!gc_verify_enabled() || n == 0) return;
   VerifyPageEntry* sorted = static_cast<VerifyPageEntry*>(malloc(n * sizeof(VerifyPageEntry)));
-  if (sorted == null) return;
-  for (uword p = 0; p < n; p++) {
-    GcMetadata::clear_mark_bits_for_chunk(chunks[p]);
-    VerifyPageEntry e = { chunks[p]->start(), chunks[p]->end(), used_words[p] };
-    uword j = p;
-    while (j > 0 && sorted[j - 1].start > e.start) { sorted[j] = sorted[j - 1]; j--; }
-    sorted[j] = e;
+  bool* same = static_cast<bool*>(malloc(n * sizeof(bool)));
+  if (sorted == null || same == null) FATAL("sandbox Rust GC verify: out of memory");
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  RustVerifyCache* cache = null;
+  if (cache_slot != null) {
+    if (*cache_slot == null) {
+      // All zero: no page.
+      *cache_slot = calloc(1, sizeof(RustVerifyCache));
+      if (*cache_slot == null) FATAL("sandbox Rust GC verify: out of memory");
+    }
+    cache = static_cast<RustVerifyCache*>(*cache_slot);
   }
+  // Every page is walked unless every page of the last check is still here.
+  bool walk_all = !rust_verify_cache_pages_kept(cache, chunks, n);
+#else
+  USE(cache_slot);
+  bool walk_all = true;
+#endif
+  for (uword p = 0; p < n; p++) sorted[p] = { chunks[p]->start(), chunks[p]->end(), used_words[p] };
+  qsort(sorted, n, sizeof(VerifyPageEntry), verify_page_compare);
   for (uword p = 0; p < n; p++) {
+    same[p] = false;
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+    if (!walk_all) same[p] = rust_verify_cache_same(cache, p, chunks[p], used_words[p]);
+#endif
+    GcMetadata::clear_mark_bits_for_chunk(chunks[p]);
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+    if (same[p]) {
+      memcpy(rust_verify_mark_base(chunks[p]), cache->pages[p].starts, rust_verify_mark_bytes(chunks[p]));
+      continue;
+    }
+#endif
     uword cur = chunks[p]->start();
     uword end = cur + (used_words[p] << WORD_SHIFT);
     while (cur < end) {
@@ -888,9 +1065,23 @@ static void verify_pages(Program* program, ObjectHeap* roots, Chunk** chunks, co
     }
     if (cur != end) FATAL("sandbox Rust GC verify: page %zu did not end at top", static_cast<size_t>(p));
   }
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  // A changed page of the last check must keep every object start it had:
+  // the unchanged pages' references may point at them.
+  for (uword p = 0; !walk_all && p < cache->count; p++) {
+    if (same[p]) continue;
+    const uint32* was = reinterpret_cast<const uint32*>(cache->pages[p].starts);
+    const uint32* now = reinterpret_cast<const uint32*>(rust_verify_mark_base(chunks[p]));
+    uword lines = rust_verify_mark_bytes(chunks[p]) / sizeof(uint32);
+    for (uword i = 0; i < lines; i++) {
+      if ((was[i] & ~now[i]) != 0) { walk_all = true; break; }
+    }
+  }
+#endif
   RustHeapVerifier checker(roots->owner(), sorted, n);
   roots->iterate_roots(&checker);
   for (uword p = 0; p < n; p++) {
+    if (same[p] && !walk_all) continue;
     uword cur = chunks[p]->start();
     uword end = cur + (used_words[p] << WORD_SHIFT);
     while (cur < end) {
@@ -900,15 +1091,30 @@ static void verify_pages(Program* program, ObjectHeap* roots, Chunk** chunks, co
       cur += static_cast<uword>(sz);
     }
   }
+#ifdef TOIT_SANDBOX_RUST_GC_GEN
+  if (cache != null) {
+    for (uword p = 0; p < n; p++) {
+      if (!same[p]) rust_verify_cache_store(cache, p, chunks[p], used_words[p]);
+    }
+    cache->count = n;
+  }
+#endif
   for (uword p = 0; p < n; p++) GcMetadata::clear_mark_bits_for_chunk(chunks[p]);
+  free(same);
   free(sorted);
 }
 
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
+// The check before a minor collection: every old object (but the running
+// stack) that holds a young reference lies on a dirty card. The pages
+// unchanged since the last check after a minor collection hold no young
+// reference and are not walked (RustVerifyCache).
 static void verify_minor_cards(Program* program, ObjectHeap* roots,
                                Chunk** old_chunks, const uword* old_used, uword no,
-                               Chunk** young_chunks, uword nf) {
+                               Chunk** young_chunks, uword nf, void* const* cache_slot) {
   if (!gc_verify_enabled()) return;
+  const RustVerifyCache* cache = static_cast<const RustVerifyCache*>(*cache_slot);
+  bool use_cache = rust_verify_cache_pages_kept(cache, old_chunks, no);
   HeapObject* run_stack = (roots->task() != null) ? roots->task()->stack() : null;
   class CardCheck : public RootCallback {
    public:
@@ -936,6 +1142,7 @@ static void verify_minor_cards(Program* program, ObjectHeap* roots,
     uword obj_;
   };
   for (uword p = 0; p < no; p++) {
+    if (use_cache && rust_verify_cache_same(cache, p, old_chunks[p], old_used[p])) continue;
     uword cur = old_chunks[p]->start();
     uword end = cur + (old_used[p] << WORD_SHIFT);
     while (cur < end) {
@@ -1317,11 +1524,12 @@ void SandboxRustCollector::collect() {
 }
 
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
-// Object-granular Cheney minor scavenge (`toit_gc_collect_minor`):
-// - Zero `sbuf` overflow aborts, zero `KIND_TOIT_QUEUED` spoofing
-// - Packs young survivors directly into swept FreeRuns & open old tails before
-//   consuming any pre-reserved spare old page
-// - Reclaims 100% of young pages empty
+// Object-granular minor collection (`toit_gc_collect_minor`): hands over the
+// old pages, the young pages, the free runs and 2 * nf pre-reserved spare
+// pages; the collector refuses before its first write when they might not
+// hold the survivors (RUST_MINOR_FULL: nothing changed; the spares are
+// freed and a full collection runs), stops the VM on a malformed heap
+// (RUST_MINOR_ABORT), and otherwise leaves every young page empty.
 bool SandboxRustCollector::collect_minor() {
   if (!heap_->rust_gen_minor_allowed()) return false;
   t_start_ = OS::get_monotonic_time();
@@ -1351,7 +1559,7 @@ bool SandboxRustCollector::collect_minor() {
   // (scav_run::minor_capacity_ok: spares * pw > 2 * nf * (pw - 1)), so a
   // collection that starts cannot run out of room; nf <= 32 keeps them <= 64.
   uword nspares = Utils::min<uword>(2 * nf, MAX_SP);
-  if (nf > 32 || no + nspares > MAX_OLD) return false;
+  if (nf > RUST_GEN_MAX_YOUNG_PAGES || no + nspares > MAX_OLD) return false;
   if (heap_->max_external_allocation() < static_cast<word>(nspares * TOIT_PAGE_SIZE)) return false;
 
   RootSlots counter;
@@ -1424,14 +1632,15 @@ bool SandboxRustCollector::collect_minor() {
   }
 
 #ifndef TOIT_EMBEDDED
-  verify_minor_cards(program_, roots, heap_->rust_gen_old_, heap_->rust_gen_used_, no, young, nf);
+  verify_minor_cards(program_, roots, heap_->rust_gen_old_, heap_->rust_gen_used_, no, young, nf,
+                     &heap_->rust_verify_cache_);
 #endif
 
   RootSlots recorder;
   recorder.slots = slots;
   roots->iterate_roots(&recorder);
   for (word i = 0; i < nroots; i++) values[i] = reinterpret_cast<uword>(*slots[i]);
-  // Native generational finalizers: identical call to full GC, zero spoofing!
+  // The finalizer nodes as for a full collection (scav_fin_pass gives the verdicts).
   roots->rust_gc_fill_nodes(nodes, external);
 
   uword pw = TOIT_PAGE_SIZE / WORD_SIZE;
@@ -1518,7 +1727,7 @@ bool SandboxRustCollector::collect_minor() {
   heap_->copying_waste_ = 0;
 #endif
 #ifndef TOIT_EMBEDDED
-  verify_pages(program_, roots, heap_->rust_gen_old_, heap_->rust_gen_used_, new_no);
+  verify_pages(program_, roots, heap_->rust_gen_old_, heap_->rust_gen_used_, new_no, &heap_->rust_verify_cache_);
 #endif
   nf_ = nf;
   tn_ = taken;

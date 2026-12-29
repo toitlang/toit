@@ -395,20 +395,20 @@ add_test(
       -P ${CMAKE_CURRENT_SOURCE_DIR}/run-patched-lib.cmake
   )
 # The chain is a million live objects. A build with the proved collector
-# (or the C++ prototypes, TOIT_SANDBOX_GC_PROTOTYPES) may run it in verify
-# mode (TOIT_SANDBOX_GC_VERIFY=1 from the caller's environment, as in
-# check.sh --only rust-gc-all and the integration runs): every minor
-# collection's checks then walk the whole old space (the remembered-set
-# check before it once, about a fifth of the time; the tiling, reference
-# and reachability checks after it several times, about four fifths:
-# SandboxRustCollector::verify_old_cards, verify_minor_after). The number
-# of minor collections and the old space both grow with the chain, so the
-# run time grows with its square (rust-minor-evacuate-all at load 55: 5 s
-# in 495 minor collections for 125000, 19 s in 999 for 250000, 64 s in 1750
-# for 500000; without verify 0.1 s, 0.3 s and 0.8 s). No single check is
-# quadratic, and a check of a part of the heap would miss what the mode is
-# for. 1000000 took up to 597 s in an integration run on the loaded
-# machine: the cap is three times that; other builds keep 120 s.
+# may run it in verify mode (TOIT_SANDBOX_GC_VERIFY=1 from the caller's
+# environment, as in check.sh --only sandbox32 and the integration runs, with
+# TOIT_SANDBOX_GC=rust-minor-sweep-all): every minor collection is then
+# checked against the whole old space before and after it
+# (src/sandbox_gc.cc, verify_minor_cards and verify_pages). Two things keep
+# that from growing with the square of the chain: the young space grows
+# with the old space (an eighth of it, up to 32 pages; rust_gen_young_pages),
+# so the minor collections are about allocation / (old / 8); and the checks
+# walk only the old pages whose words changed since the last check
+# (RustVerifyCache; the others are compared with a copy). 32-bit host build,
+# loaded machine, 1000000: 15 s in verify mode (4021 minor collections), 4 s
+# without; with a fixed 64 KB young space and no cache it took about 1500 s
+# (31733 minor collections). The cap keeps room for loaded machines; other
+# builds keep 120 s.
 if (TOIT_SANDBOX_RUST_GC_ENABLED)
   set_tests_properties(tests/sandbox/cli/large-array-chain-snapshot PROPERTIES TIMEOUT 1800)
 else()

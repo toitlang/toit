@@ -18,14 +18,17 @@
 //!
 //! Composes the Verus-verified building blocks of `freelist.rs`, `fin.rs`,
 //! `scavenge.rs`, and `heap.rs`:
-//! - Direct dirty-card forwarding over `rtiled` old pages (O(1) `FreeListRegion`
-//!   skip, zero `sbuf` overflow buffer, zero `MINOR_FULL` aborts).
-//! - Object-granular evacuation of live young objects into swept `FreeRun`s,
-//!   open old-page tails, and fresh old pages via `OldPageSource`.
+//! - A capacity pre-check before the first write (`minor_capacity_ok`; refused:
+//!   nothing changed, proved), so that the copying cannot run out of room.
+//! - Direct dirty-card forwarding over the old pages (O(1) `FreeListRegion`
+//!   skip); a page that does not decode aborts.
+//! - Object-granular evacuation of live young objects into checked free runs,
+//!   open old-page tails, and pre-reserved spare pages (`OldPageSource`),
+//!   these filled in order and scanned by their own cursor.
 //! - Young weak-map hiding/zapping (inline `Array_` and `LargeArray_` backings).
-//! - Native generational finalizers (`fin::fate_gen` / `find_old_page`): old
-//!   keys of all kinds (`KIND_TOIT`, `KIND_WEAK`, `KIND_VM`) get `KEEP`
-//!   natively with zero `KIND_TOIT_QUEUED` spoofing.
+//! - The finalizer pass (`scav_fin_pass`; its own code, the rule of
+//!   `fin::fate_gen` for old keys): old keys of all kinds get `KEEP`.
+//! - Every violated entry assumption it notices aborts (`ScavOutcome::Abort`).
 //! - Full young-nursery reclamation and old card clearing.
 
 use vstd::prelude::*;
@@ -772,6 +775,7 @@ fn scav_slots<S: OldPageSource>(
     let ghost sg0 = segs@;
     let ghost sc0 = *seg_cnt as int;
     let ghost ctl0 = *ctl;
+    if pg >= old_bases.len() { return false; }  // Never (pg < no): no bounds check for rustc.
     let s = old_bases[pg];
     let page = c.base.with_addr(s);
     let mut si = lo;
@@ -956,6 +960,7 @@ pub fn scav_drain<S: OldPageSource>(
             {
                 fuel = fuel - 1;
                 let end_now = segs[cur_m].end;
+                if pg >= old_bases.len() { return false; }  // Never (pg < no).
                 let s = old_bases[pg];
                 let page = c.base.with_addr(s);
                 let dec = decode_obj_checked(c, page, off, end_now, Ghost(pg as int), Tracked(&*op), Tracked(&ro.ctp));
@@ -988,7 +993,7 @@ pub fn scav_drain<S: OldPageSource>(
         } else {
             // The spare chain.
             let cpg = ctl.ch_pg;
-            if cpg < *no {
+            if cpg < *no && cpg < old_used.len() && cpg < old_bases.len() {
                 let u = old_used[cpg];
                 let coff = ctl.ch_off;
                 if coff < u {
@@ -1036,7 +1041,7 @@ pub fn scav_drain<S: OldPageSource>(
             return false;
         }
         let cpg = ctl.ch_pg;
-        if cpg < *no {
+        if cpg < *no && cpg < old_used.len() {
             if ctl.ch_off < old_used[cpg] || cpg + 1 < *no {
                 return false;
             }
@@ -1571,12 +1576,17 @@ pub fn scav_weak_pass<S: OldPageSource>(
     true
 }
 
-/// Generational finalizer pass for object-granular minor scavenge (`fin::fate_gen`):
-/// - Old-generation keys (`find_old_page < *no`) of ALL kinds (`KIND_TOIT`,
-///   `KIND_TOIT_QUEUED`, `KIND_WEAK`, `KIND_WEAK_QUEUED`, `KIND_VM`) natively
-///   receive `KEEP` (with forwarded young lambdas for callback nodes) — zero
-///   `KIND_TOIT_QUEUED` spoofing and zero old VM-node omission!
-/// - Young-generation keys follow `fin::fate` (`KEEP` / `QUEUE` / `DELETE` / `FREE`).
+/// Finalizer pass of the object-granular minor scavenge (its own code; it
+/// does not call `fin::fate_gen`, which states the same rule for old keys):
+/// - Keys on an old page (`find_old_page < *no`), of every kind, get `KEEP`
+///   (a callback node's young lambda is forwarded).
+/// - Young keys that were promoted get `KEEP` (`QUEUE` for a weak node whose
+///   map was zapped). The others, with the finalizer bit set: `FREE` for a
+///   VM node (the key must decode as a byte array or string, else abort:
+///   D3), `QUEUE` for a Toit finalizer (the lambda is promoted), `DELETE`
+///   otherwise; without the bit `DELETE`. A young key
+///   that does not decode, or a forwarded one whose copy is not on an old
+///   page, aborts (`false`).
 /// - Program-heap keys get `DELETE` (or `KEEP` + forwarded lambda for `KIND_TOIT_QUEUED`).
 pub fn scav_fin_pass<S: OldPageSource>(
     c: &Ctx, cbase: *mut u8, nptr: *mut usize, ncb: usize, nn: usize,

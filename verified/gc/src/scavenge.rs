@@ -19,22 +19,24 @@
 //! with object-granular evacuation of surviving young objects directly into:
 //! 1. Reusable swept `FreeRun`s (`freelist.rs`, `>= MIN_REUSE_WORDS` words)
 //!    inside existing old pages, updating any remainder in place with an O(1)
-//!    `FreeListRegion` or 1–2 `filler_word()`s so `rtiled` stays invariant.
+//!    `FreeListRegion` or 1–2 `filler_word()`s so the page stays tiled (by design; not proved).
 //! 2. Open tails of existing old pages (`old_used[p] .. pw - 1`).
-//! 3. Fresh old pages from `OldPageSource` only when free runs and tails are
-//!    exhausted.
+//! 3. Pre-reserved spare pages from `OldPageSource`, filled in order (a fresh
+//!    one only when the object does not fit the last), never exhausted after
+//!    `scav_run::minor_capacity_ok` passed (`cap_ok`, `lemma_cap_take`).
+//! Runs and tails are used while the segment queue has a slot (or the copy
+//! extends the last segment); the spares are scanned by their own cursor.
 //!
-//! Dirty old cards are scanned directly in place using `rtiled` (jumping over
+//! Dirty old cards are scanned directly in place over the tiled old pages (jumping over
 //! `FreeListRegion`s in O(1)) and forwarding young references immediately,
 //! eliminating the fixed-size `sbuf`/`rcap` overflow buffer and `MINOR_FULL`
 //! aborts. During card scanning of page `p`, free runs on pages `>= p` are
 //! held back until page `p` finishes scanning so newly promoted objects never
 //! interfere with the linear card walk.
 //!
-//! Every surviving young object is copied to old space, every young nursery
-//! page is 100% evacuated and reclaimed empty, and finalizer nodes use
-//! generational `fin::fate_gen` (`is_old`) with zero `KIND_TOIT_QUEUED`
-//! spoofing.
+//! Every surviving young object is copied to old space and every young page
+//! is left empty (the tiling of the old pages is assumed, `scav_heap_wf`, and
+//! not proved to be kept). The finalizer pass is `scav_run::scav_fin_pass`.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -564,6 +566,10 @@ pub fn old_alloc<S: OldPageSource>(
             decreases lim - step,
         {
             let pg = if step < lim - start_p { start_p + step } else { step - (lim - start_p) };
+            if pg >= old_used.len() || pg >= old_bases.len() {
+                proof { assert(false); }  // pg < lim <= no: no bounds check for rustc.
+                return (0, 0);
+            }
             let u = old_used[pg];
             if u <= pw - 1 - sz {
                 // Check whether segment queue can record (pg, u, sz) BEFORE mutating old_used!
@@ -610,7 +616,7 @@ pub fn old_alloc<S: OldPageSource>(
     }
 
     // 3. The spare chain: the last spare page taken, if the object fits.
-    if n0 > spare_lo {
+    if n0 > spare_lo && n0 - 1 < old_used.len() && n0 - 1 < old_bases.len() {
         let cur = n0 - 1;
         let u = old_used[cur];
         if u <= pw - 1 - sz {
@@ -666,6 +672,10 @@ pub fn old_alloc<S: OldPageSource>(
         },
         Some((addr, caddr, new_op_t, new_cp_t)) => {
             let pg = n0;
+            if pg >= old_bases.len() || pg >= old_used.len() || pg >= old_cards.len() {
+                proof { assert(false); }  // `lemma_cap_take`: no < oblen.
+                return (0, 0);
+            }
             old_bases[pg] = addr;
             old_used[pg] = sz;
             old_cards[pg] = caddr;

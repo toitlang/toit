@@ -34,9 +34,10 @@
 #   rgc         sandbox + the proved collector for sandboxed heaps
 #               (TOIT_SANDBOX_RUST_GC).
 #   rgcall      rgc + for every process (TOIT_SANDBOX_RUST_GC_ALL).
-#   experiment  rgcall + the proved minor, sweeping and evacuating
-#               collections (TOIT_SANDBOX_RUST_GC_EXPERIMENT, its Kconfig
-#               defaults; verified/gc/DEVICE-GEN.md).
+#   experiment  rgcall + the proved minor and sweeping collections linked
+#               (TOIT_SANDBOX_RUST_GC_EXPERIMENT); since the redesign of
+#               2026-12-26 no device mode selects them and every heap gets
+#               the C++ collector (the option's Kconfig help).
 #   rgcall-pin  rgcall + the collector's hot code pinned in flash
 #               (TOIT_SANDBOX_RUST_GC_PIN; classic ESP32 only).
 # Further CONFIG_X=V words after the configuration are added (and checked)

@@ -18,14 +18,22 @@
 //!   0-page working reservation (`TOIT_SANDBOX_RUST_GC`).
 //! - `toit_gc_collect_sweep`: O(1) `FreeListRegion` non-compacting full collection
 //!   (`freelist::collect_sw_fl`), populating reusable `FreeRun`s (`feature = "sweep"`).
-//! - `toit_gc_collect_minor`: object-granular Cheney minor scavenger
-//!   (`scav_run::scavenge_minor`), directly scanning dirty `rtiled` old cards,
-//!   promoting young survivors into swept `FreeRun`s, open old tails, and
-//!   pre-reserved spare pages (`SlicePageSource`), with native generational
-//!   finalizers (`fin::fate_gen`) and 100% young reclamation (`feature = "minor"`).
+//! - `toit_gc_collect_minor`: object-granular Cheney minor collection
+//!   (`scav_run::scavenge_minor`, `feature = "minor"`): a capacity pre-check
+//!   before the first write (refused: nothing changed, proved), then the dirty
+//!   old cards scanned in place, young survivors copied into the free runs
+//!   that pass `load_runs`'s checks, open old tails and pre-reserved spare
+//!   pages (`SlicePageSource`), finalizer verdicts by `scav_fin_pass` (old
+//!   keys KEEP, promoted keys KEEP, the others by kind), every young page
+//!   left empty. Proved: memory safety, no panic, the refusal's "no change",
+//!   cards cleared on success; not proved: that the result is a collection
+//!   (the named assumptions of `entry_scav_ok` are what such a proof needs).
 //!
-//! Only two trusted derivation points exist in the entire crate (`derive` and
-//! `derive_scavenge`), with ZERO `unsafe` blocks.
+//! The crate's trusted items are those of verified/TRUSTED.toml (checked by
+//! `verified/gc/check.sh audit`): the two derivation points `derive` and
+//! `derive_scavenge` (`external_body`, with their `assume_new` ghost state),
+//! the three C entries (plain Rust outside `verus!`, for `no_mangle`) and one
+//! layout fact (`size_of`). No `unsafe`.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -446,6 +454,16 @@ pub uninterp spec fn scav_roots_complete(c: Ctx, fp: Map<(int, int), PointsTo<us
                                          rlen: usize, np: Map<int, PointsTo<usize>>, nptr: *mut usize, ncb: usize,
                                          nn: usize) -> bool;
 
+/// The old-space tables' permissions (one word per page, `0..ocap`); opaque
+/// so that `collect_minor`'s long body carries it as one fact.
+#[verifier::opaque]
+pub open spec fn old_tabs_ok(otab_p: Map<int, PointsTo<usize>>, oused_p: Map<int, PointsTo<usize>>,
+                             cdtab_p: Map<int, PointsTo<usize>>, otab: *mut usize, oused: *mut usize,
+                             cdtab: *mut usize, ocap: int) -> bool {
+    forall|k: int| 0 <= k < ocap ==> #[trigger] wperm_ok(otab_p, k, otab, k)
+        && wperm_ok(oused_p, k, oused, k) && wperm_ok(cdtab_p, k, cdtab, k)
+}
+
 /// Loads the FreeRuns `runs_io[0..load_n]` that pass the checks the entry
 /// can afford (D4 of the review of 2026-12-29), before the scavenge's first
 /// write: on an old page `< no`, at least `MIN_REUSE_WORDS` long, below the
@@ -536,8 +554,13 @@ pub fn load_runs(base: *mut usize, pw: usize, ob: &[usize; MAX_OLD_PAGES], ou: &
 }
 
 /// TRUSTED (derivation point 2 of 2): hands over a generational heap split
-/// into young pages (`ftab[0..nf]`), old pages (`otab[0..no]`, `rtiled`),
-/// swept `FreeRun`s, and pre-reserved spare old pages (`sp_bases[0..nspares]`).
+/// into young pages (`ftab[0..nf]`), old pages (`otab[0..no]`), the free-run
+/// table (`runs_io`), and pre-reserved spare old pages (`sp_bases[0..nspares]`),
+/// as `entry_scav_ok` states: permissions and layout of every page, table,
+/// root and node word, and the four named, unchecked assumptions
+/// (`scav_heap_wf`, `scav_cards_complete`, `scav_runs_dead`,
+/// `scav_roots_complete`). It does not state the old pages' tiling (`rtiled`):
+/// that is part of `scav_heap_wf`.
 #[verifier::external_body]
 fn derive_scavenge(
     base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize, null: usize,
@@ -671,6 +694,10 @@ pub fn collect_minor(
         orig_snap[i] = u;
         i = i + 1;
     }
+    proof {
+        reveal(old_tabs_ok);
+        assert(old_tabs_ok(otab_p, oused_p, cdtab_p, otab, oused, cdtab, ocap as int));
+    }
 
     let mut sp_b_buf: [usize; MAX_SPARES] = [0; MAX_SPARES];
     let mut sp_c_buf: [usize; MAX_SPARES] = [0; MAX_SPARES];
@@ -797,11 +824,11 @@ pub fn collect_minor(
                     otab@.addr + ocap * W <= usize::MAX,
                     oused@.addr + ocap * W <= usize::MAX,
                     cdtab@.addr + ocap * W <= usize::MAX,
-                    forall|k: int| 0 <= k < ocap ==> #[trigger] wperm_ok(otab_p, k, otab, k)
-                        && wperm_ok(oused_p, k, oused, k) && wperm_ok(cdtab_p, k, cdtab, k),
+                    old_tabs_ok(otab_p, oused_p, cdtab_p, otab, oused, cdtab, ocap as int),
                 decreases cur_no - wi,
             {
                 proof {
+                    reveal(old_tabs_ok);
                     assert(wi * W <= ocap * W) by (nonlinear_arith) requires wi <= ocap, W > 0;
                     assert(wperm_ok(otab_p, wi as int, otab, wi as int));
                 }
@@ -814,6 +841,8 @@ pub fn collect_minor(
                         && wperm_ok(oused_p, k, oused, k) && wperm_ok(cdtab_p, k, cdtab, k) by {
                         assert(wperm_ok(obp0, k, otab, k));
                     }
+                    reveal(old_tabs_ok);
+                    assert(old_tabs_ok(otab_p, oused_p, cdtab_p, otab, oused, cdtab, ocap as int));
                 }
                 wi = wi + 1;
             }

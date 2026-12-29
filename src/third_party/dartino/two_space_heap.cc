@@ -33,6 +33,9 @@ TwoSpaceHeap::~TwoSpaceHeap() {
   free(rust_gen_old_);
   free(rust_gen_used_);
   free(rust_gen_runs_);
+#ifndef TOIT_EMBEDDED
+  rust_verify_cache_free(rust_verify_cache_);
+#endif
 #endif
 }
 
