@@ -984,8 +984,9 @@ a_esbmc = [
 # are "verifast" since branch proofs/receive-retry: their contracts state
 # `oom_clean` (every object of the heap before the call unchanged after an
 # error result: the decoder writes only the objects it allocates, and
-# remove_disposing_finalizers clears only the finalizer bits of objects
-# the decoder allocated) and the process part (on an oom_error result the
+# remove_disposing_finalizers writes only objects the decoder allocated:
+# their finalizer bits, external addresses and external lengths) and the
+# process part (on an oom_error result the
 # mailbox's first message, queued and whole with its out-of-line blocks,
 # or the arguments slot, unchanged).
 b = [

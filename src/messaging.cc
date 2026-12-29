@@ -706,8 +706,17 @@ ExternalAdmission MessageDecoder::register_external_allocations() {
 
 void MessageDecoder::remove_disposing_finalizers() {
   ASSERT(!decoding_tison());
+  // The program can't reach the objects, but they stay on the heap until the
+  // next collection. Until then the message may be decoded again, into new
+  // objects over the same blocks: a block must have one owner on the heap.
   for (unsigned i = 0; i < externals_count(); i++) {
-    externals_[i]->clear_has_active_finalizer();
+    HeapObject* object = externals_[i];
+    if (is_byte_array(object)) {
+      ByteArray::cast(object)->disown_external_memory();
+    } else {
+      String::cast(object)->disown_external_memory();
+    }
+    object->clear_has_active_finalizer();
   }
 }
 

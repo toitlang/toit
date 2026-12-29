@@ -1008,7 +1008,7 @@ lemmas).
 | MutableBlob decoding (`blob/mutable_byte_content.render`) | Object::mutable_byte_content (5-argument, 4-argument, MutableBlob), MutableBlob ctor; model: Instance::at_put (with the heap update), HeapObject::_at_put, on_program_heap, heap growth and blob hole lemmas | verified: a successful result lies in the content of ONE live byte array (internal or raw external) outside the program heap; the heap only grows (the copy-on-write branch allocates, copies the immutable content with a legal memcpy and stores the new backing and `true`); recursion bounded | the allocator (`Process::allocate_byte_array`: a fresh byte array of the asked length outside the program heap, nothing else changed), `Process::on_program_heap` (an address range: `in_program_heap`), the true object is a heap object, the write barrier (card table outside the model), the error roots | 76 / 54 / 4 / 2 | 357d1127 reverted here too: the recursive call; without the program-heap check: `in_program_heap == false`; without the external tag check (both decoders): `blob_ok` |
 | Message encoder (`encoder/`) | the constructor (size pass, TISON and IPC write passes), encode, encode_any (all branches), encode_array, encode_list, encode_map, encode_copy (inline, out-of-line copy with its malloc and terminator), encode_byte_array (transfer, deduplication), reserve_external, finish (the header), fits, is_too_large, size, total_size, encoding_for_size, encoding_tison, the writers write_uint8/cardinal/bytes/block/uint32/uint64, messaging_encoding_offset, TisonEncoder::encode and payload_size, NestingTracker ctor/dtor; the cardinal's byte bound (`cardinal.c`, Z3) | verified: memory safety (reads inside objects, blob copies inside the blob found by the proven byte_content, writes inside the buffer the constructor was given: each writer checks its room, the table and the header are written inside the message, since branch ipc/prove-assumptions; the tables copied_/transferred_ written below MESSAGING_ENCODING_MAX_EXTERNALS), no overflow or lossy conversion on either width (cursor_ + external_bytes_ stays below the limit plus ENC_SLACK = 32), heap read-only | none (`two_pass_room` removed by branch ipc/prove-assumptions, "The message format"); contract only: `Process::policy`, `PrimitivePolicy::restricts_messaging`, HeapTagScope, `bit_cast`; since branch core/string-content-2 the malloced copies are owned (`eblocks`) and a write pass that succeeds has written a message of the format with blocks of the right size, all written ("What a message holds"); the effective type of the words written with memcpy (`words_typed`: C11 6.5p6, for which VeriFast has no rule) | 391 / 398 / 56 / 194 | f708ad5d: count (underflow at `to - from`), read past the backing (loop bound), map past the backing; the 32-bit size fix weakened in encode_copy and in the transfer (the size bound fails; on ILP32 the sum overflows); one reservation too many (the table bound fails); the terminator read from the content (memcpy past the blob); the room checks of write_uint8, write_bytes and the table, the constructor's header room, finish without its buffer check; encoder-string-unterminated, -string-no-extra, -copy-short, -table-length, -block-tag |
 | Message decoder (`decoder/`) | TisonDecoder::decode (tison_decode's untrusted input), MessageDecoder::decode (IPC: the all-blocks-taken check), read_header and the IPC constructors, read_block, decode_any (the switch, every tag), decode_string, decode_byte_array (both inline: copies; out of line: IPC blocks), decode_array, decode_map, decode_double, decode_large_integer, decode_integer (wave 4: canonical integers), decode_external_data and decode_rpc_request_external (wave 4: the external message handlers; the data handed out is an out-of-line block of the message or a malloced copy, `ext_data`), read_uint8/cardinal/cardinal_64/uint32/uint64, register_external, success, decoding_tison, overflown, remaining, externals_count, mark_malformed, mark_allocation_failed, NestingTracker; the digits' bound (`model/radix.c`, Z3); model: Array::at_put, Instance::at_put(Smi*), Smi::zero, the allocator's contracts | verified: for any input bytes (TISON; IPC: any encoding of any header) every read is inside the input (past the end the readers return 0), the cursor stays below the length + 16 on both widths, every length is checked against what is left before the copy or the allocation of that size (`length <= cap - c`, asserted), the recursion is bounded (64), a cardinal fits 64 bits and a length the word, integers are canonical (a large integer only outside the smi range: the allocator contract requires it), the externals table is written below its bound (the FATAL), a string or byte array made around a block has the block's size and only written bytes ("What a message holds"), the heap only grows (new objects; the new array's elements, the new list's two fields and the map's fields written; a map's backing is a list wrapping the array, as in maps made by Toit code), a success is a good reference and TISON consumed its input exactly; a failure leaves a well-formed heap | TISON and IPC: none beyond the model, the allocator and the message's header and table (`msg_head`, from the mailbox model; the IPC assumptions were removed by branch ipc/prove-assumptions, "The message format"); contract only: the allocator (CONTRACTS.toml, C++-only contracts), `bit_cast`, `fail`, `Array::max_length_in_process` | 642 / 871 / 73 / 964 | decoder-block-kind, decoder-block-table-length and the negative_*.c twins of `external-string`; seventeen checks taken out, each rejected on both widths unless noted: the length checks before the inline string and byte-array copies, before the array and map allocations, the nesting limit (#3362), the fixed-size readers' bound (read_uint64; read_uint8 in the header), read_cardinal_64's size check (#3362) and digit check (wave 3), read_cardinal's word check (ILP32 only: dead on LP64), the two smi magnitude checks and decode_integer's smi range check, decode_external_data's two inline length checks (wave 4), the externals table bound; the header's two checks, read_block's table bound and length check, decode's and the external decoders' block count checks (branch ipc/prove-assumptions) |
-| Receive path (`decoder/`, wave 5: the ownership of the out-of-line blocks) | the primitives task_receive_message, main_arguments, spawn_arguments (every path: finalizer to run, no message, monitor notification, system message decoded / allocation failure / malformed / allocation of the result array failed / since branch fix/receive-quota the receipt refused by the heap quota, for now or for good); MessageDecoder's three constructors (default member initializers; the two IPC ones read the header), allocation_failed, malformed_input, register_external_allocations, remove_disposing_finalizers, deallocate (frees the blocks of the table); SystemMessage's destructor, free_data_and_externals, free_data_but_keep_externals, data/type/gid/pid; the decoder's out-of-line branches, read_block, register_external and mark_allocation_failed with ownership | verified: no leak and no double free of a message's buffer and blocks on every path. The message (`msg_whole`) owns its buffer and the blocks of its table; read_block hands out block j of the table (checked against its length), a decoder for a process lends it to the object it allocates (`lends_block`: the VM finalizer frees it), keeps it when the allocation fails; on a failure remove_disposing_finalizers takes every lent block back (the message is whole again: retried or deleted), on a success every block was lent (decode checks that every block was taken) and only the buffer is freed; deallocate frees each block of the table once. The primitive heap contract up to finalizer bits (`grows_class`: classes and lengths kept). Since wave 8: a result the retry protocol retries (`oom_error`) leaves the mailbox (its first message queued and whole) or the arguments slot unchanged; since branch proofs/receive-retry: `oom_clean` (every object of the heap before the call unchanged after an error result: every decode function writes only the objects it allocates, `forall(objs, (same_obj)(H, H2))`, and remove_disposing_finalizers clears only the finalizer bits of objects the decoder allocated, `ext_new`); since branch fix/receive-quota the receipt's admission to the heap quota (`register_external_allocations`, before `dec_finish`, the blocks still lent): refused for now (`EXTERNALS_NO_ROOM`) the blocks are given back and the result is `ALLOCATION_FAILED` with the message or arguments unchanged (`oom_clean`, the mailbox or slot unchanged), refused for good (`EXTERNALS_NEVER_FIT`) the message is dropped or the arguments freed like a malformed one, with a result that is not an out-of-memory error (null, `QUOTA_EXCEEDED`) | the GC's `gc_owns` (CONTRACTS.toml; the six IPC assumptions were removed by branch ipc/prove-assumptions); contract only: the mailbox and the arguments slots of a process (`mailbox`, `queued`, `dying`, `main_args`, `spawn_args`: a queued system message owns a message, `msg_whole`: its buffer with the header and table, and the table's blocks, its type, gid and pid are smis), `HeapObject::clear_has_active_finalizer` (gives the block back: the GC side, which 05159afd fixed; its header write is the contract prims/finalizers.render proves), the allocator's external string and byte array, `Process::adopt_external_allocations` (accounting; it replaced register_external_allocation in branch fix/receive-quota, the count unchanged; its body: the ESBMC job heap-quota-receive-admitted), callback root validity, virtual callback dispatch, native node deletion, ObjectNotifier | (in the decoder's row) | receive-malformed-delivered and arguments-malformed-delivered (the 05159afd fix taken out: `st != MALFORMED` fails), receive-no-give-back, receive-give-back-bound (one finalizer bit left), arguments-drop-leak, receive-success-free-all (blocks freed under the objects), decoder-unregistered-block, deallocate-double-free, deallocate-leak, receive-oom-drops-message, arguments-oom-drops-slot, spawn-arguments-oom-drops-slot, decoder-writes-decoded; branch fix/receive-quota: receive-admission-no-give-back (a refusal that keeps the finalizers: `dec_back`), receive-admission-drops-message (a refusal that drops the message: `oom_error`), receive-never-fit-oom (a drop reported as out of memory: `oom_error`) |
+| Receive path (`decoder/`, wave 5: the ownership of the out-of-line blocks) | the primitives task_receive_message, main_arguments, spawn_arguments (every path: finalizer to run, no message, monitor notification, system message decoded / allocation failure / malformed / allocation of the result array failed / since branch fix/receive-quota the receipt refused by the heap quota, for now or for good); MessageDecoder's three constructors (default member initializers; the two IPC ones read the header), allocation_failed, malformed_input, register_external_allocations, remove_disposing_finalizers, deallocate (frees the blocks of the table); SystemMessage's destructor, free_data_and_externals, free_data_but_keep_externals, data/type/gid/pid; the decoder's out-of-line branches, read_block, register_external and mark_allocation_failed with ownership | verified: no leak and no double free of a message's buffer and blocks on every path. The message (`msg_whole`) owns its buffer and the blocks of its table; read_block hands out block j of the table (checked against its length), a decoder for a process lends it to the object it allocates (`lends_block`: the VM finalizer frees it), keeps it when the allocation fails; on a failure remove_disposing_finalizers takes every lent block back (the message is whole again: retried or deleted), on a success every block was lent (decode checks that every block was taken) and only the buffer is freed; deallocate frees each block of the table once. The primitive heap contract up to finalizer bits (`grows_class`: classes and lengths kept). Since wave 8: a result the retry protocol retries (`oom_error`) leaves the mailbox (its first message queued and whole) or the arguments slot unchanged; since branch proofs/receive-retry: `oom_clean` (every object of the heap before the call unchanged after an error result: every decode function writes only the objects it allocates, `forall(objs, (same_obj)(H, H2))`, and remove_disposing_finalizers clears only the finalizer bits of objects the decoder allocated, `lent`, and since 2026-12-23 ends with the heap of before the decode, `heap(old, H)`); since branch fix/receive-quota the receipt's admission to the heap quota (`register_external_allocations`, before `dec_finish`, the blocks still lent): refused for now (`EXTERNALS_NO_ROOM`) the blocks are given back and the result is `ALLOCATION_FAILED` with the message or arguments unchanged (`oom_clean`, the mailbox or slot unchanged), refused for good (`EXTERNALS_NEVER_FIT`) the message is dropped or the arguments freed like a malformed one, with a result that is not an out-of-memory error (null, `QUOTA_EXCEEDED`) | the GC's `gc_owns` (CONTRACTS.toml; the six IPC assumptions were removed by branch ipc/prove-assumptions); contract only: the mailbox and the arguments slots of a process (`mailbox`, `queued`, `dying`, `main_args`, `spawn_args`: a queued system message owns a message, `msg_whole`: its buffer with the header and table, and the table's blocks, its type, gid and pid are smis), that the GC frees nothing of an object whose finalizer bit is clear (05159afd fixed the dying heap), the allocator's external string and byte array (`decoder/external_blocks.h`; `HeapObject::clear_has_active_finalizer` itself is proved since 2026-12-23), `Process::adopt_external_allocations` (accounting; it replaced register_external_allocation in branch fix/receive-quota, the count unchanged; its body: the ESBMC job heap-quota-receive-admitted), callback root validity, virtual callback dispatch, native node deletion, ObjectNotifier | (in the decoder's row) | receive-malformed-delivered and arguments-malformed-delivered (the 05159afd fix taken out: `st != MALFORMED` fails), receive-no-give-back, receive-give-back-bound (one finalizer bit left), arguments-drop-leak, receive-success-free-all (blocks freed under the objects), decoder-unregistered-block, deallocate-double-free, deallocate-leak, receive-oom-drops-message, arguments-oom-drops-slot, spawn-arguments-oom-drops-slot, decoder-writes-decoded; branch fix/receive-quota: receive-admission-no-give-back (a refusal that keeps the finalizers: `dec_back`), receive-admission-drops-message (a refusal that drops the message: `oom_error`), receive-never-fit-oom (a drop reported as out of memory: `oom_error`) |
 | The Rust/C++ boundary (`ffi/interpreter_v2.render`, wave 6; stack growth since wave 1, formerly `grow/`) | toit_v2_grow_stack, Stack::v2_copy_to, Stack::v2_set_records; toit_v2_allocate_instance and toit_v2_allocate_double with their lambdas and the two instances of `v2_allocate` (closure rules); toit_v2_try_allocate_large_integer, _double, _array, _string, _byte_array; toit_v2_current_stack, ObjectHeap::task, Task::stack and Task::set_stack; toit_v2_primitive and v2_primitive_failed (the retry protocol), Primitive::unmark_from_error; v2_process | verified against both sides of CONTRACTS.toml's gc_grow_stack, gc_allocate_instance, gc_allocate_double, gc_call_primitive and allocator_* (contract_check.toit compares every conjunct): the VM state at a GC point is `vm(p, v, n)` (stack object, header fields, bytes, heap, epoch count), the GC's guarantee `gc_equiv`; at most three v2_gc calls per allocation or primitive call, two of which collect (the third only reports the failure; the loop bounds), so an unchanged epoch word means nothing moved (the core keeps its views on that); a primitive runs only with its table arity on its frame's slots, the retry re-reads the current stack after each GC; the results are the allocator's objects (`alloc_post`) or the primitive's completion (`prim_done`) with the status and word the core gets | **three named assumptions** (`gc_equiv_trans`, `stack_copy_equiv`: the `stack` bridge as a lemma, `prim_retry`: a call that failed for want of memory has no visible effect, classified per primitive since wave 7, "The retry obligation"); contract only: Scheduler::gc (at most one collection, `gc_equiv` or nothing), the allocator (the model's, plus Process::allocate_string(word)), allocate_stack, the policy table (`PrimitivePolicy::at`: an entry's arity is what its function reads), the primitives (function type `Primitive_Entry`: prim_out, at most PRIM_EPOCHS task switches, an out-of-memory failure leaves the stack alone), v2_validate (debug aid), the write barrier | 332 / 322 / 35 / 374 | grow-stack-unbounded, grow-stack-word-range; ffi-primitive-arity (the arity check: the primitive's precondition fails), ffi-primitive-stale-stack (the stack read before the GC: the arguments' address is not the current stack's), ffi-primitive-retries and ffi-allocate-retries (a loop bound: more collections than the epoch accounting allows); wave 7: ffi-allocate-string-bound (wave 6's check back: its conversion of a length above INTPTR_MAX fails) and ffi-allocate-string-unbounded (lengths up to INTPTR_MAX let through: the allocator's blob bound fails), and no length precondition on the string and byte-array entry points any more |
 | Array initialization (`ffi/array_init.render`) | `Array::_initialize_no_write_barrier`, both slot writers and the length setter | from uninitialized storage, sets the length and initializes every slot to the supplied filler | allocation of the fresh object and its header | see metrics.sh | skip the last slot |
 | The external handlers' sender side (`sender/external_send.render`, wave 6) | ExternalSystemMessageHandler::send_ (data and encoder), reply_rpc; the encoder they use: the three constructors, the destructor, take_buffer, finish, encode_bytes_external, encode_rpc_reply_external, reserve_external, write_uint8/cardinal/bytes/block, size, buffer_size, externals_count, messaging_encoding_offset, encoding_for_size/tison; SystemMessage's constructor from an encoder (with its base class) and free_data_but_keep_externals | verified: the encoded buffer is freed once or handed over inside the message, the caller's data (a malloced block) goes to the receiver with a sent message, is freed on a failure with free_on_failure and stays the caller's otherwise, on every path (no message allocated, no receiver, quota); every write lies in the buffer (the writers check their room; the header and the table in the message) and the write pass fits the buffer the size pass measured (exact byte counts: `card_len`, `reply_size`; finish succeeds except for data the format cannot hold, a length at the size limit or an exception above the inline limit, where both passes fail and nothing is sent); since branch core/string-content-2 the message handed over is one the decoder can take (`msg_whole`, "What a message holds"); memory safety, no overflow, both widths | contract only: the scheduler's send_message (queues the message, or deletes it with free_on_failure, or gives it back), the message's allocation and deletion (only without a buffer: its references are the caller's), the process and VM accessors, strnlen; an external handler's encoder transfers nothing (neuter: `requires false`) | 231 / 325 / 69 / 381 | sender-block-tag, sender-encoder-owns-buffer (the fix reverted; since branch ipc/prove-assumptions the write-pass constructor's flag), sender-block-length, sender-free-callers-data, sender-delete-with-buffer |
@@ -2629,6 +2629,44 @@ mark-table storage aligned for a 32-bit word. The harness varies the offset
 of the table relative to the heap page's mark bytes. The C++ build of the fast path
 with unaligned access uses little-endian words.
 
+### The contract sweep (`contract-sweep.sh`, 2026-12-23)
+
+An assumed contract that contradicts itself, or what its callers hold,
+makes everything after the call provable. `contract-sweep.sh` looks for
+such contracts among the functions and lemmas a unit only declares (some are
+proved in another unit; they are probed all the same). It asserts `false`
+
+* before and after a call made from the contract's own requires clause
+  (`bare`);
+* after every call in the rendered callers, in the state they really have
+  there (`sites`; where the contract tells `result == 0` apart, for each
+  case alone as well);
+* after a call made while holding what a receive path holds, a heap with an
+  external string or byte array over a lent block, with the ghost steps that
+  bring two owners of the same bytes or header together (`held`). A plain
+  `false` does not see such a contradiction: the chunks must be opened first.
+
+The contract `HeapObject::clear_has_active_finalizer` had until 2026-12-23
+("A failed decode leaves the heap", below) is found by `held`, and by `held`
+only (tried on commit d6bcc978d of branch core/alloc-union). The self-test
+(`--self-test`, section `contract-sweep-self-test` of `verified/check.sh`)
+plants it, and a contradictory postcondition for the other two kinds. Run
+the sweep when an assumed contract is new or changed.
+
+What may be accepted is meant: `fail` (`ensures false`: it does not
+return), and functions with `requires false`, whose calls are dead code
+that the proofs show unreachable (for example `ByteArray::neuter` and
+`HeapObject::clear_has_active_finalizer` in sender/external_send: the loop
+of `take_buffer` over the transferred arrays, which an external handler's
+encoder, without a process, never has); anything else needs a line in
+`contract-sweep.txt`.
+
+The sweep is a search, not a proof of consistency. It does not see a
+contradiction that needs other ghost steps, that only one path of a caller
+has, or that only one argument value has. `held` knows one kind of state:
+contracts of pages, finalizer nodes and the mailbox meet `bare` and `sites`
+only.
+
 ### The externals' ownership (wave 5, done)
 
 A message (`msg_whole(m)`) owns its malloced buffer and its out-of-line
@@ -2644,9 +2682,12 @@ against its length; ownership is never created, only moved), MessageDecoder::dea
 frees each block of the table once, and a decoder for a
 process holds it out (`dec_out`) until register_external records the
 token or mark_allocation_failed takes it back (`dec_af`).
-remove_disposing_finalizers turns every token back into its block
-(`clear_has_active_finalizer`) and gives the whole message back
-(`dec_back`); on a success every block was taken (decode checks it),
+remove_disposing_finalizers disowns every lent object (length 0, address 0:
+`disown_external_memory`, model/disown.render) and clears its finalizer bit,
+takes the objects the decode made out of the heap and turns every token
+and its object's bytes back into the block (`block_given_back`), and gives
+the whole message back (`dec_back`) with the heap of before the decode
+("A failed decode leaves the heap", below); on a success every block was taken (decode checks it),
 hence lent, and the tokens go to the GC (`gc_owns`). The "reads stop at the
 first failure" fact is the condition `not_failed` on the decoder's reads
 and marks (a decoder for a process takes no block after an allocation
@@ -2656,6 +2697,56 @@ primitives keep `grows_class` (classes, lengths and aux words), not
 without the drop (mutants *-malformed-delivered); the drop is applied
 (05159afd). Modelling clear_has_active_finalizer's contract ("gives the
 block back") exposed the double free of "Findings".
+
+**A failed decode leaves the heap (2026-12-23, branch core/alloc-union;
+on this line since integrate/round-5-decoder).**
+Until then the contract of `HeapObject::clear_has_active_finalizer` was
+assumed, and gave the block back while the object stayed in the model's
+heap with its content's bytes. Once the allocators' contracts said that the
+object's base is exactly `memory`, the two together were a contradiction:
+VeriFast accepted `false` after the call, so what it "proved" of the receive
+path after it was void (found by the review of the branch). Now the setter
+is rendered and proved (it writes the header only), and
+remove_disposing_finalizers ends with `heap(old, H)`: the objects the
+decode made have left the heap, as garbage nobody owns, and their bytes are
+the blocks again. (Since 2026-12-24, branch core/shared-bytes, the C++ also
+empties those objects: the collectors and the verified core's heap model see
+every object of the young pages, reachable or not, and a retry made a second
+object over each block. `lent_back` asks for the words of a disowned object;
+mutants receive-dead-array-owns and receive-dead-string-owns; the two
+setters are rendered and proved in model/disown.render, mutants disown-*.)
+What makes the
+removal sound is part of the proof:
+* no object of before the decode refers to one of the new ones: the old
+  objects refer to old ones only (`heap_closed`, taken before the decode),
+  and the decode writes none of them (`grows` keeps their words;
+  `closed_same`). An array or map the decode had partly filled is a new
+  object itself and leaves with the others;
+* the C++ keeps no reference: the primitives return an error or null after
+  it, and the contract has nothing left to state one with (an object not in
+  `old` is not `good`);
+* a second run of the primitive, after a collection, starts from
+  `heap(old, H)` and the whole message.
+On the GC's side one fact stays assumed (GC-class): an object whose
+finalizer bit is clear frees nothing when it dies (VmFinalizerNode,
+src/heap_roots.cc; the bounded jobs `gc-external-finalizer*`).
+On this line the two allocators' contracts (`decoder/external_blocks.h`)
+are assumed, not proved: what the proof above takes from them, that the
+new object is external over exactly `memory` (`is_external`, `blob_base`,
+a byte array's `blob_ok`) and that `lends_block` keeps the C library's
+block and its bytes past the content, is by reading of src/heap.cc and
+src/objects.h. (Branch core/alloc-union proved those contracts from
+renderings of the bodies over raw memory, `heap/alloc_model.render` and
+`heap/alloc_external.render`, which rest on the raw allocation's contract
+proved by renderings of the allocators of src/sandbox_gc.cc and
+src/third_party/dartino/two_space_heap.cc; those allocators were rewritten
+on 2026-12-26, and none of that is on this line.) `block_given_back` is
+proved in `decoder/external_blocks.h` from `lends_block`'s definition.
+Negative tests: `block-given-back-*` (`decoder/given_back.c`: the object put
+back into the heap after it, which is the contradiction; its bytes used
+twice; the bit not cleared; `false`), `receive-finalizer-kept` (the setter's
+call taken out) and `receive-failure-live` (`false` at the end of the
+failure path is refused).
 
 ### The retry obligation (wave 7)
 
@@ -2876,7 +2967,8 @@ array, or an allocation of the decoder, failed), each part proved:
 * The externals the message carries are neither freed nor adopted: each
   block the decode took was lent to the external string or byte array
   allocated over it (`lends_block`: its VM finalizer would free it);
-  remove_disposing_finalizers clears that object's finalizer bit, which
+  remove_disposing_finalizers empties that object, clears its finalizer bit and takes
+  the object out of the heap, which
   gives the block back to the message; the block whose allocation failed
   is the decoder's again, the blocks after it were never taken. The
   external-memory accounting (register_external_allocations) happens only
@@ -2908,11 +3000,11 @@ needs its object outside `old` (it was just allocated: the decode
 functions require `subset(old, objs)`) and adds it to `cur`; the decode
 functions keep `subset(cur, objs2)`. remove_disposing_finalizers then
 takes each entry's header out of the heap (it is one of the heap's
-objects) and clears its bit: the contract-only
+objects) and clears its bit:
 HeapObject::clear_has_active_finalizer is now stated over the object's
 header (`header(self, hw)` to `header(self, hw + (active_flag(hw) ? -32 :
-0))`, the contract prims/finalizers.render proves against the body, with
-the block given back as before) instead of over the whole heap (where it
+0))`, the contract prims/finalizers.render proves against the body; since
+2026-12-23 proved here too, and without the block) instead of over the whole heap (where it
 allowed any class-keeping change of every object); remove_disposing_finalizers
 ensures `forall(old, (same_obj)(H, H2))` besides `kept_class` of every
 object (`finish_flag_clear`, `kept_class_clear`, the bit lemmas of
@@ -3613,7 +3705,13 @@ By reading or by other jobs, not by these proofs: that process_send, spawn
 and the other callers of the encoder (not rendered) send only a message whose
 encoding succeeded; the detachment of the transferred arrays in take_buffer
 (ESBMC jobs `encoder-handoff` and `byte-array-neuter`); that the mailbox
-hands on what it was given; the bodies of the two allocation functions; the
+hands on what it was given; the bodies of the two allocation functions
+(their contracts are assumed, `decoder/external_blocks.h`); that a transferred byte array's memory is a
+malloced block of its length, all written (the encoder has its address and
+length only; no invariant of the heap says who made an external byte array);
+that the GC frees nothing of an object whose finalizer bit is clear (a
+failed decode's objects; the block itself is given back by proof since
+2026-12-23, "The externals' ownership"); the
 effective type of words written with memcpy (`words_typed`).
 
 `ipc-tree-disposal` (`decoder/ipc_disposal.render`: a description of an
@@ -5400,8 +5498,7 @@ harness's own list checks through the descriptors' links, not a walk.
   the encoder's `two_pass_room` and the decoder's six IPC assumptions
   were removed by branch ipc/prove-assumptions), the boundary's model (Scheduler::gc, the policy table, each
   primitive's contract `Primitive_Entry`), the receive side's model (a process's mailbox and
-  arguments slots, `HeapObject::clear_has_active_finalizer` giving a block
-  back, the finalizer queue), the
+  arguments slots, the finalizer queue), the
   policy reads, HeapTagScope, the
   program roots, `fail`. Each is still compared with its source when it is
   a `@render ... trusted`; the others are plain prototypes.

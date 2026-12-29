@@ -686,6 +686,13 @@ class ByteArray : public HeapObject {
 
   uint8* neuter(Process* process);
 
+  // Leaves the external memory to its new owner: the array is empty and refers
+  // to no memory, as a neutered one. Does not touch the accounting.
+  void disown_external_memory() {
+    _set_external_address(null);
+    _set_external_length(0);
+  }
+
   word external_tag() const {
     ASSERT(has_external_address());
     return _word_at(EXTERNAL_TAG_OFFSET);
@@ -1389,6 +1396,14 @@ class String : public HeapObject {
 #endif
 
   void do_pointers(PointerCallback* cb);
+
+  // Leaves the external memory to its new owner: the string is empty and
+  // refers to no memory (not even to a terminator), so only for a string that
+  // the program can't reach. Does not touch the accounting.
+  void disown_external_memory() {
+    _set_external_address(null);
+    _set_external_length(0);
+  }
 
   // Abstraction to access the read-only content of a String.
   // Note that a String can either have on-heap or off-heap content.

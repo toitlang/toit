@@ -9,7 +9,7 @@
 // (MessageDecoder::remove_disposing_finalizers clears the finalizer bits),
 // which frees them when it is deleted (MessageDecoder::deallocate).
 //
-// Two bugs, found by the VeriFast proof of the receive path
+// Three bugs, the first two found by the VeriFast proof of the receive path
 // (verified/cxx/annotated/decoder):
 //
 // 1. A double free. The objects given back keep their VM finalizer node
@@ -23,6 +23,12 @@
 // 2. A leak. A malformed message (one the decoder rejects) was delivered
 //    as decoded: the receiver freed the buffer but not the out-of-line
 //    blocks after the error. Now it is dropped and freed in full.
+// 3. Two objects over one block. The objects of a failed decode stay on the
+//    heap until the next collection, and kept the address and the length of
+//    the block they had given back; the retry (no collection in between) made
+//    a second object over it. Nothing freed the block twice, but the verified
+//    core's heap model gives an external block one owner on the heap. Now
+//    the objects of a failed decode are empty, at address 0.
 //
 // The test drives the main_arguments primitive (the same code as
 // spawn_arguments and task_receive_message) on hand-made messages and
@@ -56,6 +62,7 @@ namespace toit {
 // The tags of src/messaging.cc.
 static const uint8 TAG_POSITIVE_SMI = 1;
 static const uint8 TAG_ARRAY = 6;
+static const uint8 TAG_STRING = 10;
 static const uint8 TAG_BYTE_ARRAY = 12;
 
 // A large block is mapped by malloc, so mallinfo2 sees it come and go (a
@@ -86,9 +93,14 @@ class Writer {
 
   // An out-of-line byte array, as the encoder writes a transferred one:
   // its tag, and the block in the table.
-  void external_byte_array(uint8* block, word length) {
+  void external_byte_array(uint8* block, word length) { external(TAG_BYTE_ARRAY, block, length); }
+
+  // An out-of-line string; the block has a terminator after the content.
+  void external_string(uint8* block, word length) { external(TAG_STRING, block, length); }
+
+  void external(uint8 tag, uint8* block, word length) {
     if (blocks_ == MESSAGING_ENCODING_MAX_EXTERNALS) FATAL("too many blocks");
-    byte(TAG_BYTE_ARRAY);
+    byte(tag);
     block_data_[blocks_] = block;
     block_lengths_[blocks_] = static_cast<uint32>(length);
     blocks_++;
@@ -224,6 +236,66 @@ static void allocation_failure_then_exit(Program* program, ProcessGroup* group) 
   if (mapped_bytes() > before) FATAL("allocation failure: %zu bytes leaked", mapped_bytes() - before);
 }
 
+// The heap objects whose content is at that address.
+static int owners(Process* process, const uint8* block) {
+  int result = 0;
+  process->object_heap()->do_objects([&](HeapObject* object) {
+    if (is_byte_array(object)) {
+      ByteArray* array = ByteArray::cast(object);
+      if (array->has_external_address() && array->external_tag() == RawByteTag &&
+          ByteArray::Bytes(array).address() == block) {
+        result++;
+      }
+    } else if (is_string(object)) {
+      String* string = String::cast(object);
+      if (!string->content_on_heap() && String::Bytes(string).address() == block) result++;
+    }
+  });
+  return result;
+}
+
+// Bug 3: a receipt the heap's quota refuses after the decoder has made an
+// external byte array and an external string, and that succeeds once there is
+// room, without a collection in between.
+static void one_owner(Program* program, ProcessGroup* group) {
+  size_t before = mapped_bytes();
+  Process* process = new_process(program, group);
+  static const word LENGTH = 4 * TOIT_PAGE_SIZE;
+  static const word USED = 2 * LENGTH;
+  process->set_max_heap_size(3 * LENGTH);
+  process->object_heap()->register_external_allocation(USED);
+  // The limit the quota gives, as after a collection.
+  process->object_heap()->update_pending_limit();
+  process->object_heap()->leave_primitive();
+  uint8* bytes_block = new_block(LENGTH);
+  uint8* string_block = new_block(LENGTH + 1);
+  string_block[LENGTH] = '\0';
+  Writer writer(64);
+  writer.byte(TAG_ARRAY);
+  writer.cardinal(2);
+  writer.external_byte_array(bytes_block, LENGTH);
+  writer.external_string(string_block, LENGTH);
+  process->set_main_arguments(writer.message());
+  for (int i = 0; i < 2; i++) {
+    if (!Primitive::is_error(main_arguments(process))) FATAL("the quota did not refuse the message");
+    if (process->main_arguments() == null) FATAL("the message was dropped");
+    if (owners(process, bytes_block) != 0) FATAL("a dead byte array over a block of the message");
+    if (owners(process, string_block) != 0) FATAL("a dead string over a block of the message");
+  }
+  process->object_heap()->unregister_external_allocation(USED);
+  Object* result = main_arguments(process);
+  if (Primitive::is_error(result) || !is_array(result)) FATAL("the message did not decode");
+  if (owners(process, bytes_block) != 1) FATAL("the byte array's block does not have one owner");
+  if (owners(process, string_block) != 1) FATAL("the string's block does not have one owner");
+  Array* array = Array::cast(result);
+  ByteArray::Bytes bytes(ByteArray::cast(array->at(0)));
+  if (bytes.length() != LENGTH || bytes.address()[LENGTH - 1] != 0x55) FATAL("wrong byte array");
+  String::Bytes string(String::cast(array->at(1)));
+  if (string.length() != LENGTH || string.address()[LENGTH - 1] != 0x55) FATAL("wrong string");
+  delete_process(group, process);
+  if (mapped_bytes() > before) FATAL("one owner: %zu bytes leaked", mapped_bytes() - before);
+}
+
 // Bug 2: a malformed message: dropped, and all of it freed.
 static void malformed(Program* program, ProcessGroup* group) {
   size_t before = mapped_bytes();
@@ -246,6 +318,7 @@ static void run(Program* program) {
   ProcessGroup* group = ProcessGroup::create(1, program);
   decoded(program, group);
   allocation_failure_then_exit(program, group);
+  one_owner(program, group);
   malformed(program, group);
   delete group;
 }

@@ -48,7 +48,7 @@
 // entry with another length and one with another kind.
 // The custom heap tags are negative numbers in a uword (src/os.h).
 #include <stdio.h>
-#include <stdlib.h>
+#include "../model/c_malloc.h"
 #include <string.h>
 #include "../utf8/validator.gen.h"
 #include "../model/byte_array_ownership.gen.h"

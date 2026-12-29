@@ -1,0 +1,181 @@
+// Copyright (C) 2026 Toit contributors.
+//
+// An external byte array or string leaves its memory to a new owner
+// (src/objects.h disown_external_memory): the two functions and the setters
+// they call, rendered and proved; their use is the objects a failed decode
+// leaves behind (decoder/message_decoder.render). Stated over the words they
+// write: the caller has taken the object out of the heap, and keeps the
+// bytes.
+//
+// On branch core/shared-bytes these were proved in heap/alloc_external.render
+// (the external allocators above the raw allocation's contract), which is not
+// on this line: the same proofs here, on their own.
+@include model.cfg
+@header disown.gen.h
+@verbatim
+#include "objects.gen.h"
+//@ #include "truncate.gh"
+
+/*@
+// The word an external byte array's length is stored as.
+lemma void external_length_word(int len);
+  requires 0 <= len &*& len <= UINTPTR_MAX / 2;
+  ensures truncate_unsigned(-1 - len, 8 * sizeof(uword)) == UINTPTR_MAX - len;
+
+// An address as a word and back (reinterpret_cast<word>(pointer), stored as
+// a uword): the bit pattern does not change.
+lemma void word_round_trip(uintptr_t x);
+  requires 0 <= x &*& x <= UINTPTR_MAX;
+  ensures truncate_unsigned(truncate_signed(x, 8 * sizeof(uintptr_t) - 1), 8 * sizeof(uintptr_t)) == x;
+@*/
+@prototypes
+@verbatim-c
+/*@
+lemma void external_length_word(int len)
+  requires 0 <= len &*& len <= UINTPTR_MAX / 2;
+  ensures truncate_unsigned(-1 - len, 8 * sizeof(uword)) == UINTPTR_MAX - len;
+{
+  nat n = sizeof(uword) == 8 ? N64 : N32;
+  truncate_unsigned_def(-1 - len, n);
+  assert [_]divrem(-1 - len, _, ?q, ?r);
+  assert pow_nat(2, N64) == 18446744073709551616;
+  assert pow_nat(2, N32) == 4294967296;
+}
+
+// The conversion to a signed integer of n + 1 bits changes the value by a
+// multiple of 2^(n + 1): the factor.
+lemma int Z_truncate_signed_congruent(Z z, nat n)
+  requires true;
+  ensures int_of_Z(Z_truncate_signed(z, n)) == int_of_Z(z) + result * (2 * pow_nat(2, n));
+{
+  switch (n) {
+    case zero:
+      switch (z) {
+        case Zsign(b): return 0;
+        case Zdigit(z0, b0): return -int_of_Z(z0) - (b0 ? 1 : 0);
+      }
+    case succ(n0):
+      switch (z) {
+        case Zsign(b):
+          int k = Z_truncate_signed_congruent(z, n0);
+          return k;
+        case Zdigit(z0, b0):
+          int k = Z_truncate_signed_congruent(z0, n0);
+          return k;
+      }
+  }
+}
+
+lemma void word_round_trip(uintptr_t x)
+  requires 0 <= x &*& x <= UINTPTR_MAX;
+  ensures truncate_unsigned(truncate_signed(x, 8 * sizeof(uintptr_t) - 1), 8 * sizeof(uintptr_t)) == x;
+{
+  Z z = int_of_Z_of_uintN(x, N64);
+  nat m = sizeof(uintptr_t) == 8 ? N63 : N31;
+  truncate_signed_def(x, z, m);
+  int k = Z_truncate_signed_congruent(z, m);
+  int y = truncate_signed(x, int_of_nat(m));
+  truncate_unsigned_def(y, succ(m));
+  assert [_]divrem(y, _, ?q, ?r);
+  assert pow_nat(2, N63) == 9223372036854775808;
+  assert pow_nat(2, N31) == 2147483648;
+}
+@*/
+@render src/objects.h toit::HeapObject::_word_at_put tu=src/messaging.cc
+  INLINE void _word_at_put(word offset, uword value)
+  /*@ requires 1 <= (uword)self &*& 0 <= offset &*& offset % WORD_SIZE == 0 &*&
+               integer__(raw(self) + offset / WORD_SIZE, sizeof(uword), false, _); @*/
+  //@ ensures uintptr(raw(self) + offset / WORD_SIZE, value);
+  { _raw_at()[offset / WORD_SIZE] = value; }
+
+@render src/objects.h toit::HeapObject::_half_word_at_put tu=src/messaging.cc
+  INLINE void _half_word_at_put(word offset, uhalf_word value)
+  /*@ requires addr_ok(self) == true &*& 0 <= offset &*& offset <= 4 * WORD_SIZE &*&
+               integer__((uint8 *)raw(self) + offset, HALF_WORD_SIZE, false, _); @*/
+  //@ ensures half_word((uint8 *)raw(self) + offset, value);
+  { *reinterpret_cast<uhalf_word*>(_raw_at(offset)) = value; }
+
+@render src/objects.h toit::ByteArray::_set_length tu=src/messaging.cc unsigned-word-conversion
+  void _set_length(word value)
+  /*@ requires 1 <= (uword)self &*& integer__(raw(self) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, sizeof(uword), false, _); @*/
+  //@ ensures uintptr(raw(self) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, truncate_unsigned(value, 8 * sizeof(uword)));
+  { _word_at_put(LENGTH_OFFSET, value); }
+
+@render src/objects.h toit::ByteArray::_set_external_length tu=src/messaging.cc
+  void _set_external_length(word length)
+  /*@ requires 1 <= (uword)self &*& 0 <= length &*& integer__(raw(self) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, sizeof(uword), false, _); @*/
+  //@ ensures uintptr(raw(self) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, UINTPTR_MAX - length);
+  {
+    _set_length(-1 - length);
+    //@ external_length_word(length);
+  }
+
+@render src/objects.h toit::ByteArray::_set_external_address tu=src/messaging.cc truncating unsigned-word-conversion
+  void _set_external_address(uint8* value)
+  //@ requires 1 <= (uword)self &*& integer__(raw(self) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, sizeof(uword), false, _);
+  //@ ensures uintptr(raw(self) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, (uword)value);
+  {
+    ASSERT(has_external_address());
+    //@ produce_limits(value);
+    //@ word_round_trip((uword)value);
+    _word_at_put(EXTERNAL_ADDRESS_OFFSET, reinterpret_cast<word>(value));
+  }
+
+@render src/objects.h toit::String::_set_length tu=src/messaging.cc
+  void _set_length(word value)
+  /*@ requires addr_ok(self) == true &*& 0 <= value &*& value <= String_SENTINEL &*&
+               integer__((uint8 *)raw(self) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, HALF_WORD_SIZE, false, _); @*/
+  //@ ensures half_word((uint8 *)raw(self) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, value);
+  { _half_word_at_put(INTERNAL_LENGTH_OFFSET, value); }
+
+@render src/objects.h toit::String::_set_external_length tu=src/messaging.cc
+  void _set_external_length(word value)
+  /*@ requires addr_ok(self) == true &*& 0 <= value &*&
+               integer__((uint8 *)raw(self) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, HALF_WORD_SIZE, false, _) &*&
+               integer__(raw(self) + LAYOUT_STRING_EXTERNAL_LENGTH_WORD, sizeof(uword), false, _); @*/
+  /*@ ensures half_word((uint8 *)raw(self) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, String_SENTINEL) &*&
+              uintptr(raw(self) + LAYOUT_STRING_EXTERNAL_LENGTH_WORD, value); @*/
+  {
+    _set_length(SENTINEL);
+    _word_at_put(EXTERNAL_LENGTH_OFFSET, value);
+  }
+
+@render src/objects.h toit::String::_set_external_address tu=src/messaging.cc truncating unsigned-word-conversion
+  void _set_external_address(const uint8* value)
+  //@ requires 1 <= (uword)self &*& integer__(raw(self) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, sizeof(uword), false, _);
+  //@ ensures uintptr(raw(self) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, (uword)value);
+  {
+    ASSERT(!content_on_heap());
+    //@ produce_limits(value);
+    //@ word_round_trip((uword)value);
+    _word_at_put(EXTERNAL_ADDRESS_OFFSET, reinterpret_cast<word>(value));
+  }
+
+// --- The memory left to a new owner (a failed decode's objects).
+// An empty external byte array at address 0 (its tag is not touched): the
+// array ends as empty as a neutered one. Does not touch the accounting.
+@render src/objects.h toit::ByteArray::disown_external_memory tu=src/messaging.cc
+  void disown_external_memory()
+/*@ requires 1 <= (uword)self &*& uintptr(raw(self) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, _) &*&
+             uintptr(raw(self) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, _); @*/
+/*@ ensures uintptr(raw(self) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, UINTPTR_MAX) &*&
+            uintptr(raw(self) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, 0); @*/
+  {
+    _set_external_address(null);
+    _set_external_length(0);
+  }
+
+// An empty external string at address 0 (still an external one), only for
+// a string that
+// the program can't reach. Does not touch the accounting.
+@render src/objects.h toit::String::disown_external_memory tu=src/messaging.cc
+  void disown_external_memory()
+/*@ requires addr_ok(self) == true &*& half_word((uint8 *)raw(self) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, _) &*&
+             uintptr(raw(self) + LAYOUT_STRING_EXTERNAL_LENGTH_WORD, _) &*& uintptr(raw(self) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, _); @*/
+/*@ ensures half_word((uint8 *)raw(self) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, String_SENTINEL) &*&
+            uintptr(raw(self) + LAYOUT_STRING_EXTERNAL_LENGTH_WORD, 0) &*& uintptr(raw(self) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, 0); @*/
+  {
+    //@ open half_word((uint8 *)raw(self) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, _);
+    _set_external_address(null);
+    _set_external_length(0);
+  }

@@ -84,8 +84,10 @@ call Array::_set_length src/objects.h Array::_initialize_no_write_barrier -- new
 call ByteArray::_set_length src/objects.h ByteArray::_initialize -- new: callers below
 call ByteArray::_set_length src/objects.h ByteArray::_set_external_length -- bit when external (word 1 = -1 - length, negative); its callers below
 call ByteArray::_set_external_length src/objects.h ByteArray::_initialize_external_memory -- new (callers below), or a proxy (set_external_address with a length)
+call ByteArray::_set_external_length src/objects.h ByteArray::disown_external_memory -- new, and bit: an external byte array its caller, MessageDecoder::remove_disposing_finalizers, decoded in the same primitive call (word 1 stays negative)
 call ByteArray::_initialize_external_memory src/objects.h ByteArray::set_external_address -- bit: the overload with a length; its callers (below) pass a proxy, an external byte array (ObjectHeap::allocate_proxy), whose word 1 stays negative
 call String::_set_length src/objects.h String::_set_external_length -- the internal length's sentinel of a new external string; callers below
+call String::_set_external_length src/objects.h String::disown_external_memory -- new: an external string its caller, MessageDecoder::remove_disposing_finalizers, decoded in the same primitive call (the external length; the internal length stays the sentinel, so the size does not change)
 call Stack::_set_length src/objects.h Stack::_initialize -- new: caller below
 call Stack::_set_top src/objects.h Stack::_initialize -- new: caller below
 call Stack::_set_top src/objects.h Stack::v2_set_top -- bit: a stack's top; callers below

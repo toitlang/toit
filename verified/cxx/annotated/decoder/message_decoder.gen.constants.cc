@@ -9,6 +9,7 @@
 #include <top.h>
 #include <objects.h>
 #include <messaging.cc>
+#include <objects.cc>
 #include <process.cc>
 #include <primitive_core.cc>
 #include <heap.cc>
@@ -16,38 +17,41 @@ namespace toit {
 template <typename A, typename B> struct vf_same {
   static const bool value = std::is_same<typename std::decay<A>::type, typename std::decay<B>::type>::value;
 };
-struct vf_probe_0 : MessageDecoder { static_assert((DECODE_ALLOCATION_FAILED) == (1), "MessageDecoder_DECODE_ALLOCATION_FAILED"); };
-struct vf_probe_1 : MessageDecoder { static_assert((DECODE_MALFORMED_INPUT) == (2), "MessageDecoder_DECODE_MALFORMED_INPUT"); };
-struct vf_probe_2 : MessageDecoder { static_assert((DECODE_SUCCESS) == (0), "MessageDecoder_DECODE_SUCCESS"); };
-struct vf_probe_3 : MessageDecoder { static_assert((MESSAGE_FORMAT_IPC) == (0), "MESSAGE_FORMAT_IPC"); };
-struct vf_probe_4 : MessageDecoder { static_assert((MESSAGE_FORMAT_TISON) == (1), "MESSAGE_FORMAT_TISON"); };
-struct vf_probe_5 : MessageDecoder { static_assert((MESSAGING_DECODING_MAX_NESTING) == (64), "MESSAGING_DECODING_MAX_NESTING"); };
-struct vf_probe_6 : MessageDecoder { static_assert((MESSAGING_ENCODING_MAX_EXTERNALS) == (8), "MESSAGING_ENCODING_MAX_EXTERNALS"); };
-struct vf_probe_7 : MessageDecoder { static_assert((MESSAGING_ENCODING_MAX_SIZE) == (0x3fffffff), "MESSAGING_ENCODING_MAX_SIZE"); };
-struct vf_probe_8 : MessageDecoder { static_assert((MESSAGING_HEADER_SIZE) == (8), "MESSAGING_HEADER_SIZE"); };
-struct vf_probe_9 : MessageDecoder { static_assert((TAG_ARRAY) == (6), "TAG_ARRAY"); };
-struct vf_probe_10 : MessageDecoder { static_assert((TAG_BYTE_ARRAY) == (12), "TAG_BYTE_ARRAY"); };
-struct vf_probe_11 : MessageDecoder { static_assert((TAG_BYTE_ARRAY_INLINE) == (13), "TAG_BYTE_ARRAY_INLINE"); };
-struct vf_probe_12 : MessageDecoder { static_assert((TAG_DOUBLE) == (7), "TAG_DOUBLE"); };
-struct vf_probe_13 : MessageDecoder { static_assert((TAG_FALSE) == (5), "TAG_FALSE"); };
-struct vf_probe_14 : MessageDecoder { static_assert((TAG_LARGE_INTEGER) == (8), "TAG_LARGE_INTEGER"); };
-struct vf_probe_15 : MessageDecoder { static_assert((TAG_MAP) == (9), "TAG_MAP"); };
-struct vf_probe_16 : MessageDecoder { static_assert((TAG_NEGATIVE_SMI) == (2), "TAG_NEGATIVE_SMI"); };
-struct vf_probe_17 : MessageDecoder { static_assert((TAG_NULL) == (3), "TAG_NULL"); };
-struct vf_probe_18 : MessageDecoder { static_assert((TAG_OVERFLOWN) == (0), "TAG_OVERFLOWN"); };
-struct vf_probe_19 : MessageDecoder { static_assert((TAG_POSITIVE_SMI) == (1), "TAG_POSITIVE_SMI"); };
-struct vf_probe_20 : MessageDecoder { static_assert((TAG_STRING) == (10), "TAG_STRING"); };
-struct vf_probe_21 : MessageDecoder { static_assert((TAG_STRING_INLINE) == (11), "TAG_STRING_INLINE"); };
-struct vf_probe_22 : MessageDecoder { static_assert((TAG_TRUE) == (4), "TAG_TRUE"); };
-struct vf_probe_23 : TisonDecoder { static_assert((TISON_MARKER) == (((uint32)0xa68900f7)), "TISON_MARKER"); static_assert(vf_same<decltype(TISON_MARKER), decltype(((uint32)0xa68900f7))>::value, "type of TISON_MARKER"); };
-struct vf_probe_24 : TisonDecoder { static_assert((TISON_VERSION) == (1), "TISON_VERSION"); static_assert(vf_same<decltype(TISON_VERSION), decltype(1)>::value, "type of TISON_VERSION"); };
-struct vf_probe_25 : TisonDecoder { static_assert((TISON_VERSION_SHIFT) == (((uint32)8)), "TISON_VERSION_SHIFT"); static_assert(vf_same<decltype(TISON_VERSION_SHIFT), decltype(((uint32)8))>::value, "type of TISON_VERSION_SHIFT"); };
+struct vf_probe_0 : HeapObject { static_assert((HEADER_OFFSET) == (((word)0)), "HEADER_OFFSET"); static_assert(vf_same<decltype(HEADER_OFFSET), decltype(((word)0))>::value, "type of HEADER_OFFSET"); };
+struct vf_probe_1 : MessageDecoder { static_assert((DECODE_ALLOCATION_FAILED) == (1), "MessageDecoder_DECODE_ALLOCATION_FAILED"); };
+struct vf_probe_2 : MessageDecoder { static_assert((DECODE_MALFORMED_INPUT) == (2), "MessageDecoder_DECODE_MALFORMED_INPUT"); };
+struct vf_probe_3 : MessageDecoder { static_assert((DECODE_SUCCESS) == (0), "MessageDecoder_DECODE_SUCCESS"); };
+struct vf_probe_4 : MessageDecoder { static_assert((MESSAGE_FORMAT_IPC) == (0), "MESSAGE_FORMAT_IPC"); };
+struct vf_probe_5 : MessageDecoder { static_assert((MESSAGE_FORMAT_TISON) == (1), "MESSAGE_FORMAT_TISON"); };
+struct vf_probe_6 : MessageDecoder { static_assert((MESSAGING_DECODING_MAX_NESTING) == (64), "MESSAGING_DECODING_MAX_NESTING"); };
+struct vf_probe_7 : MessageDecoder { static_assert((MESSAGING_ENCODING_MAX_EXTERNALS) == (8), "MESSAGING_ENCODING_MAX_EXTERNALS"); };
+struct vf_probe_8 : MessageDecoder { static_assert((MESSAGING_ENCODING_MAX_SIZE) == (0x3fffffff), "MESSAGING_ENCODING_MAX_SIZE"); };
+struct vf_probe_9 : MessageDecoder { static_assert((MESSAGING_HEADER_SIZE) == (8), "MESSAGING_HEADER_SIZE"); };
+struct vf_probe_10 : MessageDecoder { static_assert((TAG_ARRAY) == (6), "TAG_ARRAY"); };
+struct vf_probe_11 : MessageDecoder { static_assert((TAG_BYTE_ARRAY) == (12), "TAG_BYTE_ARRAY"); };
+struct vf_probe_12 : MessageDecoder { static_assert((TAG_BYTE_ARRAY_INLINE) == (13), "TAG_BYTE_ARRAY_INLINE"); };
+struct vf_probe_13 : MessageDecoder { static_assert((TAG_DOUBLE) == (7), "TAG_DOUBLE"); };
+struct vf_probe_14 : MessageDecoder { static_assert((TAG_FALSE) == (5), "TAG_FALSE"); };
+struct vf_probe_15 : MessageDecoder { static_assert((TAG_LARGE_INTEGER) == (8), "TAG_LARGE_INTEGER"); };
+struct vf_probe_16 : MessageDecoder { static_assert((TAG_MAP) == (9), "TAG_MAP"); };
+struct vf_probe_17 : MessageDecoder { static_assert((TAG_NEGATIVE_SMI) == (2), "TAG_NEGATIVE_SMI"); };
+struct vf_probe_18 : MessageDecoder { static_assert((TAG_NULL) == (3), "TAG_NULL"); };
+struct vf_probe_19 : MessageDecoder { static_assert((TAG_OVERFLOWN) == (0), "TAG_OVERFLOWN"); };
+struct vf_probe_20 : MessageDecoder { static_assert((TAG_POSITIVE_SMI) == (1), "TAG_POSITIVE_SMI"); };
+struct vf_probe_21 : MessageDecoder { static_assert((TAG_STRING) == (10), "TAG_STRING"); };
+struct vf_probe_22 : MessageDecoder { static_assert((TAG_STRING_INLINE) == (11), "TAG_STRING_INLINE"); };
+struct vf_probe_23 : MessageDecoder { static_assert((TAG_TRUE) == (4), "TAG_TRUE"); };
+struct vf_probe_24 : TisonDecoder { static_assert((TISON_MARKER) == (((uint32)0xa68900f7)), "TISON_MARKER"); static_assert(vf_same<decltype(TISON_MARKER), decltype(((uint32)0xa68900f7))>::value, "type of TISON_MARKER"); };
+struct vf_probe_25 : TisonDecoder { static_assert((TISON_VERSION) == (1), "TISON_VERSION"); static_assert(vf_same<decltype(TISON_VERSION), decltype(1)>::value, "type of TISON_VERSION"); };
+struct vf_probe_26 : TisonDecoder { static_assert((TISON_VERSION_SHIFT) == (((uint32)8)), "TISON_VERSION_SHIFT"); static_assert(vf_same<decltype(TISON_VERSION_SHIFT), decltype(((uint32)8))>::value, "type of TISON_VERSION_SHIFT"); };
 static_assert((EXTERNALS_NEVER_FIT) == (2), "EXTERNALS_NEVER_FIT");
 static_assert((EXTERNALS_NO_ROOM) == (1), "EXTERNALS_NO_ROOM");
 static_assert((Error::ERROR_SHIFT) == (2), "Error_ERROR_SHIFT");
 static_assert(vf_same<decltype(Error::ERROR_SHIFT), decltype(2)>::value, "type of Error_ERROR_SHIFT");
 static_assert((Error::ERROR_TAG) == (((uword)3)), "Error_ERROR_TAG");
 static_assert(vf_same<decltype(Error::ERROR_TAG), decltype(((uword)3))>::value, "type of Error_ERROR_TAG");
+static_assert((HeapObject::FINALIZER_BIT_OFFSET) == (((word)4)), "HeapObject_FINALIZER_BIT_OFFSET");
+static_assert(vf_same<decltype(HeapObject::FINALIZER_BIT_OFFSET), decltype(((word)4))>::value, "type of HeapObject_FINALIZER_BIT_OFFSET");
 static_assert((Instance::LIST_ARRAY_INDEX) == (((word)0)), "Instance_LIST_ARRAY_INDEX");
 static_assert(vf_same<decltype(Instance::LIST_ARRAY_INDEX), decltype(((word)0))>::value, "type of Instance_LIST_ARRAY_INDEX");
 static_assert((Instance::LIST_SIZE_INDEX) == (((word)1)), "Instance_LIST_SIZE_INDEX");

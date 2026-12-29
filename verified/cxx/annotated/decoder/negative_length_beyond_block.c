@@ -4,7 +4,6 @@
 // bytes over a block of 10. Verified before the contract related the length
 // to the block (the review of core/string-content).
 
-#include <stdlib.h>
 #include <string.h>
 #include <external_blocks.h>
 

@@ -1076,10 +1076,10 @@ class Renderer:
         return Expr "/*@truncating@*/(int)$(wrap (expr kids[0]) PREC-UNARY)" PREC-UNARY
       target-type := c-type node["type"]["qualType"]
       if unsigned-word-conversion and cast == "IntegralCast" and target-type == "uword" and (c-type kids[0]["type"]["qualType"]) == "word":
-        return Expr "/*@truncating@*/(uword)$(wrap (expr kids[0]) PREC-UNARY)" PREC-UNARY
+        return Expr "/*@truncating@*/(uword)$(annotated-operand (expr kids[0]) PREC-UNARY)" PREC-UNARY
       if unsigned-word-conversion and cast == "IntegralCast" and target-type == "unsigned int" and (c-type kids[0]["type"]["qualType"]) == "int" and (strip-parens kids[0])["kind"] != "IntegerLiteral":
         // The same for an int converted to unsigned (modulo 2^32).
-        return Expr "/*@truncating@*/(unsigned int)$(wrap (expr kids[0]) PREC-UNARY)" PREC-UNARY
+        return Expr "/*@truncating@*/(unsigned int)$(annotated-operand (expr kids[0]) PREC-UNARY)" PREC-UNARY
       if cast == "IntegralCast" and truncating and (target-type == "uint16" or target-type == "unsigned short")
           and (["int", "word", "long", "long long"].contains (resolve (c-type kids[0]["type"]["qualType"])))
           and (strip-parens kids[0])["kind"] != "IntegerLiteral":
@@ -1117,6 +1117,12 @@ class Renderer:
         operand = (inner operand)[0]
       else if node["castKind"] != "IntegralCast":
         operand = null
+      if kind == "CXXReinterpretCastExpr" and truncating and node["castKind"] == "PointerToIntegral" and (c-type node["type"]["qualType"]) == "word":
+        // `truncating`: a pointer as a (signed) word is its bit pattern
+        // (GCC and Clang: the conversion to an integer of the same size
+        // keeps the bits), an address in the upper half negative
+        // (ByteArray::_set_external_address).
+        return Expr "/*@truncating@*/(word)(uword)$(annotated-operand (expr kids[0]) PREC-UNARY)" PREC-UNARY
       if kind == "CXXStaticCastExpr" and truncating and operand:
         // CRC treats signed integer arguments as 64-bit bit patterns and
         // converts the finished checksum back to a signed VM integer.

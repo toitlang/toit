@@ -4,7 +4,6 @@
 // string's length and its terminator (run.sh: `external-string`). The
 // negative tests next to it differ from it in one thing each.
 
-#include <stdlib.h>
 #include <string.h>
 #include <external_blocks.h>
 

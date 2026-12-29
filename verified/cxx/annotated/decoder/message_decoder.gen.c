@@ -26,7 +26,8 @@
 // reference (a smi or an object of the grown heap) and for TISON the whole
 // input was consumed; a failure (malformed input or a failed allocation)
 // leaves a well-formed heap (the half-built objects are garbage: their
-// fields are smis, null, or decoded objects).
+// fields are smis, null, or decoded objects). For IPC the callers then drop
+// that garbage from the heap (remove_disposing_finalizers): `heap(old, H)`.
 //
 // The inter-process path (IPC) decodes a message (src/messaging.h, the
 // format): a header with the encoding's length and the table of the
@@ -76,6 +77,7 @@
 #include "../model/byte_array_ownership.gen.h"
 #include "../model/message_format.h"
 #include "external_blocks.h"
+#include "../model/disown.gen.h"
 #include "../model/retry.h"
 //@ #include "../model/arith.gh"
 //@ #include "../model/truncate.gh"
@@ -139,13 +141,20 @@ typedef struct NestingTracker NestingTracker;
 
 // The blocks ps (their lengths bls and kinds ks) lent to the objects os (the
 // decoder's externals table and its sizes, both initialized for these
-// entries).
-predicate lent(list<void *> ps, list<unsigned int> bls, list<bool> ks, list<option<void *> > os, list<option<intptr_t> > ls;) =
+// entries). Each object is one the decoder allocated: not one of `old` (the
+// objects of the heap before the decode, the caller's), each another one,
+// and `cur` lists it with its block: a record of what the allocators said
+// of it, which holds in every later heap of the decode (lent_in).
+inductive lent_obj = lent_obj(void *o, void *p, int l, bool str);
+fixpoint void *lent_ref(lent_obj e) { switch (e) { case lent_obj(o, p, l, str): return o; } }
+predicate lent(list<void *> old, list<lent_obj> cur, list<void *> ps, list<unsigned int> bls, list<bool> ks, list<option<void *> > os, list<option<intptr_t> > ls;) =
   switch (ps) {
     case nil: return bls == nil &*& ks == nil &*& os == nil &*& ls == nil;
     case cons(p, ps0): return
       bls != nil &*& ks != nil &*& os != nil &*& ls != nil &*& head(os) != none &*& head(ls) != none &*&
-      lends_block(the(head(os)), p, head(bls), head(ks)) &*& lent(ps0, tail(bls), tail(ks), tail(os), tail(ls));
+      mem(the(head(os)), old) == false &*& mem(head(os), tail(os)) == false &*&
+      mem(lent_obj(the(head(os)), p, head(bls), head(ks)), cur) == true &*&
+      lends_block(the(head(os)), p, head(bls), head(ks)) &*& lent(old, cur, ps0, tail(bls), tail(ks), tail(os), tail(ls));
   };
 
 // Whether the decoder takes the header of n blocks and an encoding of size
@@ -169,7 +178,7 @@ predicate enc_kinds(bool ok, real fb, uint8 *a, int size, list<unsigned char> bs
 // table, and block k, when taken but not lent (j == k + 1), is held after
 // its allocation failed (`out`: false), or is with the caller (the block p)
 // between its read and the allocation (`out`: true, dec_out).
-predicate ipc_own(MessageDecoder *d, real fb, Process *proc, uint8 *m, uint8 *eb, int cap, list<unsigned char> bs, int st, int k,
+predicate ipc_own(MessageDecoder *d, real fb, Process *proc, list<void *> old, list<lent_obj> cur, uint8 *m, uint8 *eb, int cap, list<unsigned char> bs, int st, int k,
                   list<option<void *> > es, list<option<intptr_t> > ls, bool out, void *p, int l, bool str;) =
   [1/2]msg_head(m, ?size, ?n, ?ps, ?lens) &*&
   d->block_data_ |-> ?bd &*& d->block_lengths_ |-> ?bl &*& d->block_count_ |-> ?bc &*& d->blocks_read_ |-> ?j &*&
@@ -181,41 +190,44 @@ predicate ipc_own(MessageDecoder *d, real fb, Process *proc, uint8 *m, uint8 *eb
   enc_kinds(head_ok(size, n), fb, m + msg_offset(n), size, bs, ?ks) &*& length(ks) == n &*&
   0 <= j &*& j <= bc &*& msg_blocks(drop(j, ps), drop(j, lens), drop(j, ks)) &*&
   (proc == 0 ? !out :
-     0 <= k &*& k <= j &*& lent(take(k, ps), take(k, lens), take(k, ks), take(k, es), take(k, ls)) &*&
+     0 <= k &*& k <= j &*& lent(old, cur, take(k, ps), take(k, lens), take(k, ks), take(k, es), take(k, ls)) &*&
      (out ? j == k + 1 &*& nth(k, ps) == p &*& nth(k, lens) == l &*& nth(k, ks) == str :
         j == k ? true : j == k + 1 &*& st == MessageDecoder_DECODE_ALLOCATION_FAILED &*& msg_block(nth(k, ps), nth(k, lens), nth(k, ks))));
 
-// Whether entry e of the externals table is an object the decoder
-// allocated (branch proofs/receive-retry, the retry rule): not one of the
-// objects `old` of the heap before the decode (the caller's), and one of
-// `cur` (objects of the current heap: remove_disposing_finalizers clears
-// their finalizer bits through the heap).
-fixpoint bool ext_new(list<void *> old, list<void *> cur, option<void *> e) {
-  switch (e) { case none: return true; case some(o): return !mem(o, old) && mem(o, cur); }
+// What a heap says of an object lent a block (an entry of `cur`): it is one
+// of its objects, outside the program image, an external string or byte
+// array over exactly the block. The decoder never writes such an object, so
+// this stays true while the heap grows (lents_same, lents_grow).
+fixpoint bool lent_in(list<void *> objs, fixpoint(void *, oinfo) H, lent_obj e) {
+  switch (e) {
+    case lent_obj(o, p, l, str): return mem(o, objs) && !ro_obj(o) &&
+      has_tag(H, o, str ? STRING_TAG : BYTE_ARRAY_TAG) && is_external(H, o) &&
+      blob_base(H, o) == p && blob_len(H, o) == l && (p == 0 && !str ? l == 0 : blob_ok(H, o, STRINGS_OR_BYTE_ARRAYS));
+  }
 }
 
 // The decoder: its process and program, the input (the encoding at the
 // buffer pointer eb, of cap bytes: TISON: the blob's, eb == b; IPC: the
 // message b's), the cursor (below cap + 16), the status, the externals
-// table (k entries, each an object the decoder allocated: ext_new) and,
+// table (k entries, each an object the decoder allocated: lent) and,
 // for IPC, the ownership of the message.
-predicate dec(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, list<unsigned char> bs, int cap, list<void *> old, list<void *> cur; int c, int st, int k) =
+predicate dec(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, list<unsigned char> bs, int cap, list<void *> old, list<lent_obj> cur; int c, int st, int k) =
   d->process_ |-> proc &*& d->program_ |-> ?prog &*& (proc == 0 ? true : [_]program(prog, ids) &*& prog_ok(ids) == true) &*&
   d->format_ |-> fmt &*& d->buffer_ |-> ?eb &*& d->size_ |-> cap &*& d->cursor_ |-> c &*& d->status_ |-> st &*&
   [fb]uchars(eb, cap, bs) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
   0 <= c &*& c <= cap + 16 &*&
   (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_ALLOCATION_FAILED || st == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
   d->externals_count_ |-> k &*& 0 <= k &*& k <= MESSAGING_ENCODING_MAX_EXTERNALS &*&
-  pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, ?es) &*& forall(take(k, es), (ext_new)(old, cur)) == true &*&
+  pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, ?es) &*&
   intptrs_(d->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, ?ls) &*&
   (fmt == MESSAGE_FORMAT_TISON ?
      eb == b &*& d->block_data_ |-> _ &*& d->block_lengths_ |-> _ &*& d->block_count_ |-> _ &*& d->blocks_read_ |-> _
    :
-     fmt == MESSAGE_FORMAT_IPC &*& ipc_own(d, fb, proc, b, eb, cap, bs, st, k, es, ls, false, 0, 0, false));
+     fmt == MESSAGE_FORMAT_IPC &*& ipc_own(d, fb, proc, old, cur, b, eb, cap, bs, st, k, es, ls, false, 0, 0, false));
 
 // A decoder with a process between the read of block k (p) and its
 // allocation (read_block's postcondition): the block is with the caller.
-predicate dec_out(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, list<unsigned char> bs, int cap, list<void *> old, list<void *> cur, void *p, int l, bool str; int c, int st, int k) =
+predicate dec_out(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, list<unsigned char> bs, int cap, list<void *> old, list<lent_obj> cur, void *p, int l, bool str; int c, int st, int k) =
   d->process_ |-> proc &*& d->program_ |-> ?prog &*& proc != 0 &*& [_]program(prog, ids) &*& prog_ok(ids) == true &*&
   d->format_ |-> fmt &*& d->buffer_ |-> ?eb &*& d->size_ |-> cap &*& d->cursor_ |-> c &*& d->status_ |-> st &*&
   [fb]uchars(eb, cap, bs) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
@@ -223,20 +235,20 @@ predicate dec_out(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int f
   0 <= c &*& c <= cap + 16 &*&
   (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_ALLOCATION_FAILED || st == MessageDecoder_DECODE_MALFORMED_INPUT) &*&
   d->externals_count_ |-> k &*& 0 <= k &*& k <= MESSAGING_ENCODING_MAX_EXTERNALS &*&
-  pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, ?es) &*& forall(take(k, es), (ext_new)(old, cur)) == true &*&
+  pointers_(d->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, ?es) &*&
   intptrs_(d->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, ?ls) &*&
-  ipc_own(d, fb, proc, b, eb, cap, bs, st, k, es, ls, true, p, l, str);
+  ipc_own(d, fb, proc, old, cur, b, eb, cap, bs, st, k, es, ls, true, p, l, str);
 
 // The precondition of mark_allocation_failed: the decoder, or (r) the
 // decoder whose block k failed to be allocated, with the block.
-predicate dec_af(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, list<unsigned char> bs, int cap, list<void *> old, list<void *> cur, int c, int st, int k, bool r) =
+predicate dec_af(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, list<unsigned char> bs, int cap, list<void *> old, list<lent_obj> cur, int c, int st, int k, bool r) =
   r ? dec_out(d, fb, proc, ids, fmt, b, bs, cap, old, cur, ?p, ?l, ?str, c, st, k) &*& msg_block(p, l, str)
     : dec(d, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k);
 
 // The precondition of register_external: the decoder whose block k was
 // lent to o (dec_out, with the object's token).
-predicate dec_pend(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, list<unsigned char> bs, int cap, list<void *> old, list<void *> cur, int c, int st, int k, void *o) =
-  dec_out(d, fb, proc, ids, fmt, b, bs, cap, old, cur, ?p, ?l, ?str, c, st, k) &*& lends_block(o, p, l, str);
+predicate dec_pend(MessageDecoder *d, real fb, Process *proc, prog_ids ids, int fmt, uint8 *b, list<unsigned char> bs, int cap, list<void *> old, list<lent_obj> cur, int c, int st, int k, void *o, void *p, int l, bool str) =
+  dec_out(d, fb, proc, ids, fmt, b, bs, cap, old, cur, p, l, str, c, st, k) &*& lends_block(o, p, l, str);
 
 // THE GC'S SIDE (trusted, like the allocator): an object whose VM
 // finalizer is active owns its block; dropping the right to take it back
@@ -482,22 +494,45 @@ lemma void take_update<t>(list<t> xs, int k, t v)
   }
 }
 
-lemma void lent_snoc(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls, void *p, void *o, intptr_t l)
-  requires lent(ps, ?bls, ?ks, os, ls) &*& lends_block(o, p, ?bl, ?str);
-  ensures lent(append(ps, cons(p, nil)), append(bls, cons(bl, nil)), append(ks, cons(str, nil)), append(os, cons(some(o), nil)), append(ls, cons(some(l), nil)));
+// The record `cur` grows by an object it did not have.
+lemma void lent_obj_mem(lent_obj e, list<lent_obj> cur)
+  requires mem(e, cur) == true;
+  ensures mem(lent_ref(e), map(lent_ref, cur)) == true;
 {
-  open lent(ps, bls, ks, os, ls);
+  switch (cur) { case nil: case cons(e0, cur0): if (e != e0) lent_obj_mem(e, cur0); }
+}
+
+lemma void mem_snoc<t>(t x, list<t> xs, t y)
+  requires mem(x, xs) == false &*& x != y;
+  ensures mem(x, append(xs, cons(y, nil))) == false;
+{
+  switch (xs) { case nil: case cons(x0, xs0): mem_snoc(x, xs0, y); }
+}
+
+lemma void lent_snoc(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls, void *p, void *o, intptr_t l)
+  requires lent(?old, ?cur, ps, ?bls, ?ks, os, ls) &*& lends_block(o, p, ?bl, ?str) &*&
+           mem(o, old) == false &*& mem(o, map(lent_ref, cur)) == false;
+  ensures lent(old, cons(lent_obj(o, p, bl, str), cur), append(ps, cons(p, nil)), append(bls, cons(bl, nil)), append(ks, cons(str, nil)), append(os, cons(some(o), nil)), append(ls, cons(some(l), nil)));
+{
+  open lent(old, cur, ps, bls, ks, os, ls);
+  list<lent_obj> cur2 = cons(lent_obj(o, p, bl, str), cur);
   switch (ps) {
     case nil:
-      close lent(nil, nil, nil, nil, nil);
+      close lent(old, cur2, nil, nil, nil, nil, nil);
     case cons(p0, ps0):
       switch (bls) { case nil: case cons(bl0, bls0): }
       switch (ks) { case nil: case cons(k0, ks0): }
-      switch (os) { case nil: case cons(o0, os0): }
       switch (ls) { case nil: case cons(l0, ls0): }
+      switch (os) {
+        case nil:
+        case cons(o0, os0):
+          lent_obj_mem(lent_obj(the(o0), p0, head(bls), head(ks)), cur);
+          switch (o0) { case none: case some(x): }
+          mem_snoc(o0, os0, some(o));
+      }
       lent_snoc(ps0, tail(os), tail(ls), p, o, l);
   }
-  close lent(append(ps, cons(p, nil)), append(bls, cons(bl, nil)), append(ks, cons(str, nil)), append(os, cons(some(o), nil)), append(ls, cons(some(l), nil)));
+  close lent(old, cur2, append(ps, cons(p, nil)), append(bls, cons(bl, nil)), append(ks, cons(str, nil)), append(os, cons(some(o), nil)), append(ls, cons(some(l), nil)));
 }
 
 lemma void msg_blocks_snoc(list<void *> xs, void *p)
@@ -511,9 +546,9 @@ lemma void msg_blocks_snoc(list<void *> xs, void *p)
 
 // The element read at index i of an array whose first k entries are lent.
 lemma void lent_head(list<void *> ps, list<unsigned int> bls, list<bool> ks, list<option<void *> > os, list<option<intptr_t> > ls, int i, int k)
-  requires lent(drop(i, take(k, ps)), drop(i, take(k, bls)), drop(i, take(k, ks)), drop(i, take(k, os)), drop(i, take(k, ls))) &*& 0 <= i &*& i < k &*& k <= length(ps) &*&
+  requires lent(?old, ?cur, drop(i, take(k, ps)), drop(i, take(k, bls)), drop(i, take(k, ks)), drop(i, take(k, os)), drop(i, take(k, ls))) &*& 0 <= i &*& i < k &*& k <= length(ps) &*&
            k <= length(bls) &*& k <= length(ks) &*& k <= length(os) &*& k <= length(ls);
-  ensures lent(drop(i, take(k, ps)), drop(i, take(k, bls)), drop(i, take(k, ks)), drop(i, take(k, os)), drop(i, take(k, ls))) &*&
+  ensures lent(old, cur, drop(i, take(k, ps)), drop(i, take(k, bls)), drop(i, take(k, ks)), drop(i, take(k, os)), drop(i, take(k, ls))) &*&
           drop(i, take(k, bls)) == cons(nth(i, bls), drop(i + 1, take(k, bls))) &*&
           drop(i, take(k, ks)) == cons(nth(i, ks), drop(i + 1, take(k, ks))) &*&
           drop(i, take(k, ps)) == cons(nth(i, ps), drop(i + 1, take(k, ps))) &*&
@@ -530,17 +565,6 @@ lemma void lent_head(list<void *> ps, list<unsigned int> bls, list<bool> ks, lis
   nth_take(i, k, ps);
   nth_take(i, k, os);
   nth_take(i, k, ls);
-}
-
-// The class-keeping heap change composes.
-lemma void kept_class_trans(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1, fixpoint(void *, oinfo) H2)
-  requires forall(objs, (kept_class)(H, H1)) == true &*& forall(objs, (kept_class)(H1, H2)) == true;
-  ensures forall(objs, (kept_class)(H, H2)) == true;
-{
-  switch (objs) {
-    case nil:
-    case cons(o, objs0): kept_class_trans(objs0, H, H1, H2);
-  }
 }
 
 lemma void kept_class_refl(list<void *> objs, fixpoint(void *, oinfo) H)
@@ -566,6 +590,13 @@ lemma void grows_then_class(list<void *> objs, fixpoint(void *, oinfo) H, list<v
   }
 }
 
+lemma void same_class(list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1)
+  requires forall(objs, (same_obj)(H, H1)) == true;
+  ensures forall(objs, (kept_class)(H, H1)) == true;
+{
+  switch (objs) { case nil: case cons(o, objs0): same_class(objs0, H, H1); }
+}
+
 lemma void grows_class_of_grows(list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1)
   requires grows(objs, H, objs1, H1) == true;
   ensures grows_class(objs, H, objs1, H1) == true;
@@ -586,9 +617,10 @@ lemma void dec_af_plain(MessageDecoder *d)
 // the objects it allocates. Every decode function ensures, besides
 // `grows`, that every object of the heap before the call is unchanged
 // (`forall(objs, (same_obj)(H, H2))`: header, length, words, aux, number);
-// its externals table holds only objects it allocated (`ext_new`: not one
-// of the decoder's `old` objects, one of `cur`, a subset of the current
-// heap), so remove_disposing_finalizers changes no object of `old`.
+// its externals table holds only objects it allocated (`lent`: not one of
+// the decoder's `old` objects). So after a failure the objects of `old` are
+// what they were, refer only to each other, and are the heap again
+// (remove_disposing_finalizers).
 
 lemma void same_refl(list<void *> objs, fixpoint(void *, oinfo) H)
   requires true;
@@ -632,36 +664,57 @@ lemma void not_mem_subset(void *x, list<void *> objs, list<void *> objs1)
   if (mem(x, objs)) mem_subset(x, objs, objs1);
 }
 
+// The lent objects' record in a heap that kept them.
+lemma void lents_same(list<lent_obj> cur, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs2, fixpoint(void *, oinfo) H2)
+  requires forall(cur, (lent_in)(objs, H)) == true &*& subset(objs, objs2) == true &*& forall(objs, (same_obj)(H, H2)) == true;
+  ensures forall(cur, (lent_in)(objs2, H2)) == true;
+{
+  switch (cur) {
+    case nil:
+    case cons(e, cur0):
+      switch (e) { case lent_obj(o, p, l, str): forall_mem(o, objs, (same_obj)(H, H2)); mem_subset(o, objs, objs2); }
+      lents_same(cur0, objs, H, objs2, H2);
+  }
+}
+
+lemma void lents_grow(list<lent_obj> cur, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs2, fixpoint(void *, oinfo) H2)
+  requires forall(cur, (lent_in)(objs, H)) == true &*& grows(objs, H, objs2, H2) == true;
+  ensures forall(cur, (lent_in)(objs2, H2)) == true;
+{
+  switch (cur) {
+    case nil:
+    case cons(e, cur0):
+      switch (e) { case lent_obj(o, p, l, str): forall_mem(o, objs, (kept)(H, H2)); mem_subset(o, objs, objs2); }
+      lents_grow(cur0, objs, H, objs2, H2);
+  }
+}
+
+// A new object is none of the lent ones.
+lemma void lents_new(list<lent_obj> cur, list<void *> objs, fixpoint(void *, oinfo) H, void *r)
+  requires forall(cur, (lent_in)(objs, H)) == true &*& mem(r, objs) == false;
+  ensures mem(r, map(lent_ref, cur)) == false;
+{
+  switch (cur) { case nil: case cons(e, cur0): switch (e) { case lent_obj(o, p, l, str): } lents_new(cur0, objs, H, r); }
+}
+
 // An allocation (allocated, result r) after the heap changed none of objs
 // (objs a subset of the heap before it, as `cur`): still none changed, and
-// objs and cur are subsets of the heap after it; a new object r is none of
-// them.
-lemma void same_alloc(list<void *> objs, list<void *> cur, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1,
+// objs is a subset of the heap after it, and cur's objects are what they
+// were; a new object r is none of them.
+lemma void same_alloc(list<void *> objs, list<lent_obj> cur, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1,
                       void *r, list<void *> objs2, fixpoint(void *, oinfo) H2)
-  requires forall(objs, (same_obj)(H, H1)) == true &*& subset(objs, objs1) == true &*& subset(cur, objs1) == true &*&
+  requires forall(objs, (same_obj)(H, H1)) == true &*& subset(objs, objs1) == true &*& forall(cur, (lent_in)(objs1, H1)) == true &*&
            (r == 0 ? objs2 == objs1 &*& H2 == H1 : objs2 == cons(r, objs1) &*& mem(r, objs1) == false &*& forall(objs1, (same_obj)(H1, H2)) == true);
-  ensures forall(objs, (same_obj)(H, H2)) == true &*& subset(objs, objs2) == true &*& subset(cur, objs2) == true &*&
-          (r == 0 ? true : mem(r, objs) == false);
+  ensures forall(objs, (same_obj)(H, H2)) == true &*& subset(objs, objs2) == true &*& forall(cur, (lent_in)(objs2, H2)) == true &*&
+          (r == 0 ? true : mem(r, objs) == false &*& mem(r, map(lent_ref, cur)) == false);
 {
   if (r != 0) {
     same_obj_trans(objs, H, objs1, H1, H2);
     subset_cons(r, objs1);
     subset_trans(objs, objs1, objs2);
-    subset_trans(cur, objs1, objs2);
+    lents_same(cur, objs1, H1, objs2, H2);
+    lents_new(cur, objs1, H1, r);
     not_mem_subset(r, objs, objs1);
-  }
-}
-
-// The externals table's entries stay new when cur grows.
-lemma void ext_new_cons(list<option<void *> > es, list<void *> old, list<void *> cur, void *o)
-  requires forall(es, (ext_new)(old, cur)) == true;
-  ensures forall(es, (ext_new)(old, cons(o, cur))) == true;
-{
-  switch (es) {
-    case nil:
-    case cons(e, es0):
-      ext_new_cons(es0, old, cur, o);
-      switch (e) { case none: case some(x): }
   }
 }
 
@@ -679,14 +732,18 @@ lemma void dec_rebase(MessageDecoder *d, list<void *> old2)
   ensures dec(d, fb, proc, ids, fmt, b, bs, cap, old2, cur, c, st, 0);
 {
   open dec(d, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, 0);
-  assert pointers_(d->externals_, _, ?es);
-  take_zero(es);
+  assert d->buffer_ |-> ?eb &*& pointers_(d->externals_, _, ?es) &*& intptrs_(d->externals_sizes_, _, ?ls);
+  if (fmt != MESSAGE_FORMAT_TISON) {
+    open ipc_own(d, fb, proc, old, cur, b, eb, cap, bs, st, 0, es, ls, false, 0, 0, false);
+    assert [1/2]msg_head(b, _, _, ?ps, ?lens) &*& enc_kinds(_, _, _, _, _, ?ks);
+    take_zero(es); take_zero(ls); take_zero(ps); take_zero(lens); take_zero(ks);
+    if (proc != 0) { open lent(old, cur, nil, nil, nil, nil, nil); close lent(old2, cur, nil, nil, nil, nil, nil); }
+    close ipc_own(d, fb, proc, old2, cur, b, eb, cap, bs, st, 0, es, ls, false, 0, 0, false);
+  }
   close dec(d, fb, proc, ids, fmt, b, bs, cap, old2, cur, c, st, 0);
 }
 
-// --- Clearing a finalizer bit through the heap (as prims/finalizers.render
-// proves HeapObject::clear_has_active_finalizer's header write and
-// ObjectHeap::remove_callable_finalizer's heap change).
+// --- The finalizer bit (as prims/finalizers.render).
 
 // A header's value as its five low bits over the rest.
 lemma Z low_five_bits(int value)
@@ -721,76 +778,223 @@ lemma void finalizer_masks(int value)
   bitand_def(value, bits, ~16, Z_not(mask));
 }
 
-// The flag lies below the class ID and above the four tag bits.
-lemma void flag_preserves_class(uword hw)
+// A header whose bit was cleared: clear.
+lemma void cleared_flag(uword hw)
   requires header_ok(hw) == true;
-  ensures header_cid(hw + (active_flag(hw) ? -32 : 0)) == header_cid(hw) &*&
-          header_tag2(hw + (active_flag(hw) ? -32 : 0)) == header_tag2(hw);
+  ensures active_flag(hw + (active_flag(hw) ? -32 : 0)) == false;
 {
   div_rem_nonneg(hw, 2);
   int v = hw / 2;
   finalizer_masks(v);
-  Z bits = low_five_bits(v);
-  assert bits == Zdigit(Zdigit(Zdigit(Zdigit(Zdigit(?high, ?b4), ?b3), ?b2), ?b1), ?b0);
-  switch (high) { case Zsign(s): case Zdigit(h0, hb): }
-  Z flag = Zdigit(Zdigit(Zdigit(Zdigit(Zdigit(Zsign(false), true), false), false), false), false);
-  Z tag = Zdigit(Zdigit(Zdigit(Zdigit(Zsign(false), true), true), true), true);
-  bitnot_def(16, flag);
-  bitand_def(v, bits, ~16, Z_not(flag));
-  Z clear = Zdigit(Z_and(bits, Z_not(flag)), false);
-  Z original = Zdigit(bits, false);
-  Z stored_tag = Zdigit(tag, false);
-  bitand_def(hw, original, 30, stored_tag);
-  bitand_def(int_of_Z(clear), clear, 30, stored_tag);
-  div_rem_nonneg(hw, 64);
+  div_rem_nonneg(v, 32);
+  if (active_flag(hw)) {
+    finalizer_masks(v - 16);
+    div_rem_nonneg_unique(v - 16, 32, v / 32, v % 32 - 16);
+  }
 }
 
-fixpoint fixpoint(void *, oinfo) change_flag(fixpoint(void *, oinfo) H, void *key, int delta) {
-  return fupdate(H, key, oinfo(o_hw(H(key)) + delta, o_len(H(key)), o_words(H(key)), o_aux(H(key)), o_number(H(key))));
-}
+// --- The heap after a failed decode: the objects of before it. The new
+// objects are garbage: the old ones refer only to old ones (heap_closed, a
+// fact of the heap before the decode, whose objects the decode did not
+// write), and the decode has no other result than null. They are taken out
+// of the heap (heap_shrink): nothing proved here can reach them again, and
+// their words stay with the allocator's page until a collection.
 
-lemma void reframe_headers(list<void *> xs, list<void *> objs, fixpoint(void *, oinfo) H, void *key, int delta)
-  requires foreach(xs, heap_obj(objs, H)) &*& !mem(key, xs);
-  ensures foreach(xs, heap_obj(objs, change_flag(H, key, delta)));
+fixpoint bool closed_obj(list<void *> objs, fixpoint(void *, oinfo) H, void *o) { return forall(o_words(H(o)), (good)(objs)); }
+
+lemma void foreach_closed(list<void *> xs, list<void *> objs, fixpoint(void *, oinfo) H)
+  requires foreach(xs, heap_obj(objs, H));
+  ensures foreach(xs, heap_obj(objs, H)) &*& forall(xs, (closed_obj)(objs, H)) == true;
 {
   open foreach(xs, _);
   switch (xs) {
     case nil:
     case cons(x, rest):
       open heap_obj(objs, H)(x);
-      close heap_obj(objs, change_flag(H, key, delta))(x);
-      reframe_headers(rest, objs, H, key, delta);
+      close heap_obj(objs, H)(x);
+      foreach_closed(rest, objs, H);
   }
-  close foreach(xs, heap_obj(objs, change_flag(H, key, delta)));
+  close foreach(xs, heap_obj(objs, H));
 }
 
-// The heap after the finalizer bit of its object key was cleared.
-lemma void finish_flag_clear(list<void *> objs, fixpoint(void *, oinfo) H, void *key)
-  requires heap_rest(objs, H, key) &*& header(key, o_hw(H(key)) - 32) &*& mem(key, objs) == true &*&
-           header_ok(o_hw(H(key))) == true &*& active_flag(o_hw(H(key))) == true &*&
-           [body_share(H, key)]body(key, header_tag2(o_hw(H(key))), o_len(H(key)), o_aux(H(key)), o_number(H(key)), o_words(H(key))) &*&
-           obj_facts(objs, H, key) == true;
-  ensures heap(objs, change_flag(H, key, -32));
+lemma void heap_closed()
+  requires heap(?objs, ?H);
+  ensures heap(objs, H) &*& forall(objs, (closed_obj)(objs, H)) == true &*& distinct(objs) == true;
 {
-  flag_preserves_class(o_hw(H(key)));
-  open heap_rest(objs, H, key);
-  distinct_mem_remove(key, objs);
-  reframe_headers(remove(key, objs), objs, H, key, -32);
-  close heap_rest(objs, change_flag(H, key, -32), key);
-  heap_close(key);
+  open heap(objs, H);
+  foreach_closed(objs, objs, H);
+  close heap(objs, H);
 }
 
-// Clearing the bit keeps every object's class, length and aux words.
-lemma void kept_class_clear(list<void *> objs, fixpoint(void *, oinfo) H, void *key)
-  requires header_ok(o_hw(H(key))) == true &*& active_flag(o_hw(H(key))) == true;
-  ensures forall(objs, (kept_class)(H, change_flag(H, key, -32))) == true;
+lemma void closed_same(list<void *> xs, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1)
+  requires forall(xs, (closed_obj)(objs, H)) == true &*& forall(xs, (same_obj)(H, H1)) == true;
+  ensures forall(xs, (closed_obj)(objs, H1)) == true;
 {
-  switch (objs) {
+  switch (xs) { case nil: case cons(x, rest): closed_same(rest, objs, H, H1); }
+}
+
+fixpoint list<void *> less(list<void *> xs, list<void *> ys) {
+  switch (xs) { case nil: return ys; case cons(x, rest): return less(rest, remove(x, ys)); }
+}
+
+lemma void mem_remove_other(void *x, void *y, list<void *> ys)
+  requires x != y;
+  ensures mem(x, remove(y, ys)) == mem(x, ys);
+{
+  switch (ys) { case nil: case cons(y0, rest): mem_remove_other(x, y, rest); }
+}
+
+lemma void subset_remove(list<void *> xs, void *y, list<void *> ys)
+  requires subset(xs, ys) == true &*& mem(y, xs) == false;
+  ensures subset(xs, remove(y, ys)) == true;
+{
+  switch (xs) { case nil: case cons(x, rest): mem_remove_other(x, y, ys); subset_remove(rest, y, ys); }
+}
+
+lemma void mem_less(void *x, list<void *> xs, list<void *> ys)
+  requires mem(x, xs) == false;
+  ensures mem(x, less(xs, ys)) == mem(x, ys);
+{
+  switch (xs) { case nil: case cons(x0, rest): mem_remove_other(x, x0, ys); mem_less(x, rest, remove(x0, ys)); }
+}
+
+lemma void take_out(list<void *> xs, list<void *> ys, list<void *> old, list<void *> objs, fixpoint(void *, oinfo) H)
+  requires foreach(ys, heap_obj(objs, H)) &*& subset(xs, ys) == true &*& distinct(xs) == true &*& forall(xs, (closed_obj)(old, H)) == true;
+  ensures foreach(xs, heap_obj(old, H)) &*& foreach(less(xs, ys), heap_obj(objs, H));
+{
+  switch (xs) {
     case nil:
-    case cons(x, objs0):
-      flag_preserves_class(o_hw(H(key)));
-      kept_class_clear(objs0, H, key);
+      close foreach(nil, heap_obj(old, H));
+    case cons(x, rest):
+      foreach_remove(x, ys);
+      open heap_obj(objs, H)(x);
+      close heap_obj(old, H)(x);
+      subset_remove(rest, x, ys);
+      take_out(rest, remove(x, ys), old, objs, H);
+      close foreach(xs, heap_obj(old, H));
   }
+}
+
+lemma void heap_shrink(list<void *> old)
+  requires heap(?objs, ?H) &*& subset(old, objs) == true &*& distinct(old) == true &*& forall(old, (closed_obj)(old, H)) == true;
+  ensures heap(old, H) &*& foreach(less(old, objs), heap_obj(objs, H));
+{
+  open heap(objs, H);
+  take_out(old, objs, old, objs, H);
+  close heap(old, H);
+}
+
+// The entries of the externals table among the objects taken out.
+fixpoint bool some_in(list<void *> xs, option<void *> e) { switch (e) { case none: return false; case some(o): return mem(o, xs); } }
+
+lemma void lent_out(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls, list<void *> objs, fixpoint(void *, oinfo) H)
+  requires lent(?old, ?cur, ps, ?bls, ?ks, os, ls) &*& forall(cur, (lent_in)(objs, H)) == true;
+  ensures lent(old, cur, ps, bls, ks, os, ls) &*& forall(os, (some_in)(less(old, objs))) == true;
+{
+  open lent(old, cur, ps, bls, ks, os, ls);
+  switch (ps) {
+    case nil:
+    case cons(p, ps0):
+      forall_mem(lent_obj(the(head(os)), p, head(bls), head(ks)), cur, (lent_in)(objs, H));
+      mem_less(the(head(os)), old, objs);
+      lent_out(ps0, tail(os), tail(ls), objs, H);
+      switch (os) { case nil: case cons(o, os0): switch (o) { case none: case some(v): } }
+  }
+  close lent(old, cur, ps, bls, ks, os, ls);
+}
+
+lemma void some_in_remove(list<option<void *> > os, list<void *> xs, void *o)
+  requires forall(os, (some_in)(xs)) == true &*& mem(some(o), os) == false;
+  ensures forall(os, (some_in)(remove(o, xs))) == true;
+{
+  switch (os) {
+    case nil:
+    case cons(e, os0):
+      switch (e) { case none: case some(v): mem_remove_other(v, o, xs); }
+      some_in_remove(os0, xs, o);
+  }
+}
+
+// An object taken out of the heap as a heap of its own (blobs refer to no
+// object), for the test of its tag; and back.
+lemma void solo_heap(void *o, list<void *> old, list<void *> objs, fixpoint(void *, oinfo) H)
+  requires heap(old, H) &*& heap_obj(objs, H)(o) &*& (has_tag(H, o, STRING_TAG) || has_tag(H, o, BYTE_ARRAY_TAG)) == true;
+  ensures heap(cons(o, nil), H) &*& foreach(old, heap_obj(old, H)) &*& distinct(old) == true &*& o_words(H(o)) == nil;
+{
+  open heap(old, H);
+  open heap_obj(objs, H)(o);
+  open body(o, ?tag2, ?len, ?aux, ?number, ?words);
+  close [body_share(H, o)]body(o, tag2, len, aux, number, words);
+  close heap_obj(cons(o, nil), H)(o);
+  close foreach(nil, heap_obj(cons(o, nil), H));
+  close foreach(cons(o, nil), heap_obj(cons(o, nil), H));
+  close heap(cons(o, nil), H);
+}
+
+lemma void solo_back(void *o, list<void *> old, fixpoint(void *, oinfo) H)
+  requires heap(cons(o, nil), H) &*& foreach(old, heap_obj(old, H)) &*& distinct(old) == true;
+  ensures heap(old, H) &*& heap_obj(cons(o, nil), H)(o);
+{
+  open heap(cons(o, nil), H);
+  open foreach(cons(o, nil), _);
+  open foreach(nil, _);
+  close heap(old, H);
+}
+
+// The words of a lent object, taken out of the heap, that say where its
+// content is, and its content's bytes (disown_external_memory writes the
+// first and leaves the second).
+predicate lent_words(void *o, bool str) =
+  addr_ok(o) == true &*&
+  (str ?
+     half_word((uint8 *)raw(o) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, _) &*&
+     uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_LENGTH_WORD, _) &*& uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, _)
+   :
+     uintptr(raw(o) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, _) &*& uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, _));
+// The same words of an object that claims no memory: empty, at address 0. The
+// collectors and the core find such an object in the pages until the next
+// collection, when the block may already have a new object.
+predicate disowned(void *o, bool str) =
+  addr_ok(o) == true &*&
+  (str ?
+     half_word((uint8 *)raw(o) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, String_SENTINEL) &*&
+     uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_LENGTH_WORD, 0) &*& uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, 0)
+   :
+     uintptr(raw(o) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, UINTPTR_MAX) &*& uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, 0));
+predicate lent_bytes(uint8 *p, int l, bool str) =
+  uchars(p, l, _) &*& (str ? u_character(p + l, 0) : true);
+
+lemma void lent_open(void *o, void *p, int l, bool str, list<void *> objs, fixpoint(void *, oinfo) H)
+  requires lent_in(objs, H, lent_obj(o, p, l, str)) == true &*&
+           [body_share(H, o)]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o)));
+  ensures lent_words(o, str) &*& lent_bytes(p, l, str);
+{
+  open body(o, _, _, _, _, _);
+  if (str) {
+    open string_body(o, _, _);
+    assert uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, ?ea);
+    open external_bytes(ea, l);
+    leak half_word((uint8 *)raw(o) + LAYOUT_STRING_HASH_CODE_BYTE, _);
+  } else {
+    open byte_array_body(o, _, _);
+    assert uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, ?ea);
+    assert uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_TAG_WORD, ?et);
+    if (et == RawByteTag) open external_bytes(ea, l); else close uchars(p, 0, nil);  // No block: no bytes.
+    leak uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_TAG_WORD, _);
+  }
+  close lent_words(o, str);
+  close lent_bytes(p, l, str);
+}
+
+// That object, disowned and without its finalizer bit: the bytes and the lent
+// block are the message's block again; the rest of it is garbage.
+lemma void lent_back(void *o, void *p, int l, bool str, uword hw)
+  requires header(o, hw) &*& active_flag(hw) == false &*& lends_block(o, p, l, str) &*& disowned(o, str) &*& lent_bytes(p, l, str);
+  ensures msg_block(p, l, str);
+{
+  open lent_bytes(p, l, str);
+  block_given_back(o, p, l, str);
+  leak header(o, hw) &*& disowned(o, str);
 }
 @*/
 
@@ -817,18 +1021,6 @@ void fail(const char *format, ...);
 //@ requires true;
 //@ ensures false;
 
-
-// src/objects.h HeapObject::clear_has_active_finalizer (contract only):
-// clears the header's finalizer bit and writes nothing else (its header
-// write is the contract prims/finalizers.render proves against its body:
-// the same header word less the bit; since branch proofs/receive-retry the
-// decoder states it over the object's header, taken out of the heap, not
-// over the whole heap); for an object over a lent block, that gives the
-// block back (the GC's side, trusted: neither the finalizer nor the dying
-// heap frees the memory of an object whose bit is clear).
-void HeapObject_clear_has_active_finalizer(HeapObject *self);
-//@ requires lends_block(self, ?p, ?l, ?str) &*& header(self, ?hw);
-//@ ensures msg_block(p, l, str) &*& header(self, hw + (active_flag(hw) ? -32 : 0));
 
 // ---------------------------------------------------------------------------
 // The receive side (wave 5): the messages of a process's mailbox and its
@@ -969,17 +1161,17 @@ lemma void nth_map_<a, b>(fixpoint(a, b) f, list<a> xs, int i)
 }
 
 lemma void lent_some(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls)
-  requires lent(ps, ?bls, ?ks, os, ls);
-  ensures lent(ps, bls, ks, os, ls) &*& forall(os, is_some) == true &*& length(os) == length(ps);
+  requires lent(?old, ?cur, ps, ?bls, ?ks, os, ls);
+  ensures lent(old, cur, ps, bls, ks, os, ls) &*& forall(os, is_some) == true &*& length(os) == length(ps);
 {
-  open lent(ps, bls, ks, os, ls);
+  open lent(old, cur, ps, bls, ks, os, ls);
   switch (ps) {
     case nil:
     case cons(p, ps0):
       lent_some(ps0, tail(os), tail(ls));
       switch (os) { case nil: case cons(o, os0): switch (o) { case none: case some(v): } }
   }
-  close lent(ps, bls, ks, os, ls);
+  close lent(old, cur, ps, bls, ks, os, ls);
 }
 
 lemma void intptrs__give(intptr_t *p, int k)
@@ -997,10 +1189,10 @@ lemma void intptrs__give(intptr_t *p, int k)
 
 // The lent objects of a successful decode keep their blocks: the GC's.
 lemma void lent_to_gc(list<void *> ps, list<option<void *> > os, list<option<intptr_t> > ls)
-  requires lent(ps, ?bls, ?ks, os, ls);
+  requires lent(?old, ?cur, ps, ?bls, ?ks, os, ls);
   ensures forall(ls, is_some) == true &*& length(ls) == length(ps);
 {
-  open lent(ps, bls, ks, os, ls);
+  open lent(old, cur, ps, bls, ks, os, ls);
   switch (ps) {
     case nil:
     case cons(p, ps0):
@@ -1041,7 +1233,7 @@ lemma void dec_finish(MessageDecoder *d)
 {
   open dec(d, fb, proc, ids, MESSAGE_FORMAT_IPC, m, bs, cap, old, cur, c, st, k);
   assert pointers_(d->externals_, _, ?es) &*& intptrs_(d->externals_sizes_, _, ?xs);
-  open ipc_own(d, fb, proc, m, ?eb, cap, bs, st, k, es, xs, false, 0, 0, false);
+  open ipc_own(d, fb, proc, old, cur, m, ?eb, cap, bs, st, k, es, xs, false, 0, 0, false);
   assert d->blocks_read_ |-> ?j;
   msg_head_length(m);
   // j == k (no allocation failure) and k == n: every block was taken.
@@ -1065,19 +1257,18 @@ lemma void dec_done_dispose(MessageDecoder *d)
 
 // A failed receive (remove_disposing_finalizers): the message is whole
 // again (with the caller's half of the header, the malloced block and the
-// rest of it), the decoder's fields back, and the heap changed only in the
-// finalizer bits of objects the decode made.
-lemma void receive_give_back(MessageDecoder *d, uint8 *m, list<void *> objs, fixpoint(void *, oinfo) H, list<void *> objs1, fixpoint(void *, oinfo) H1)
+// rest of it) and the decoder's fields back.
+lemma void receive_give_back(MessageDecoder *d, uint8 *m, list<void *> objs, fixpoint(void *, oinfo) H, fixpoint(void *, oinfo) H1)
   requires dec_back(d, 1, m) &*& [1/2]msg_head(m, ?size, ?n, ?ps, ?ls) &*& malloc_block(m, ?cap) &*& msg_offset(n) + size <= cap &*&
-           chars_((char *)m + msg_offset(n) + size, cap - msg_offset(n) - size, _) &*&
-           grows(objs, H, objs1, H1) == true &*& heap(objs1, ?H2) &*& forall(objs1, (kept_class)(H1, H2)) == true;
-  ensures msg_whole(m) &*& dec_fields(d) &*& heap(objs1, H2) &*& grows_class(objs, H, objs1, H2) == true;
+           chars_((char *)m + msg_offset(n) + size, cap - msg_offset(n) - size, _) &*& forall(objs, (same_obj)(H, H1)) == true;
+  ensures msg_whole(m) &*& dec_fields(d) &*& grows_class(objs, H, objs, H1) == true;
 {
   open dec_back(d, 1, m);
   assert [_]uchars(m + msg_offset(n), size, ?bs);
   close msg_buf(m, ps, ls, bs);
   close msg_whole(m);
-  grows_then_class(objs, H, objs1, H1, H2);
+  same_class(objs, H, H1);
+  subset_refl(objs);
 }
 
 @*/
@@ -1258,56 +1449,56 @@ uint64 MessageDecoder_read_cardinal_64(MessageDecoder *self);
 
 // C++: src/messaging.cc toit::MessageDecoder::register_external
 void MessageDecoder_register_external(MessageDecoder *self, HeapObject *object, word length);
-//@ requires dec_pend(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st, ?k, object) &*& mem((void *)object, old) == false;
-//@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, cons((void *)object, cur), c, st, k + 1);
+//@ requires dec_pend(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st, ?k, object, ?p, ?l, ?str) &*& mem((void *)object, old) == false &*& mem((void *)object, map(lent_ref, cur)) == false;
+//@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, cons(lent_obj(object, p, l, str), cur), c, st, k + 1);
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_string
 Object *MessageDecoder_decode_string(MessageDecoder *self, bool inlined);
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& proc != 0 &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              (inlined ? at_state(fmt, bs, c, cap, k, m_card(true, 0, 0)) == true : at_block(fmt, bs, c, k, true) == true) &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_byte_array
 Object *MessageDecoder_decode_byte_array(MessageDecoder *self, bool inlined);
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& proc != 0 &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              (inlined ? at_state(fmt, bs, c, cap, k, m_card(true, 0, 0)) == true : at_block(fmt, bs, c, k, false) == true) &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_double
 Object *MessageDecoder_decode_double(MessageDecoder *self);
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              at_state(fmt, bs, c, cap, k, m_raw(8)) == true &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, k) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap &*& at_state(fmt, bs, c2, cap, k, m_tag) == true : true); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_large_integer
 Object *MessageDecoder_decode_large_integer(MessageDecoder *self);
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              at_state(fmt, bs, c, cap, k, m_raw(8)) == true &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, k) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap &*& at_state(fmt, bs, c2, cap, k, m_tag) == true : true); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_integer
 Object *MessageDecoder_decode_integer(MessageDecoder *self, int64 value);
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& not_failed(fmt, proc, st0) == true &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, ?st, k) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur, (lent_in)(objs2, H2)) == true &*&
             (st == st0 || st == MessageDecoder_DECODE_ALLOCATION_FAILED) &*&
             (smi_range(value) ? is_smi_w((uword)result) == true &*& smi_val((uword)result) == value : true); @*/
 
@@ -1316,10 +1507,10 @@ Object *MessageDecoder_decode_array(MessageDecoder *self);
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& proc != 0 &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              at_state(fmt, bs, c, cap, k, m_card(false, 0, 0)) == true &*&
              [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_DECODING_MAX_NESTING &*&
-             heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> n &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_map
@@ -1327,10 +1518,10 @@ Object *MessageDecoder_decode_map(MessageDecoder *self);
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& proc != 0 &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              at_state(fmt, bs, c, cap, k, m_card(false, 0, 0)) == true &*&
              [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_DECODING_MAX_NESTING &*&
-             heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> n &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_any
@@ -1338,29 +1529,29 @@ Object *MessageDecoder_decode_any(MessageDecoder *self);
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap + 8 &*& proc != 0 &*& not_failed(fmt, proc, st0) == true &*&
              (st0 == MessageDecoder_DECODE_SUCCESS ? at_state(fmt, bs, c, cap, k, m_tag) == true : c >= cap) &*&
              [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_DECODING_MAX_NESTING &*&
-             heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> n &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 
 // C++: src/messaging.cc toit::TisonDecoder::decode
 Object *TisonDecoder_decode(TisonDecoder *self);
 /*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_TISON, ?b, ?bs, ?cap, ?old, ?cur, 0, MessageDecoder_DECODE_SUCCESS, ?k) &*& proc != 0 &*&
-             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_TISON, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> 0 &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 == cap : true); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode
 Object *MessageDecoder_decode(MessageDecoder *self);
 /*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?m, ?bs, ?cap, ?old, ?cur, 0, ?st0, 0) &*& proc != 0 &*&
              not_failed(MESSAGE_FORMAT_IPC, proc, st0) == true &*& (st0 == MessageDecoder_DECODE_SUCCESS || cap == 0) &*&
-             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true &*& [1/2]msg_head(m, ?hs, ?n, ?ps, ?ls); @*/
+             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true &*& [1/2]msg_head(m, ?hs, ?n, ?ps, ?ls); @*/
 /*@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> 0 &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             [1/2]msg_head(m, hs, n, ps, ls) &*& (st == MessageDecoder_DECODE_ALLOCATION_FAILED || st == MessageDecoder_DECODE_MALFORMED_INPUT || k2 == n); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_external_data
@@ -1435,17 +1626,29 @@ void MessageDecoder_read_header(MessageDecoder *self, uint8 *message);
             pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, es) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, xs) &*&
             [fb]uchars(eb, cap, ?bs) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
             (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_MALFORMED_INPUT && cap == 0) &*&
-            ipc_own(self, fb, proc, message, eb, cap, bs, st, 0, es, xs, false, 0, 0, false); @*/
+            ipc_own(self, fb, proc, nil, nil, message, eb, cap, bs, st, 0, es, xs, false, 0, 0, false); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::register_external_allocations
 ExternalAdmission MessageDecoder_register_external_allocations(MessageDecoder *self);
 //@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st, ?k) &*& proc != 0;
 //@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, b, bs, cap, old, cur, c, st, k) &*& (result == EXTERNALS_ADOPTED || result == EXTERNALS_NO_ROOM || result == EXTERNALS_NEVER_FIT);
 
+// C++: src/objects.h toit::HeapObject::_set_header
+void HeapObject__set_header(HeapObject *self, Smi *header);
+//@ requires header(self, _) &*& header_ok((uword)header) == true;
+//@ ensures header(self, (uword)header);
+
+// C++: src/objects.h toit::HeapObject::clear_has_active_finalizer
+void HeapObject_clear_has_active_finalizer(HeapObject *self);
+//@ requires header(self, ?hw);
+//@ ensures header(self, hw + (active_flag(hw) ? -32 : 0));
+
 // C++: src/messaging.cc toit::MessageDecoder::remove_disposing_finalizers
 void MessageDecoder_remove_disposing_finalizers(MessageDecoder *self);
-/*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st, ?k) &*& proc != 0 &*& heap(?objs, ?H) &*& subset(cur, objs) == true; @*/
-/*@ ensures dec_back(self, fb, b) &*& heap(objs, ?H2) &*& forall(objs, (kept_class)(H, H2)) == true &*& forall(old, (same_obj)(H, H2)) == true; @*/
+/*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st, ?k) &*& proc != 0 &*& heap(?objs, ?H) &*& forall(cur, (lent_in)(objs, H)) == true &*&
+             // The heap before the decode: a part of this one that refers to nothing else.
+             subset(old, objs) == true &*& distinct(old) == true &*& forall(old, (closed_obj)(old, H)) == true; @*/
+/*@ ensures dec_back(self, fb, b) &*& heap(old, H); @*/
 
 // C++: src/messaging.cc toit::MessageDecoder::deallocate
 void MessageDecoder_deallocate(uint8 *message);
@@ -1652,7 +1855,7 @@ Object *MessageDecoder_mark_malformed(MessageDecoder *self)
 //@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, MessageDecoder_DECODE_MALFORMED_INPUT, k) &*& result == 0 &*& (uword)result == 0;
 {
   //@ open dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k);
-  //@ if (fmt != MESSAGE_FORMAT_TISON) { open ipc_own(self, fb, proc, b, ?eb, cap, bs, st, k, ?es, ?ls, false, 0, 0, false); close ipc_own(self, fb, proc, b, eb, cap, bs, MessageDecoder_DECODE_MALFORMED_INPUT, k, es, ls, false, 0, 0, false); }
+  //@ if (fmt != MESSAGE_FORMAT_TISON) { open ipc_own(self, fb, proc, old, cur, b, ?eb, cap, bs, st, k, ?es, ?ls, false, 0, 0, false); close ipc_own(self, fb, proc, old, cur, b, eb, cap, bs, MessageDecoder_DECODE_MALFORMED_INPUT, k, es, ls, false, 0, 0, false); }
   self->status_ = MessageDecoder_DECODE_MALFORMED_INPUT;
   //@ close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, MessageDecoder_DECODE_MALFORMED_INPUT, k);
   return 0;
@@ -1668,13 +1871,13 @@ Object *MessageDecoder_mark_allocation_failed(MessageDecoder *self)
     if (r) {
       // The block k failed to be allocated: the decoder holds it again.
       open dec_out(self, fb, proc, ids, fmt, b, bs, cap, old, cur, ?p, ?l, ?str, c, st, k);
-      open ipc_own(self, fb, proc, b, ?eb, cap, bs, st, k, ?es, ?ls, true, p, l, str);
-      close ipc_own(self, fb, proc, b, eb, cap, bs, MessageDecoder_DECODE_ALLOCATION_FAILED, k, es, ls, false, 0, 0, false);
+      open ipc_own(self, fb, proc, old, cur, b, ?eb, cap, bs, st, k, ?es, ?ls, true, p, l, str);
+      close ipc_own(self, fb, proc, old, cur, b, eb, cap, bs, MessageDecoder_DECODE_ALLOCATION_FAILED, k, es, ls, false, 0, 0, false);
     } else {
       open dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k);
       if (fmt != MESSAGE_FORMAT_TISON) {
-        open ipc_own(self, fb, proc, b, ?eb, cap, bs, st, k, ?es, ?ls, false, 0, 0, false);
-        close ipc_own(self, fb, proc, b, eb, cap, bs, MessageDecoder_DECODE_ALLOCATION_FAILED, k, es, ls, false, 0, 0, false);
+        open ipc_own(self, fb, proc, old, cur, b, ?eb, cap, bs, st, k, ?es, ?ls, false, 0, 0, false);
+        close ipc_own(self, fb, proc, old, cur, b, eb, cap, bs, MessageDecoder_DECODE_ALLOCATION_FAILED, k, es, ls, false, 0, 0, false);
       }
     }
     @*/
@@ -1777,18 +1980,18 @@ bool MessageDecoder_read_block(MessageDecoder *self, uint8 **data, word *length)
 {
   //@ open dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k);
   //@ assert self->buffer_ |-> ?eb &*& pointers_(self->externals_, _, ?es) &*& intptrs_(self->externals_sizes_, _, ?xs);
-  //@ open ipc_own(self, fb, proc, b, eb, cap, bs, st, k, es, xs, false, 0, 0, false);
+  //@ open ipc_own(self, fb, proc, old, cur, b, eb, cap, bs, st, k, es, xs, false, 0, 0, false);
   //@ assert [1/2]msg_head(b, ?hs, ?n, ?ps, ?lens) &*& self->blocks_read_ |-> ?j &*& enc_kinds(_, _, _, _, _, ?ks);
   //@ msg_head_length(b);
   if (self->blocks_read_ >= self->block_count_) {
-    /*@ { close ipc_own(self, fb, proc, b, eb, cap, bs, st, k, es, xs, false, 0, 0, false); close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k); } @*/
+    /*@ { close ipc_own(self, fb, proc, old, cur, b, eb, cap, bs, st, k, es, xs, false, 0, 0, false); close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k); } @*/
     return false;
   }
   //@ open [1/2]msg_head(b, hs, n, ps, lens);
   //@ uints_nth_limits((unsigned int *)(b + MESSAGING_HEADER_SIZE + n * sizeof(void *)), j);
   uint32 block_length = self->block_lengths_[self->blocks_read_];
   if (block_length >= (uint32)MESSAGING_ENCODING_MAX_SIZE) {
-    /*@ { close [1/2]msg_head(b, hs, n, ps, lens); close ipc_own(self, fb, proc, b, eb, cap, bs, st, k, es, xs, false, 0, 0, false); close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k); } @*/
+    /*@ { close [1/2]msg_head(b, hs, n, ps, lens); close ipc_own(self, fb, proc, old, cur, b, eb, cap, bs, st, k, es, xs, false, 0, 0, false); close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k); } @*/
     return false;
   }
   *data = self->block_data_[self->blocks_read_];
@@ -1808,10 +2011,10 @@ bool MessageDecoder_read_block(MessageDecoder *self, uint8 **data, word *length)
     open enc_kinds(_, _, _, _, _, _);
     close enc_kinds(true, fb, b + msg_offset(n), hs, bs, ks);
     if (proc == 0) {
-      close ipc_own(self, fb, proc, b, eb, cap, bs, st, k, es, xs, false, 0, 0, false);
+      close ipc_own(self, fb, proc, old, cur, b, eb, cap, bs, st, k, es, xs, false, 0, 0, false);
       close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k);
     } else {
-      close ipc_own(self, fb, proc, b, eb, cap, bs, st, k, es, xs, true, nth(j, ps), nth(j, lens), nth(j, ks));
+      close ipc_own(self, fb, proc, old, cur, b, eb, cap, bs, st, k, es, xs, true, nth(j, ps), nth(j, lens), nth(j, ks));
       close dec_out(self, fb, proc, ids, fmt, b, bs, cap, old, cur, nth(j, ps), nth(j, lens), nth(j, ks), c, st, k);
     }
   }
@@ -1893,11 +2096,11 @@ uint64 MessageDecoder_read_cardinal_64(MessageDecoder *self)
 
 // C++: src/messaging.cc toit::MessageDecoder::register_external
 void MessageDecoder_register_external(MessageDecoder *self, HeapObject *object, word length)
-//@ requires dec_pend(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st, ?k, object) &*& mem((void *)object, old) == false;
-//@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, cons((void *)object, cur), c, st, k + 1);
+//@ requires dec_pend(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st, ?k, object, ?p, ?l, ?str) &*& mem((void *)object, old) == false &*& mem((void *)object, map(lent_ref, cur)) == false;
+//@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, cons(lent_obj(object, p, l, str), cur), c, st, k + 1);
 {
-  //@ open dec_pend(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k, object);
-  //@ open dec_out(self, fb, proc, ids, fmt, b, bs, cap, old, cur, ?p, ?l, ?str, c, st, k);
+  //@ open dec_pend(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st, k, object, p, l, str);
+  //@ open dec_out(self, fb, proc, ids, fmt, b, bs, cap, old, cur, p, l, str, c, st, k);
   // ASSERT(!MessageDecoder_decoding_tison(self)): release build, not evaluated.
   unsigned int index = (unsigned int)MessageDecoder_externals_count(self);
   if ((unsigned long)index >= ((sizeof((self->externals_)) / sizeof((*(self->externals_)))) / (size_t)!((sizeof((self->externals_)) % sizeof((*(self->externals_)))) != 0))) {
@@ -1909,7 +2112,7 @@ void MessageDecoder_register_external(MessageDecoder *self, HeapObject *object, 
   /*@
   {
     // Block k is lent to the object: entry k of the table.
-    open ipc_own(self, fb, proc, b, ?eb, cap, bs, st, k, ?es, ?ls, true, p, l, str);
+    open ipc_own(self, fb, proc, old, cur, b, ?eb, cap, bs, st, k, ?es, ?ls, true, p, l, str);
     assert [1/2]msg_head(b, _, _, ?ps, ?lens) &*& enc_kinds(_, _, _, _, _, ?ks);
     msg_head_length(b);
     lent_snoc(take(k, ps), take(k, es), take(k, ls), nth(k, ps), object, length);
@@ -1918,23 +2121,20 @@ void MessageDecoder_register_external(MessageDecoder *self, HeapObject *object, 
     take_snoc(ks, k);
     take_update(es, k, some((void *)object));
     take_update(ls, k, some(length));
-    close ipc_own(self, fb, proc, b, eb, cap, bs, st, k + 1, update(k, some((void *)object), es), update(k, some(length), ls), false, 0, 0, false);
-    // The entry is new: the decoder allocated the object (not one of old).
-    ext_new_cons(take(k, es), old, cur, object);
-    forall_append(take(k, es), cons(some((void *)object), nil), (ext_new)(old, cons((void *)object, cur)));
+    close ipc_own(self, fb, proc, old, cons(lent_obj(object, p, l, str), cur), b, eb, cap, bs, st, k + 1, update(k, some((void *)object), es), update(k, some(length), ls), false, 0, 0, false);
   }
   @*/
-  //@ close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cons((void *)object, cur), c, st, k + 1);
+  //@ close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cons(lent_obj(object, p, l, str), cur), c, st, k + 1);
 }
 
 // C++: src/messaging.cc toit::MessageDecoder::decode_string
 Object *MessageDecoder_decode_string(MessageDecoder *self, bool inlined)
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& proc != 0 &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              (inlined ? at_state(fmt, bs, c, cap, k, m_card(true, 0, 0)) == true : at_block(fmt, bs, c, k, true) == true) &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 {
   //@ grows_refl(objs, H);
@@ -1986,8 +2186,8 @@ Object *MessageDecoder_decode_string(MessageDecoder *self, bool inlined)
     //@ close dec_out(self, fb, proc, ids, fmt, b, bs, cap, old, cur, data, length, true, c, st0, k);
     //@ open allocated(objs, H, proc, result, ?objs1, ?H1);
     //@ same_alloc(objs, cur, H, objs, H, result, objs1, H1);
-    //@ if (result != 0) not_mem_subset(result, old, objs);
-    //@ if (result != 0) { grows_alloc(objs, H, result, H1); close dec_pend(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st0, k, result); } else close dec_af(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st0, k, true);
+    //@ if (result != 0) { not_mem_subset(result, old, objs); ro_obj_process(proc, result); }
+    //@ if (result != 0) { grows_alloc(objs, H, result, H1); close dec_pend(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st0, k, result, data, length, true); } else close dec_af(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st0, k, true);
     if (result != 0) {
       MessageDecoder_register_external(self, result, length + 1);
     }
@@ -2002,10 +2202,10 @@ Object *MessageDecoder_decode_string(MessageDecoder *self, bool inlined)
 Object *MessageDecoder_decode_byte_array(MessageDecoder *self, bool inlined)
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& proc != 0 &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              (inlined ? at_state(fmt, bs, c, cap, k, m_card(true, 0, 0)) == true : at_block(fmt, bs, c, k, false) == true) &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 {
   //@ grows_refl(objs, H);
@@ -2061,8 +2261,8 @@ Object *MessageDecoder_decode_byte_array(MessageDecoder *self, bool inlined)
     //@ close dec_out(self, fb, proc, ids, fmt, b, bs, cap, old, cur, data, length, false, c, st0, k);
     //@ open allocated(objs, H, proc, result, ?objs1, ?H1);
     //@ same_alloc(objs, cur, H, objs, H, result, objs1, H1);
-    //@ if (result != 0) not_mem_subset(result, old, objs);
-    //@ if (result != 0) { grows_alloc(objs, H, result, H1); close dec_pend(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st0, k, result); } else close dec_af(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st0, k, true);
+    //@ if (result != 0) { not_mem_subset(result, old, objs); ro_obj_process(proc, result); }
+    //@ if (result != 0) { grows_alloc(objs, H, result, H1); close dec_pend(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st0, k, result, data, length, false); } else close dec_af(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, st0, k, true);
     if (result != 0) {
       MessageDecoder_register_external(self, result, length);
     }
@@ -2077,10 +2277,10 @@ Object *MessageDecoder_decode_byte_array(MessageDecoder *self, bool inlined)
 Object *MessageDecoder_decode_double(MessageDecoder *self)
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              at_state(fmt, bs, c, cap, k, m_raw(8)) == true &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, k) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap &*& at_state(fmt, bs, c2, cap, k, m_tag) == true : true); @*/
 {
   //@ grows_refl(objs, H);
@@ -2108,10 +2308,10 @@ Object *MessageDecoder_decode_double(MessageDecoder *self)
 Object *MessageDecoder_decode_large_integer(MessageDecoder *self)
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              at_state(fmt, bs, c, cap, k, m_raw(8)) == true &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, k) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap &*& at_state(fmt, bs, c2, cap, k, m_tag) == true : true); @*/
 {
   //@ grows_refl(objs, H);
@@ -2130,10 +2330,10 @@ Object *MessageDecoder_decode_large_integer(MessageDecoder *self)
 // C++: src/messaging.cc toit::MessageDecoder::decode_integer
 Object *MessageDecoder_decode_integer(MessageDecoder *self, int64 value)
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& not_failed(fmt, proc, st0) == true &*&
-             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c, ?st, k) &*& [fp]process(proc, prog, ids) &*&
             heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur, (lent_in)(objs2, H2)) == true &*&
             (st == st0 || st == MessageDecoder_DECODE_ALLOCATION_FAILED) &*&
             (smi_range(value) ? is_smi_w((uword)result) == true &*& smi_val((uword)result) == value : true); @*/
 {
@@ -2160,10 +2360,10 @@ Object *MessageDecoder_decode_array(MessageDecoder *self)
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& proc != 0 &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              at_state(fmt, bs, c, cap, k, m_card(false, 0, 0)) == true &*&
              [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_DECODING_MAX_NESTING &*&
-             heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> n &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 {
   //@ grows_refl(objs, H);
@@ -2192,11 +2392,12 @@ Object *MessageDecoder_decode_array(MessageDecoder *self)
                 (sti == MessageDecoder_DECODE_SUCCESS ? at_state(fmt, bs, ci, cap, ki, m_tag) == true : length == 0) &*&
                 [fp]process(proc, prog, ids) &*& self->nesting_ |-> n &*& 0 <= i &*&
                 heap(?objsi, ?Hi) &*& grows(objs, H, objsi, Hi) == true &*& mem(result, objsi) == true &*&
-                forall(objs, (same_obj)(H, Hi)) == true &*& subset(curi, objsi) == true &*& mem(result, objs) == false &*&
+                forall(objs, (same_obj)(H, Hi)) == true &*& forall(curi, (lent_in)(objsi, Hi)) == true &*& mem(result, objs) == false &*&
                 has_tag(Hi, result, ARRAY_TAG) == true &*& o_len(Hi(result)) == length; @*/
   {
     //@ subset_trans(old, objs, objsi);
     Object *inner = MessageDecoder_decode_any(self);
+    //@ assert dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?curl, _, _, _);
     //@ assert heap(?objs3, ?H3);
     //@ grows_trans(objs, H, objsi, Hi, objs3, H3);
     //@ same_obj_trans(objs, H, objsi, Hi, H3);
@@ -2207,6 +2408,7 @@ Object *MessageDecoder_decode_array(MessageDecoder *self)
     Array_at_put__word_Objectp(result, i, inner);
     //@ assert heap(objs3, ?H4);
     //@ put_step(objs, H, objs3, H3, H4, result);
+    //@ lents_grow(curl, objs3, H3, objs3, H4);
     //@ same_write(objs, H, H3, H4, result);
   }
   return result;
@@ -2217,10 +2419,10 @@ Object *MessageDecoder_decode_map(MessageDecoder *self)
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap &*& proc != 0 &*& st0 == MessageDecoder_DECODE_SUCCESS &*&
              at_state(fmt, bs, c, cap, k, m_card(false, 0, 0)) == true &*&
              [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_DECODING_MAX_NESTING &*&
-             heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> n &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 {
   //@ grows_refl(objs, H);
@@ -2249,19 +2451,23 @@ Object *MessageDecoder_decode_map(MessageDecoder *self)
     Instance_at_put__word_Smip(result, Instance_MAP_SIZE_INDEX, Smi_from(0));
     //@ assert heap(objs1, ?Ha);
     //@ put_step(objs, H, objs1, H1, Ha, result);
+    //@ lents_grow(cur, objs1, H1, objs1, Ha);
     //@ same_write(objs, H, H1, Ha, result);
     Instance_at_put__word_Smip(result, Instance_MAP_SPACES_LEFT_INDEX, Smi_from(0));
     //@ assert heap(objs1, ?Hb);
     //@ put_step(objs, H, objs1, Ha, Hb, result);
+    //@ lents_grow(cur, objs1, Ha, objs1, Hb);
     //@ same_write(objs, H, Ha, Hb, result);
     //@ open dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c1, st1, k);
     Instance_at_put__word_Objectp(result, Instance_MAP_INDEX_INDEX, Program_null_object(self->program_));
     //@ assert heap(objs1, ?Hc);
     //@ put_step(objs, H, objs1, Hb, Hc, result);
+    //@ lents_grow(cur, objs1, Hb, objs1, Hc);
     //@ same_write(objs, H, Hb, Hc, result);
     Instance_at_put__word_Objectp(result, Instance_MAP_BACKING_INDEX, Program_null_object(self->program_));
     //@ assert heap(objs1, ?Hd);
     //@ put_step(objs, H, objs1, Hc, Hd, result);
+    //@ lents_grow(cur, objs1, Hc, objs1, Hd);
     //@ same_write(objs, H, Hc, Hd, result);
     //@ close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c1, st1, k);
     return result;
@@ -2288,10 +2494,12 @@ Object *MessageDecoder_decode_map(MessageDecoder *self)
   Instance_at_put__word_Objectp(backing, Instance_LIST_ARRAY_INDEX, array);
   //@ assert heap(objs2b, ?H2c);
   //@ put_step(objs, H, objs2b, H2b, H2c, backing);
+  //@ lents_grow(cur, objs2b, H2b, objs2b, H2c);
   //@ same_write(objs, H, H2b, H2c, backing);
   Instance_at_put__word_Smip(backing, Instance_LIST_SIZE_INDEX, Smi_from(size * 2));
   //@ assert heap(objs2b, ?H2d);
   //@ put_step(objs, H, objs2b, H2c, H2d, backing);
+  //@ lents_grow(cur, objs2b, H2c, objs2b, H2d);
   //@ same_write(objs, H, H2c, H2d, backing);
   //@ grows_trans(objs2b, H2b, objs2b, H2c, objs2b, H2d);
   //@ grows_keeps(objs2b, H2b, objs2b, H2d, array);
@@ -2301,13 +2509,14 @@ Object *MessageDecoder_decode_map(MessageDecoder *self)
                 (sti == MessageDecoder_DECODE_SUCCESS ? at_state(fmt, bs, ci, cap, ki, m_tag) == true : size == 0) &*&
                 [fp]process(proc, prog, ids) &*& self->nesting_ |-> n &*& 0 <= i &*&
                 heap(?objsi, ?Hi) &*& grows(objs, H, objsi, Hi) == true &*&
-                forall(objs, (same_obj)(H, Hi)) == true &*& subset(curi, objsi) == true &*& mem(array, objs) == false &*& mem(result, objs) == false &*&
+                forall(objs, (same_obj)(H, Hi)) == true &*& forall(curi, (lent_in)(objsi, Hi)) == true &*& mem(array, objs) == false &*& mem(result, objs) == false &*&
                 mem(array, objsi) == true &*& has_tag(Hi, array, ARRAY_TAG) == true &*& o_len(Hi(array)) == size * 2 &*&
                 mem(backing, objsi) == true &*& has_tag(Hi, backing, INSTANCE_TAG) == true &*& o_len(Hi(backing)) == lfields &*&
                 mem(result, objsi) == true &*& has_tag(Hi, result, INSTANCE_TAG) == true &*& o_len(Hi(result)) == fields; @*/
   {
     //@ subset_trans(old, objs, objsi);
     Object *inner = MessageDecoder_decode_any(self);
+    //@ assert dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?curl, _, _, _);
     //@ assert heap(?objs3, ?H3);
     //@ grows_trans(objs, H, objsi, Hi, objs3, H3);
     //@ same_obj_trans(objs, H, objsi, Hi, H3);
@@ -2320,28 +2529,33 @@ Object *MessageDecoder_decode_map(MessageDecoder *self)
     Array_at_put__word_Objectp(array, i, inner);
     //@ assert heap(objs3, ?H4);
     //@ put_step(objs, H, objs3, H3, H4, array);
+    //@ lents_grow(curl, objs3, H3, objs3, H4);
     //@ same_write(objs, H, H3, H4, array);
     //@ grows_keeps(objs3, H3, objs3, H4, backing);
     //@ grows_keeps(objs3, H3, objs3, H4, result);
   }
-  //@ assert heap(?objs5, ?H5);
+  //@ assert heap(?objs5, ?H5) &*& dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur5, _, _, _);
   Instance_at_put__word_Smip(result, Instance_MAP_SIZE_INDEX, Smi_from(size));
   //@ assert heap(objs5, ?He);
   //@ put_step(objs, H, objs5, H5, He, result);
+  //@ lents_grow(cur5, objs5, H5, objs5, He);
   //@ same_write(objs, H, H5, He, result);
   Instance_at_put__word_Smip(result, Instance_MAP_SPACES_LEFT_INDEX, Smi_from(0));
   //@ assert heap(objs5, ?Hf);
   //@ put_step(objs, H, objs5, He, Hf, result);
+  //@ lents_grow(cur5, objs5, He, objs5, Hf);
   //@ same_write(objs, H, He, Hf, result);
   //@ open dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur6, ?c6, ?st6, ?k6);
   Instance_at_put__word_Objectp(result, Instance_MAP_INDEX_INDEX, Program_null_object(self->program_));
   //@ close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur6, c6, st6, k6);
   //@ assert heap(objs5, ?Hg);
   //@ put_step(objs, H, objs5, Hf, Hg, result);
+  //@ lents_grow(cur5, objs5, Hf, objs5, Hg);
   //@ same_write(objs, H, Hf, Hg, result);
   Instance_at_put__word_Objectp(result, Instance_MAP_BACKING_INDEX, backing);
   //@ assert heap(objs5, ?Hh);
   //@ put_step(objs, H, objs5, Hg, Hh, result);
+  //@ lents_grow(cur5, objs5, Hg, objs5, Hh);
   //@ same_write(objs, H, Hg, Hh, result);
   return result;
 }
@@ -2351,10 +2565,10 @@ Object *MessageDecoder_decode_any(MessageDecoder *self)
 /*@ requires dec(self, ?fb, ?proc, ?ids, ?fmt, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st0, ?k) &*& c <= cap + 8 &*& proc != 0 &*& not_failed(fmt, proc, st0) == true &*&
              (st0 == MessageDecoder_DECODE_SUCCESS ? at_state(fmt, bs, c, cap, k, m_tag) == true : c >= cap) &*&
              [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> ?n &*& 0 <= n &*& n <= MESSAGING_DECODING_MAX_NESTING &*&
-             heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, fmt, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> n &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 <= cap + 1 &*& at_state(fmt, bs, c2, cap, k2, m_tag) == true : true); @*/
 {
   NestingTracker tracking;
@@ -2509,10 +2723,10 @@ Object *MessageDecoder_decode_any(MessageDecoder *self)
 // C++: src/messaging.cc toit::TisonDecoder::decode
 Object *TisonDecoder_decode(TisonDecoder *self)
 /*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_TISON, ?b, ?bs, ?cap, ?old, ?cur, 0, MessageDecoder_DECODE_SUCCESS, ?k) &*& proc != 0 &*&
-             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true; @*/
+             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true; @*/
 /*@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_TISON, b, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> 0 &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             (st == MessageDecoder_DECODE_SUCCESS ? c2 == cap : true); @*/
 {
   //@ grows_refl(objs, H);
@@ -2544,10 +2758,10 @@ Object *TisonDecoder_decode(TisonDecoder *self)
 Object *MessageDecoder_decode(MessageDecoder *self)
 /*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?m, ?bs, ?cap, ?old, ?cur, 0, ?st0, 0) &*& proc != 0 &*&
              not_failed(MESSAGE_FORMAT_IPC, proc, st0) == true &*& (st0 == MessageDecoder_DECODE_SUCCESS || cap == 0) &*&
-             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& subset(cur, objs) == true &*& [1/2]msg_head(m, ?hs, ?n, ?ps, ?ls); @*/
+             [?fp]process(proc, ?prog, ids) &*& self->nesting_ |-> 0 &*& heap(?objs, ?H) &*& subset(old, objs) == true &*& forall(cur, (lent_in)(objs, H)) == true &*& [1/2]msg_head(m, ?hs, ?n, ?ps, ?ls); @*/
 /*@ ensures dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, bs, cap, old, ?cur2, ?c2, ?st, ?k2) &*& [fp]process(proc, prog, ids) &*&
             self->nesting_ |-> 0 &*& heap(?objs2, ?H2) &*& grows(objs, H, objs2, H2) == true &*& good(objs2, result) == true &*&
-            forall(objs, (same_obj)(H, H2)) == true &*& subset(cur2, objs2) == true &*&
+            forall(objs, (same_obj)(H, H2)) == true &*& forall(cur2, (lent_in)(objs2, H2)) == true &*&
             [1/2]msg_head(m, hs, n, ps, ls) &*& (st == MessageDecoder_DECODE_ALLOCATION_FAILED || st == MessageDecoder_DECODE_MALFORMED_INPUT || k2 == n); @*/
 {
   //@ dec_facts(self);
@@ -2560,12 +2774,12 @@ Object *MessageDecoder_decode(MessageDecoder *self)
   }
   //@ open dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, bs, cap, old, ?cur1, ?c1, ?st1, ?k1);
   //@ assert self->buffer_ |-> ?eb &*& pointers_(self->externals_, _, ?es) &*& intptrs_(self->externals_sizes_, _, ?xs);
-  //@ open ipc_own(self, fb, proc, m, eb, cap, bs, st1, k1, es, xs, false, 0, 0, false);
+  //@ open ipc_own(self, fb, proc, old, cur1, m, eb, cap, bs, st1, k1, es, xs, false, 0, 0, false);
   if (self->blocks_read_ != self->block_count_) {
-    /*@ { close ipc_own(self, fb, proc, m, eb, cap, bs, st1, k1, es, xs, false, 0, 0, false); close dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, bs, cap, old, cur1, c1, st1, k1); } @*/
+    /*@ { close ipc_own(self, fb, proc, old, cur1, m, eb, cap, bs, st1, k1, es, xs, false, 0, 0, false); close dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, bs, cap, old, cur1, c1, st1, k1); } @*/
     return MessageDecoder_mark_malformed(self);
   }
-  //@ close ipc_own(self, fb, proc, m, eb, cap, bs, st1, k1, es, xs, false, 0, 0, false);
+  //@ close ipc_own(self, fb, proc, old, cur1, m, eb, cap, bs, st1, k1, es, xs, false, 0, 0, false);
   //@ close dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, m, bs, cap, old, cur1, c1, st1, k1);
   return result;
 }
@@ -2588,12 +2802,12 @@ bool MessageDecoder_decode_external_data(MessageDecoder *self, void **data, word
   if (tag == (int)TAG_BYTE_ARRAY || tag == (int)TAG_STRING) {
     uint8 *block;
     //@ open dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c0, st0, k);
-    //@ open ipc_own(self, fb, proc, b, ?eb1, cap, bs, st0, k, ?es1, ?xs1, false, 0, 0, false);
+    //@ open ipc_own(self, fb, proc, old, cur, b, ?eb1, cap, bs, st0, k, ?es1, ?xs1, false, 0, 0, false);
     if (self->block_count_ != 1) {
-      /*@ { close ipc_own(self, fb, proc, b, eb1, cap, bs, st0, k, es1, xs1, false, 0, 0, false); close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c0, st0, k); } @*/
+      /*@ { close ipc_own(self, fb, proc, old, cur, b, eb1, cap, bs, st0, k, es1, xs1, false, 0, 0, false); close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c0, st0, k); } @*/
       return false;
     }
-    //@ close ipc_own(self, fb, proc, b, eb1, cap, bs, st0, k, es1, xs1, false, 0, 0, false);
+    //@ close ipc_own(self, fb, proc, old, cur, b, eb1, cap, bs, st0, k, es1, xs1, false, 0, 0, false);
     //@ close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c0, st0, k);
     if (!MessageDecoder_read_block(self, &block, length)) {
       return false;
@@ -2603,12 +2817,12 @@ bool MessageDecoder_decode_external_data(MessageDecoder *self, void **data, word
     return true;
   }
   //@ open dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c0, st0, k);
-  //@ open ipc_own(self, fb, proc, b, ?eb2, cap, bs, st0, k, ?es2, ?xs2, false, 0, 0, false);
+  //@ open ipc_own(self, fb, proc, old, cur, b, ?eb2, cap, bs, st0, k, ?es2, ?xs2, false, 0, 0, false);
   if (self->block_count_ != 0) {
-    /*@ { close ipc_own(self, fb, proc, b, eb2, cap, bs, st0, k, es2, xs2, false, 0, 0, false); close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c0, st0, k); } @*/
+    /*@ { close ipc_own(self, fb, proc, old, cur, b, eb2, cap, bs, st0, k, es2, xs2, false, 0, 0, false); close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c0, st0, k); } @*/
     return false;
   }
-  //@ close ipc_own(self, fb, proc, b, eb2, cap, bs, st0, k, es2, xs2, false, 0, 0, false);
+  //@ close ipc_own(self, fb, proc, old, cur, b, eb2, cap, bs, st0, k, es2, xs2, false, 0, 0, false);
   //@ close dec(self, fb, proc, ids, fmt, b, bs, cap, old, cur, c0, st0, k);
   if (tag == (int)TAG_BYTE_ARRAY_INLINE) {
     word cardinal = /*@truncating@*/(word)MessageDecoder_read_cardinal(self);
@@ -2838,14 +3052,14 @@ void MessageDecoder_read_header(MessageDecoder *self, uint8 *message)
             pointers_(self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, es) &*& intptrs_(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS, xs) &*&
             [fb]uchars(eb, cap, ?bs) &*& 0 <= cap &*& cap <= MESSAGING_ENCODING_MAX_SIZE &*&
             (st == MessageDecoder_DECODE_SUCCESS || st == MessageDecoder_DECODE_MALFORMED_INPUT && cap == 0) &*&
-            ipc_own(self, fb, proc, message, eb, cap, bs, st, 0, es, xs, false, 0, 0, false); @*/
+            ipc_own(self, fb, proc, nil, nil, message, eb, cap, bs, st, 0, es, xs, false, 0, 0, false); @*/
 {
   //@ open [1/2]msg_head(message, hs, hn, ps, ls);
   uint32 *header = (uint32 *)message;
   uint32 size = header[0];
   uint32 count = header[1];
   //@ close [1/2]msg_head(message, hs, hn, ps, ls);
-  //@ if (proc != 0) close lent(nil, nil, nil, nil, nil);
+  //@ if (proc != 0) close lent(nil, nil, nil, nil, nil, nil, nil);
   //@ msg_head_length(message);
   //@ msg_blocks_length(ps);
   if (count > (uint32)MESSAGING_ENCODING_MAX_EXTERNALS || size > (uint32)MESSAGING_ENCODING_MAX_SIZE) {
@@ -2854,7 +3068,7 @@ void MessageDecoder_read_header(MessageDecoder *self, uint8 *message)
     {
       close [fb]uchars(0, 0, nil);
       close enc_kinds(false, fb, message + msg_offset(hn), hs, nil, mkinds(m_tag, bs0));
-      close ipc_own(self, fb, proc, message, 0, 0, nil, MessageDecoder_DECODE_MALFORMED_INPUT, 0, es, xs, false, 0, 0, false);
+      close ipc_own(self, fb, proc, nil, nil, message, 0, 0, nil, MessageDecoder_DECODE_MALFORMED_INPUT, 0, es, xs, false, 0, 0, false);
     }
     @*/
     return;
@@ -2865,7 +3079,7 @@ void MessageDecoder_read_header(MessageDecoder *self, uint8 *message)
   self->buffer_ = message + messaging_encoding_offset((uword)count);
   self->size_ = (word)size;
   //@ close enc_kinds(true, fb, message + msg_offset(hn), hs, bs0, mkinds(m_tag, bs0));
-  //@ close ipc_own(self, fb, proc, message, message + msg_offset(hn), hs, bs0, MessageDecoder_DECODE_SUCCESS, 0, es, xs, false, 0, 0, false);
+  //@ close ipc_own(self, fb, proc, nil, nil, message, message + msg_offset(hn), hs, bs0, MessageDecoder_DECODE_SUCCESS, 0, es, xs, false, 0, 0, false);
 }
 
 // C++: src/messaging.cc toit::MessageDecoder::register_external_allocations
@@ -2882,52 +3096,90 @@ ExternalAdmission MessageDecoder_register_external_allocations(MessageDecoder *s
   }
 }
 
+// C++: src/objects.h toit::HeapObject::_set_header
+void HeapObject__set_header(HeapObject *self, Smi *header)
+//@ requires header(self, _) &*& header_ok((uword)header) == true;
+//@ ensures header(self, (uword)header);
+{
+  //@ open header(self, _);
+  HeapObject__at_put(self, HEADER_OFFSET, header);
+  //@ close header(self, (uword)header);
+}
+
+// C++: src/objects.h toit::HeapObject::clear_has_active_finalizer
+void HeapObject_clear_has_active_finalizer(HeapObject *self)
+//@ requires header(self, ?hw);
+//@ ensures header(self, hw + (active_flag(hw) ? -32 : 0));
+{
+  // ASSERT(!HeapObject_has_forwarding_address(self)): release build, not evaluated.
+  //@ open header(self, hw);
+  //@ close header(self, hw);
+  //@ div_rem_nonneg(hw, 2);
+  word header_word = Smi_value__Smip(HeapObject_header(self));
+  //@ finalizer_masks(header_word);
+  //@ shiftleft_def(1, N4);
+  header_word &= (word)~(1 << HeapObject_FINALIZER_BIT_OFFSET);
+  HeapObject__set_header(self, Smi_from(header_word));
+}
+
 // C++: src/messaging.cc toit::MessageDecoder::remove_disposing_finalizers
 void MessageDecoder_remove_disposing_finalizers(MessageDecoder *self)
-/*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st, ?k) &*& proc != 0 &*& heap(?objs, ?H) &*& subset(cur, objs) == true; @*/
-/*@ ensures dec_back(self, fb, b) &*& heap(objs, ?H2) &*& forall(objs, (kept_class)(H, H2)) == true &*& forall(old, (same_obj)(H, H2)) == true; @*/
+/*@ requires dec(self, ?fb, ?proc, ?ids, MESSAGE_FORMAT_IPC, ?b, ?bs, ?cap, ?old, ?cur, ?c, ?st, ?k) &*& proc != 0 &*& heap(?objs, ?H) &*& forall(cur, (lent_in)(objs, H)) == true &*&
+             // The heap before the decode: a part of this one that refers to nothing else.
+             subset(old, objs) == true &*& distinct(old) == true &*& forall(old, (closed_obj)(old, H)) == true; @*/
+/*@ ensures dec_back(self, fb, b) &*& heap(old, H); @*/
 {
   //@ open dec(self, fb, proc, ids, MESSAGE_FORMAT_IPC, b, bs, cap, old, cur, c, st, k);
   //@ assert self->buffer_ |-> ?eb &*& pointers_(self->externals_, _, ?es) &*& intptrs_(self->externals_sizes_, _, ?ls);
-  //@ open ipc_own(self, fb, proc, b, eb, cap, bs, st, k, es, ls, false, 0, 0, false);
+  //@ open ipc_own(self, fb, proc, old, cur, b, eb, cap, bs, st, k, es, ls, false, 0, 0, false);
   //@ assert [1/2]msg_head(b, ?hs, ?hn, ?ps, ?lens) &*& self->blocks_read_ |-> ?j &*& enc_kinds(_, _, _, _, _, ?ks);
   //@ msg_head_length(b);
   //@ pointers__length((void **)self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS);
   //@ intptrs__length(self->externals_sizes_, MESSAGING_ENCODING_MAX_EXTERNALS);
   //@ close msg_blocks(nil, nil, nil);
-  //@ kept_class_refl(objs, H);
-  //@ same_refl(old, H);
   //@ lent_some(take(k, ps), take(k, es), take(k, ls));
+  //@ lent_out(take(k, ps), take(k, es), take(k, ls), objs, H);
+  //@ heap_shrink(old);
   //@ pointers__take((void **)self->externals_, MESSAGING_ENCODING_MAX_EXTERNALS, k);
   //@ list<void *> ws = map(the, take(k, es));
   // ASSERT(!MessageDecoder_decoding_tison(self)): release build, not evaluated.
   for (unsigned int i = 0; (uword)i < MessageDecoder_externals_count(self); i++)
   /*@ invariant self->externals_count_ |-> k &*& pointers(self->externals_, k, ws) &*& 0 <= i &*& i <= k &*&
-                msg_blocks(take(i, ps), take(i, lens), take(i, ks)) &*& lent(drop(i, take(k, ps)), drop(i, take(k, lens)), drop(i, take(k, ks)), drop(i, take(k, es)), drop(i, take(k, ls))) &*&
-                heap(objs, ?Hi) &*& forall(objs, (kept_class)(H, Hi)) == true &*&
-                forall(old, (same_obj)(H, Hi)) == true &*& forall(take(k, es), (ext_new)(old, cur)) == true; @*/
+                msg_blocks(take(i, ps), take(i, lens), take(i, ks)) &*& lent(old, cur, drop(i, take(k, ps)), drop(i, take(k, lens)), drop(i, take(k, ks)), drop(i, take(k, es)), drop(i, take(k, ls))) &*&
+                heap(old, H) &*& foreach(?garbage, heap_obj(objs, H)) &*& forall(drop(i, take(k, es)), (some_in)(garbage)) == true; @*/
   {
     //@ lent_head(ps, lens, ks, es, ls, i, k);
-    //@ open lent(drop(i, take(k, ps)), _, _, drop(i, take(k, es)), drop(i, take(k, ls)));
+    //@ open lent(old, cur, drop(i, take(k, ps)), _, _, drop(i, take(k, es)), drop(i, take(k, ls)));
     //@ nth_map_(the, take(k, es), i);
     //@ void *o = the(nth(i, es));
-    //@ mem_nth(i, take(k, es));
-    //@ forall_mem(nth(i, take(k, es)), take(k, es), (ext_new)(old, cur));
     //@ switch (nth(i, es)) { case none: case some(x): }
-    //@ mem_subset(o, cur, objs);
-    //@ heap_facts(o);
-    //@ heap_open(o);
-    HeapObject_clear_has_active_finalizer(self->externals_[i]);
-    /*@
-    if (active_flag(o_hw(Hi(o)))) {
-      finish_flag_clear(objs, Hi, o);
-      kept_class_clear(objs, Hi, o);
-      kept_class_trans(objs, H, Hi, change_flag(Hi, o, -32));
-      same_write(old, H, Hi, change_flag(Hi, o, -32), o);
+    //@ foreach_remove(o, garbage);
+    //@ some_in_remove(drop(i + 1, take(k, es)), garbage, o);
+    HeapObject *object = self->externals_[i];
+    //@ forall_mem(lent_obj(o, nth(i, ps), nth(i, lens), nth(i, ks)), cur, (lent_in)(objs, H));
+    //@ bool str = nth(i, ks);
+    //@ solo_heap(o, old, objs, H);
+    if (is_byte_array(object)) {
+      //@ solo_back(o, old, H);
+      //@ open heap_obj(cons(o, nil), H)(o);
+      //@ lent_open(o, nth(i, ps), nth(i, lens), str, objs, H);
+      //@ open lent_words(o, str);
+      ByteArray_disown_external_memory(ByteArray_cast(object));
+      //@ close disowned(o, str);
     } else {
-      heap_close(o);
+      //@ solo_back(o, old, H);
+      //@ open heap_obj(cons(o, nil), H)(o);
+      //@ lent_open(o, nth(i, ps), nth(i, lens), str, objs, H);
+      //@ open lent_words(o, str);
+      String_disown_external_memory(String_cast(object));
+      //@ close disowned(o, str);
     }
-    @*/
+    //@ open header(o, ?hw);
+    //@ close header(o, hw);
+    HeapObject_clear_has_active_finalizer(object);
+    //@ cleared_flag(hw);
+    //@ assert header(o, ?hw2);
+    //@ lent_back(o, nth(i, ps), nth(i, lens), str, hw2);
     //@ msg_blocks_snoc(take(i, ps), nth(i, ps));
     //@ take_snoc(ps, i);
     //@ take_snoc(lens, i);
@@ -2938,7 +3190,8 @@ void MessageDecoder_remove_disposing_finalizers(MessageDecoder *self)
     // Every block is the message's again: the ones given back, the one
     // whose allocation failed (if any), the ones not taken; and the
     // encoding (read, or held apart for a refused header).
-    open lent(drop(k, take(k, ps)), _, _, drop(k, take(k, es)), drop(k, take(k, ls)));
+    open lent(old, cur, drop(k, take(k, ps)), _, _, drop(k, take(k, es)), drop(k, take(k, ls)));
+    leak foreach(_, heap_obj(objs, H));
     if (j != k) { drop_nth_cons(ps, k); drop_nth_cons(lens, k); drop_nth_cons(ks, k); close msg_blocks(drop(k, ps), drop(k, lens), drop(k, ks)); }
     msg_blocks_join(take(k, ps), drop(k, ps));
     append_take_drop_n(ps, k);
@@ -3124,6 +3377,7 @@ Object *primitive_main_arguments(Process *process, Object **__args)
   //@ same_refl(objs, H);
   //@ subset_refl(objs);
   //@ grows_class_of_grows(objs, H, objs, H);
+  //@ heap_closed();
   if (!(arguments != 0)) {
     return Program_empty_array(Process_program(process));
   }
@@ -3134,20 +3388,17 @@ Object *primitive_main_arguments(Process *process, Object **__args)
   //@ dec_rebase(&decoder, objs);
   Object *decoded = MessageDecoder_decode(&decoder);
   //@ assert heap(?objs1, ?H1);
+  //@ closed_same(objs, objs, H, H1);
   //@ if (mem(decoded, objs1)) heap_facts(decoded);
   if (MessageDecoder_allocation_failed(&decoder)) {
     MessageDecoder_remove_disposing_finalizers(&decoder);
-    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
-    //@ assert heap(objs1, ?Hb);
-    //@ same_trans(objs, H, H1, Hb);
+    //@ receive_give_back(&decoder, arguments, objs, H, H1);
     //@ open dec_fields(&decoder);
     return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
   if (MessageDecoder_malformed_input(&decoder)) {
     MessageDecoder_remove_disposing_finalizers(&decoder);
-    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
-    //@ assert heap(objs1, ?Hb);
-    //@ same_trans(objs, H, H1, Hb);
+    //@ receive_give_back(&decoder, arguments, objs, H, H1);
     //@ open dec_fields(&decoder);
     Process_clear_main_arguments(process);
     MessageDecoder_deallocate(arguments);
@@ -3156,17 +3407,13 @@ Object *primitive_main_arguments(Process *process, Object **__args)
   ExternalAdmission admission = MessageDecoder_register_external_allocations(&decoder);
   if ((int)admission == (int)EXTERNALS_NO_ROOM) {
     MessageDecoder_remove_disposing_finalizers(&decoder);
-    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
-    //@ assert heap(objs1, ?Hb);
-    //@ same_trans(objs, H, H1, Hb);
+    //@ receive_give_back(&decoder, arguments, objs, H, H1);
     //@ open dec_fields(&decoder);
     return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
   if ((int)admission == (int)EXTERNALS_NEVER_FIT) {
     MessageDecoder_remove_disposing_finalizers(&decoder);
-    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
-    //@ assert heap(objs1, ?Hb);
-    //@ same_trans(objs, H, H1, Hb);
+    //@ receive_give_back(&decoder, arguments, objs, H, H1);
     //@ open dec_fields(&decoder);
     Process_clear_main_arguments(process);
     MessageDecoder_deallocate(arguments);
@@ -3201,6 +3448,7 @@ Object *primitive_spawn_arguments(Process *process, Object **__args)
   //@ same_refl(objs, H);
   //@ subset_refl(objs);
   //@ grows_class_of_grows(objs, H, objs, H);
+  //@ heap_closed();
   if (!(arguments != 0)) {
     return Program_empty_array(Process_program(process));
   }
@@ -3211,20 +3459,17 @@ Object *primitive_spawn_arguments(Process *process, Object **__args)
   //@ dec_rebase(&decoder, objs);
   Object *decoded = MessageDecoder_decode(&decoder);
   //@ assert heap(?objs1, ?H1);
+  //@ closed_same(objs, objs, H, H1);
   //@ if (mem(decoded, objs1)) heap_facts(decoded);
   if (MessageDecoder_allocation_failed(&decoder)) {
     MessageDecoder_remove_disposing_finalizers(&decoder);
-    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
-    //@ assert heap(objs1, ?Hb);
-    //@ same_trans(objs, H, H1, Hb);
+    //@ receive_give_back(&decoder, arguments, objs, H, H1);
     //@ open dec_fields(&decoder);
     return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
   if (MessageDecoder_malformed_input(&decoder)) {
     MessageDecoder_remove_disposing_finalizers(&decoder);
-    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
-    //@ assert heap(objs1, ?Hb);
-    //@ same_trans(objs, H, H1, Hb);
+    //@ receive_give_back(&decoder, arguments, objs, H, H1);
     //@ open dec_fields(&decoder);
     Process_clear_spawn_arguments(process);
     MessageDecoder_deallocate(arguments);
@@ -3233,17 +3478,13 @@ Object *primitive_spawn_arguments(Process *process, Object **__args)
   ExternalAdmission admission = MessageDecoder_register_external_allocations(&decoder);
   if ((int)admission == (int)EXTERNALS_NO_ROOM) {
     MessageDecoder_remove_disposing_finalizers(&decoder);
-    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
-    //@ assert heap(objs1, ?Hb);
-    //@ same_trans(objs, H, H1, Hb);
+    //@ receive_give_back(&decoder, arguments, objs, H, H1);
     //@ open dec_fields(&decoder);
     return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
   }
   if ((int)admission == (int)EXTERNALS_NEVER_FIT) {
     MessageDecoder_remove_disposing_finalizers(&decoder);
-    //@ receive_give_back(&decoder, arguments, objs, H, objs1, H1);
-    //@ assert heap(objs1, ?Hb);
-    //@ same_trans(objs, H, H1, Hb);
+    //@ receive_give_back(&decoder, arguments, objs, H, H1);
     //@ open dec_fields(&decoder);
     Process_clear_spawn_arguments(process);
     MessageDecoder_deallocate(arguments);
@@ -3363,6 +3604,7 @@ Object *primitive_task_receive_message(Process *process, Object **__args)
   //@ same_refl(objs, H);
   //@ subset_refl(objs);
   //@ grows_class_of_grows(objs, H, objs, H);
+  //@ heap_closed();
   ObjectHeap *heap = Process_object_heap(process);
   if (ObjectHeap_has_finalizer_to_run(heap)) {
     return ObjectHeap_next_finalizer_to_run(heap);
@@ -3404,20 +3646,17 @@ Object *primitive_task_receive_message(Process *process, Object **__args)
     //@ assert heap(?objs1, ?H1);
     //@ grows_trans(objs, H, objsA, HA, objs1, H1);
     //@ same_obj_trans(objs, H, objsA, HA, H1);
+    //@ closed_same(objs, objs, H, H1);
     if (MessageDecoder_allocation_failed(&decoder)) {
       MessageDecoder_remove_disposing_finalizers(&decoder);
-      //@ receive_give_back(&decoder, d, objs, H, objs1, H1);
-      //@ assert heap(objs1, ?Hr);
-      //@ same_trans(objs, H, H1, Hr);
+      //@ receive_give_back(&decoder, d, objs, H, H1);
       //@ open dec_fields(&decoder);
       //@ close queued(message);
       return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
     }
     if (MessageDecoder_malformed_input(&decoder)) {
       MessageDecoder_remove_disposing_finalizers(&decoder);
-      //@ receive_give_back(&decoder, d, objs, H, objs1, H1);
-      //@ assert heap(objs1, ?Hr);
-      //@ same_trans(objs, H, H1, Hr);
+      //@ receive_give_back(&decoder, d, objs, H, H1);
       //@ open dec_fields(&decoder);
       //@ close dying(message);
       Process_remove_first_message(process);
@@ -3426,18 +3665,14 @@ Object *primitive_task_receive_message(Process *process, Object **__args)
     ExternalAdmission admission = MessageDecoder_register_external_allocations(&decoder);
     if ((int)admission == (int)EXTERNALS_NO_ROOM) {
       MessageDecoder_remove_disposing_finalizers(&decoder);
-      //@ receive_give_back(&decoder, d, objs, H, objs1, H1);
-      //@ assert heap(objs1, ?Hr);
-      //@ same_trans(objs, H, H1, Hr);
+      //@ receive_give_back(&decoder, d, objs, H, H1);
       //@ open dec_fields(&decoder);
       //@ close queued(message);
       return (Object *)((uword)((int)(Program_ALLOCATION_FAILED_INDEX) << Error_ERROR_SHIFT) | Error_ERROR_TAG);
     }
     if ((int)admission == (int)EXTERNALS_NEVER_FIT) {
       MessageDecoder_remove_disposing_finalizers(&decoder);
-      //@ receive_give_back(&decoder, d, objs, H, objs1, H1);
-      //@ assert heap(objs1, ?Hr);
-      //@ same_trans(objs, H, H1, Hr);
+      //@ receive_give_back(&decoder, d, objs, H, H1);
       //@ open dec_fields(&decoder);
       //@ close dying(message);
       Process_remove_first_message(process);

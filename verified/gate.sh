@@ -32,6 +32,7 @@
 #     core-store-test,
 #     counter-access, counter-access-self-test,
 #     size-writers, size-writers-self-test,
+#     contract-sweep-self-test,
 #     mc-verdict-self-test, reached-undefined-self-test, spawner-self-test,
 #     pool-self-test,
 #     ctest-accept-self-test,
@@ -200,6 +201,8 @@ declare -A DEPS=(
   # As counter-access: clang-query over the VM's units; no build.
   [size-writers]=""
   [size-writers-self-test]=""
+  # VeriFast on 24 small probes; no build.
+  [contract-sweep-self-test]=""
   # ESBMC on a planted harness (verified/cxx/annotated/tests); no build.
   [mc-verdict-self-test]=""
   [reached-undefined-self-test]=""
