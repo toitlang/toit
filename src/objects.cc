@@ -280,7 +280,8 @@ void Stack::roots_do(Program* program, RootCallback* cb) {
   // The stack overflow check happens on function entry, so we can't shrink the
   // stack so much that an overflow check would have failed.  Luckily the
   // compiler kept track of the maximum space that any function could need, so
-  // we can use that.
+  // we can use that.  This also keeps the stack space that methods have
+  // reserved for code that must not fail (see Builtin::RESERVE_STACK).
   word minimum_space = program->global_max_stack_height() + RESERVED_STACK_FOR_CALLS;
   // Don't shrink the stack unless we can halve the size.  The growing algo
   // grows it by 50%, to try to avoid too much churn.
