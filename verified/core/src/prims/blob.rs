@@ -65,6 +65,8 @@ use toit_spec::v2::prim_core_string::{string_family_contract, utf8_decode, utf8_
 use toit_spec::v2::prim_core_blob::{MutDest, mut_range, mut_dest, mut_dest_at, unshared, write_bytes};
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::prim_core_bytes::{bytes_family_contract, dest_rest, mut_dest_outcome, byte_of, le_bytes, be_bytes, pow256, be_nat, msb_first, read_value};
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::prim_core_utf::*;
 
 verus! {
 
@@ -385,6 +387,7 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
     ensures
         r is Ok ==> blob_ok(h, &r->Ok_0) && (mode == MUTABLE ==> r->Ok_0.c.writable()),
         r is Fail ==> r->Fail_0 == ROOT_WRONG_OBJECT_TYPE || r->Fail_0 == ROOT_PERMISSION_DENIED,
+        mode != MUTABLE && r is Fail ==> r->Fail_0 == ROOT_WRONG_OBJECT_TYPE,
         mode == STRINGS_ONLY ==> !(r is NotPorted),
         mode != MUTABLE ==> !(r is NotPorted),
         r is Empty ==> mode == STRINGS_OR_BYTE_ARRAYS,
@@ -622,6 +625,7 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
     ensures
         r is Ok ==> blob_ok(h, &r->Ok_0) && (mode == MUTABLE ==> r->Ok_0.c.writable()),
         r is Fail ==> r->Fail_0 == ROOT_WRONG_OBJECT_TYPE || r->Fail_0 == ROOT_PERMISSION_DENIED,
+        mode != MUTABLE && r is Fail ==> r->Fail_0 == ROOT_WRONG_OBJECT_TYPE,
         mode == STRINGS_ONLY ==> !(r is NotPorted),
         mode != MUTABLE ==> !(r is NotPorted),
         r is Empty ==> mode == STRINGS_OR_BYTE_ARRAYS,
@@ -3654,7 +3658,9 @@ fn list_backing_array(p: &Program, h: &Heap, w: usize, Ghost(v): Ghost<Value>) -
         r is Some ==> ({
             let (aw, aid) = r->Some_0;
             0 <= aid@ < h.objs().len() && aw == h.addrs()[aid@] && h.objs()[aid@].body is Array
+                && list_array(p.ap@, h.objs(), v) == Some(h.objs()[aid@].body->Array_0)
         }),
+        r is None ==> list_array(p.ap@, h.objs(), v) is None,
 {
     proof { lemma_word(h, w, v); }
     if w & 1 == 0 { return None; }
@@ -3662,6 +3668,8 @@ fn list_backing_array(p: &Program, h: &Heap, w: usize, Ghost(v): Ghost<Value>) -
     proof {
         assert(heap_model_ok(h.objs(), h.addrs(), h.class_bits()));
         assert(obj_model_ok(h.objs()[id], h.class_bits(), h.addrs()));
+        assert(prog_rel(p, h.objs(), h.addrs()));
+        assert(h.class_bits() == p.ap@.class_bits);
     }
     if h.class_tag(w, Ghost(id)) != INSTANCE_TAG { return None; }
     let cid = h.class_id(w, Ghost(id));
@@ -3686,7 +3694,11 @@ fn list_backing_array(p: &Program, h: &Heap, w: usize, Ghost(v): Ghost<Value>) -
 pub fn crc(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 6,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+        utf_family_contract(c.p.ap@, ix::CRC as int, a.vs@, old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(utf_family_contract); }
+    let ghost ap = c.p.ap@;
+    let ghost h0 = old(heap).objs();
     let acc = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(v) => v,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
@@ -3700,6 +3712,12 @@ pub fn crc(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>
         Ok(b) => b,
         Err(r) => return r,
     };
+    let ghost s: Seq<u8> = if data_opt is Some { blob_view(heap, &data_opt->Some_0) } else { Seq::empty() };
+    proof {
+        assert forall|h2: Seq<HeapObj>, r: toit_spec::v2::prim::PrimRet|
+            s.len() > 0x7fff_ffff_ffff_ffff || crc_on(ap, a.vs@, h0, h2, r, acc, width, s)
+                implies #[trigger] crc_contract(ap, a.vs@, h0, h2, r) by {}
+    }
     let from = match word_arg(heap, a.w[3], Ghost(a.vs@[3])) {
         Some(n) => n,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
@@ -3739,6 +3757,21 @@ pub fn crc(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>
             BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
         }
     }
+    let ghost table: Seq<Option<i64>> = if list_arr is Some {
+        let e = heap.objs()[list_arr->Some_0.1@].body->Array_0;
+        Seq::new(256, |j: int| toit_spec::v2::prim_core::int_val(h0, e[j]))
+    } else {
+        let tbv = blob_view(heap, &byte_table->Some_0);
+        Seq::new(256, |j: int| Some(tbv[j] as i64))
+    };
+    let ghost d = s.subrange(from as int, to as int);
+    proof {
+        assert forall|h2: Seq<HeapObj>, r: toit_spec::v2::prim::PrimRet|
+            crc_result(ap, h0, h2, r, acc, width, d, table) implies #[trigger] crc_contract(ap, a.vs@, h0, h2, r) by {
+            if s.len() <= 0x7fff_ffff_ffff_ffff { assert(crc_on(ap, a.vs@, h0, h2, r, acc, width, s)); }
+        }
+        assert(blob_view(heap, &data).subrange(from as int, from as int + (to - from)) == d);
+    }
     let mut checksum: u64 = acc as u64;
     let mut i: usize = from as usize;
     let end: usize = to as usize;
@@ -3749,19 +3782,33 @@ pub fn crc(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>
             blob_ok(heap, &data),
             i <= end <= data.len,
             big_endian ==> shift == (width - 8) as u64 && 8 <= width <= 64,
+            big_endian == (width != 0),
             list_arr is Some ==> ({
                 let (aw, aid) = list_arr->Some_0;
                 0 <= aid@ < heap.objs().len() && aw == heap.addrs()[aid@]
                     && heap.objs()[aid@].body is Array
                     && heap.objs()[aid@].body->Array_0.len() == 256
+                    && table == Seq::new(256, |j: int| toit_spec::v2::prim_core::int_val(h0, heap.objs()[aid@].body->Array_0[j]))
             }),
-            list_arr is None ==> byte_table is Some && blob_ok(heap, &byte_table->Some_0) && byte_table->Some_0.len == 256,
+            list_arr is None ==> byte_table is Some && blob_ok(heap, &byte_table->Some_0) && byte_table->Some_0.len == 256
+                && table == Seq::new(256, |j: int| Some(blob_view(heap, &byte_table->Some_0)[j] as i64)),
+            *heap == *old(heap), h0 == old(heap).objs(), ap == c.p.ap@,
+            forall|h2: Seq<HeapObj>, r: toit_spec::v2::prim::PrimRet|
+                crc_result(ap, h0, h2, r, acc, width, d, table) ==> #[trigger] crc_contract(ap, a.vs@, h0, h2, r),
+            crc_bytes(acc as u64, width, d, table)
+                == crc_bytes(checksum, width, blob_view(heap, &data).subrange(i as int, end as int), table),
         decreases end - i,
     {
         let byte = blob_at(heap, &data, i);
         let shifted = if big_endian { checksum >> shift } else { checksum };
         let idx: usize = (((byte as u64) ^ shifted) & 0xff) as usize;
         proof { assert(((((byte as u64) ^ shifted) & 0xff) as usize) < 256) by (bit_vector); }
+        let ghost rest = blob_view(heap, &data).subrange(i as int, end as int);
+        proof {
+            assert(rest[0] == byte);
+            assert((((byte as u64) ^ shifted) & 0xffu64) <= 0xffu64) by (bit_vector);
+            assert(crc_index(checksum, byte, width) == idx as int);
+        }
         let entry: i64 = match list_arr {
             Some((aw, aid)) => {
                 proof { lemma_element_good(c.p, heap, aid@, idx as int); }
@@ -3769,7 +3816,16 @@ pub fn crc(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>
                 let ghost ev = heap.objs()[aid@].body->Array_0[idx as int];
                 match ints::int_arg(heap, ew, Ghost(ev)) {
                     Some(v) => v,
-                    None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
+                    None => {
+                        proof {
+                            reveal(utf_family_contract);
+                            assert(table[idx as int] is None);
+                            assert(crc_bytes(checksum, width, rest, table) is None);
+                            assert(crc_result(ap, h0, h0, toit_spec::v2::prim::PrimRet::Failure(ap.roots[ROOT_WRONG_OBJECT_TYPE as int]),
+                                acc, width, d, table));
+                        }
+                        return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE);
+                    },
                 }
             },
             None => {
@@ -3780,8 +3836,19 @@ pub fn crc(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>
                 blob_at(heap, tb, idx) as i64
             },
         };
+        let ghost old_checksum = checksum;
         checksum = (if big_endian { checksum << 8u64 } else { checksum >> 8u64 }) ^ (entry as u64);
+        proof {
+            assert(table[idx as int] == Some(entry));
+            assert(checksum == crc_next(old_checksum, width, entry));
+            assert(rest.drop_first() =~= blob_view(heap, &data).subrange(i + 1, end as int));
+        }
         i += 1;
+    }
+    let ghost raw = checksum;
+    proof {
+        assert(blob_view(heap, &data).subrange(end as int, end as int) =~= Seq::<u8>::empty());
+        assert(crc_bytes(acc as u64, width, d, table) == Some(raw));
     }
     let rem_bits: i64 = width & 63;
     proof {
@@ -3793,16 +3860,21 @@ pub fn crc(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>
         let mask: u64 = (1u64 << (rem_bits as u64)) - 1;
         checksum = checksum & mask;
     }
+    proof { assert(checksum == crc_mask(raw, width)); }
     ints::int_res(heap, c, checksum as i64)
 }
 
 /// Exact RFC 3629 UTF-8 validation of `b[start..start+len]`.
 fn is_valid_utf8_blob(h: &Heap, b: &Blob, start: usize, len: usize) -> (r: bool)
     requires blob_ok(h, b), start + len <= b.len,
+    ensures r == toit_spec::v2::sound::utf8_from(blob_view(h, b).subrange(start as int, start + len), 0),
 {
+    let ghost t = blob_view(h, b).subrange(start as int, start + len);
     let mut i: usize = 0;
     while i < len
         invariant blob_ok(h, b), start + len <= b.len, i <= len,
+            t == blob_view(h, b).subrange(start as int, start + len),
+            toit_spec::v2::sound::utf8_from(t, 0) == toit_spec::v2::sound::utf8_from(t, i as int),
         decreases len - i,
     {
         let b0 = blob_at(h, b, start + i);
@@ -3863,12 +3935,22 @@ fn is_valid_utf8_blob(h: &Heap, b: &Blob, start: usize, len: usize) -> (r: bool)
 pub fn byte_array_is_valid_string_content(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 3,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes(r.0),
+        utf_family_contract(c.p.ap@, ix::BYTE_ARRAY_IS_VALID_STRING_CONTENT as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(utf_family_contract); reveal(toit_spec::v2::sound::utf8_ok); }
+    let ghost ap = c.p.ap@;
+    let ghost h0 = old(heap).objs();
     let k = blob_classes(c.p, heap);
     let b_opt = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
         Err(r) => return r,
     };
+    let ghost s: Seq<u8> = if b_opt is Some { blob_view(heap, &b_opt->Some_0) } else { Seq::empty() };
+    proof {
+        assert forall|h2: Seq<HeapObj>, r: toit_spec::v2::prim::PrimRet|
+            utf8_check_on(ap, false, a.vs@, h0, h2, r, s) implies #[trigger] utf8_check_contract(ap, false, a.vs@, h0, h2, r) by {}
+    }
     let start = match int32_arg(heap, a.w[1], Ghost(a.vs@[1])) {
         Ok(n) => n,
         Err(e) => return fail(c.p, heap, e),
@@ -3881,10 +3963,19 @@ pub fn byte_array_is_valid_string_content(a: &Args, heap: &mut Heap, c: &Ctx) ->
     if start < 0 || start > end || end as usize > len {
         return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
     }
+    let ghost t = s.subrange(start as int, end as int);
     let valid = match b_opt {
         Some(b) => is_valid_utf8_blob(heap, &b, start as usize, (end - start) as usize),
         None => true,
     };
+    proof {
+        if b_opt is Some {
+            assert(blob_view(heap, &b_opt->Some_0).subrange(start as int, start + (end - start)) == t);
+        } else {
+            assert(t =~= Seq::<u8>::empty());
+        }
+        assert(valid == toit_spec::v2::sound::utf8_ok(t));
+    }
     ok_bool(c.p, heap, valid)
 }
 
@@ -3892,12 +3983,22 @@ pub fn byte_array_is_valid_string_content(a: &Args, heap: &mut Heap, c: &Ctx) ->
 pub fn byte_array_convert_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 3,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+        utf_family_contract(c.p.ap@, ix::BYTE_ARRAY_CONVERT_TO_STRING as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(utf_family_contract); reveal(toit_spec::v2::sound::utf8_ok); }
+    let ghost ap = c.p.ap@;
+    let ghost hs = old(heap).objs();
     let k = blob_classes(c.p, heap);
     let b_opt = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
         Err(r) => return r,
     };
+    let ghost s: Seq<u8> = if b_opt is Some { blob_view(heap, &b_opt->Some_0) } else { Seq::empty() };
+    proof {
+        assert forall|h2: Seq<HeapObj>, r: toit_spec::v2::prim::PrimRet|
+            utf8_check_on(ap, true, a.vs@, hs, h2, r, s) implies #[trigger] utf8_check_contract(ap, true, a.vs@, hs, h2, r) by {}
+    }
     let start = match int32_arg(heap, a.w[1], Ghost(a.vs@[1])) {
         Ok(n) => n,
         Err(e) => return fail(c.p, heap, e),
@@ -3911,11 +4012,20 @@ pub fn byte_array_convert_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (
         return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
     }
     let n: usize = (end - start) as usize;
+    let ghost t = s.subrange(start as int, end as int);
+    proof {
+        if b_opt is Some {
+            assert(blob_view(heap, &b_opt->Some_0).subrange(start as int, start + n) == t);
+        } else {
+            assert(t =~= Seq::<u8>::empty());
+        }
+    }
     if let Some(b) = &b_opt {
         if !is_valid_utf8_blob(heap, b, start as usize, n) {
             return fail(c.p, heap, ROOT_ILLEGAL_UTF_8);
         }
     }
+    proof { assert(toit_spec::v2::sound::utf8_ok(t)); }
     let ghost h0 = *heap;
     let (w, id) = match new_string(heap, c, n) {
         Some(r) => r,
@@ -3934,9 +4044,16 @@ pub fn byte_array_convert_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (
             assert(heap.objs() == h1.objs().update(id@, with_content(h1.objs()[id@], s)));
             lemma_post_content(c.p, &h1, heap, id@, s);
             lemma_post_trans(c.p, &h0, &h1, heap);
+            lemma_blob_mono(&h0, &h1, &b);
+            assert(s =~= t);
+            assert(heap.objs().subrange(0, id@) =~= h1.objs().subrange(0, id@));
         }
     }
-    proof { lemma_new_res(&h0, heap, w, id@); }
+    proof {
+        assert(content(heap.objs()[id@]) =~= t);
+        lemma_new_res(&h0, heap, w, id@);
+        lemma_string_result(c.p, &h0, heap, id@, t);
+    }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
 
@@ -3944,7 +4061,14 @@ pub fn byte_array_convert_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (
 #[inline(always)]
 fn utf8_seq_len(prefix: u8) -> (r: usize)
     ensures 1 <= r <= 4,
+        prefix > 0x7f ==> ((r < 2) == (utf8_lead_count(prefix) < 2 || utf8_lead_count(prefix) > 4)),
+        prefix > 0x7f && r >= 2 ==> r as int == utf8_lead_count(prefix),
 {
+    proof {
+        assert(((prefix & 0xe0u8) == 0xc0u8) == (0xc0u8 <= prefix && prefix < 0xe0u8)) by (bit_vector);
+        assert(((prefix & 0xf0u8) == 0xe0u8) == (0xe0u8 <= prefix && prefix < 0xf0u8)) by (bit_vector);
+        assert(((prefix & 0xf8u8) == 0xf0u8) == (0xf0u8 <= prefix && prefix < 0xf8u8)) by (bit_vector);
+    }
     if prefix <= 0x7f { 1 }
     else if (prefix & 0xe0) == 0xc0 { 2 }
     else if (prefix & 0xf0) == 0xe0 { 3 }
@@ -3955,7 +4079,7 @@ fn utf8_seq_len(prefix: u8) -> (r: usize)
 #[inline(always)]
 fn utf8_prefix_payload(prefix: u8, count: usize) -> (r: u32)
     requires 2 <= count <= 4,
-    ensures r <= 0x1f,
+    ensures r <= 0x1f, r as int == utf8_lead_payload(prefix, count as int),
 {
     let mask: u8 = if count == 2 { 0x1f } else if count == 3 { 0x0f } else { 0x07 };
     let res: u32 = (prefix & mask) as u32;
@@ -3965,11 +4089,76 @@ fn utf8_prefix_payload(prefix: u8, count: usize) -> (r: u32)
     res
 }
 
+/// The UTF-16 units of the code points from byte `i` on: those of the code
+/// point at `i`, then those of the rest; and whether they are all at most
+/// U+10FFFF.
+pub proof fn lemma_utf8_to_16_step(t: Seq<u8>, i: int)
+    requires 0 <= i < t.len(),
+    ensures
+        utf16_encode(utf8_decode_from(t, i)) == utf16_units(utf8_to_16_cp_at(t, i))
+            + utf16_encode(utf8_decode_from(t, i + utf8_char_len(t, i))),
+        cps_in_unicode(utf8_decode_from(t, i)) == (utf8_to_16_cp_at(t, i) <= 0x10ffff
+            && cps_in_unicode(utf8_decode_from(t, i + utf8_char_len(t, i)))),
+{
+    let x = utf8_decode_from(t, i);
+    assert(x == seq![utf8_to_16_cp_at(t, i)] + utf8_decode_from(t, i + utf8_char_len(t, i)));
+    assert(x[0] == utf8_to_16_cp_at(t, i));
+    assert(x.drop_first() =~= utf8_decode_from(t, i + utf8_char_len(t, i)));
+}
+
+/// One more continuation byte: `(cp << 6) | (raw & 0x3f)`.
+pub proof fn lemma_utf8_shift_in(cp: u32, raw: u8)
+    requires cp <= 0x1_ffff,
+    ensures ((cp << 6u32) | ((raw & 0x3f) as u32)) as int == cp * 64 + (raw & 0x3fu8) as int,
+{
+    let cb = (raw & 0x3f) as u32;
+    assert(cb as int == (raw & 0x3fu8) as int);
+    assert(cb <= 0x3fu32) by (bit_vector) requires cb == (raw & 0x3f) as u32;
+    assert(((cp << 6u32) | cb) == cp * 64u32 + cb) by (bit_vector) requires cp <= 0x1_ffffu32, cb <= 0x3fu32;
+}
+
+/// The bytes of a UTF-16 unit, little-endian.
+pub proof fn lemma_unit_bytes(u: u32)
+    requires u <= 0xffff,
+    ensures (u & 0xff) as u8 == ((u as u16) % 256) as u8, ((u >> 8u32) & 0xff) as u8 == ((u as u16) / 256) as u8,
+{
+    assert((u & 0xff) == u % 256) by (bit_vector);
+    assert(((u >> 8u32) & 0xff) == u / 256) by (bit_vector) requires u <= 0xffffu32;
+}
+
+/// A new byte array `id` (appended to `h0`) holding exactly `b` is the
+/// contracts' `byte_array_result`.
+pub proof fn lemma_byte_array_result(p: &Program, h0: &Heap, h: &Heap, id: int, b: Seq<u8>)
+    requires
+        id == h0.objs().len(), h.objs().len() == id + 1,
+        h.objs().subrange(0, id) == h0.objs(),
+        h.objs()[id].class_id == p.ap@.builtin[BUILTIN_BYTE_ARRAY as int],
+        !h.objs()[id].ro,
+        h.objs()[id].body is Bytes,
+        content(h.objs()[id]) == b,
+    ensures
+        toit_spec::v2::prim_core_blob::byte_array_result(p.ap@, h0.objs(), h.objs(),
+            toit_spec::v2::prim::PrimRet::Success(Value::Obj(id as usize)), b),
+{
+    let o = HeapObj { class_id: p.ap@.builtin[BUILTIN_BYTE_ARRAY as int], ro: false, body: Body::Bytes(b) };
+    assert(h.objs()[id] == o);
+    assert(h.objs() =~= h0.objs().push(o)) by {
+        assert forall|i: int| 0 <= i < id implies h.objs()[i] == h0.objs()[i] by {
+            assert(h.objs().subrange(0, id)[i] == h.objs()[i]);
+        }
+    }
+}
+
 /// `string_to_utf_16(utf_8)`: UTF-8 string to native-endian (LE) UTF-16 byte array.
 pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+        utf_family_contract(c.p.ap@, ix::STRING_TO_UTF_16 as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(utf_family_contract); }
+    let ghost ap = c.p.ap@;
+    let ghost hs = old(heap).objs();
     let ghost h0 = *heap;
     let k = blob_classes(c.p, heap);
     let b = match blob_arg(heap, c.p, &k, a.w[0], Ghost(a.vs@[0]), STRINGS_ONLY) {
@@ -3980,6 +4169,10 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
     if b.len > 0x0fff_ffff {
         return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
     }
+    let ghost t = blob_view(heap, &b);
+    let ghost d0 = utf8_decode_from(t, 0);
+    let ghost uu = utf16_encode(d0);
+    let ghost ll = utf16le_bytes(uu);
     // Pass 1: count UTF-16 code units.
     let mut u16_len: usize = 0;
     let mut i: usize = 0;
@@ -3988,6 +4181,8 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
             *heap == h0,
             blob_ok(heap, &b), b.len <= 0x0fff_ffff,
             i <= b.len, u16_len <= i,
+            t == blob_view(heap, &b),
+            u16_len + utf16_encode(utf8_decode_from(t, i as int)).len() == uu.len(),
         decreases b.len - i,
     {
         let prefix = blob_at(heap, &b, i);
@@ -4008,6 +4203,8 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     j == 2 ==> cp <= 0x7ff,
                     j == 3 ==> cp <= 0x1_ffff,
                     j == 4 ==> cp <= 0x7f_ffff,
+                    t == blob_view(heap, &b),
+                    cp as int == utf8_bits(t, i as int, count as int, j as int),
                 decreases count - j,
             {
                 let raw = blob_at(heap, &b, i + j);
@@ -4017,6 +4214,8 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     assert(cp <= 0x1fu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x7ffu32) by (bit_vector);
                     assert(cp <= 0x7ffu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x1_ffffu32) by (bit_vector);
                     assert(cp <= 0x1_ffffu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x7f_ffffu32) by (bit_vector);
+                    lemma_utf8_shift_in(cp, raw);
+                    assert(raw == t[i + j]);
                 }
                 cp = (cp << 6u32) | cb;
                 j += 1;
@@ -4024,6 +4223,12 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
         } else {
             cp = prefix as u32;
             count = 1;
+        }
+        proof {
+            assert(prefix == t[i as int]);
+            assert(cp as int == utf8_to_16_cp_at(t, i as int));
+            assert(count as int == utf8_char_len(t, i as int));
+            lemma_utf8_to_16_step(t, i as int);
         }
         if cp < 0x10000 {
             u16_len += 1;
@@ -4036,18 +4241,31 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
         }
         i += count;
     }
+    proof {
+        assert(utf8_decode_from(t, i as int) =~= Seq::<int>::empty());
+        assert(u16_len == uu.len());
+    }
     let byte_len: usize = u16_len * 2;
     let (w, id) = match new_byte_array(heap, c, byte_len) {
         Some(r) => r,
         None => {
-            proof { lemma_post_refl(c.p, heap); }
+            proof { lemma_post_refl(c.p, heap);
+                assert(toit_spec::v2::prim_core_blob::byte_array_result(ap, hs, heap.objs(),
+                    toit_spec::v2::prim::PrimRet::OutOfMemory(ap.roots[toit_spec::v2::prim::ROOT_ALLOCATION_FAILED]),
+                    Seq::new(byte_len as nat, |j: int| 0u8)));
+            }
             return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
         },
     };
     let dst = heap.byte_array_content(w, id, true);
+    proof {
+        lemma_blob_mono(&h0, heap, &b);
+        assert(uu.subrange(0, uu.len() as int) =~= uu);
+    }
     // Pass 2: write little-endian UTF-16 code units.
     let mut out_units: usize = 0;
     let mut p_idx: usize = 0;
+    let ghost mut good_so_far: bool = true;
     while p_idx < b.len
         invariant
             h0 == *old(heap),
@@ -4058,6 +4276,14 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
             p_idx <= b.len, out_units <= u16_len,
             id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
             w == heap.addrs()[id@],
+            t == blob_view(heap, &b), u16_len == uu.len(), ll == utf16le_bytes(uu),
+            uu.subrange(out_units as int, uu.len() as int) == utf16_encode(utf8_decode_from(t, p_idx as int)),
+            cps_in_unicode(d0) == (good_so_far && cps_in_unicode(utf8_decode_from(t, p_idx as int))),
+            good_so_far ==> forall|j: int| 0 <= j < 2 * out_units ==> #[trigger] content(heap.objs()[id@])[j] == ll[j],
+            heap.objs().subrange(0, id@) == h0.objs(),
+            heap.objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_BYTE_ARRAY as int],
+            !heap.objs()[id@].ro, heap.objs()[id@].body is Bytes,
+            content(heap.objs()[id@]).len() == byte_len,
         decreases b.len - p_idx,
     {
         let prefix = blob_at(heap, &b, p_idx);
@@ -4079,6 +4305,8 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     j == 2 ==> cp <= 0x7ff,
                     j == 3 ==> cp <= 0x1_ffff,
                     j == 4 ==> cp <= 0x7f_ffff,
+                    t == blob_view(heap, &b),
+                    cp as int == utf8_bits(t, p_idx as int, count as int, j as int),
                 decreases count - j,
             {
                 let raw = blob_at(heap, &b, p_idx + j);
@@ -4088,6 +4316,8 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     assert(cp <= 0x1fu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x7ffu32) by (bit_vector);
                     assert(cp <= 0x7ffu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x1_ffffu32) by (bit_vector);
                     assert(cp <= 0x1_ffffu32 && cb <= 0x3fu32 ==> ((cp << 6u32) | cb) <= 0x7f_ffffu32) by (bit_vector);
+                    lemma_utf8_shift_in(cp, raw);
+                    assert(raw == t[p_idx + j]);
                 }
                 cp = (cp << 6u32) | cb;
                 j += 1;
@@ -4096,17 +4326,39 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
             cp = prefix as u32;
             count = 1;
         }
+        let ghost cu = utf16_units(cp as int);
+        let ghost rest = utf16_encode(utf8_decode_from(t, p_idx + count));
+        proof {
+            assert(prefix == t[p_idx as int]);
+            assert(cp as int == utf8_to_16_cp_at(t, p_idx as int));
+            assert(count as int == utf8_char_len(t, p_idx as int));
+            lemma_utf8_to_16_step(t, p_idx as int);
+            assert(uu.subrange(out_units as int, uu.len() as int) == cu + rest);
+            assert(uu[out_units as int] == cu[0]) by {
+                assert(uu.subrange(out_units as int, uu.len() as int)[0] == uu[out_units as int]);
+            }
+        }
+        let ghost good_before = good_so_far;
+        proof { good_so_far = good_so_far && cp <= 0x10ffff; }
         if cp < 0x10000 {
             if out_units >= u16_len { return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT); }
             let lo: u8 = (cp & 0xff) as u8;
             let hi: u8 = ((cp >> 8u32) & 0xff) as u8;
             let pos = out_units * 2;
+            proof {
+                lemma_unit_bytes(cp);
+                assert(cu[0] == cp as u16);
+                assert(ll[pos as int] == lo);
+                assert(ll[pos + 1] == hi);
+            }
             let ghost h1 = *heap;
             heap.content_set(&dst, pos, lo);
             proof {
                 let s = content(h1.objs()[id@]).update(pos as int, lo);
                 lemma_post_content(c.p, &h1, heap, id@, s);
                 lemma_post_trans(c.p, &h0, &h1, heap);
+                assert(heap.objs().subrange(0, id@) =~= h1.objs().subrange(0, id@));
+                assert(heap.objs()[b.c.id()] == h1.objs()[b.c.id()]);
             }
             let ghost h2 = *heap;
             heap.content_set(&dst, pos + 1, hi);
@@ -4114,6 +4366,11 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                 let s = content(h2.objs()[id@]).update((pos + 1) as int, hi);
                 lemma_post_content(c.p, &h2, heap, id@, s);
                 lemma_post_trans(c.p, &h0, &h2, heap);
+                assert(heap.objs().subrange(0, id@) =~= h2.objs().subrange(0, id@));
+                assert(heap.objs()[b.c.id()] == h2.objs()[b.c.id()]);
+                assert(cu.len() == 1);
+                assert(uu.subrange(out_units + 1, uu.len() as int) =~= (cu + rest).subrange(1, (cu + rest).len() as int));
+                assert((cu + rest).subrange(1, (cu + rest).len() as int) =~= rest);
             }
             out_units += 1;
         } else {
@@ -4130,6 +4387,24 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                 (u0 & 0xff) as u8, ((u0 >> 8u32) & 0xff) as u8,
                 (u1 & 0xff) as u8, ((u1 >> 8u32) & 0xff) as u8,
             ];
+            proof {
+                assert(cu.len() == 2);
+                assert(uu[out_units + 1] == cu[1]) by {
+                    assert(uu.subrange(out_units as int, uu.len() as int)[1] == uu[out_units + 1]);
+                }
+                lemma_unit_bytes(u0);
+                lemma_unit_bytes(u1);
+                assert((adj & 0x3ffu32) == adj % 1024) by (bit_vector);
+                if cp <= 0x10ffff {
+                    assert(((adj >> 10u32) & 0x3ffu32) == adj / 1024) by (bit_vector) requires adj < 0x10_0000u32;
+                    assert(cu[0] == u0 as u16);
+                    assert(cu[1] == u1 as u16);
+                    assert(ll[pos as int] == bytes4@[0]);
+                    assert(ll[pos + 1] == bytes4@[1]);
+                    assert(ll[pos + 2] == bytes4@[2]);
+                    assert(ll[pos + 3] == bytes4@[3]);
+                }
+            }
             let mut k2: usize = 0;
             while k2 < 4
                 invariant
@@ -4141,40 +4416,145 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     pos + 4 <= byte_len, k2 <= 4, bytes4@.len() == 4,
                     id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
                     w == heap.addrs()[id@],
+                    t == blob_view(heap, &b), pos == 2 * out_units,
+                    good_so_far ==> forall|m: int| 0 <= m < 4 ==> #[trigger] ll[pos + m] == bytes4@[m],
+                    good_so_far ==> forall|j: int| 0 <= j < pos + k2 ==> #[trigger] content(heap.objs()[id@])[j] == ll[j],
+                    heap.objs().subrange(0, id@) == h0.objs(),
+                    heap.objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_BYTE_ARRAY as int],
+                    !heap.objs()[id@].ro, heap.objs()[id@].body is Bytes,
+                    content(heap.objs()[id@]).len() == byte_len,
                 decreases 4 - k2,
             {
-                let ghost hs = *heap;
+                let ghost hs2 = *heap;
                 let byte = bytes4[k2];
                 heap.content_set(&dst, pos + k2, byte);
                 proof {
-                    let s = content(hs.objs()[id@]).update((pos + k2) as int, byte);
-                    lemma_post_content(c.p, &hs, heap, id@, s);
-                    lemma_post_trans(c.p, &h0, &hs, heap);
+                    let s = content(hs2.objs()[id@]).update((pos + k2) as int, byte);
+                    lemma_post_content(c.p, &hs2, heap, id@, s);
+                    lemma_post_trans(c.p, &h0, &hs2, heap);
+                    assert(heap.objs().subrange(0, id@) =~= hs2.objs().subrange(0, id@));
+                    assert(heap.objs()[b.c.id()] == hs2.objs()[b.c.id()]);
+                    if good_so_far { assert(ll[pos + k2] == bytes4@[k2 as int]); }
                 }
                 k2 += 1;
+            }
+            proof {
+                assert(uu.subrange(out_units + 2, uu.len() as int) =~= (cu + rest).subrange(2, (cu + rest).len() as int));
+                assert((cu + rest).subrange(2, (cu + rest).len() as int) =~= rest);
             }
             out_units += 2;
         }
         p_idx += count;
     }
+    proof {
+        assert(utf8_decode_from(t, p_idx as int) =~= Seq::<int>::empty());
+    }
     if out_units != u16_len {
         return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT);
     }
-    proof { lemma_new_res(&h0, heap, w, id@); }
+    proof {
+        lemma_new_res(&h0, heap, w, id@);
+        if cps_in_unicode(d0) {
+            assert(content(heap.objs()[id@]) =~= ll);
+            lemma_byte_array_result(c.p, &h0, heap, id@, ll);
+        } else {
+            let bb = content(heap.objs()[id@]);
+            lemma_byte_array_result(c.p, &h0, heap, id@, bb);
+            assert(toit_spec::v2::prim_core_blob::byte_array_result(ap, hs, heap.objs(),
+                toit_spec::v2::prim::PrimRet::Success(Value::Obj(id@ as usize)), bb));
+        }
+    }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
+}
+
+/// Code unit `i` of little-endian bytes as `utf_16_to_string` reads it.
+pub proof fn lemma_utf16_unit(s: Seq<u8>, i: int, lo: u32, hi: u32)
+    requires 0 <= i, 2 * i + 1 < s.len(), lo == s[2 * i] as u32, hi == s[2 * i + 1] as u32,
+    ensures (lo | (hi << 8u32)) as int == utf16le_unit(s, i),
+{
+    assert((lo | (hi << 8u32)) == lo + hi * 256u32) by (bit_vector) requires lo <= 0xffu32, hi <= 0xffu32;
+}
+
+/// The code point of a surrogate pair as `utf_16_to_string` computes it.
+pub proof fn lemma_surrogate_pair(cp: u32, p2: u32)
+    requires 0xd800 <= cp <= 0xdbff, 0xdc00 <= p2 <= 0xdfff,
+    ensures
+        ((cp & 0x3ffu32) << 10u32) as int == (cp - 0xd800) * 0x400,
+        (p2 & 0x3ffu32) as int == p2 - 0xdc00,
+{
+    assert(((cp & 0x3ffu32) << 10u32) == (cp - 0xd800u32) * 0x400u32) by (bit_vector)
+        requires 0xd800u32 <= cp <= 0xdbffu32;
+    assert((p2 & 0x3ffu32) == p2 - 0xdc00u32) by (bit_vector) requires 0xdc00u32 <= p2 <= 0xdfffu32;
+}
+
+/// The UTF-8 bytes of the code points from unit `i` on: those of unit
+/// `i`'s code point, then those of the rest.
+pub proof fn lemma_utf16_to_8_step(s: Seq<u8>, i: int)
+    requires 0 <= i < s.len() / 2,
+    ensures
+        utf8_encode(utf16_decode_from(s, i)) == utf8_char_bytes(utf16_char_at(s, i))
+            + utf8_encode(utf16_decode_from(s, i + utf16_char_len(s, i))),
+{
+    let x = utf16_decode_from(s, i);
+    assert(x == seq![utf16_char_at(s, i)] + utf16_decode_from(s, i + utf16_char_len(s, i)));
+    assert(x[0] == utf16_char_at(s, i));
+    assert(x.drop_first() =~= utf16_decode_from(s, i + utf16_char_len(s, i)));
+}
+
+/// The bytes `utf_16_to_string` writes for the code point `cp` are its
+/// UTF-8 encoding.
+pub proof fn lemma_utf8_char_bytes(cp: u32, enc_len: usize, bytes: Seq<u8>)
+    requires
+        cp <= 0x10ffff, bytes.len() == 4,
+        enc_len == (if cp <= 0x7f { 1usize } else if cp <= 0x7ff { 2usize } else if cp <= 0xffff { 3usize } else { 4usize }),
+        enc_len == 1 ==> bytes[0] == cp as u8,
+        enc_len == 2 ==> bytes[0] == (0xc0u32 | (cp >> 6u32)) as u8 && bytes[1] == (0x80u32 | (cp & 0x3fu32)) as u8,
+        enc_len == 3 ==> bytes[0] == (0xe0u32 | (cp >> 12u32)) as u8
+            && bytes[1] == (0x80u32 | ((cp >> 6u32) & 0x3fu32)) as u8
+            && bytes[2] == (0x80u32 | (cp & 0x3fu32)) as u8,
+        enc_len == 4 ==> bytes[0] == (0xf0u32 | (cp >> 18u32)) as u8
+            && bytes[1] == (0x80u32 | ((cp >> 12u32) & 0x3fu32)) as u8
+            && bytes[2] == (0x80u32 | ((cp >> 6u32) & 0x3fu32)) as u8
+            && bytes[3] == (0x80u32 | (cp & 0x3fu32)) as u8,
+    ensures
+        utf8_char_bytes(cp as int).len() == enc_len,
+        forall|m: int| 0 <= m < enc_len ==> bytes[m] == #[trigger] utf8_char_bytes(cp as int)[m],
+{
+    let c = cp as int;
+    assert((0x80u32 | (cp & 0x3fu32)) == 0x80u32 + cp % 64u32) by (bit_vector);
+    assert((0x80u32 | ((cp >> 6u32) & 0x3fu32)) == 0x80u32 + (cp / 64u32) % 64u32) by (bit_vector);
+    assert((0x80u32 | ((cp >> 12u32) & 0x3fu32)) == 0x80u32 + (cp / 4096u32) % 64u32) by (bit_vector);
+    if enc_len == 2 {
+        assert((0xc0u32 | (cp >> 6u32)) == 0xc0u32 + cp / 64u32) by (bit_vector) requires cp <= 0x7ff;
+    } else if enc_len == 3 {
+        assert((0xe0u32 | (cp >> 12u32)) == 0xe0u32 + cp / 4096u32) by (bit_vector) requires cp <= 0xffff;
+    } else if enc_len == 4 {
+        assert((0xf0u32 | (cp >> 18u32)) == 0xf0u32 + cp / 262144u32) by (bit_vector) requires cp <= 0x10ffff;
+    }
 }
 
 /// `utf_16_to_string(utf_16)`: little-endian UTF-16 byte array to UTF-8 string.
 pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+        utf_family_contract(c.p.ap@, ix::UTF_16_TO_STRING as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(utf_family_contract); }
+    let ghost ap = c.p.ap@;
+    let ghost hs = old(heap).objs();
     let ghost h0 = *heap;
     let k = blob_classes(c.p, heap);
     let b_opt = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
         Err(r) => return r,
     };
+    let ghost s: Seq<u8> = if b_opt is Some { blob_view(heap, &b_opt->Some_0) } else { Seq::empty() };
+    let ghost tt = utf8_encode(utf16_decode_from(s, 0));
+    proof {
+        assert forall|h2: Seq<HeapObj>, r: toit_spec::v2::prim::PrimRet|
+            utf_16_to_string_on(ap, hs, h2, r, s) implies #[trigger] utf_16_to_string_contract(ap, a.vs@, hs, h2, r) by {}
+    }
     let byte_len: usize = match &b_opt { Some(b) => b.len, None => 0 };
     if byte_len % 2 != 0 {
         return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
@@ -4192,12 +4572,15 @@ pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                 *heap == h0,
                 blob_ok(heap, b), b.len == byte_len, byte_len == units * 2, units <= 0x1fff_ffff,
                 i <= units, u8_len <= 3 * i,
+                s == blob_view(heap, b), units == s.len() / 2,
+                u8_len + utf8_encode(utf16_decode_from(s, i as int)).len() == tt.len(),
             decreases units - i,
         {
             let lo = blob_at(heap, b, i * 2) as u32;
             let hi = blob_at(heap, b, i * 2 + 1) as u32;
             let mut cp: u32 = lo | (hi << 8u32);
             proof { assert(lo <= 0xffu32 && hi <= 0xffu32 ==> (lo | (hi << 8u32)) <= 0xffffu32) by (bit_vector); }
+            proof { lemma_utf16_unit(s, i as int, lo, hi); }
             let mut step: usize = 1;
             if 0xd800 <= cp && cp <= 0xdfff {
                 let mut decoded: u32 = 0xfffd;
@@ -4205,10 +4588,12 @@ pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     let lo2 = blob_at(heap, b, (i + 1) * 2) as u32;
                     let hi2 = blob_at(heap, b, (i + 1) * 2 + 1) as u32;
                     let p2: u32 = lo2 | (hi2 << 8u32);
+                    proof { lemma_utf16_unit(s, i + 1, lo2, hi2); }
                     if 0xd800 <= cp && cp <= 0xdbff && 0xdc00 <= p2 && p2 <= 0xdfff {
                         proof {
                             assert(((cp & 0x3ffu32) << 10u32) <= 0xf_fc00u32) by (bit_vector);
                             assert((p2 & 0x3ffu32) <= 0x3ffu32) by (bit_vector);
+                            lemma_surrogate_pair(cp, p2);
                         }
                         decoded = 0x10000u32 + ((cp & 0x3ffu32) << 10u32) + (p2 & 0x3ffu32);
                         step = 2;
@@ -4216,12 +4601,25 @@ pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                 }
                 cp = decoded;
             }
+            proof {
+                assert(cp as int == utf16_char_at(s, i as int));
+                assert(step as int == utf16_char_len(s, i as int));
+                lemma_utf16_to_8_step(s, i as int);
+            }
             if cp <= 0x7f { u8_len += 1; }
             else if cp <= 0x7ff { u8_len += 2; }
             else if cp <= 0xffff { u8_len += 3; }
             else { u8_len += 4; }
             i += step;
         }
+        proof { assert(utf8_encode(utf16_decode_from(s, i as int)).len() == 0); }
+    }
+    proof {
+        if !(b_opt is Some) {
+            assert(utf16_decode_from(s, 0) =~= Seq::<int>::empty());
+            assert(tt.len() == 0);
+        }
+        assert(u8_len == tt.len());
     }
     if (u8_len as i64) > MAX_SMI {
         return fail(c.p, heap, ROOT_OUT_OF_BOUNDS);
@@ -4237,6 +4635,10 @@ pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
         let dst = heap.string_content(w, id);
         let mut out_pos: usize = 0;
         let mut i: usize = 0;
+        proof {
+            assert(tt.subrange(0, tt.len() as int) =~= tt);
+            lemma_blob_mono(&h0, heap, &b);
+        }
         while i < units
             invariant
                 h0 == *old(heap),
@@ -4247,12 +4649,20 @@ pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                 i <= units, out_pos <= u8_len,
                 id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
                 w == heap.addrs()[id@],
+                s == blob_view(heap, &b), units == s.len() / 2, u8_len == tt.len(),
+                tt.subrange(out_pos as int, tt.len() as int) == utf8_encode(utf16_decode_from(s, i as int)),
+                forall|j: int| 0 <= j < out_pos ==> #[trigger] content(heap.objs()[id@])[j] == tt[j],
+                heap.objs().subrange(0, id@) == h0.objs(),
+                heap.objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_STRING as int],
+                !heap.objs()[id@].ro, heap.objs()[id@].body is Str,
+                content(heap.objs()[id@]).len() == u8_len,
             decreases units - i,
         {
             let lo = blob_at(heap, &b, i * 2) as u32;
             let hi = blob_at(heap, &b, i * 2 + 1) as u32;
             let mut cp: u32 = lo | (hi << 8u32);
             proof { assert(lo <= 0xffu32 && hi <= 0xffu32 ==> (lo | (hi << 8u32)) <= 0xffffu32) by (bit_vector); }
+            proof { lemma_utf16_unit(s, i as int, lo, hi); }
             let mut step: usize = 1;
             if 0xd800 <= cp && cp <= 0xdfff {
                 let mut decoded: u32 = 0xfffd;
@@ -4260,10 +4670,12 @@ pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     let lo2 = blob_at(heap, &b, (i + 1) * 2) as u32;
                     let hi2 = blob_at(heap, &b, (i + 1) * 2 + 1) as u32;
                     let p2: u32 = lo2 | (hi2 << 8u32);
+                    proof { lemma_utf16_unit(s, i + 1, lo2, hi2); }
                     if 0xd800 <= cp && cp <= 0xdbff && 0xdc00 <= p2 && p2 <= 0xdfff {
                         proof {
                             assert(((cp & 0x3ffu32) << 10u32) <= 0xf_fc00u32) by (bit_vector);
                             assert((p2 & 0x3ffu32) <= 0x3ffu32) by (bit_vector);
+                            lemma_surrogate_pair(cp, p2);
                         }
                         decoded = 0x10000u32 + ((cp & 0x3ffu32) << 10u32) + (p2 & 0x3ffu32);
                         step = 2;
@@ -4271,7 +4683,22 @@ pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                 }
                 cp = decoded;
             }
+            let ghost cb = utf8_char_bytes(cp as int);
+            let ghost rest = utf8_encode(utf16_decode_from(s, i + step));
+            proof {
+                assert(cp as int == utf16_char_at(s, i as int));
+                assert(step as int == utf16_char_len(s, i as int));
+                assert(cp <= 0x10ffff);
+                lemma_utf16_to_8_step(s, i as int);
+            }
             let enc_len: usize = if cp <= 0x7f { 1 } else if cp <= 0x7ff { 2 } else if cp <= 0xffff { 3 } else { 4 };
+            proof {
+                assert(cb.len() == enc_len);
+                assert(tt.subrange(out_pos as int, tt.len() as int) == cb + rest);
+                assert((cb + rest).len() == cb.len() + rest.len());
+                assert(tt.len() - out_pos == cb.len() + rest.len());
+                assert(enc_len <= u8_len - out_pos);
+            }
             if enc_len > u8_len - out_pos {
                 return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT);
             }
@@ -4294,6 +4721,13 @@ pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     (0x80u32 | (cp & 0x3fu32)) as u8,
                 ]
             };
+            proof {
+                lemma_utf8_char_bytes(cp, enc_len, bytes@);
+                assert forall|m: int| 0 <= m < enc_len implies #[trigger] tt[out_pos + m] == bytes@[m] by {
+                    assert(tt.subrange(out_pos as int, tt.len() as int)[m] == tt[out_pos + m]);
+                    assert((cb + rest)[m] == cb[m]);
+                }
+            }
             let mut k2: usize = 0;
             while k2 < enc_len
                 invariant
@@ -4305,26 +4739,45 @@ pub fn utf_16_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     out_pos + enc_len <= u8_len, k2 <= enc_len <= 4, bytes@.len() == 4,
                     id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
                     w == heap.addrs()[id@],
+                    s == blob_view(heap, &b),
+                    forall|m: int| 0 <= m < enc_len ==> #[trigger] tt[out_pos + m] == bytes@[m],
+                    forall|j: int| 0 <= j < out_pos + k2 ==> #[trigger] content(heap.objs()[id@])[j] == tt[j],
+                    heap.objs().subrange(0, id@) == h0.objs(),
+                    heap.objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_STRING as int],
+                    !heap.objs()[id@].ro, heap.objs()[id@].body is Str,
+                    content(heap.objs()[id@]).len() == u8_len,
                 decreases enc_len - k2,
             {
-                let ghost hs = *heap;
+                let ghost hs2 = *heap;
                 let byte = bytes[k2];
                 heap.content_set(&dst, out_pos + k2, byte);
                 proof {
-                    let s = content(hs.objs()[id@]).update((out_pos + k2) as int, byte);
-                    lemma_post_content(c.p, &hs, heap, id@, s);
-                    lemma_post_trans(c.p, &h0, &hs, heap);
+                    let s2 = content(hs2.objs()[id@]).update((out_pos + k2) as int, byte);
+                    lemma_post_content(c.p, &hs2, heap, id@, s2);
+                    lemma_post_trans(c.p, &h0, &hs2, heap);
+                    assert(heap.objs().subrange(0, id@) =~= hs2.objs().subrange(0, id@));
+                    assert(heap.objs()[b.c.id()] == hs2.objs()[b.c.id()]);
+                    assert(tt[out_pos + k2] == bytes@[k2 as int]);
                 }
                 k2 += 1;
+            }
+            proof {
+                assert(tt.subrange(out_pos + enc_len, tt.len() as int) =~= (cb + rest).subrange(enc_len as int, (cb + rest).len() as int));
+                assert((cb + rest).subrange(enc_len as int, (cb + rest).len() as int) =~= rest);
             }
             out_pos += enc_len;
             i += step;
         }
+        proof { assert(utf16_decode_from(s, i as int) =~= Seq::<int>::empty()); }
         if out_pos != u8_len {
             return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT);
         }
     }
-    proof { lemma_new_res(&h0, heap, w, id@); }
+    proof {
+        assert(content(heap.objs()[id@]) =~= tt);
+        lemma_new_res(&h0, heap, w, id@);
+        lemma_string_result(c.p, &h0, heap, id@, tt);
+    }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
 
