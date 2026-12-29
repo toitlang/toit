@@ -27,6 +27,7 @@ import .firmware show pad
 import .firmware.relocation show RelocatedOutput BinaryRelocatedOutput
 export RelocatedOutput BinaryRelocatedOutput
 
+import crypto.sha256
 import encoding.ubjson
 import io
 import io show LITTLE-ENDIAN
@@ -58,8 +59,9 @@ build-command -> cli.Command:
 
         The binary format produces a single relocatable image.
         The UBJSON format produces a dictionary with the following entries:
-          - 'id': The image ID.
+          - 'id': The image ID (only with one machine flag).
           - 'images': A list of images, each with the following entries:
+            - 'id': The image ID.
             - 'flags': A list of flags used to build the image. Either `-m32` or `-m64`.
             - 'bytes': The image bytes as a byte array.
 
@@ -69,8 +71,14 @@ build-command -> cli.Command:
         18-shipped-certificate.md) is appended after the program and the
         assets as a trailing block that is not part of the installed
         allocation (the installer verifies the program with it and may then
-        drop it); --no-certificate leaves it out. It is not part of the
-        image ID.
+        drop it); --no-certificate leaves it out.
+
+        The image ID is the image's content ID: the first 16 bytes of the
+        SHA-256 of the image (the relocatable bytes, with the assets and
+        the certificate) with the 16 bytes of the ID zeroed. The system
+        refuses to install an untrusted image whose ID is not its content
+        ID, so an untrusted image's ID names its bytes. The ID differs
+        between word sizes.
         """
       --rest=[cli.Option SNAPSHOT-FILE]
       --options=[
@@ -112,12 +120,14 @@ snapshot-to-image invocation/cli.Invocation:
   system-uuid ::= sdk-version-uuid --sdk-version=snapshot-bundle.sdk-version
   assets-path := invocation[ASSETS-OPTION]
   assets := assets-path ? file.read-contents assets-path : null
-  id := image-id --snapshot-uuid=snapshot-uuid --assets=assets
   certificate := (invocation[CERTIFICATE-FLAG] and snapshot-bundle.certificate)
       ? snapshot-bundle.certificate.bytes
       : null
+  // The ID of an image is its content ID, written into the image after it
+  //   is built with a zero ID.
+  id := Uuid (ByteArray Uuid.SIZE)
 
-  output := { "id": id.stringify }
+  output := {:}
   machine-word-sizes.do: | word-size/int |
     image := build-image program word-size
         --system-uuid=system-uuid
@@ -142,9 +152,13 @@ snapshot-to-image invocation/cli.Invocation:
         buffer.write assets[from..to]
     if certificate:
       write-unrelocated buffer (certificate-block certificate) --word-size=word-size
+    bytes := buffer.bytes
+    this-id := content-id bytes --word-size=word-size
+    bytes.replace (content-id-offset --word-size=word-size) this-id.to-byte-array
+    if machine-word-sizes.size == 1: output["id"] = this-id.stringify
     images := output.get "images" --init=: []
     machine := "-m$(word-size * 8)"
-    images.add { "flags": [machine], "bytes": buffer.bytes }
+    images.add { "id": this-id.stringify, "flags": [machine], "bytes": bytes }
 
   out := file.Stream.for-write output-path
   writer := io.Writer.adapt out
@@ -153,6 +167,31 @@ snapshot-to-image invocation/cli.Invocation:
   else:
     writer.write (ubjson.encode output)
   out.close
+
+/**
+The offset of the image ID in an image file (the relocatable format): the
+  header follows the relocation bits of the first chunk (one word), and the
+  ID follows the header's marker and checksum (src/flash_allocation.h).
+*/
+content-id-offset --word-size/int -> int:
+  return word-size + 8
+
+/**
+The content ID of the image file $bytes: the first 16 bytes of the SHA-256
+  of $bytes with the 16 bytes of the ID (at $content-id-offset) zeroed.
+
+The system process computes the same digest over the bytes it is given to
+  install (system/flash/image_writer.toit) and refuses an untrusted image
+  whose ID differs, so an untrusted image's ID can't be chosen: it names
+  the program, its assets and its certificate, for one word size.
+*/
+content-id bytes/ByteArray --word-size/int -> Uuid:
+  offset := content-id-offset --word-size=word-size
+  sha := sha256.Sha256
+  sha.add bytes 0 offset
+  sha.add (ByteArray Uuid.SIZE)
+  sha.add bytes (offset + Uuid.SIZE) bytes.size
+  return Uuid sha.get[..Uuid.SIZE]
 
 /**
 The marker of the trailing certificate block of an image ("TCB1"): larger

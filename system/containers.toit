@@ -490,9 +490,10 @@ abstract class ContainerServiceProvider extends ServiceProvider
     image-registry.release-tail allocation writer.reserved-size
     // An image id names one installed image: services key stored data and
     // grants by it (see `ContainerIdentity` in the system.containers
-    // library). An image's author can write any id into its header, so an
-    // image with the id of an installed one (or of one in the firmware) is
-    // refused instead of shadowing it.
+    // library). An untrusted image's id is its content id (checked by the
+    // writer), a trusted one's is what its installer chose: an image with
+    // the id of an installed one (or of one in the firmware) is refused
+    // instead of shadowing it.
     if lookup-image allocation.id:
       image-registry.free allocation
       throw "ALREADY_INSTALLED"

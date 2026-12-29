@@ -168,12 +168,17 @@ identity-of gid/int -> ContainerIdentity?:
 The identity of a container: the $id of its image, which stays the same
   across reboots, and the $stamp of the installed copy of the image.
 
-The $id comes from the image's header. It is derived from the program and
-  its assets when the image is built, but an image's author can write any
-  id into the header, and the system process only makes sure that no two
-  installed images share an id (a commit of an image with the id of an
-  installed one is refused with ALREADY_INSTALLED). After an image is
-  uninstalled, an image with the same id can be installed again.
+The $id comes from the image's header. For an image installed untrusted
+  it is the image's content id: the first 16 bytes of the SHA-256 of the
+  bytes given to $ContainerImageWriter, with the id's 16 bytes zeroed
+  (`toit tool snapshot-to-image` computes it; the system process refuses
+  another id with INVALID_IMAGE_ID). So an untrusted image's author can't
+  choose its id: it names the program, the assets and the certificate. An
+  image installed trusted, or part of the firmware, has the id its trusted
+  installer or firmware build gave it. No two installed images share an id
+  (a commit of an image with the id of an installed one is refused with
+  ALREADY_INSTALLED). After an image is uninstalled, an image with the
+  same id can be installed again.
 
 The $stamp tells two installations of an id apart: it is the first 16
   bytes of the SHA-256 of the image's id, the offset of its allocation in
@@ -361,6 +366,10 @@ class ContainerImageWriter extends ServiceResourceProxy:
     certificate), and its containers always run sandboxed. A firmware
     built without sandbox support (Kconfig TOIT_SANDBOX) refuses the
     image with the error "SANDBOX_NOT_SUPPORTED".
+
+  The id of an untrusted image must be its content id (see
+    `ContainerIdentity`; `toit tool snapshot-to-image` writes it), or the
+    commit fails with the error "INVALID_IMAGE_ID".
 
   The image of an untrusted program must come from a snapshot compiled
     with `toit compile --untrusted` (the compiler checks the program with

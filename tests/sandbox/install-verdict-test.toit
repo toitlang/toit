@@ -179,11 +179,15 @@ main args:
     other-bare := build-image toit compiler dir "other-bare" OTHER-PROGRAM bits --no-certificate
     other-bytes := file.read-contents other
     other-bare-bytes := file.read-contents other-bare
-    expect (other-bytes[..other-bare-bytes.size] == other-bare-bytes)
+    // The same bytes but for the id (each image's id is its content id).
+    expect (other-bytes[..IMAGE-ID-OFFSET] == other-bare-bytes[..IMAGE-ID-OFFSET])
+    expect (other-bytes[IMAGE-ID-OFFSET + 16..other-bare-bytes.size] == other-bare-bytes[IMAGE-ID-OFFSET + 16..])
     // The image without a certificate followed by the block of the other
-    // program (the block's chunks follow the program's).
+    // program (the block's chunks follow the program's), with its content
+    // id (an untrusted image needs it), so that the verifier sees it.
     forged := "$dir/forged.image"
-    file.write-contents --path=forged (file.read-contents bare) + other-bytes[other-bare-bytes.size..]
+    forged-bytes := with-content-id (file.read-contents bare) + other-bytes[other-bare-bytes.size..]
+    file.write-contents --path=forged forged-bytes
     [environment, device].do: | env/Map |
       result = run-process ["setarch", "-R", run, installer, "install", forged] --environment=env --timeout-ms=120_000
       print result.output

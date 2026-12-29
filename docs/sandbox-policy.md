@@ -1534,12 +1534,20 @@ the id of its image and the image's install stamp. The system process
 answers trusted callers only (sandboxes don't discover the container
 service, and its handler refuses them too) and only for a running
 container; group ids are not reused during a boot, so the providers cache
-the answers (8 per provider). The image id is in the image's header: it
-is derived from the program and its assets when the image is built, but an
-image's author can write any id there. So the system process refuses to
-install an image with the id of an installed one (`ALREADY_INSTALLED`)
-and ignores a second one it finds at boot: one id names one installed
-image. The install stamp (the first 16 bytes of the SHA-256 of the id, the
+the answers (8 per provider). The image id is in the image's header. An
+image installed untrusted must carry its content id: the first 16 bytes
+of the SHA-256 of the bytes given to the image writer (relocation bits,
+program, assets, certificate) with the id's 16 bytes zeroed; the image
+writer computes it while the image is written and the commit refuses
+another id, or relocation bits on the id's words, with
+`INVALID_IMAGE_ID` before anything is verified or committed. `toit tool
+snapshot-to-image` writes that id (it differs between word sizes). So an
+untrusted image's author can't choose its id, and a grant or a namespace
+keyed by an id is bound to the image's bytes. Images installed trusted
+and images in the firmware keep the id their trusted builder gave them.
+The system process refuses to install an image with the id of an
+installed one (`ALREADY_INSTALLED`) and ignores a second one it finds at
+boot: one id names one installed image. The install stamp (the first 16 bytes of the SHA-256 of the id, the
 allocation's offset, the program pages and the assets, computed once per
 image and boot) tells two installations of one id apart; it is all zeros for images
 in the firmware. All containers of one installed image are the same

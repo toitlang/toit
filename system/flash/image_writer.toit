@@ -13,10 +13,12 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
+import crypto.sha256 show Sha256
 import io show LITTLE-ENDIAN
 import uuid
 import system
 import system.services show ServiceProvider ServiceResource
+import system.api.containers show ContainerService
 
 import .allocation
 import .registry
@@ -27,6 +29,12 @@ IMAGE-WORD-SIZE  ::= system.BYTES-PER-WORD
 IMAGE-CHUNK-SIZE ::= (system.BITS-PER-WORD + 1) * IMAGE-WORD-SIZE
 
 COMMIT-OUT-OF-MEMORY-RETRIES_ ::= 3
+
+// Where the image id is in the bytes an image writer is given (the
+// relocatable format): after the relocation bits of the first chunk (one
+// word) and the header's marker and checksum.
+IMAGE-ID-FROM_ ::= IMAGE-WORD-SIZE + FLASH-ALLOCATION-HEADER-ID-OFFSET
+IMAGE-ID-TO_   ::= IMAGE-ID-FROM_ + FLASH-ALLOCATION-HEADER-ID-SIZE
 COMMIT-OUT-OF-MEMORY-DELAY-MS_ ::= 250
 
 class ContainerImageWriter extends ServiceResource:
@@ -42,12 +50,22 @@ class ContainerImageWriter extends ServiceResource:
   partial-chunk_/ByteArray? := ByteArray IMAGE-CHUNK-SIZE
   partial-chunk-fill_/int := 0
 
+  // The content id of the bytes written so far (see $check-content-id_):
+  // the digest of every byte with the id's bytes zeroed, the id's bytes and
+  // the relocation bits of the first chunk, which tell which header words
+  // are relocated.
+  digest_/Sha256? := Sha256
+  written_/int := 0
+  stream-id_/ByteArray ::= ByteArray FLASH-ALLOCATION-HEADER-ID-SIZE
+  first-relocation-bits_/ByteArray ::= ByteArray IMAGE-WORD-SIZE
+
   constructor provider/ServiceProvider client/int .reservation_:
     reserved-size = reservation_.size
     image_ = image-writer-create_ reservation_.offset reservation_.size
     super provider client
 
   write data/ByteArray -> none:
+    record-content_ data
     List.chunk-up 0 data.size (IMAGE-CHUNK-SIZE - partial-chunk-fill_) IMAGE-CHUNK-SIZE: | from to size |
       if size == IMAGE-CHUNK-SIZE:
         assert: partial-chunk-fill_ == 0
@@ -62,6 +80,7 @@ class ContainerImageWriter extends ServiceResource:
   commit --flags/int --data/int -> FlashAllocation:
     try:
       if partial-chunk-fill_ > 0: throw "Incomplete image"
+      if flags & ContainerService.FLAG-UNTRUSTED != 0: check-content-id_
       metadata := #[flags, 0, 0, 0, 0]
       LITTLE-ENDIAN.put-uint32 metadata 1 data
       // The install-time verification of an untrusted image may run out
@@ -91,7 +110,49 @@ class ContainerImageWriter extends ServiceResource:
     finally:
       close
 
+  record-content_ data/ByteArray -> none:
+    from := written_
+    to := from + data.size
+    written_ = to
+    if from < IMAGE-WORD-SIZE:
+      end := min to IMAGE-WORD-SIZE
+      first-relocation-bits_.replace from data 0 (end - from)
+    if to <= IMAGE-ID-FROM_ or from >= IMAGE-ID-TO_:
+      digest_.add data
+      return
+    id-from := max from IMAGE-ID-FROM_
+    id-to := min to IMAGE-ID-TO_
+    digest_.add data 0 (id-from - from)
+    digest_.add (ByteArray id-to - id-from)
+    digest_.add data (id-to - from) data.size
+    stream-id_.replace (id-from - IMAGE-ID-FROM_) data (id-from - from) (id-to - from)
+
+  /**
+  Checks that the image's id is its content id: the first 16 bytes of the
+    SHA-256 of every byte written, with the 16 bytes of the id zeroed (the
+    tool that builds images computes the same, see `content-id` in
+    tools/snapshot_to_image.toit). The words that hold the id must not be
+    relocated, so the id in the header is the id that was digested.
+
+  An untrusted image's author can't choose its id this way: the services
+    that key stored data and grants by image id (see `ContainerIdentity` in
+    the system.containers library) bind them to the image's program,
+    assets and certificate.
+  */
+  check-content-id_ -> none:
+    expected := digest_.get[..FLASH-ALLOCATION-HEADER-ID-SIZE]
+    digest_ = null
+    bits := IMAGE-WORD-SIZE == 4
+        ? LITTLE-ENDIAN.uint32 first-relocation-bits_ 0
+        : LITTLE-ENDIAN.int64 first-relocation-bits_ 0
+    first-word := FLASH-ALLOCATION-HEADER-ID-OFFSET / IMAGE-WORD-SIZE
+    last-word := (FLASH-ALLOCATION-HEADER-ID-OFFSET + FLASH-ALLOCATION-HEADER-ID-SIZE - 1) / IMAGE-WORD-SIZE
+    for word := first-word; word <= last-word; word++:
+      if (bits >> word) & 1 != 0: throw "INVALID_IMAGE_ID"
+    if written_ < IMAGE-ID-TO_ or expected != stream-id_: throw "INVALID_IMAGE_ID"
+
   on-closed -> none:
+    digest_ = null
     reservation_.close
     reservation_ = null
     partial-chunk_ = null
