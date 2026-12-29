@@ -16,6 +16,7 @@
 #include "top.h"
 
 #include "entropy_mixer.h"
+#include "mbedtls_common.h"
 #include "objects.h"
 #include "objects_inline.h"
 #include "primitive.h"
@@ -38,7 +39,15 @@ PRIMITIVE(random) {
   if (size == 0) return result;
 
   ByteArray::Bytes bytes(result);
-  if (!EntropyMixer::instance()->get_entropy(bytes.address(), size)) {
+#if !defined(TOIT_EMBEDDED) || defined(CONFIG_TOIT_CRYPTO)
+  MbedTlsAllocationCheck allocations;
+  bool success = EntropyMixer::instance()->get_entropy(bytes.address(), size);
+  // The primitive is run again after a garbage collection.
+  if (!success && allocations.has_failed()) FAIL(MALLOC_FAILED);
+#else
+  bool success = EntropyMixer::instance()->get_entropy(bytes.address(), size);
+#endif
+  if (!success) {
     FAIL(ERROR);
   }
 
