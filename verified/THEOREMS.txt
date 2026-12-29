@@ -663,21 +663,6 @@ pub proof fn lemma_otiled_implies_rtiled(c: Ctx, oc: OCtx, h: H, ol: Map<int, (i
             || ooff(ol, j2) + size(h, j2) <= ooff(ol, j1),
     ensures rtiled(c, oc, h, ol, op),
 
---- lemma_rswept_rtiled  (gc/src/freelist.rs)
-pub proof fn lemma_rswept_rtiled(c: Ctx, h: H, mk: Mk, fp: Map<(int, int), PointsTo<usize>>,
-                                 oc: OCtx, h2: H, ol: Map<int, (int, int)>,
-                                 op: Map<(int, int), PointsTo<usize>>)
-    requires
-        ctx_ok(c), heap_ok(c, h), oc.no == c.nf,
-        forall|p: int| 0 <= p < c.nf ==> #[trigger] rswept(c, h, mk, fp, p, oend(oc, p)),
-        forall|p: int, q: int| 0 <= p < c.nf && 0 <= q < oend(oc, p) ==> #[trigger] fp.contains_key((p, q)),
-        forall|j: int| #[trigger] ol.contains_key(j) <==> marked(mk, j) && from(h, j),
-        forall|j: int| #[trigger] ol.contains_key(j) ==> ol[j] == h.loc[j] && size(h2, j) == size(h, j),
-        forall|p: int, q: int| 0 <= p < c.nf && 0 <= q < oend(oc, p) ==>
-            op.contains_key((p, q)) == #[trigger] fp.contains_key((p, q)) && (fp.contains_key((p, q)) ==> op[(p, q)] == fp[(p, q)]),
-    ensures
-        rtiled(c, oc, h2, ol, op),
-
 --- theorem_old_tiled_aging  (gc/src/gage.rs)
 pub proof fn theorem_old_tiled_aging(c: Ctx, oc: OCtx, h: H, ol: Map<int, (int, int)>, rem: spec_fn(int) -> bool, st: St,
                                      rptr: *mut usize, rv: Seq<AVal>, g: Seq<AVal>, gk: Seq<(int, int)>, nodes: Seq<Node>,
@@ -1237,10 +1222,11 @@ pub proof fn lemma_rs_alloc(h1: Heap, h2: Heap, yb: int, o: HeapObj)
 --- lemma_sw_spec  (gc/src/swbridge.rs)
 pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
                            rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
-                           tused: *mut usize, mk: Mk, lw: int)
+                           tused: *mut usize, mk: Mk, lw: int, runs: Seq<crate::freelist::FreeRun>)
     requires
         ctx_ok(c), heap_ok(c, h),
-        sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw),
+        sw_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw)
+            || sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs),
         nodes.len() == nn,
         keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
         toit_spec::v2::sound::running_ok(ap, s),
@@ -1257,6 +1243,23 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
         weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
     ensures
         exists|hf: H| heap_ok(c, hf) && #[trigger] sw_spec(ap, cb, c, s, h, hf, st),
+
+--- lemma_sw_fl_old  (gc/src/sweepst.rs)
+pub proof fn lemma_sw_fl_old(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                             ncb: int, nn: int, tused: *mut usize, mk: Mk, lw: int, runs: Seq<FreeRun>,
+                             oc: OCtx, ol: Map<int, (int, int)>, op: Map<(int, int), PointsTo<usize>>)
+    requires
+        ctx_ok(c),
+        sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs),
+        oc.no == c.nf,
+        forall|p: int| 0 <= p < c.nf ==> #[trigger] oend(oc, p) == st.tus[p],
+        forall|j: int| #[trigger] ol.contains_key(j) <==> marked(mk, j) && from(h, j),
+        forall|j: int| #[trigger] ol.contains_key(j) ==> ol[j] == h.loc[j],
+        forall|p: int, q: int| 0 <= p < c.nf && 0 <= q < oend(oc, p) ==>
+            op.contains_key((p, q)) == #[trigger] st.tp.contains_key((p, q)) && (st.tp.contains_key((p, q)) ==> op[(p, q)] == st.tp[(p, q)]),
+    ensures
+        exists|hf: H| #![trigger rtiled(c, oc, hf, ol, op)] heap_ok(c, hf) && hf.loc == h.loc && hf.addr == h.addr
+            && rtiled(c, oc, hf, ol, op) && runs_free(oc, hf, ol, runs) && runs_regions(op, runs),
 
 --- lemma_ip_done_dense  (gc/src/tiling.rs)
 pub proof fn lemma_ip_done_dense(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,

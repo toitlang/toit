@@ -1705,3 +1705,37 @@ A1-A4 for this text; B1-B9 for the evacuation's, EVACUATE.md 9.11):
 - **A3 (scope list incomplete).** 6.2 items 7-13.
 - **A4** (S6's verify-mode double clear: review only): said in S6's tag.
 - 9.7's "what remains" for the model checker: done except `three/LP64`.
+
+## 10. The free-list sweep's proof (branch `gc/sweep-fl-proof`)
+
+On 2026-12-26 (commit ce4e03ced) the VM's sweeping entry
+`entry::collect_sweep` switched from `sweepst::collect_sw` (this
+document's sweep: one-word fillers) to `freelist::collect_sw_fl` (dead
+gaps of three words or more get a 3-word `FreeListRegion` header, tag 9;
+gaps of eight words or more are also recorded as reusable `FreeRun`s),
+whose ensures were numeric bounds only. This section records what restored
+the functional statement; nothing in section 6 (the trusted text) changed,
+and the proposals for the texts that name the sweep are in
+`opentoit-sandbox-artifacts/gc-sweep-fl-proof/TEXT-CHANGE.md`.
+
+- `collect_sw_fl` ensures `sweepst::sw_fl_done`: `sw_done_mbk` (section
+  3.1) with `swept` replaced by `freelist::rswept` (every page tiled up to
+  its new top by the survivors, one-word fillers and `FreeListRegion`s whose
+  words hold no survivor's), plus `hf.loc == h.loc && hf.addr == h.addr`
+  and the recorded runs `freelist::runs_swept` (each a dead gap of at least
+  8 words of one page below its new top, holding a `FreeListRegion` of its
+  length; the runs in (page, offset) order, so disjoint).
+- The statement reads only what both sweeps share, `sweep::swept_top`
+  (the new top, its sentinel, the survivors below it):
+  `sweepst::lemma_sweep_objs` now takes `sweep::tops_all`, which
+  `swept_all` and `rswept_all` both give. `swbridge::lemma_sw_spec`
+  requires `sw_done || sw_fl_done` (section 3.2's argument unchanged: the
+  bridge reads neither page predicate).
+- `sweepst::lemma_sw_fl_old`: right after a free-list sweep the swept
+  pages, taken as old pages, are `freelist::rtiled` and the runs satisfy
+  `freelist::runs_free` (no old object in a run) and `runs_regions`, for a
+  minor collection that promotes into them.
+- A `FreeListRegion` is not an object of the model: like the one-word
+  fillers, it is dead space below a page's top, described only by the
+  page-word predicate; `layout::lay` gives tags other than 0..8 no valid
+  layout, so no object of a model heap can carry tag 9 or 10.
