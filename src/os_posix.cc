@@ -187,9 +187,18 @@ void OS::tear_down() {
 }
 
 Thread* Thread::current() {
-  Thread* result = unvoid_cast<Thread*>(pthread_getspecific(thread_key));
+  Thread* result = current_or_null();
   if (result == null) FATAL("thread must be present");
   return result;
+}
+
+Thread* Thread::current_or_null() {
+  return unvoid_cast<Thread*>(pthread_getspecific(thread_key));
+}
+
+void Thread::set_current(Thread* thread) {
+  int result = pthread_setspecific(thread_key, void_cast(thread));
+  if (result != 0) FATAL("pthread_setspecific failed");
 }
 
 // Mutex forwarders.
