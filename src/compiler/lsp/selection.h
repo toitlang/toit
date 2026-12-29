@@ -148,7 +148,10 @@ class LspSelectionHandler {
   // The scope is the module the 'export' is from.
   virtual void expord(ast::Node* node, ResolutionEntry entry, ModuleScope* scope) = 0;
 
-  virtual void return_label(ast::Node* node, int label_index, const std::vector<std::pair<Symbol, ast::Node*>>& labels) = 0;
+  virtual void return_label(ast::Node* node,
+                            int label_index,
+                            const std::vector<std::pair<Symbol, ast::Node*>>& labels,
+                            int min_label_index = 0) = 0;
 
   virtual void toitdoc_ref(ast::Node* node,
                            List<ir::Node*> candidates,

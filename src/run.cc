@@ -59,6 +59,13 @@ int run_program(const char* boot_bundle_path, SnapshotBundle application_bundle,
   return run_program(boot_bundle, application_bundle, argv);
 }
 
+static SnapshotBundle copy_bundle(SnapshotBundle bundle) {
+  if (!bundle.is_valid()) return bundle;
+  uint8* copy = unvoid_cast<uint8*>(malloc(bundle.size()));  // Never fails on host.
+  memcpy(copy, bundle.buffer(), bundle.size());
+  return SnapshotBundle(copy, bundle.size());
+}
+
 int run_program(SnapshotBundle boot_bundle, SnapshotBundle application_bundle, char** argv) {
   while (true) {
     Scheduler::ExitState exit;
@@ -68,8 +75,14 @@ int run_program(SnapshotBundle boot_bundle, SnapshotBundle application_bundle, c
       ProgramImage boot_image = read_image_from_bundle(boot_bundle);
       int group_id = vm.scheduler()->next_group_id();
       if (boot_image.is_valid()) {
+        // The boot process frees the bundles it gets, but we need them again
+        // after a reset or a deep sleep.
         exit = vm.scheduler()->run_boot_program(
-            boot_image.program(), boot_bundle, application_bundle, argv, group_id);
+            boot_image.program(),
+            copy_bundle(boot_bundle),
+            copy_bundle(application_bundle),
+            argv,
+            group_id);
       } else {
         auto application_image = read_image_from_bundle(application_bundle);
         if (application_image.is_valid()) {
@@ -87,10 +100,10 @@ int run_program(SnapshotBundle boot_bundle, SnapshotBundle application_bundle, c
         UNREACHABLE();
 
       case Scheduler::EXIT_DONE:
-        return 0;
-
       case Scheduler::EXIT_ERROR:
-        return exit.value;
+        free(boot_bundle.buffer());
+        free(application_bundle.buffer());
+        return exit.reason == Scheduler::EXIT_DONE ? 0 : exit.value;
 
       case Scheduler::EXIT_RESET:
         break;

@@ -211,10 +211,9 @@ class Touch:
   Closes the touch pad and releases the associated resources.
   */
   close:
-    resource := resource_
-    if resource:
+    if resource_:
+      touch-unuse_ resource-group_ resource_
       resource_ = null
-      touch-unuse_ resource-group_ resource
 
 resource-group_ ::= touch-init_
 
