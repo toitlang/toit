@@ -24,6 +24,7 @@ use crate::types::*;
 use crate::v2::types::*;
 use crate::v2::prim::*;
 use crate::v2::prim_core::*;
+use crate::v2::prim_core_blob::{string_result, byte_array_result};
 
 verus! {
 
@@ -96,8 +97,7 @@ pub open spec fn byte_array_new_contract(p: Program2, args: Seq<Value>,
         Some(n) => match int32_val(args[1]) {
             None => fails(p, h, h2, r, int32_error(h, args[1])),
             Some(f) => if n < 0 { fails(p, h, h2, r, R_OUT_OF_BOUNDS) } else {
-                boxed_result(p, h, h2, r, crate::spec_common::BYTE_ARRAY_CLASS,
-                    Body::Bytes(Seq::new(n as nat, |i: int| f as u8)))
+                byte_array_result(p, h, h2, r, Seq::new(n as nat, |i: int| f as u8))
             },
         },
     }
@@ -172,7 +172,7 @@ pub open spec fn string_from_rune_contract(p: Program2, args: Seq<Value>,
         Some(c) => if c < 0 || c > 0x10ffff || (0xd800 <= c && c <= 0xdfff) {
             fails(p, h, h2, r, R_INVALID_ARGUMENT)
         } else {
-            boxed_result(p, h, h2, r, crate::spec_common::STRING_CLASS, Body::Str(rune_utf8(c as u32)))
+            string_result(p, h, h2, r, rune_utf8(c as u32))
         },
     }
 }
@@ -186,6 +186,9 @@ pub open spec fn is_misc_index(index: int) -> bool {
 }
 
 /// The contract of core primitive `index` of this family (`is_misc_index`).
+/// Opaque, so that the dispatch tables stay within their resource limits:
+/// each primitive reveals it.
+#[verifier::opaque]
 pub open spec fn misc_contract(p: Program2, index: int, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
