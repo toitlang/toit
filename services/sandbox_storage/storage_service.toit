@@ -37,8 +37,9 @@ Limits:
   value size.
 - For all namespaces together ($StorageLimits): bytes, the number of
   namespaces, and the bytes written to flash per hour (the wear bound; also
-  per namespace). The flash partition is shared with every other bucket of
-  the device, trusted ones included.
+  per namespace; the budgets start with a small burst at every start of the
+  provider, so a reboot adds at most that burst). The flash partition is
+  shared with every other bucket of the device, trusted ones included.
 - The namespaces of images that are no longer installed are deleted when
   the provider starts and when a limit is reached.
 - The provider keeps at most $StorageLimits.cache-bytes of entries in RAM
@@ -78,6 +79,12 @@ DEFAULT-MAX-NAMESPACES ::= 16
 DEFAULT-WRITE-BYTES-PER-HOUR ::= 64 * 1024
 /** Default bytes written to flash per hour by one namespace. */
 DEFAULT-NAMESPACE-WRITE-BYTES-PER-HOUR ::= 32 * 1024
+/**
+Default bytes the write budgets hold when the provider starts (the device's
+  and each namespace's, at most their hourly rate): enough for one record
+  of a full namespace with the classic ESP32's default quota.
+*/
+DEFAULT-WRITE-BURST-BYTES ::= 6 * 1024
 /** Default bytes of entries kept in RAM. */
 DEFAULT-CACHE-BYTES ::= 4 * 1024
 /** Bytes counted for every namespace on top of its keys and values. */
@@ -87,21 +94,25 @@ NAMESPACE-OVERHEAD ::= 64
 The limits of the provider for all namespaces together.
 
 The write budgets are token buckets: they hold at most the bytes of one
-  hour, start full when the provider starts and refill continuously. A
-  change is charged the size of the record it writes (and of the index when
-  a namespace is created or deleted).
+  hour, start with $write-burst-bytes when the provider starts (not full:
+  a device that reboots often would get a full hour's worth at every boot)
+  and refill continuously. A change is charged the size of the record it
+  writes (and of the index when a namespace is created or deleted).
 
-With the defaults the provider writes at most 64 KB per hour after a burst
-  of 64 KB. The NVS partition of a classic ESP32 (64 KB, 16 pages, about
-  100,000 erase cycles each) can take about 6 GB of writes, so the bound is
-  in the order of years, not hours (NVS writes some bytes more than the
-  record).
+With the defaults the provider writes at most 64 KB per hour of uptime
+  plus 6 KB per start of the provider (per boot). The NVS partition of a
+  classic ESP32 (64 KB, 16 pages, about 100,000 erase cycles each) can take
+  about 6 GB of writes, about 3 GB with NVS's own overhead and the other
+  buckets' data: about 5 years at 64 KB per hour. A device that reboots
+  every 30 s adds 720 KB per hour (about 5 months); one that reboots every
+  5 s adds about 4 MB per hour (about a month).
 */
 class StorageLimits:
   max-total-bytes/int
   max-namespaces/int
   write-bytes-per-hour/int
   namespace-write-bytes-per-hour/int
+  write-burst-bytes/int
   cache-bytes/int
 
   constructor
@@ -109,9 +120,10 @@ class StorageLimits:
       --.max-namespaces/int=DEFAULT-MAX-NAMESPACES
       --.write-bytes-per-hour/int=DEFAULT-WRITE-BYTES-PER-HOUR
       --.namespace-write-bytes-per-hour/int=DEFAULT-NAMESPACE-WRITE-BYTES-PER-HOUR
+      --.write-burst-bytes/int=DEFAULT-WRITE-BURST-BYTES
       --.cache-bytes/int=DEFAULT-CACHE-BYTES:
     if max-total-bytes < 0 or max-namespaces < 0 or write-bytes-per-hour < 0
-        or namespace-write-bytes-per-hour < 0 or cache-bytes < 0:
+        or namespace-write-bytes-per-hour < 0 or write-burst-bytes < 0 or cache-bytes < 0:
       throw "INVALID_ARGUMENT"
 
 /**
@@ -203,8 +215,8 @@ class WriteBudget_:
   tokens_/int := 0
   last-us_/int := 0
 
-  constructor .capacity .clock_:
-    tokens_ = capacity
+  constructor .capacity .clock_ --initial/int:
+    tokens_ = min capacity initial
     last-us_ = clock_.call
 
   available -> int:
@@ -266,7 +278,7 @@ class SandboxStorageProvider extends ServiceProvider implements ServiceHandler:
     identities_ = ContainerIdentityCache --lookup=identity-lookup
     installed-lookup_ = installed-lookup or (:: images.map: it.id.stringify)
     clock_ = clock or (:: Time.monotonic-us)
-    device-budget_ = WriteBudget_ limits.write-bytes-per-hour clock_
+    device-budget_ = WriteBudget_ limits.write-bytes-per-hour clock_ --initial=limits.write-burst-bytes
     super "system/sandbox-storage" --major=0 --minor=1
     provides SandboxStorageService.SELECTOR --handler=this
 
@@ -375,13 +387,13 @@ class SandboxStorageProvider extends ServiceProvider implements ServiceHandler:
   budget-for_ ns/string -> WriteBudget_:
     budgets_.get ns --if-present=: return it
     if budgets_.size >= 2 * limits_.max-namespaces + 2:
-      // A full budget is the same as a new one: drop one.
+      // A full budget can go: a new one starts with less (the burst).
       full := null
       budgets_.do: | key budget/WriteBudget_ |
         if not full and budget.is-full: full = key
       if full == null: throw "STORAGE_RATE_EXCEEDED"
       budgets_.remove full
-    budget := WriteBudget_ limits_.namespace-write-bytes-per-hour clock_
+    budget := WriteBudget_ limits_.namespace-write-bytes-per-hour clock_ --initial=limits_.write-burst-bytes
     budgets_[ns] = budget
     return budget
 

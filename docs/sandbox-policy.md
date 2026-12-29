@@ -1564,7 +1564,7 @@ which images are versions of one application. Limits: per namespace bytes
 value size (4 KB); for all namespaces together 24 KB (plus 64 bytes per
 namespace) and 16 namespaces; flash writes 64 KB per hour for all
 namespaces and 32 KB per hour per namespace (token buckets that start
-full, `STORAGE_RATE_EXCEEDED`; a change is charged the size of the record
+with 6 KB when the provider starts, `STORAGE_RATE_EXCEEDED`; a change is charged the size of the record
 it writes). Every change rewrites the namespace's record. The backing is
 the flash bucket "sandbox-storage" (on an ESP32 the NVS partition, 64 KB,
 shared with every flash bucket of the device; the layout of other buckets
@@ -1592,8 +1592,10 @@ and frequency are the provider's configuration.
   when it is uninstalled. (Stored data is protected by the stamp, except
   for an image with the same program and assets at the same offset: the
   same image.)
-- The write budgets start full at every boot: a device that reboots often
-  writes up to 64 KB per boot.
+- The write budgets start with a 6 KB burst at every boot: the writes are
+  bounded by 64 KB per hour of uptime plus 6 KB per boot. A device that
+  reboots every 30 s writes up to about 780 KB per hour (the NVS partition
+  then lasts about 5 months, against about 5 years without reboots).
 - Raw I2C access to a granted address includes the device's own commands
   (changing its address, programming it).
 - A changed network policy applies to new connections; open ones stay.

@@ -45,6 +45,7 @@ main arguments:
       --write-bytes-per-hour=(config.get "write-bytes-per-hour" --if-absent=: DEFAULT-WRITE-BYTES-PER-HOUR)
       --namespace-write-bytes-per-hour=(config.get "namespace-write-bytes-per-hour"
           --if-absent=: DEFAULT-NAMESPACE-WRITE-BYTES-PER-HOUR)
+      --write-burst-bytes=(config.get "write-burst-bytes" --if-absent=: DEFAULT-WRITE-BURST-BYTES)
       --cache-bytes=(config.get "cache-bytes" --if-absent=: DEFAULT-CACHE-BYTES)
   provider := SandboxStorageProvider --backing=backing --default-quota=quota --limits=limits
   provider.install

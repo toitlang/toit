@@ -38,9 +38,11 @@ identity name/string --stamp/int=0 -> ContainerIdentity:
 class FlakyBacking extends MemoryStorageBacking:
   failing := false
   writes := 0
+  written-bytes := 0
   save name/string record/ByteArray? -> none:
     if failing: throw "FLASH_WRITE_FAILED"
     writes++
+    if record: written-bytes += record.size
     super name record
 
 class Setup:
@@ -79,6 +81,7 @@ main:
   test-other-installation
   test-cache-bounded
   test-failed-write
+  test-write-burst-per-start
   print "sandbox-storage-limits-test OK"
 
 /** All namespaces together are bounded, not only each one. */
@@ -175,8 +178,12 @@ test-other-installation:
 
 /** The provider keeps a bounded number of bytes of entries in RAM. */
 test-cache-bounded:
-  setup := Setup --limits=(StorageLimits --cache-bytes=1000 --max-namespaces=40
-      --max-total-bytes=100_000)
+  limits := StorageLimits
+      --cache-bytes=1000
+      --max-namespaces=40
+      --max-total-bytes=100_000
+      --write-burst-bytes=64 * 1024
+  setup := Setup --limits=limits
   30.repeat:
     setup.add it "app-$it"
     setup.call it SET ["k", ByteArray 300]
@@ -200,3 +207,28 @@ test-failed-write:
   setup.backing.failing = false
   setup.call 1 SET ["k", #[4]]
   expect-equals #[4] (setup.call 1 GET "k")
+
+/**
+The write budgets start with a small burst when the provider starts, not
+  full: they started with an hour's worth (64 KB for the device) at every
+  boot, so a device that rebooted often wrote 64 KB per boot. Now a boot
+  adds at most the burst (DEFAULT-WRITE-BURST-BYTES, 6 KB) to what the
+  hourly rate allows; checked against 8 KB of records written here.
+*/
+test-write-burst-per-start:
+  setup := Setup --limits=StorageLimits
+  setup.add 1 "a"
+  10.repeat: | boot |
+    // A reboot: a new provider on the same flash.
+    setup.provider = setup.create StorageLimits (StorageQuota)
+    before := setup.backing.written-bytes
+    exception := catch:
+      100.repeat:
+        setup.call 1 SET ["k$(it % 8)", ByteArray 400]
+    expect-equals "STORAGE_RATE_EXCEEDED" exception
+    written := setup.backing.written-bytes - before
+    print "boot $boot: $written bytes written"
+    expect written <= 8 * 1024
+  // The budget refills over time: the hourly rate after an hour.
+  setup.now += 3_600_000_000
+  setup.call 1 SET ["k0", ByteArray 400]
