@@ -244,8 +244,11 @@ pub open spec fn int_parse_contract(p: Program2, args: Seq<Value>,
 pub open spec fn is_format_index(index: int) -> bool {
     index == I_INT64_TO_STRING || index == I_UINT64_TO_STRING
         || index == I_PRINTF_STYLE_INT64_TO_STRING || index == I_SMI_TO_STRING_BASE_10
+        || index == I_INT_PARSE
 }
 
+/// Opaque: the dispatch tables need only its name (each primitive reveals it).
+#[verifier::opaque]
 pub open spec fn format_family_contract(p: Program2, index: int, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {

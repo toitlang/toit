@@ -53,7 +53,9 @@ use toit_spec::types::{Value, HeapObj, Body};
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::sound::good;
 #[cfg(verus_keep_ghost)]
-use toit_spec::v2::prim_core_format::{digits, digit_char, format_magnitude, format_text};
+use toit_spec::v2::prim_core_format::{digits, digit_char, format_magnitude, format_text, decimal_digits, short_decimal};
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::prim_core_blob::{blob_bytes, blob_bytes_at};
 
 verus! {
 
@@ -103,9 +105,17 @@ pub struct BlobClasses {
     pub str_byte_slice: usize,
 }
 
+pub open spec fn classes_ok(p: &Program, k: &BlobClasses) -> bool {
+    &&& k.cow == p.byte_array_cow_class_id
+    &&& k.ba_slice == p.byte_array_slice_class_id
+    &&& k.str_slice == p.ap@.builtin[BUILTIN_STRING_SLICE as int]
+    &&& k.str_byte_slice == p.ap@.builtin[BUILTIN_STRING_BYTE_SLICE as int]
+}
+
 #[inline(always)]
 pub fn blob_classes(p: &Program, h: &Heap) -> (r: BlobClasses)
     requires heap_inv(p, h),
+    ensures classes_ok(p, &r),
 {
     BlobClasses {
         cow: p.byte_array_cow_class_id,
@@ -115,21 +125,84 @@ pub fn blob_classes(p: &Program, h: &Heap) -> (r: BlobClasses)
     }
 }
 
+/// The bytes `b` views: `c[start..start+len]` of its object.
+pub open spec fn blob_view(h: &Heap, b: &Blob) -> Seq<u8> {
+    content(h.objs()[b.c.id()]).subrange(b.start as int, b.start + b.len)
+}
+
+/// One slice range of a wrapper applied to bytes (`apply_ranges`' step;
+/// `prim_core_blob::blob_bytes_at` of a slice): whether the
+/// wrapper is a slice (`slice`; else a copy-on-write wrapper, no range).
+pub open spec fn range_step(s: Option<Seq<u8>>, slice: bool, f: i64, t: i64) -> Option<Seq<u8>> {
+    match s {
+        None => None,
+        Some(x) => if !slice { Some(x) }
+            else if 0 <= f <= t <= x.len() { Some(x.subrange(f as int, t as int)) }
+            else { None },
+    }
+}
+
+/// The ranges `lo..d` applied to `s`, `lo` outermost (the innermost range,
+/// `d - 1`, first).
+pub open spec fn wrap(s: Option<Seq<u8>>, froms: Seq<i64>, tos: Seq<i64>, has: Seq<bool>, lo: int, d: int) -> Option<Seq<u8>>
+    decreases d - lo,
+{
+    if lo >= d { s } else { range_step(wrap(s, froms, tos, has, lo + 1, d), has[lo], froms[lo], tos[lo]) }
+}
+
+pub proof fn lemma_wrap_none(froms: Seq<i64>, tos: Seq<i64>, has: Seq<bool>, lo: int, k: int, d: int, s: Option<Seq<u8>>)
+    requires lo <= k <= d, wrap(s, froms, tos, has, k, d) is None,
+    ensures wrap(s, froms, tos, has, lo, d) is None,
+    decreases k - lo,
+{
+    if lo < k { lemma_wrap_none(froms, tos, has, lo + 1, k, d, s); }
+}
+
+/// `wrap` reads only the entries `lo..d`.
+pub proof fn lemma_wrap_frame(s: Option<Seq<u8>>, f1: Seq<i64>, t1: Seq<i64>, h1: Seq<bool>,
+    f2: Seq<i64>, t2: Seq<i64>, h2: Seq<bool>, lo: int, d: int)
+    requires forall|i: int| lo <= i < d ==> f1[i] == f2[i] && t1[i] == t2[i] && h1[i] == h2[i],
+    ensures wrap(s, f1, t1, h1, lo, d) == wrap(s, f2, t2, h2, lo, d),
+    decreases d - lo,
+{
+    if lo < d { lemma_wrap_frame(s, f1, t1, h1, f2, t2, h2, lo + 1, d); }
+}
+
+/// Applying range `d` first and then `lo..d` is applying `lo..d+1`.
+pub proof fn lemma_wrap_extend(y: Option<Seq<u8>>, froms: Seq<i64>, tos: Seq<i64>, has: Seq<bool>, lo: int, d: int)
+    requires 0 <= lo <= d,
+    ensures wrap(range_step(y, has[d], froms[d], tos[d]), froms, tos, has, lo, d) == wrap(y, froms, tos, has, lo, d + 1),
+    decreases d - lo,
+{
+    if lo < d { lemma_wrap_extend(y, froms, tos, has, lo + 1, d); }
+    else { assert(wrap(y, froms, tos, has, d + 1, d + 1) == y); }
+}
+
 /// Applies the slice ranges `has/froms/tos[0..depth]`, innermost first,
 /// to the bytes `base[0..base.len()]`.
 fn apply_ranges(base: Content, froms: &[i64; 8], tos: &[i64; 8], has: &[bool; 8], depth: usize) -> (r: Option<Blob>)
     requires depth <= MAX_BYTE_CONTENT_DEPTH,
     ensures r is Some ==> r->Some_0.c == base && r->Some_0.start + r->Some_0.len <= base.slen()
         && base.slen() <= usize::MAX,
+        forall|s: Seq<u8>| s.len() == base.slen() ==> #[trigger] wrap(Some(s), froms@, tos@, has@, 0, depth as int)
+            == (match r { Some(b) => Some(s.subrange(b.start as int, b.start + b.len)), None => None }),
 {
     let mut start: usize = 0;
     let mut len: usize = base.len();
     let mut d = depth;
+    proof {
+        assert forall|s: Seq<u8>| s.len() == base.slen() implies #[trigger] wrap(Some(s), froms@, tos@, has@, d as int, depth as int)
+            == Some(s.subrange(start as int, start + len)) by {
+            assert(s.subrange(0, s.len() as int) =~= s);
+        }
+    }
     while d > 0
         invariant
             d <= depth, depth <= MAX_BYTE_CONTENT_DEPTH,
             froms@.len() == 8, tos@.len() == 8, has@.len() == 8,
             start + len <= base.slen(), base.slen() <= usize::MAX,
+            forall|s: Seq<u8>| s.len() == base.slen() ==> #[trigger] wrap(Some(s), froms@, tos@, has@, d as int, depth as int)
+                == Some(s.subrange(start as int, start + len)),
         decreases d,
     {
         d -= 1;
@@ -137,12 +210,38 @@ fn apply_ranges(base: Content, froms: &[i64; 8], tos: &[i64; 8], has: &[bool; 8]
         // opt-levels s and z too (no panic path, vmverify's nopanic_check.sh).
         let i = d & 7;
         assert(i == d) by (bit_vector) requires i == d & 7, d < 8;
+        let ghost start0 = start;
+        let ghost len0 = len;
         if has[i] {
             let f = froms[i];
             let t = tos[i];
-            if !(0 <= f && f <= t && (t as u64) <= (len as u64)) { return None; }
+            if !(0 <= f && f <= t && (t as u64) <= (len as u64)) {
+                proof {
+                    assert forall|s: Seq<u8>| s.len() == base.slen() implies #[trigger] wrap(Some(s), froms@, tos@, has@, 0, depth as int) is None by {
+                        assert(wrap(Some(s), froms@, tos@, has@, d + 1, depth as int) == Some(s.subrange(start0 as int, start0 + len0)));
+                        assert(wrap(Some(s), froms@, tos@, has@, d as int, depth as int) is None);
+                        lemma_wrap_none(froms@, tos@, has@, 0, d as int, depth as int, Some(s));
+                    }
+                }
+                return None;
+            }
             start = start + f as usize;
             len = (t - f) as usize;
+            proof {
+                assert forall|s: Seq<u8>| s.len() == base.slen() implies #[trigger] wrap(Some(s), froms@, tos@, has@, d as int, depth as int)
+                    == Some(s.subrange(start as int, start + len)) by {
+                    let x = s.subrange(start0 as int, start0 + len0);
+                    assert(wrap(Some(s), froms@, tos@, has@, d + 1, depth as int) == Some(x));
+                    assert(x.subrange(f as int, t as int) =~= s.subrange(start as int, start + len));
+                }
+            }
+        } else {
+            proof {
+                assert forall|s: Seq<u8>| s.len() == base.slen() implies #[trigger] wrap(Some(s), froms@, tos@, has@, d as int, depth as int)
+                    == Some(s.subrange(start as int, start + len)) by {
+                    assert(wrap(Some(s), froms@, tos@, has@, d + 1, depth as int) == Some(s.subrange(start as int, start + len)));
+                }
+            }
         }
     }
     Some(Blob { c: base, start, len })
@@ -168,14 +267,23 @@ fn empty_ranges(froms: &[i64; 8], tos: &[i64; 8], has: &[bool; 8], depth: usize)
     true
 }
 
+/// The bytes the result of decoding `v` stands for (`blob_bytes_at`): those
+/// of an `Ok` blob, none otherwise.
+pub open spec fn arg_bytes(h: &Heap, r: &BlobArg) -> Option<Seq<u8>> {
+    match r { BlobArg::Ok(b) => Some(blob_view(h, b)), _ => None }
+}
+
 /// `Object::byte_content` (`mode` STRINGS_ONLY or STRINGS_OR_BYTE_ARRAYS)
 /// and `Object::mutable_byte_content` (`mode` MUTABLE), starting at wrapper
-/// depth `start_depth` (`<= MAX_BYTE_CONTENT_DEPTH`).
+/// depth `start_depth` (`<= MAX_BYTE_CONTENT_DEPTH`). For the first two
+/// modes the bytes are the spec's `blob_bytes_at` (an `Ok` blob exactly when
+/// that has bytes).
 pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghost<Value>, mode: u8,
     start_depth: usize) -> (r: BlobArg)
     requires
         heap_inv(p, h), mode <= MUTABLE, start_depth <= MAX_BYTE_CONTENT_DEPTH,
         w == enc(h.addrs(), v), good(h.objs(), v), encodable(h.addrs(), v),
+        classes_ok(p, k),
     ensures
         r is Ok ==> blob_ok(h, &r->Ok_0) && (mode == MUTABLE ==> r->Ok_0.c.writable()),
         r is Fail ==> r->Fail_0 == ROOT_WRONG_OBJECT_TYPE || r->Fail_0 == ROOT_PERMISSION_DENIED,
@@ -185,8 +293,16 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
         (start_depth == 0 && mode != MUTABLE && v is Obj && h.objs()[v->Obj_0 as int].body is Str) ==> r is Ok
             && r->Ok_0.c.id() == v->Obj_0 as int && r->Ok_0.start == 0
             && r->Ok_0.len == content(h.objs()[v->Obj_0 as int]).len(),
+        mode != MUTABLE ==> blob_bytes_at(p.ap@, h.objs(), v, mode, (MAX_BYTE_CONTENT_DEPTH - start_depth) as nat)
+            == arg_bytes(h, &r),
 {
-    proof { lemma_word(h, w, v); }
+    let ghost ap = p.ap@;
+    let ghost fuel0 = (MAX_BYTE_CONTENT_DEPTH - start_depth) as int;
+    proof {
+        lemma_word(h, w, v);
+        assert(prog_rel(p, h.objs(), h.addrs()));
+        assert(h.class_bits() == ap.class_bits);
+    }
     // A string (the common case).
     if mode != MUTABLE && w & 1 == 1 {
         let ghost id = v->Obj_0 as int;
@@ -197,6 +313,10 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
         if h.class_tag(w, Ghost(id)) == STRING_TAG {
             let c = h.string_content(w, Ghost(id));
             let n = c.len();
+            proof {
+                let s = content(h.objs()[id]);
+                assert(s.subrange(0, n as int) =~= s);
+            }
             return BlobArg::Ok(Blob { c, start: 0, len: n });
         }
     }
@@ -221,10 +341,21 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
             start_depth <= MAX_BYTE_CONTENT_DEPTH,
             cur == enc(h.addrs(), cv), good(h.objs(), cv), encodable(h.addrs(), cv),
             froms@.len() == 8, tos@.len() == 8, has@.len() == 8,
+            classes_ok(p, k),
+            k.cow as int == ap.builtin[toit_spec::spec_common::BYTE_ARRAY_COW_CLASS] as int,
+            k.ba_slice as int == ap.builtin[toit_spec::spec_common::BYTE_ARRAY_SLICE_CLASS] as int,
+            ap == p.ap@, fuel0 == MAX_BYTE_CONTENT_DEPTH - start_depth,
+            h.class_bits() == ap.class_bits,
+            mode != MUTABLE ==> blob_bytes_at(ap, h.objs(), v, mode, fuel0 as nat)
+                == wrap(blob_bytes_at(ap, h.objs(), cv, mode, (fuel0 - depth) as nat), froms@, tos@, has@, 0, depth as int),
         decreases MAX_BYTE_CONTENT_DEPTH - start_depth + 1 - depth,
     {
         proof { lemma_word(h, cur, cv); }
-        if cur & 1 == 0 { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
+        let ghost fuel = (fuel0 - depth) as nat;
+        if cur & 1 == 0 {
+            proof { lemma_wrap_none(froms@, tos@, has@, 0, depth as int, depth as int, None); }
+            return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
+        }
         let ghost id = cv->Obj_0 as int;
         proof {
             assert(heap_model_ok(h.objs(), h.addrs(), h.class_bits()));
@@ -236,34 +367,69 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
         if tag == STRING_TAG {
             if mode == MUTABLE { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
             let base = h.string_content(cur, Ghost(id));
-            return match apply_ranges(base, &froms, &tos, &has, depth) {
+            let r = apply_ranges(base, &froms, &tos, &has, depth);
+            proof {
+                let s = content(h.objs()[id]);
+                assert(blob_bytes_at(ap, h.objs(), cv, mode, fuel) == Some(s));
+                assert(wrap(Some(s), froms@, tos@, has@, 0, depth as int) == (match r {
+                    Some(b) => Some(s.subrange(b.start as int, b.start + b.len)), None => None }));
+            }
+            return match r {
                 Some(b) => BlobArg::Ok(b),
                 None => BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE),
             };
         }
         if tag == BYTE_ARRAY_TAG {
-            if mode == STRINGS_ONLY { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
+            if mode == STRINGS_ONLY {
+                proof { lemma_wrap_none(froms@, tos@, has@, 0, depth as int, depth as int, None); }
+                return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
+            }
             if h.bytes_len(cur, Ghost(id)).is_none() {
+                proof { lemma_wrap_none(froms@, tos@, has@, 0, depth as int, depth as int, None); }
                 let (etag, elen) = h.opaque_tag_len(cur, Ghost(id));
                 if etag != RAW_BYTE_TAG || elen != 0 { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
                 if mode == MUTABLE { return BlobArg::NotPorted; }
                 return if empty_ranges(&froms, &tos, &has, depth) { BlobArg::Empty } else { BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE) };
             }
             let base = h.byte_array_content(cur, Ghost(id), mode == MUTABLE);
-            return match apply_ranges(base, &froms, &tos, &has, depth) {
+            let r = apply_ranges(base, &froms, &tos, &has, depth);
+            proof {
+                let s = content(h.objs()[id]);
+                if mode != MUTABLE {
+                    assert(blob_bytes_at(ap, h.objs(), cv, mode, fuel) == Some(s));
+                    assert(wrap(Some(s), froms@, tos@, has@, 0, depth as int) == (match r {
+                        Some(b) => Some(s.subrange(b.start as int, b.start + b.len)), None => None }));
+                }
+            }
+            return match r {
                 Some(b) => BlobArg::Ok(b),
                 None => BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE),
             };
         }
         if tag != INSTANCE_TAG || depth >= MAX_BYTE_CONTENT_DEPTH || start_depth >= MAX_BYTE_CONTENT_DEPTH - depth {
+            proof {
+                assert(blob_bytes_at(ap, h.objs(), cv, mode, fuel) is None);
+                lemma_wrap_none(froms@, tos@, has@, 0, depth as int, depth as int, None);
+            }
             return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
         }
         let cid = h.class_id(cur, Ghost(id));
-        if cid >= p.class_bits.len() { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
+        if cid >= p.class_bits.len() {
+            proof { lemma_wrap_none(froms@, tos@, has@, 0, depth as int, depth as int, None); }
+            return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
+        }
         let fields = (((p.class_bits.at(cid) >> 5u16) & 0x7ffu16) as usize);
         let c = cid;
+        proof {
+            assert(h.objs()[id].body is Instance);
+            assert(h.objs()[id].body->Instance_0.len() == ifc_bits(h.class_bits(), cid as int));
+            assert(p.class_bits@ == ap.class_bits);
+        }
         if mode != STRINGS_ONLY && c == k.cow {
-            if fields < 3 { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
+            if fields < 3 {
+                proof { lemma_wrap_none(froms@, tos@, has@, 0, depth as int, depth as int, None); }
+                return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
+            }
             proof {
                 assert(h.class_bits() == p.class_bits@) by { assert(prog_rel(p, h.objs(), h.addrs())); }
                 lemma_field_good(p, h, id, 0);
@@ -274,12 +440,26 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
                 if is_mutable != p.true_ { return BlobArg::NotPorted; }
             }
             let next = h.field(cur, 0, Ghost(id));
-            proof { cv = h.objs()[id].body->Instance_0[0]; }
+            let ghost f0 = h.objs()[id].body->Instance_0[0];
+            let ghost fr0 = froms@; let ghost to0 = tos@; let ghost has0 = has@;
             has[depth] = false;
+            proof {
+                if mode != MUTABLE {
+                    let y = blob_bytes_at(ap, h.objs(), f0, mode, (fuel - 1) as nat);
+                    assert(blob_bytes_at(ap, h.objs(), cv, mode, fuel) == y);
+                    assert(range_step(y, has@[depth as int], froms@[depth as int], tos@[depth as int]) == y);
+                    lemma_wrap_frame(y, fr0, to0, has0, froms@, tos@, has@, 0, depth as int);
+                    lemma_wrap_extend(y, froms@, tos@, has@, 0, depth as int);
+                }
+                cv = f0;
+            }
             cur = next;
         } else if (mode != STRINGS_ONLY && c == k.ba_slice) || c == k.str_slice || c == k.str_byte_slice {
             if mode == MUTABLE && c != k.ba_slice { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
-            if fields < 4 { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
+            if fields < 4 {
+                proof { lemma_wrap_none(froms@, tos@, has@, 0, depth as int, depth as int, None); }
+                return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
+            }
             proof {
                 assert(h.class_bits() == p.class_bits@) by { assert(prog_rel(p, h.objs(), h.addrs())); }
                 lemma_field_good(p, h, id, 0);
@@ -289,19 +469,44 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
             let wrapped = h.field(cur, 0, Ghost(id));
             let fw = h.field(cur, 1, Ghost(id));
             let tw = h.field(cur, 2, Ghost(id));
+            let ghost fs = h.objs()[id].body->Instance_0;
             proof {
-                lemma_word(h, fw, h.objs()[id].body->Instance_0[1]);
-                lemma_word(h, tw, h.objs()[id].body->Instance_0[2]);
+                lemma_word(h, wrapped, fs[0]);
+                lemma_word(h, fw, fs[1]);
+                lemma_word(h, tw, fs[2]);
             }
             if wrapped & 1 == 0 || fw & 1 != 0 || tw & 1 != 0 {
+                proof {
+                    if mode != MUTABLE {
+                        assert(blob_bytes_at(ap, h.objs(), cv, mode, fuel) is None);
+                        lemma_wrap_none(froms@, tos@, has@, 0, depth as int, depth as int, None);
+                    }
+                }
                 return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
             }
+            let ghost fr0 = froms@; let ghost to0 = tos@; let ghost has0 = has@;
             froms[depth] = smi_of_word(fw);
             tos[depth] = smi_of_word(tw);
             has[depth] = true;
-            proof { cv = h.objs()[id].body->Instance_0[0]; }
+            proof {
+                if mode != MUTABLE {
+                    let y = blob_bytes_at(ap, h.objs(), fs[0], mode, (fuel - 1) as nat);
+                    assert(blob_bytes_at(ap, h.objs(), cv, mode, fuel)
+                        == range_step(y, has@[depth as int], froms@[depth as int], tos@[depth as int]));
+                    lemma_wrap_frame(range_step(y, has@[depth as int], froms@[depth as int], tos@[depth as int]),
+                        fr0, to0, has0, froms@, tos@, has@, 0, depth as int);
+                    lemma_wrap_extend(y, froms@, tos@, has@, 0, depth as int);
+                }
+                cv = fs[0];
+            }
             cur = wrapped;
         } else {
+            proof {
+                if mode != MUTABLE {
+                    assert(blob_bytes_at(ap, h.objs(), cv, mode, fuel) is None);
+                    lemma_wrap_none(froms@, tos@, has@, 0, depth as int, depth as int, None);
+                }
+            }
             return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE);
         }
         depth += 1;
@@ -314,6 +519,7 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
 pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghost<Value>, mode: u8) -> (r: BlobArg)
     requires
         heap_inv(p, h), mode <= MUTABLE,
+        classes_ok(p, k),
         w == enc(h.addrs(), v), good(h.objs(), v), encodable(h.addrs(), v),
     ensures
         r is Ok ==> blob_ok(h, &r->Ok_0) && (mode == MUTABLE ==> r->Ok_0.c.writable()),
@@ -324,6 +530,7 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
         (mode != MUTABLE && v is Obj && h.objs()[v->Obj_0 as int].body is Str) ==> r is Ok
             && r->Ok_0.c.id() == v->Obj_0 as int && r->Ok_0.start == 0
             && r->Ok_0.len == content(h.objs()[v->Obj_0 as int]).len(),
+        mode != MUTABLE ==> blob_bytes(p.ap@, h.objs(), v, mode) == arg_bytes(h, &r),
 {
     blob_arg_at(h, p, k, w, Ghost(v), mode, 0)
 }
@@ -340,6 +547,7 @@ pub enum MutBlob {
 pub fn mutable_blob_arg(heap: &mut Heap, c: &Ctx, k: &BlobClasses, w: usize, Ghost(v): Ghost<Value>) -> (r: MutBlob)
     requires
         heap_inv(c.p, old(heap)),
+        classes_ok(c.p, k),
         w == enc(old(heap).addrs(), v), good(old(heap).objs(), v), encodable(old(heap).addrs(), v),
     ensures
         r is NeedsGc ==> *final(heap) == *old(heap),
@@ -360,6 +568,7 @@ pub fn mutable_blob_arg(heap: &mut Heap, c: &Ctx, k: &BlobClasses, w: usize, Gho
         invariant
             h0 == *old(heap), *heap == h0, heap_post(p, old(heap), heap), heap_inv(p, heap), p == c.p,
             depth <= MAX_BYTE_CONTENT_DEPTH,
+            classes_ok(p, k),
             cur == enc(heap.addrs(), cv), good(heap.objs(), cv), encodable(heap.addrs(), cv),
             froms@.len() == 8, tos@.len() == 8, has@.len() == 8,
         decreases MAX_BYTE_CONTENT_DEPTH + 1 - depth,
@@ -1017,11 +1226,15 @@ pub fn blob_or_fail(heap: &Heap, c: &Ctx, k: &BlobClasses, w: usize, Ghost(v): G
     -> (r: Result<Blob, (PrimOutcome, Ghost<Value>)>)
     requires
         heap_inv(c.p, heap), mode < MUTABLE, err < ROOT_COUNT,
+        classes_ok(c.p, k),
         w == enc(heap.addrs(), v), good(heap.objs(), v), encodable(heap.addrs(), v),
     ensures
         r is Ok ==> blob_ok(heap, &r->Ok_0),
         r is Err ==> prim_post(c.p, heap, heap, r->Err_0.0, r->Err_0.1@),
         mode == STRINGS_ONLY && r is Err ==> r->Err_0.0 is Failure,
+        r is Ok ==> blob_bytes(c.p.ap@, heap.objs(), v, mode) == Some(blob_view(heap, &r->Ok_0)),
+        r is Err ==> blob_bytes(c.p.ap@, heap.objs(), v, mode) is None,
+        r is Err && r->Err_0.0 is Failure ==> r->Err_0.1@ == c.p.ap@.roots[err as int],
         (v is Obj && heap.objs()[v->Obj_0 as int].body is Str) ==> r is Ok
             && r->Ok_0.c.id() == v->Obj_0 as int && r->Ok_0.start == 0
             && r->Ok_0.len == content(heap.objs()[v->Obj_0 as int]).len(),
@@ -1041,10 +1254,14 @@ pub fn blob_or_empty(heap: &Heap, c: &Ctx, k: &BlobClasses, w: usize, Ghost(v): 
     -> (r: Result<Option<Blob>, (PrimOutcome, Ghost<Value>)>)
     requires
         heap_inv(c.p, heap), err < ROOT_COUNT,
+        classes_ok(c.p, k),
         w == enc(heap.addrs(), v), good(heap.objs(), v), encodable(heap.addrs(), v),
     ensures
         r is Ok && r->Ok_0 is Some ==> blob_ok(heap, &r->Ok_0->Some_0),
         r is Err ==> prim_post(c.p, heap, heap, r->Err_0.0, r->Err_0.1@) && r->Err_0.0 is Failure,
+        r is Ok && r->Ok_0 is Some ==> blob_bytes(c.p.ap@, heap.objs(), v, STRINGS_OR_BYTE_ARRAYS) == Some(blob_view(heap, &r->Ok_0->Some_0)),
+        !(r is Ok && r->Ok_0 is Some) ==> blob_bytes(c.p.ap@, heap.objs(), v, STRINGS_OR_BYTE_ARRAYS) is None,
+        r is Err ==> r->Err_0.1@ == c.p.ap@.roots[err as int],
 {
     match blob_arg(heap, c.p, k, w, Ghost(v), STRINGS_OR_BYTE_ARRAYS) {
         BlobArg::Ok(b) => Ok(Some(b)),
@@ -1328,6 +1545,7 @@ pub fn string_rune_count(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome
 fn validated_string(heap: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghost<Value>) -> (r: bool)
     requires
         heap_inv(p, heap),
+        classes_ok(p, k),
         w == enc(heap.addrs(), v), good(heap.objs(), v), encodable(heap.addrs(), v),
 {
     proof { lemma_word(heap, w, v); }
@@ -1480,6 +1698,7 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
         invariant
             heap_inv(p, heap), p == c.p,
             0 <= aid@ < heap.objs().len(), heap.addrs().len() == heap.objs().len(),
+            classes_ok(p, &k),
             aw == heap.addrs()[aid@], heap.objs()[aid@].body is Array,
             heap.objs()[aid@].body->Array_0.len() == n, i <= n,
             total <= MAX_SMI as usize,
@@ -1519,7 +1738,7 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
     let mut i: usize = 0;
     while i < n
         invariant
-            heap_post(p, &h0, heap), heap_inv(p, heap), p == c.p,
+            heap_post(p, &h0, heap), heap_inv(p, heap), p == c.p, classes_ok(p, &k),
             h0 == *old(heap),
             0 <= aid@ < heap.objs().len(), heap.addrs().len() == heap.objs().len(),
             aw == heap.addrs()[aid@], heap.objs()[aid@].body is Array,
@@ -2186,9 +2405,10 @@ fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned
 pub fn int64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
-        toit_spec::v2::prim_core_format::format_contract(c.p.ap@, ix::INT64_TO_STRING as int, a.vs@, old(heap).objs(),
+        toit_spec::v2::prim_core_format::format_family_contract(c.p.ap@, ix::INT64_TO_STRING as int, a.vs@, old(heap).objs(),
             final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(toit_spec::v2::prim_core_format::format_family_contract); }
     let value = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(v) => v,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
@@ -2204,9 +2424,10 @@ pub fn int64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, 
 pub fn uint64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
-        toit_spec::v2::prim_core_format::format_contract(c.p.ap@, ix::UINT64_TO_STRING as int, a.vs@, old(heap).objs(),
+        toit_spec::v2::prim_core_format::format_family_contract(c.p.ap@, ix::UINT64_TO_STRING as int, a.vs@, old(heap).objs(),
             final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(toit_spec::v2::prim_core_format::format_family_contract); }
     let value = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(v) => v,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
@@ -2217,9 +2438,10 @@ pub fn uint64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
 pub fn smi_to_string_base_10(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
-        toit_spec::v2::prim_core_format::format_contract(c.p.ap@, ix::SMI_TO_STRING_BASE_10 as int, a.vs@, old(heap).objs(),
+        toit_spec::v2::prim_core_format::format_family_contract(c.p.ap@, ix::SMI_TO_STRING_BASE_10 as int, a.vs@, old(heap).objs(),
             final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(toit_spec::v2::prim_core_format::format_family_contract); }
     let value = match word_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(v) => v,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
@@ -2230,9 +2452,10 @@ pub fn smi_to_string_base_10(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOut
 pub fn printf_style_int64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
-        toit_spec::v2::prim_core_format::format_contract(c.p.ap@, ix::PRINTF_STYLE_INT64_TO_STRING as int, a.vs@, old(heap).objs(),
+        toit_spec::v2::prim_core_format::format_family_contract(c.p.ap@, ix::PRINTF_STYLE_INT64_TO_STRING as int, a.vs@, old(heap).objs(),
             final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(toit_spec::v2::prim_core_format::format_family_contract); }
     let value = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(v) => v,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
@@ -2245,11 +2468,35 @@ pub fn printf_style_int64_to_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (
     format_integer_impl(heap, c, value, base as u64, true)
 }
 
+/// 10^k.
+pub open spec fn pow10(k: nat) -> nat
+    decreases k,
+{
+    if k == 0 { 1 } else { 10 * pow10((k - 1) as nat) }
+}
+
+proof fn lemma_pow10_mono(a: nat, b: nat)
+    requires a <= b,
+    ensures pow10(a) <= pow10(b),
+    decreases b - a,
+{
+    if a < b { lemma_pow10_mono(a, (b - 1) as nat); }
+}
+
+proof fn lemma_pow10_17_18()
+    ensures pow10(17) == 100_000_000_000_000_000nat, pow10(18) == 1_000_000_000_000_000_000nat,
+{
+    reveal_with_fuel(pow10, 19);
+}
+
 /// `int_parse(input, from, to, block_arg)`: short (<= 18 byte) signed decimal parser.
 pub fn int_parse(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<Value>))
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 4,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@), completes_in_rust(r.0),
+        toit_spec::v2::prim_core_format::format_family_contract(c.p.ap@, ix::INT_PARSE as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(toit_spec::v2::prim_core_format::format_family_contract); }
     let k = blob_classes(c.p, heap);
     let b_opt = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
@@ -2278,36 +2525,87 @@ pub fn int_parse(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<
         Some(b) => b,
         None => return fail(c.p, heap, ROOT_OUT_OF_RANGE),
     };
+    let ghost t = blob_view(heap, &b).subrange(from as int, to as int);
     let base_off: usize = from as usize;
     let negative = blob_at(heap, &b, base_off) == b'-';
     let first: usize = if negative { 1 } else { 0 };
+    proof {
+        assert(t.len() == slice_len);
+        assert(t[0] == blob_view(heap, &b)[base_off as int]);
+    }
     if first == slice_len {
         return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
     }
     let mut magnitude: i64 = 0;
     let mut idx: usize = first;
+    let ghost u = t.subrange(first as int, slice_len as int);
+    proof {
+        lemma_pow10_17_18();
+        assert(t.subrange(first as int, slice_len as int) == u);
+        if !negative { assert(u =~= t); }
+        assert(negative == (t[0] == 45u8));
+        assert(short_decimal(t) == (match decimal_digits(u, 0, true) {
+            Some(x) => Some(if negative { -x } else { x }), None => None }));
+    }
     while idx < slice_len
         invariant
             heap_inv(c.p, heap), blob_ok(heap, &b),
             base_off + slice_len <= b.len, slice_len <= 18,
-            first <= idx <= slice_len,
+            first <= idx <= slice_len, first <= 1, first < slice_len,
             0 <= magnitude < 1_000_000_000_000_000_000i64,
+            t == blob_view(heap, &b).subrange(base_off as int, base_off + slice_len),
+            magnitude < pow10((idx - first) as nat),
+            pow10(17) == 100_000_000_000_000_000nat, pow10(18) == 1_000_000_000_000_000_000nat,
+            decimal_digits(u, 0, true) == decimal_digits(t.subrange(idx as int, slice_len as int), magnitude as int, idx == first),
+            short_decimal(t) == (match decimal_digits(u, 0, true) {
+                Some(x) => Some(if negative { -x } else { x }), None => None }),
+            negative == (t[0] == 45u8), first == (if negative { 1usize } else { 0usize }),
+            *heap == *old(heap), a.vs@.len() == 4,
+            blob_bytes(c.p.ap@, heap.objs(), a.vs@[0], STRINGS_OR_BYTE_ARRAYS) == Some(blob_view(heap, &b)),
+            a.vs@[1] == Value::Smi(from), a.vs@[2] == Value::Smi(to),
+            toit_spec::v2::prim_core::int32_val(a.vs@[3]) is Some,
+            base_off as int == from, to - from == slice_len as int, 0 <= from,
         decreases slice_len - idx,
     {
         let ch = blob_at(heap, &b, base_off + idx);
+        let ghost rest = t.subrange(idx as int, slice_len as int);
+        proof {
+            assert(ch == t[idx as int]);
+            assert(rest[0] == ch);
+            assert(rest.subrange(1, rest.len() as int) =~= t.subrange(idx + 1, slice_len as int));
+            lemma_pow10_mono((idx - first) as nat, 17);
+        }
         if b'0' <= ch && ch <= b'9' {
             if magnitude >= 100_000_000_000_000_000i64 {
                 return fail(c.p, heap, ROOT_OUT_OF_RANGE);
             }
             magnitude = magnitude * 10 + (ch - b'0') as i64;
+            proof {
+                assert(pow10((idx + 1 - first) as nat) == 10 * pow10((idx - first) as nat));
+            }
         } else if ch == b'_' {
             if idx == first || idx == slice_len - 1 {
+                proof {
+                assert(decimal_digits(rest, magnitude as int, idx == first) is None);
+                assert(short_decimal(t) is None);
+                reveal(toit_spec::v2::prim_core_format::format_family_contract);
+            }
                 return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
             }
+            proof { lemma_pow10_mono((idx - first) as nat, (idx + 1 - first) as nat); }
         } else {
+            proof {
+                assert(decimal_digits(rest, magnitude as int, idx == first) is None);
+                assert(short_decimal(t) is None);
+                reveal(toit_spec::v2::prim_core_format::format_family_contract);
+            }
             return fail(c.p, heap, ROOT_INVALID_ARGUMENT);
         }
         idx += 1;
+    }
+    proof {
+        assert(t.subrange(slice_len as int, slice_len as int) =~= Seq::<u8>::empty());
+        lemma_pow10_mono((slice_len - first) as nat, 18);
     }
     let value: i64 = if negative { -magnitude } else { magnitude };
     ints::int_res(heap, c, value)
