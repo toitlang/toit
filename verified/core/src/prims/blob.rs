@@ -57,6 +57,11 @@ use toit_spec::v2::prim_core_format::{digits, digit_char, format_magnitude, form
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::prim_core_blob::{blob_bytes, blob_bytes_at};
 #[cfg(verus_keep_ghost)]
+use toit_spec::v2::prim_core_misc::rune_utf8;
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::prim_core_string::{string_family_contract, utf8_decode, utf8_char_at, utf8_payload,
+    utf8_sequence_length, hash_upto, string_hash, concat_prefix, string_part};
+#[cfg(verus_keep_ghost)]
 use toit_spec::v2::prim_core_blob::{MutDest, mut_range, mut_dest, mut_dest_at, unshared, write_bytes};
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::prim_core_bytes::{bytes_family_contract, dest_rest, mut_dest_outcome, byte_of, le_bytes, be_bytes, pow256, be_nat, msb_first, read_value};
@@ -1035,18 +1040,46 @@ pub fn blob_at(h: &Heap, b: &Blob, i: usize) -> (r: u8)
     h.content_at(&b.c, b.start + i)
 }
 
+/// One step of `String::compute_hash_code_for` in `uint16` arithmetic.
+proof fn lemma_hash_step(h0: u16, c: u8, h1: u16)
+    requires h1 == (31u16.wrapping_mul(h0)).wrapping_add(c as u16),
+    ensures h1 as int == (31 * h0 as int + c as int) % 0x1_0000,
+{
+    let m = 31u16.wrapping_mul(h0);
+    assert(m as int == (31 * h0 as int) % 0x1_0000);
+    assert(h1 as int == (m as int + c as int) % 0x1_0000);
+    assert((31 * h0 as int) % 0x1_0000 + c as int == (31 * h0 as int + c as int) - 0x1_0000 * ((31 * h0 as int) / 0x1_0000))
+        by (nonlinear_arith);
+    vstd::arithmetic::div_mod::lemma_mod_sub_multiples_vanish((31 * h0 as int + c as int), 0x1_0000);
+    assert(((31 * h0 as int) % 0x1_0000 + c as int) % 0x1_0000 == (31 * h0 as int + c as int) % 0x1_0000) by {
+        vstd::arithmetic::div_mod::lemma_add_mod_noop(31 * h0 as int, c as int, 0x1_0000);
+        vstd::arithmetic::div_mod::lemma_small_mod(c as nat, 0x1_0000);
+    }
+}
+
 /// `String::compute_hash_code_for` of a blob.
 pub fn hash_of(h: &Heap, b: &Blob, from: usize, n: usize) -> (r: u16)
     requires blob_ok(h, b), from + n <= b.len,
+    ensures r as int == string_hash(blob_view(h, b).subrange(from as int, from + n)),
 {
+    let ghost t = blob_view(h, b).subrange(from as int, from + n);
     let mut hash: u16 = (n & 0xffff) as u16;
+    proof {
+        assert((n & 0xffff) as u16 as int == n as int % 0x1_0000) by (bit_vector);
+        assert(hash as int == hash_upto(t, 0));
+    }
     let mut i: usize = 0;
     while i < n
         invariant blob_ok(h, b), from + n <= b.len, i <= n,
+            t == blob_view(h, b).subrange(from as int, from + n), t.len() == n,
+            hash as int == hash_upto(t, i as int),
         decreases n - i,
     {
         let c = blob_at(h, b, from + i);
+        proof { assert(c == t[i as int]); }
+        let ghost h0 = hash;
         hash = (31u16.wrapping_mul(hash)).wrapping_add(c as u16);
+        proof { lemma_hash_step(h0, c, hash); }
         i += 1;
     }
     if hash != STRING_NO_HASH_CODE { hash } else { 0 }
@@ -1143,6 +1176,8 @@ pub fn new_byte_array(heap: &mut Heap, c: &Ctx, n: usize) -> (r: Option<(usize, 
             &&& final(heap).objs()[id@].body is Bytes
             &&& !final(heap).objs()[id@].ro
             &&& content(final(heap).objs()[id@]).len() == n
+            &&& final(heap).objs()[id@] == (HeapObj { class_id: c.p.ap@.builtin[BUILTIN_BYTE_ARRAY as int],
+                ro: false, body: Body::Bytes(Seq::new(n as nat, |i: int| 0u8)) })
         }),
 {
     if n >= crate::abs::MAX_BLOB_LENGTH { return None; }
@@ -1204,11 +1239,17 @@ fn copy_into(heap: &mut Heap, c: &Ctx, dst: &Content, at: usize, b: &Blob, from:
         forall|j: int| 0 <= j < old(heap).objs().len() && j != dst.id() ==>
             #[trigger] final(heap).objs()[j] == old(heap).objs()[j],
         final(heap).objs()[dst.id()] == with_content(old(heap).objs()[dst.id()], Seq::new(dst.slen(), |k: int|
-            if at <= k < at + n { content(old(heap).objs()[b.c.id()])[k - at + (b.start + from)] }
-            else { content(old(heap).objs()[dst.id()])[k] })),
+            if at <= k < at + n { blob_view(old(heap), b)[k - at + from] } else { content(old(heap).objs()[dst.id()])[k] })),
 {
     let ghost h1 = *heap;
     heap.content_copy(dst, at, &b.c, b.start + from, n);
+    proof {
+        let src = content(h1.objs()[b.c.id()]);
+        assert(Seq::new(dst.slen(), |k: int|
+            if at <= k < at + n { src[k - at + (b.start + from)] } else { content(h1.objs()[dst.id()])[k] })
+            =~= Seq::new(dst.slen(), |k: int|
+            if at <= k < at + n { blob_view(&h1, b)[k - at + from] } else { content(h1.objs()[dst.id()])[k] }));
+    }
     proof {
         let id = dst.id();
         let o = h1.objs()[id];
@@ -1424,7 +1465,10 @@ pub fn byte_array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        toit_spec::v2::prim_core_misc::misc_contract(c.p.ap@, ix::BYTE_ARRAY_NEW as int, a.vs@,
+            old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(toit_spec::v2::prim_core_misc::misc_contract); }
     let n = match int32_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Ok(n) => n,
         Err(k) => return fail(c.p, heap, k),
@@ -1442,6 +1486,10 @@ pub fn byte_array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
             return (PrimOutcome::NeedsGc, Ghost(Value::Smi(0)));
         },
     };
+    // The bytes of the result: `n` copies of the filler's low byte.
+    let ghost bytes = Seq::new(n as nat, |i: int| filler as u8);
+    let ghost obj = HeapObj { class_id: c.p.ap@.builtin[BUILTIN_BYTE_ARRAY as int], ro: false,
+        body: Body::Bytes(bytes) };
     if filler != 0 {
         let ghost h1 = *heap;
         let ct = heap.byte_array_content(w, id, true);
@@ -1451,10 +1499,14 @@ pub fn byte_array_new(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
             assert(heap.objs() == h1.objs().update(id@, with_content(h1.objs()[id@], s)));
             lemma_post_content(c.p, &h1, heap, id@, s);
             lemma_post_trans(c.p, &h0, &h1, heap);
+            assert(s =~= bytes);
+            assert(heap.objs()[id@] == obj);
         }
     }
     proof {
+        if filler == 0 { assert(bytes =~= Seq::new(n as nat, |i: int| 0u8)); }
         assert(heap.addrs()[id@] == w);
+        assert(heap.objs() =~= h0.objs().push(obj));
     }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
@@ -1666,12 +1718,16 @@ pub fn string_at(raw: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
             (raw && r.0 is Success && v is Obj && old(heap).objs()[v->Obj_0 as int].body is Str) ==> i is Smi
                 && r.1@ == Value::Smi(content(old(heap).objs()[v->Obj_0 as int])[i->Smi_0 as int] as i64)
         }),
+        string_family_contract(c.p.ap@, (if raw { ix::STRING_RAW_AT } else { ix::STRING_AT }) as int, a.vs@,
+            old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(string_family_contract); }
     let k = blob_classes(c.p, heap);
     let b = match blob_or_fail(heap, c, &k, a.w[0], Ghost(a.vs@[0]), STRINGS_ONLY, ROOT_WRONG_OBJECT_TYPE) {
         Ok(b) => b,
         Err(r) => return r,
     };
+    let ghost s = blob_view(heap, &b);
     let i = match int32_arg(heap, a.w[1], Ghost(a.vs@[1])) {
         Ok(i) => i,
         Err(e) => return fail(c.p, heap, e),
@@ -1679,6 +1735,7 @@ pub fn string_at(raw: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
     if i < 0 || i as usize >= b.len { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
     let i = i as usize;
     let x = blob_at(heap, &b, i);
+    proof { assert(x == s[i as int]); }
     if raw || x <= 0x7f {
         let (rw, rv) = smi_res(heap, x as i64);
         return ok(c.p, heap, rw, rv);
@@ -1689,25 +1746,34 @@ pub fn string_at(raw: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
     }
     // A prefix: the sequence has 2..4 bytes in a valid string.
     let n: usize = if x < 0xe0 { 2 } else if x < 0xf0 { 3 } else if x < 0xf8 { 4 } else { 0 };
+    proof { assert(n == 0 <==> utf8_sequence_length(x) > 4); assert(n != 0 ==> n as int == utf8_sequence_length(x)); }
     if n == 0 || i + n > b.len {
         let (rw, rv) = root(c.p, heap, ROOT_NULL);
         return ok(c.p, heap, rw, rv);
     }
     let mask: u8 = if n == 2 { 0x1f } else if n == 3 { 0x0f } else { 0x07 };
     let mut cp: i64 = (x & mask) as i64;
-    proof { assert((x & mask) <= mask) by (bit_vector); }
+    proof {
+        assert((x & mask) <= mask) by (bit_vector);
+        assert(cp as int == utf8_decode(s, i as int, n as int, 1));
+    }
     let mut j: usize = 1;
     while j < n
         invariant
             heap_inv(c.p, heap), blob_ok(heap, &b), i + n <= b.len, 1 <= j <= n, n <= 4,
             0 <= cp < (if j == 1 { 64i64 } else if j == 2 { 4096 } else if j == 3 { 262144 } else { 16777216 }),
+            s == blob_view(heap, &b), cp as int == utf8_decode(s, i as int, n as int, j as int),
         decreases n - j,
     {
         let y = blob_at(heap, &b, i + j);
-        proof { assert((y & 0x3f) < 64) by (bit_vector); }
+        proof {
+            assert((y & 0x3f) < 64) by (bit_vector);
+            assert(y == s[(i + j) as int]);
+        }
         cp = cp * 64 + (y & 0x3f) as i64;
         j += 1;
     }
+    proof { assert(utf8_char_at(s, i as int) == Some(cp as int)); }
     let (rw, rv) = smi_res(heap, cp);
     ok(c.p, heap, rw, rv)
 }
@@ -1744,15 +1810,24 @@ pub fn blob_hash_code(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        string_family_contract(c.p.ap@, ix::BLOB_HASH_CODE as int, a.vs@, old(heap).objs(), final(heap).objs(),
+            ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(string_family_contract); }
     let k = blob_classes(c.p, heap);
     let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
         Err(r) => return r,
     };
     let hash: u16 = match b {
-        Some(b) => hash_of(heap, &b, 0, b.len),
-        None => 0,
+        Some(b) => {
+            proof { assert(blob_view(heap, &b).subrange(0, b.len as int) =~= blob_view(heap, &b)); }
+            hash_of(heap, &b, 0, b.len)
+        },
+        None => {
+            proof { assert(string_hash(Seq::<u8>::empty()) == 0); }
+            0
+        },
     };
     let (rw, rv) = smi_res(heap, hash as i64);
     ok(c.p, heap, rw, rv)
@@ -1910,11 +1985,15 @@ fn validated_string(heap: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v
         heap_inv(p, heap),
         classes_ok(p, k),
         w == enc(heap.addrs(), v), good(heap.objs(), v), encodable(heap.addrs(), v),
+    ensures r == toit_spec::v2::prim_core_string::validated_string(p.ap@, heap.objs(), v),
 {
     proof { lemma_word(heap, w, v); }
     if w & 1 == 0 { return false; }
     let ghost id = v->Obj_0 as int;
-    proof { assert(obj_model_ok(heap.objs()[id], heap.class_bits(), heap.addrs())); }
+    proof {
+        assert(obj_model_ok(heap.objs()[id], heap.class_bits(), heap.addrs()));
+        assert(BUILTIN_STRING_SLICE as int == toit_spec::v2::prim_core_blob::STRING_SLICE_CLASS);
+    }
     if heap.class_tag(w, Ghost(id)) == STRING_TAG { return true; }
     heap.class_id(w, Ghost(id)) == k.str_slice
 }
@@ -1924,7 +2003,10 @@ pub fn string_add(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        string_family_contract(c.p.ap@, ix::STRING_ADD as int, a.vs@, old(heap).objs(), final(heap).objs(),
+            ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(string_family_contract); }
     let k = blob_classes(c.p, heap);
     if !validated_string(heap, c.p, &k, a.w[0], Ghost(a.vs@[0])) { return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE); }
     if !validated_string(heap, c.p, &k, a.w[1], Ghost(a.vs@[1])) { return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE); }
@@ -1941,6 +2023,8 @@ pub fn string_add(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost
     }
     let n = x.len + y.len;
     let ghost h0 = *heap;
+    let ghost xv = blob_view(&h0, &x);
+    let ghost yv = blob_view(&h0, &y);
     let (w, id) = match new_string(heap, c, n) {
         Some(r) => r,
         None => {
@@ -1952,10 +2036,22 @@ pub fn string_add(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost
         lemma_blob_mono(&h0, heap, &x);
         lemma_blob_mono(&h0, heap, &y);
     }
+    let ghost h1 = *heap;
     let dst = heap.string_content(w, id);
     copy_into(heap, c, &dst, 0, &x, 0, x.len, Ghost(h0));
+    let ghost h2 = *heap;
+    proof { assert(blob_view(&h2, &y) == yv) by { assert(h2.objs()[y.c.id()] == h1.objs()[y.c.id()]); } }
     copy_into(heap, c, &dst, x.len, &y, 0, y.len, Ghost(h0));
-    proof { lemma_new_res(&h0, heap, w, id@); }
+    proof {
+        lemma_new_res(&h0, heap, w, id@);
+        assert(content(heap.objs()[id@]) =~= xv + yv);
+        assert(heap.objs().subrange(0, id@) =~= h0.objs()) by {
+            assert forall|j: int| 0 <= j < id@ implies #[trigger] heap.objs()[j] == h0.objs()[j] by {
+                assert(h1.objs().subrange(0, id@)[j] == h1.objs()[j]);
+            }
+        }
+        lemma_string_result(c.p, &h0, heap, id@, xv + yv);
+    }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
 
@@ -1998,7 +2094,10 @@ pub fn string_slice(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gho
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 3,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        string_family_contract(c.p.ap@, ix::STRING_SLICE as int, a.vs@, old(heap).objs(), final(heap).objs(),
+            ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(string_family_contract); }
     let w = a.w[0];
     let sid = match string_arg(heap, w, Ghost(a.vs@[0])) {
         Some(id) => id,
@@ -2014,6 +2113,8 @@ pub fn string_slice(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gho
     };
     let ct = heap.string_content(w, sid);
     let len = ct.len();
+    let ghost sv = content(heap.objs()[sid@]);
+    proof { assert(a.vs@[0] == Value::Obj(sid@ as usize)); }
     if from == 0 && to >= 0 && to as usize == len {
         return ok(c.p, heap, w, Ghost(a.vs@[0]));
     }
@@ -2021,6 +2122,7 @@ pub fn string_slice(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gho
     let s = Blob { c: ct, start: 0, len: len };
     let f = from as usize;
     let t = to as usize;
+    proof { assert(blob_view(heap, &s) =~= sv); }
     if f != len && blob_at(heap, &s, f) & 0xc0 == 0x80 { return fail(c.p, heap, ROOT_ILLEGAL_UTF_8); }
     if t != f && t != len && blob_at(heap, &s, t) & 0xc0 == 0x80 { return fail(c.p, heap, ROOT_ILLEGAL_UTF_8); }
     let ghost h0 = *heap;
@@ -2032,10 +2134,97 @@ pub fn string_slice(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gho
         },
     };
     proof { lemma_blob_mono(&h0, heap, &s); }
+    let ghost h1 = *heap;
     let dst = heap.string_content(nw, id);
     copy_into(heap, c, &dst, 0, &s, f, t - f, Ghost(h0));
-    proof { lemma_new_res(&h0, heap, nw, id@); }
+    proof {
+        lemma_new_res(&h0, heap, nw, id@);
+        let text = sv.subrange(f as int, t as int);
+        assert(content(heap.objs()[id@]) =~= text);
+        assert(heap.objs().subrange(0, id@) =~= h0.objs()) by {
+            assert forall|j: int| 0 <= j < id@ implies #[trigger] heap.objs()[j] == h0.objs()[j] by {
+                assert(h1.objs().subrange(0, id@)[j] == h1.objs()[j]);
+            }
+        }
+        lemma_string_result(c.p, &h0, heap, id@, text);
+    }
     (PrimOutcome::Success(nw), Ghost(Value::Obj(id@ as usize)))
+}
+
+/// The instance fields of `o` are values of `h`.
+pub open spec fn inst_fields_good(h: Seq<HeapObj>, o: HeapObj) -> bool {
+    match o.body {
+        Body::Instance(f) => forall|i: int| 0 <= i < f.len() ==> good(h, #[trigger] f[i]),
+        _ => true,
+    }
+}
+
+/// Every instance field of `h` refers to an object of `h`.
+pub open spec fn fields_closed(h: Seq<HeapObj>) -> bool {
+    forall|j: int| 0 <= j < h.len() ==> #[trigger] inst_fields_good(h, h[j])
+}
+
+proof fn lemma_fields_closed(p: &Program, h: &Heap)
+    requires heap_inv(p, h),
+    ensures fields_closed(h.objs()),
+{
+    assert forall|j: int| 0 <= j < h.objs().len() implies #[trigger] inst_fields_good(h.objs(), h.objs()[j]) by {
+        if h.objs()[j].body is Instance {
+            assert forall|i: int| 0 <= i < h.objs()[j].body->Instance_0.len()
+                implies good(h.objs(), #[trigger] h.objs()[j].body->Instance_0[i]) by {
+                lemma_field_good(p, h, j, i);
+            }
+        }
+    }
+}
+
+/// `blob_bytes_at` reads only the objects it reaches: a heap that keeps
+/// the objects of `h` (whose fields refer only to each other) decodes the
+/// same bytes.
+pub proof fn lemma_blob_bytes_frame(ap: toit_spec::v2::types::Program2, h: Seq<HeapObj>, h2: Seq<HeapObj>,
+    v: Value, mode: u8, fuel: nat)
+    requires
+        h.len() <= h2.len(), h2.subrange(0, h.len() as int) == h,
+        fields_closed(h), good(h, v),
+    ensures blob_bytes_at(ap, h2, v, mode, fuel) == blob_bytes_at(ap, h, v, mode, fuel),
+    decreases fuel,
+{
+    match v {
+        Value::Obj(id) => {
+            assert(h2[id as int] == h2.subrange(0, h.len() as int)[id as int]);
+            assert(inst_fields_good(h, h[id as int]));
+            if fuel > 0 {
+                match h[id as int].body {
+                    Body::Instance(f) => {
+                        if f.len() >= 1 {
+                            lemma_blob_bytes_frame(ap, h, h2, f[0], mode, (fuel - 1) as nat);
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+/// An error of the first `k` parts is the error of the first `k2`.
+proof fn lemma_concat_err(ap: toit_spec::v2::types::Program2, h: Seq<HeapObj>, es: Seq<Value>, k: int, k2: int)
+    requires 0 <= k <= k2, concat_prefix(ap, h, es, k) is Err,
+    ensures concat_prefix(ap, h, es, k2) == concat_prefix(ap, h, es, k),
+    decreases k2 - k,
+{
+    if k < k2 { lemma_concat_err(ap, h, es, k, k2 - 1); }
+}
+
+/// The first `k2` parts concatenate: so do the first `k <= k2`, to fewer bytes.
+proof fn lemma_concat_ok(ap: toit_spec::v2::types::Program2, h: Seq<HeapObj>, es: Seq<Value>, k: int, k2: int)
+    requires 0 <= k <= k2, concat_prefix(ap, h, es, k2) is Ok,
+    ensures concat_prefix(ap, h, es, k) is Ok,
+        concat_prefix(ap, h, es, k)->Ok_0.len() <= concat_prefix(ap, h, es, k2)->Ok_0.len(),
+    decreases k2 - k,
+{
+    if k < k2 { lemma_concat_ok(ap, h, es, k, k2 - 1); }
 }
 
 /// `concat_strings(array)`: the concatenation of an array of strings and
@@ -2044,8 +2233,12 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        string_family_contract(c.p.ap@, ix::CONCAT_STRINGS as int, a.vs@, old(heap).objs(), final(heap).objs(),
+            ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(string_family_contract); }
     let p = c.p;
+    let ghost ap = p.ap@;
     let aw = a.w[0];
     let aid = match array_arg(heap, aw, Ghost(a.vs@[0])) {
         Some(id) => id,
@@ -2054,7 +2247,35 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
     proof { assert(obj_model_ok(heap.objs()[aid@], heap.class_bits(), heap.addrs())); }
     let k = blob_classes(p, heap);
     let n = heap.array_length(aw, aid);
-    // Check the elements and sum their lengths.
+    let ghost es = heap.objs()[aid@].body->Array_0;
+    proof { assert(concat_prefix(ap, heap.objs(), es, 0) == Ok::<Seq<u8>, int>(Seq::empty())); }
+    // First check that every element is a string (as the C++ does: a
+    // non-string fails with WRONG_OBJECT_TYPE even after a long prefix).
+    let mut j: usize = 0;
+    while j < n
+        invariant
+            heap_inv(p, heap), p == c.p,
+            0 <= aid@ < heap.objs().len(), heap.addrs().len() == heap.objs().len(),
+            classes_ok(p, &k),
+            aw == heap.addrs()[aid@], heap.objs()[aid@].body is Array,
+            heap.objs()[aid@].body->Array_0.len() == n, j <= n,
+            *heap == *old(heap), ap == p.ap@, a.vs@.len() == 1,
+            es == heap.objs()[aid@].body->Array_0,
+            toit_spec::v2::prim_core::array_val(heap.objs(), a.vs@[0]) == Some(es),
+            forall|q: int| 0 <= q < j ==> #[trigger] toit_spec::v2::prim_core_string::validated_string(ap, heap.objs(), es[q]),
+        decreases n - j,
+    {
+        proof { reveal(string_family_contract); lemma_element_good(p, heap, aid@, j as int); }
+        let e = heap.element(aw, j, aid);
+        let ghost ev = heap.objs()[aid@].body->Array_0[j as int];
+        if !validated_string(heap, p, &k, e, Ghost(ev)) {
+            proof { assert(!toit_spec::v2::prim_core_string::all_validated(ap, heap.objs(), es)); }
+            return fail(p, heap, ROOT_WRONG_OBJECT_TYPE);
+        }
+        j += 1;
+    }
+    proof { assert(toit_spec::v2::prim_core_string::all_validated(ap, heap.objs(), es)); }
+    // Sum their lengths.
     let mut total: usize = 0;
     let mut i: usize = 0;
     while i < n
@@ -2065,21 +2286,40 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
             aw == heap.addrs()[aid@], heap.objs()[aid@].body is Array,
             heap.objs()[aid@].body->Array_0.len() == n, i <= n,
             total <= MAX_SMI as usize,
+            *heap == *old(heap), ap == p.ap@, a.vs@.len() == 1,
+            es == heap.objs()[aid@].body->Array_0,
+            toit_spec::v2::prim_core::array_val(heap.objs(), a.vs@[0]) == Some(es),
+            concat_prefix(ap, heap.objs(), es, i as int) is Ok,
+            concat_prefix(ap, heap.objs(), es, i as int)->Ok_0.len() == total,
+            toit_spec::v2::prim_core_string::all_validated(ap, heap.objs(), es),
         decreases n - i,
     {
-        proof { lemma_element_good(p, heap, aid@, i as int); }
+        proof { reveal(string_family_contract); lemma_element_good(p, heap, aid@, i as int); }
         let e = heap.element(aw, i, aid);
         let ghost ev = heap.objs()[aid@].body->Array_0[i as int];
-        if !validated_string(heap, p, &k, e, Ghost(ev)) { return fail(p, heap, ROOT_WRONG_OBJECT_TYPE); }
+        let ghost t = concat_prefix(ap, heap.objs(), es, i as int)->Ok_0;
+        if !validated_string(heap, p, &k, e, Ghost(ev)) {
+            proof { lemma_concat_err(ap, heap.objs(), es, i + 1, n as int); }
+            return fail(p, heap, ROOT_WRONG_OBJECT_TYPE);
+        }
         let b = match blob_arg(heap, p, &k, e, Ghost(ev), STRINGS_ONLY) {
             BlobArg::Ok(b) => b,
-            _ => return fail(p, heap, ROOT_WRONG_OBJECT_TYPE),
+            _ => {
+                proof { lemma_concat_err(ap, heap.objs(), es, i + 1, n as int); }
+                return fail(p, heap, ROOT_WRONG_OBJECT_TYPE);
+            },
         };
-        if b.len > (MAX_SMI as usize) - total { return fail(p, heap, ROOT_OUT_OF_RANGE); }
+        proof { assert(string_part(ap, heap.objs(), ev) == Some(blob_view(heap, &b))); }
+        if b.len > (MAX_SMI as usize) - total {
+            proof { lemma_concat_err(ap, heap.objs(), es, i + 1, n as int); }
+            return fail(p, heap, ROOT_OUT_OF_RANGE);
+        }
+        proof { assert(concat_prefix(ap, heap.objs(), es, i + 1) == Ok::<Seq<u8>, int>(t + blob_view(heap, &b))); }
         total = total + b.len;
         i += 1;
     }
     let ghost h0 = *heap;
+    let ghost text = concat_prefix(ap, h0.objs(), es, n as int)->Ok_0;
     let (w, id) = match new_string(heap, c, total) {
         Some(r) => r,
         None => {
@@ -2096,6 +2336,8 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
             assert(heap.addrs().subrange(0, h0.addrs().len() as int)[aid@] == h0.addrs()[aid@]);
         }
         assert(heap_inv(p, heap));
+        lemma_fields_closed(p, &h0);
+        assert(content(heap.objs()[id@]).subrange(0, 0) =~= concat_prefix(ap, h0.objs(), es, 0)->Ok_0);
     }
     let mut pos: usize = 0;
     let mut i: usize = 0;
@@ -2110,27 +2352,58 @@ pub fn concat_strings(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
             w == heap.addrs()[id@],
             content_ok(heap, &dst), dst.writable(), dst.id() == id@, dst.slen() == total,
             pos <= total, aid@ < id@,
+            ap == p.ap@, heap_inv(p, &h0),
+            es == heap.objs()[aid@].body->Array_0, es == h0.objs()[aid@].body->Array_0,
+            heap.objs().subrange(0, id@) == h0.objs(),
+            fields_closed(h0.objs()),
+            concat_prefix(ap, h0.objs(), es, n as int) == Ok::<Seq<u8>, int>(text), text.len() == total,
+            concat_prefix(ap, h0.objs(), es, i as int) is Ok,
+            concat_prefix(ap, h0.objs(), es, i as int)->Ok_0.len() == pos,
+            content(heap.objs()[id@]).subrange(0, pos as int) == concat_prefix(ap, h0.objs(), es, i as int)->Ok_0,
+            heap.objs()[id@].class_id == p.ap@.builtin[BUILTIN_STRING as int],
+            !heap.objs()[id@].ro, heap.objs()[id@].body is Str,
         decreases n - i,
     {
         proof { lemma_element_good(p, heap, aid@, i as int); }
         let e = heap.element(aw, i, aid);
         let ghost ev = heap.objs()[aid@].body->Array_0[i as int];
+        let ghost t = concat_prefix(ap, h0.objs(), es, i as int)->Ok_0;
+        proof {
+            lemma_element_good(p, &h0, aid@, i as int);
+            lemma_concat_ok(ap, h0.objs(), es, i + 1, n as int);
+            lemma_blob_bytes_frame(ap, h0.objs(), heap.objs(), ev, STRINGS_ONLY,
+                toit_spec::v2::prim_core_blob::MAX_BYTE_CONTENT_DEPTH);
+        }
+        let ghost part = string_part(ap, h0.objs(), ev)->Some_0;
         // The elements were checked in the first pass and nothing ran in
         // between, so these failures cannot happen.
         let b = match blob_arg(heap, p, &k, e, Ghost(ev), STRINGS_ONLY) {
             BlobArg::Ok(b) => b,
             _ => return fail_post(p, Ghost(h0), heap, ROOT_WRONG_OBJECT_TYPE),
         };
+        proof { assert(blob_view(heap, &b) == part); }
         if b.len > total - pos { return fail_post(p, Ghost(h0), heap, ROOT_WRONG_OBJECT_TYPE); }
         let ghost h1 = *heap;
         copy_into(heap, c, &dst, pos, &b, 0, b.len, Ghost(h0));
         proof {
             assert(heap.objs()[aid@] == h1.objs()[aid@]);
+            assert(content(heap.objs()[id@]).subrange(0, pos + b.len) =~= t + part);
+            assert(heap.objs().subrange(0, id@) =~= h0.objs()) by {
+                assert forall|j: int| 0 <= j < id@ implies #[trigger] heap.objs()[j] == h0.objs()[j] by {
+                    assert(h1.objs().subrange(0, id@)[j] == h1.objs()[j]);
+                }
+            }
         }
         pos = pos + b.len;
         i += 1;
     }
-    proof { lemma_new_res(&h0, heap, w, id@); }
+    proof {
+        lemma_new_res(&h0, heap, w, id@);
+        assert(content(heap.objs()[id@]) =~= text) by {
+            assert(content(heap.objs()[id@]).subrange(0, total as int) =~= content(heap.objs()[id@]));
+        }
+        lemma_string_result(c.p, &h0, heap, id@, text);
+    }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
 
@@ -2884,7 +3157,10 @@ pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        toit_spec::v2::prim_core_misc::misc_contract(c.p.ap@, ix::STRING_FROM_RUNE as int, a.vs@,
+            old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(toit_spec::v2::prim_core_misc::misc_contract); }
     let rune = match int32_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Ok(x) => x,
         Err(e) => return fail(c.p, heap, e),
@@ -2910,6 +3186,13 @@ pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
             k <= n, n <= 4, dst.id() == id@,
             id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
             w == heap.addrs()[id@],
+            // The bytes written so far are the rune's encoding.
+            r <= 0x10ffff, n == rune_len(r), rune_utf8(r).len() == n,
+            heap.objs().subrange(0, id@) == h0.objs(),
+            heap.objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_STRING as int],
+            !heap.objs()[id@].ro, heap.objs()[id@].body is Str,
+            content(heap.objs()[id@]).len() == n,
+            forall|j: int| 0 <= j < k ==> content(heap.objs()[id@])[j] == rune_utf8(r)[j],
         decreases n - k,
     {
         // Byte k: the prefix (k == 0) or a continuation byte.
@@ -2920,6 +3203,7 @@ pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
             else if n == 2 { (0xc0 | (bits & 0x1f)) as u8 }
             else if n == 3 { (0xe0 | (bits & 0x0f)) as u8 }
             else { (0xf0 | (bits & 0x07)) as u8 };
+        proof { lemma_rune_byte(r, n, k, shift, bits, byte); }
         let ghost h1 = *heap;
         heap.content_set(&dst, k, byte);
         proof {
@@ -2929,8 +3213,72 @@ pub fn string_from_rune(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
         }
         k += 1;
     }
-    proof { lemma_new_res(&h0, heap, w, id@); }
+    proof {
+        reveal(toit_spec::v2::prim_core_misc::misc_contract);
+        lemma_new_res(&h0, heap, w, id@);
+        assert(content(heap.objs()[id@]) =~= rune_utf8(r));
+        assert(heap.objs() =~= h0.objs().push(HeapObj { class_id: c.p.ap@.builtin[BUILTIN_STRING as int],
+            ro: false, body: Body::Str(rune_utf8(r)) }));
+    }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
+}
+
+/// The length of the UTF-8 encoding of a code point.
+spec fn rune_len(r: u32) -> usize {
+    if r <= 0x7f { 1 } else if r <= 0x7ff { 2 } else if r <= 0xffff { 3 } else { 4 }
+}
+
+/// Byte `k` of `string_from_rune`'s loop is byte `k` of the encoding.
+proof fn lemma_rune_byte(r: u32, n: usize, k: usize, shift: u32, bits: u32, byte: u8)
+    requires
+        r <= 0x10ffff, k < n, n == rune_len(r),
+        shift as int == 6 * (n - 1 - k), bits == r >> shift,
+        byte == (if k > 0 { (0x80 | (bits & 0x3f)) as u8 }
+            else if n == 1 { (bits & 0x7f) as u8 }
+            else if n == 2 { (0xc0 | (bits & 0x1f)) as u8 }
+            else if n == 3 { (0xe0 | (bits & 0x0f)) as u8 }
+            else { (0xf0 | (bits & 0x07)) as u8 }),
+    ensures
+        rune_utf8(r).len() == n,
+        byte == rune_utf8(r)[k as int],
+{
+    if n == 1 {
+        assert(byte == r as u8) by (bit_vector)
+            requires r <= 0x7f, bits == r >> 0u32, byte == (bits & 0x7f) as u8;
+    } else if n == 2 {
+        if k == 0 {
+            assert(byte == (0xc0 | (r >> 6)) as u8) by (bit_vector)
+                requires r <= 0x7ff, bits == r >> 6u32, byte == (0xc0 | (bits & 0x1f)) as u8;
+        } else {
+            assert(byte == (0x80 | (r & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 0u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        }
+    } else if n == 3 {
+        if k == 0 {
+            assert(byte == (0xe0 | (r >> 12)) as u8) by (bit_vector)
+                requires r <= 0xffff, bits == r >> 12u32, byte == (0xe0 | (bits & 0x0f)) as u8;
+        } else if k == 1 {
+            assert(byte == (0x80 | ((r >> 6) & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 6u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        } else {
+            assert(byte == (0x80 | (r & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 0u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        }
+    } else {
+        if k == 0 {
+            assert(byte == (0xf0 | (r >> 18)) as u8) by (bit_vector)
+                requires r <= 0x10ffff, bits == r >> 18u32, byte == (0xf0 | (bits & 0x07)) as u8;
+        } else if k == 1 {
+            assert(byte == (0x80 | ((r >> 12) & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 12u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        } else if k == 2 {
+            assert(byte == (0x80 | ((r >> 6) & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 6u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        } else {
+            assert(byte == (0x80 | (r & 0x3f)) as u8) by (bit_vector)
+                requires bits == r >> 0u32, byte == (0x80 | (bits & 0x3f)) as u8;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
