@@ -19,8 +19,9 @@
 //! `sweepst::collect_sw` and `sweepst::sw_fl_done` of the free-list sweep
 //! `freelist::collect_sw_fl` (every page kept, `tn = nf`). Before this lemma
 //! the composition was read, not checked (review finding F8).
-//! The conclusion keeps the heap `hf` the statement fixes (its word clauses
-//! travel with the bridge's conclusion).
+//! `lemma_ip_spec` states the same for the compacting collection's
+//! `icollect::ip_done`. Both conclusions keep the heap `hf` the statement
+//! fixes (its word clauses travel with the bridge's conclusion).
 
 use vstd::prelude::*;
 use crate::*;
@@ -156,6 +157,59 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
     if sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs) {
         assert(sw_fl_words(c, h, hf, st, mk, runs));
     }
+    assert(fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main));
+}
+
+/// THE COMPACTING COLLECTION IS A SPEC COLLECTION, with the heap of the
+/// conclusion tied to the memory: from the compacting collection's statement
+/// `icollect::ip_done` (`icollect::collect_ip`, `tn` pages kept) and the
+/// spec-side hypotheses of `bridge::lemma_spec_collection_core_ip_w`, there
+/// is ONE heap `hf` of which both the bridge's conclusion (`sw_spec`) and
+/// the statement's word clauses (`ip_collected`: the pages' and roots'
+/// words; `fin_done`: the node words; `tiling::kept_dense`) hold.
+pub proof fn lemma_ip_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
+                           rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
+                           tused: *mut usize, tn: int)
+    requires
+        ctx_ok(c), heap_ok(c, h),
+        crate::icollect::ip_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, tn),
+        nodes.len() == nn,
+        keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
+    ensures
+        exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
+            #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st)
+            && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn)
+            && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+            && crate::tiling::kept_dense(hf, st, tn),
+{
+    let (hs, nodes2, hw, nodesw, hf, main) =
+        choose|hs: H, nodes2: Seq<Node>, hw: H, nodesw: Seq<Node>, hf: H, main: Set<int>|
+            #![trigger weak_ok(c, hs, hw, nodes2, nodesw, ncb), fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+            hide_ok(c, h, hs, nodes, nodes2, ncb) && weak_ok(c, hs, hw, nodes2, nodesw, ncb)
+            && heap_ok(c, hs) && heap_ok(c, hw) && heap_ok(c, hf) && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn)
+            && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+            && nodesw.len() == nn && (forall|q: int| 0 <= q < nn ==> (#[trigger] nodesw[q]).key == nodes[q].key && nodesw[q].lam == nodes[q].lam
+                && nodesw[q].kind == nodes[q].kind)
+            && crate::tiling::kept_dense(hf, st, tn);
+    assert forall|m: int| 0 <= m < nodes.len() implies (#[trigger] nodesw[m]).key == nodes[m].key && nodesw[m].kind == nodes[m].kind by {
+        assert(nodesw[m].key == nodes[m].key);
+    }
+    lemma_spec_collection_core_ip_w(ap, cb, s, n0, c, h, hs, hw, hf, st, rptr, rv, nodes, nodes2, nodesw, nm, ncb, nn, main,
+                                    tused, tn);
+    assert(sw_spec(ap, cb, c, s, h, hf, st));
     assert(fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main));
 }
 
