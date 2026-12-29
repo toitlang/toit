@@ -548,3 +548,6 @@ sweep-tails.sh
 # Listed with `=`: removed, but the name is also part of live names (for
 # example Process::allocate_array), so the texts are not checked for it.
 =allocate_array
+# Found by run.sh --list at b94da5f3e and e7e47c145 (round 3): a job of the
+# heap-quota-rust harness removed by the redesign.
+heap-quota-rust-trusted-limit
