@@ -715,20 +715,34 @@ abstract class Channel_:
   static CHANNEL-KIND-OUTPUT_ ::= 1
   static CHANNEL-KIND-OUTPUT-OPEN-DRAIN_ ::= 2
 
-  state_/ResourceState_
+  state_/ResourceState_? := null
 
-  resource_ /ByteArray? := ?
+  resource_ /ByteArray? := null
 
-  constructor.from-sub_ .resource_:
-    state_ = ResourceState_ resource-group_ resource_
-    reset
-    add-finalizer this:: close
+  /**
+  Constructs a channel for the native channel that the $create block returns.
+
+  Calls $set-up right after the creation.
+  */
+  constructor.from-sub_ [--create] [--set-up]:
+    // First, so that somebody closes the channel if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    resource_ = create-with-finalizer_ this (:: close):
+      create.call
+    initialized := false
+    try:
+      set-up.call
+      state_ = ResourceState_ resource-group_ resource_
+      reset
+      initialized = true
+    finally:
+      if not initialized: close
 
   /** Closes the channel. */
   close -> none:
     if not resource_: return
     critical-do:
-      state_.dispose
+      if state_: state_.dispose
       rmt-channel-delete_ resource-group_ resource_
       resource_ = null
       remove-finalizer this
@@ -819,27 +833,21 @@ class In extends Channel_:
     memory-blocks_ = memory-blocks
     // Each hw symbol is 4 bytes (2 signals).
     hw-symbols := (memory-blocks * BYTES-PER-MEMORY-BLOCK) >> 2
-    resource := rmt-channel-new_
-        resource-group_
-        (gpio.to-pin-num_ pin)
-        resolution
-        hw-symbols
-        Channel_.CHANNEL-KIND-INPUT_
-        pull-up
-        dma
-    // For the new (integer) API the primitive applies the pull when it owns the
-    // pin. For a deprecated $gpio.Pin the pin owns its own configuration.
-    if pin is gpio.Pin:
-      pin.set-pull --up=pull-up --off=(not pull-up)
-    super.from-sub_ resource
-
-  /** Closes the channel. */
-  close -> none:
-    if not resource_: return
-    critical-do:
-      state_.dispose
-      rmt-channel-delete_ resource-group_ resource_
-      resource_ = null
+    super.from-sub_
+        --create=:
+          rmt-channel-new_
+              resource-group_
+              (gpio.to-pin-num_ pin)
+              resolution
+              hw-symbols
+              Channel_.CHANNEL-KIND-INPUT_
+              pull-up
+              dma
+        --set-up=:
+          // For the new (integer) API the primitive applies the pull when it owns the
+          // pin. For a deprecated $gpio.Pin the pin owns its own configuration.
+          if pin is gpio.Pin:
+            pin.set-pull --up=pull-up --off=(not pull-up)
 
   reset -> none:
     super
@@ -960,19 +968,21 @@ class Out extends Channel_:
     // Each hw symbol is 4 bytes (2 signals).
     hw-symbols := (memory-blocks * BYTES-PER-MEMORY-BLOCK) >> 2
     kind := open-drain ? Channel_.CHANNEL-KIND-OUTPUT-OPEN-DRAIN_ : Channel_.CHANNEL-KIND-OUTPUT_
-    resource := rmt-channel-new_
-        resource-group_
-        (gpio.to-pin-num_ pin)
-        resolution
-        hw-symbols
-        kind
-        pull-up
-        dma
-    // For the new (integer) API the primitive applies the pull when it owns the
-    // pin. For a deprecated $gpio.Pin the pin owns its own configuration.
-    if open-drain and pin is gpio.Pin:
-      pin.set-pull --up=pull-up --off=(not pull-up)
-    super.from-sub_ resource
+    super.from-sub_
+        --create=:
+          rmt-channel-new_
+              resource-group_
+              (gpio.to-pin-num_ pin)
+              resolution
+              hw-symbols
+              kind
+              pull-up
+              dma
+        --set-up=:
+          // For the new (integer) API the primitive applies the pull when it owns the
+          // pin. For a deprecated $gpio.Pin the pin owns its own configuration.
+          if open-drain and pin is gpio.Pin:
+            pin.set-pull --up=pull-up --off=(not pull-up)
 
   /**
   Transmits the given $signals.
@@ -1068,12 +1078,9 @@ The $in channel is created before the $out channel, which is required for
   open-drain output to work.
 */
 class ChannelInOut:
-  /** The input channel. */
-  in /In
-  /** The output channel. */
-  out /Out
-  /** The shared pin both channels drive. */
-  pin /gpio.Pin
+  in_ /In? := null
+  out_ /Out? := null
+  pin_ /gpio.Pin? := null
   // Whether this object created the pin from an integer and must close it again.
   owns-pin_ /bool
 
@@ -1103,32 +1110,49 @@ class ChannelInOut:
     // it themselves; a deprecated gpio.Pin is shared directly (the caller owns
     // it). The pin is passed through an `any` variable so the channels'
     // deprecated-Pin warning doesn't trigger.
-    if pin is int:
-      this.pin = gpio.Pin pin --input
-      owns-pin_ = true
-    else:
-      this.pin = pin as gpio.Pin
-      owns-pin_ = false
+    owns-pin_ = pin is int
+    // First, so that somebody closes the pin and the channels if there isn't enough
+    // memory for the steps after the reservation of the pin. The 'finally' below often
+    // fails then, too.
+    pin_ = create-with-finalizer_ this (:: close):
+      owns-pin_ ? (gpio.Pin pin --input) : (pin as gpio.Pin)
     // Both channels receive the shared pin (through an `any` variable so their
     // deprecated-Pin warning doesn't trigger). Passing a gpio.Pin makes each
     // channel call the primitive with the negative "already reserved" encoding,
     // so neither reserves the pin itself -- the shared pin holds the single
     // reservation. This negative-encoding path must be kept even once the
     // user-facing gpio.Pin form is removed.
-    shared /any := this.pin
-    // The input channel must be created before the output channel for open-drain.
-    in = In shared --resolution=resolution --memory-blocks=in-memory-blocks
-    out = Out shared
-        --resolution=resolution
-        --memory-blocks=out-memory-blocks
-        --open-drain=open-drain
-        --pull-up=pull-up
+    shared /any := pin_
+    try:
+      // The input channel must be created before the output channel for open-drain.
+      in_ = In shared --resolution=resolution --memory-blocks=in-memory-blocks
+      out_ = Out shared
+          --resolution=resolution
+          --memory-blocks=out-memory-blocks
+          --open-drain=open-drain
+          --pull-up=pull-up
+    finally:
+      if not out_:
+        critical-do --no-respect-deadline:
+          close
+          remove-finalizer this
+    // The channels can be used without this object.
+    remove-finalizer this
+
+  /** The input channel. */
+  in -> In: return in_
+
+  /** The output channel. */
+  out -> Out: return out_
+
+  /** The shared pin both channels drive. */
+  pin -> gpio.Pin: return pin_
 
   /** Closes both channels, and the pin if this object created it. */
   close -> none:
-    in.close
-    out.close
-    if owns-pin_: pin.close
+    if in_: in_.close
+    if out_: out_.close
+    if owns-pin_ and pin_: pin_.close
 
 /**
 Synchronizes the output of multiple $Out channels.
@@ -1137,7 +1161,7 @@ Not all hardware supports this feature. The ESP32 does not, but the ESP32C3, ESP
   ESP32P4, ESP32S2, and ESP32S3 do.
 */
 class SynchronizationManager:
-  resource_ /ByteArray? := ?
+  resource_ /ByteArray? := null
 
   /**
   Creates a sync manager for the given $channels.
@@ -1152,9 +1176,9 @@ class SynchronizationManager:
       channel := channels[it]
       if channel is not Out: throw "INVALID_ARGUMENT"
       channel.resource_
-    resource_ = rmt_sync_manager_new_ resource-freeing-module_ array
-
-    add-finalizer this:: close
+    // First, so that somebody closes the manager if there isn't enough memory for it.
+    resource_ = create-with-finalizer_ this (:: close):
+      rmt_sync_manager_new_ resource-freeing-module_ array
 
   /**
   Closes the synchronization manager.
@@ -1231,9 +1255,8 @@ class Encoder:
   is-closed_/bool := false
 
   constructor.from-bytes_ bytes/ByteArray:
-    bake_ bytes
-
-    add-finalizer this:: close
+    // First, so that somebody closes the encoder if there isn't enough memory for it.
+    create-with-finalizer_ this (:: close): bake_ bytes
 
   /**
   Constructs an encoder for the given $patterns.
@@ -1330,10 +1353,9 @@ class Encoder:
 
   close:
     if is-closed_: return
-    resource := resource_
+    if resource_: rmt-encoder-delete_ resource-freeing-module_ resource_
     resource_ = null
     is-closed_ = true
-    if resource: rmt-encoder-delete_ resource-freeing-module_ resource
     remove-finalizer this
 
   bake_ bytes/ByteArray:
