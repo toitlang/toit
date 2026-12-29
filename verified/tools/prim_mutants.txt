@@ -1,0 +1,24 @@
+# Proof mutants of the primitive contracts (verified/tools/prim_mutants.sh).
+# NAME<TAB>FILE<TAB>MODULE<TAB>OLD<TAB>NEW; OLD occurs exactly once; \n is a newline.
+# Integer formatting (prim_core_format::format_contract; the deleted VeriFast
+# mutants format-integer-letter, -sign, -unsigned, -radix, -quotient; the
+# review's two Verus mutants of 2026-12-29).
+format-integer-letter	src/prims/blob.rs	prims::blob	(b'a' as u64 + (digit - 10))	(b'b' as u64 + (digit - 10))
+format-integer-copy-short	src/prims/blob.rs	prims::blob	    while k < n\n        invariant\n            heap_post(c.p, &h0, heap), content_ok(heap, &dst), dst.writable(), dst.slen() == n,\n            k <= n, start + n == 66	    while k + 1 < n\n        invariant\n            heap_post(c.p, &h0, heap), content_ok(heap, &dst), dst.writable(), dst.slen() == n,\n            k <= n, start + n == 66
+format-integer-sign	src/prims/blob.rs	prims::blob	if start < 66 { buf[start] = b'-'; }	if start < 66 { buf[start] = b'+'; }
+format-integer-unsigned	src/prims/blob.rs	prims::blob	if negative { complement + 1 } else { u64::MAX - complement }	if negative { complement + 1 } else { complement + 1 }
+format-integer-quotient	src/prims/blob.rs	prims::blob	remaining.checked_div(base)	remaining.checked_div(base + 1)
+format-integer-radix-error	src/prims/blob.rs	prims::blob	if base < 2 || base > 36 { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if base < 2 || base > 36 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+printf-style-radix-set	src/prims/blob.rs	prims::blob	if base != 2 && base != 8 && base != 16	if base != 2 && base != 8 && base != 10
+uint64-to-string-signed	src/prims/blob.rs	prims::blob	format_integer_impl(heap, c, value, 10, true)	format_integer_impl(heap, c, value, 10, false)
+# int_parse (prim_core_format::int_parse_contract; the deleted int-parse-digit,
+# -separator, -length, -boxed-value).
+int-parse-digit	src/prims/blob.rs	prims::blob	magnitude = magnitude * 10 + (ch - b'0') as i64;	magnitude = magnitude * 8 + (ch - b'0') as i64;
+int-parse-separator	src/prims/blob.rs	prims::blob	if idx == first || idx == slice_len - 1 {	if idx == first {
+int-parse-length	src/prims/blob.rs	prims::blob	if slice_len > 18 {	if slice_len > 19 {
+int-parse-sign	src/prims/blob.rs	prims::blob	let value: i64 = if negative { -magnitude } else { magnitude };	let value: i64 = if negative { magnitude } else { magnitude };
+int-parse-range	src/prims/blob.rs	prims::blob	if from < 0 || from >= to || to as usize > len {	if from < 0 || from > to || to as usize > len {
+# string_length (prim_core::string_length_contract, restored to every string).
+string-length-long-error	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+# Blob arguments (prim_core_blob::blob_bytes, through int_parse).
+blob-slice-length	src/prims/blob.rs	prims::blob	len = (t - f) as usize;	len = (t - f) as usize / 2;
