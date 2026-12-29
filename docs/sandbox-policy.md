@@ -1537,71 +1537,108 @@ the id of its image and the image's install stamp. The system process
 answers trusted callers only (sandboxes don't discover the container
 service, and its handler refuses them too) and only for a running
 container; group ids are not reused during a boot, so the providers cache
-the answers (8 per provider). The image id is in the image's header. An
-image installed untrusted must carry its content id: the first 16 bytes
-of the SHA-256 of the bytes given to the image writer (relocation bits,
-program, assets, certificate) with the id's 16 bytes zeroed; the image
-writer computes it while the image is written and the commit refuses
-another id, or relocation bits on the id's words, with
-`INVALID_IMAGE_ID` before anything is verified or committed. `toit tool
-snapshot-to-image` writes that id (it differs between word sizes). So an
-untrusted image's author can't choose its id, and a grant or a namespace
-keyed by an id is bound to the image's bytes. Images installed trusted
-and images in the firmware keep the id their trusted builder gave them.
-The system process refuses to install an image with the id of an
-installed one (`ALREADY_INSTALLED`, unless it is the same untrusted image
-with the same flags: then nothing changes). At boot, of two installed
-images with one id (left by an older firmware) the last one in the flash
-registry is the image of the id and the others are freed: one id names
-one installed image. The install stamp (the first 16 bytes of the SHA-256 of the id, the
-allocation's offset, the program pages and the assets, computed once per
-image and boot) tells two installations of one id apart; it is all zeros for images
-in the firmware. All containers of one installed image are the same
-client for these providers.
+the answers (8 per provider).
+
+**Image ids.** The image id is in the image's header. An image installed
+untrusted must carry its content id: the first 16 bytes of the SHA-256
+of the bytes given to the image writer (relocation bits, program, assets,
+certificate) with the id's 16 bytes zeroed. The image writer in the
+system process computes it while the image is written; the commit
+refuses another id, or relocation bits on the id's words, with
+`INVALID_IMAGE_ID` before anything is verified or written. `toit tool
+snapshot-to-image` writes that id into every image it builds (it differs
+between word sizes). So an untrusted image's author can't choose its id:
+a grant or a namespace keyed by an id is bound to the image's bytes, and
+an image can't take the id of an application a configuration names.
+Images installed trusted and images in the firmware keep the id their
+trusted builder gave them (the installer and the firmware build are
+trusted). The system process refuses to install an image with the id of
+an installed one (`ALREADY_INSTALLED`), except the same untrusted image
+with the same flags and data, which succeeds and changes nothing. At
+boot, of two installed images with one id (left by an older firmware)
+the last one in the flash registry is the image of the id and the
+others are freed. The install stamp (the first 16 bytes of the SHA-256
+of the id, the allocation's offset, the program pages and the assets,
+computed once per image and boot) tells two installations of one id
+apart; it is all zeros for images in the firmware.
 
 **Storage.** A namespace per image id, holding the stamp of the image that
-wrote it. It survives restarts and reboots. It is deleted when its image
-is uninstalled (at the provider's first request after it starts, and when
-a limit is reached) and when a container of another installation of the
-same id calls (another stamp). An update of an application is a new image
-with a new id and starts empty: the provider only knows image ids, not
-which images are versions of one application. Limits: per namespace bytes
-(keys and values, 4 KB by default on a classic ESP32, 16 KB elsewhere), keys (64), key size (64 bytes) and
-value size (4 KB); for all namespaces together 24 KB (plus 64 bytes per
-namespace) and 16 namespaces; flash writes 64 KB per hour for all
-namespaces and 32 KB per hour per namespace (token buckets that start
-with 6 KB when the provider starts, `STORAGE_RATE_EXCEEDED`; a change is charged the size of the record
-it writes). Every change rewrites the namespace's record. The backing is
-the flash bucket "sandbox-storage" (on an ESP32 the NVS partition, 64 KB,
-shared with every flash bucket of the device; the layout of other buckets
-is unchanged). The provider handles one request at a time, keeps at most 4
-KB of entries in RAM, and keeps a change only after its write succeeded.
+wrote it: every container of the image uses it. It survives restarts of
+the containers and reboots. When its image is uninstalled it is deleted
+at the provider's next start (its first request) or when a limit is
+reached, whichever comes first; until then it stays in flash, and if an
+image with the same id (the same bytes, see above) is installed again
+before that, at another offset, its first call deletes it (another
+stamp). Every reinstall at another offset starts empty, including the
+reinstall that an image without its certificate needs after an OTA that
+changes the verification epoch. An update of an application is a new
+image with a new id and starts empty: the provider only knows image ids,
+not which images are versions of one application (whether data should
+follow an update is an open decision). Limits: per namespace
+bytes (keys and values; 4 KB by default on a classic ESP32, 16 KB
+elsewhere), keys (64), key size (64 bytes) and value size (4 KB); for all
+namespaces together 24 KB (plus 64 bytes per namespace) and 16
+namespaces; flash writes 64 KB per hour for all namespaces and 32 KB per
+hour per namespace (token buckets that hold at most an hour's bytes and
+start with 6 KB when the provider starts; `STORAGE_RATE_EXCEEDED`; a
+change is charged the size of the record it writes). Every change
+rewrites the namespace's record. The backing is the flash bucket
+"sandbox-storage" (on an ESP32 the NVS partition, 64 KB, shared with
+every flash bucket of the device; the layout of other buckets is
+unchanged); it stores the provider's encoding of a record as it is. The
+provider handles one request at a time, keeps at most 4 KB of entries in
+RAM, and keeps a change only after its write succeeded. At its first
+request it removes the records of its first version, which were named by
+group id ("gid-0" to "gid-255"), once.
 
 **GPIO.** Pins per image id, each with its permissions: read, write,
-pull-up, pull-down, open drain (mode strings such as `"rw,pull,open-drain"`).
-Opening, every configuration and every read or write are checked against
-the current grant; a pin is owned by one client at a time. A pin is closed
-(on an ESP32: disabled, no pulls) when its client closes it, closes its
-session or ends, when `set-policy` or `clear-policy` takes away what it
-uses, and at its next use when a policy lookup no longer grants it.
+pull-up, pull-down, open drain (mode strings such as `"rw,pull,open-drain"`),
+and its release state. Opening, every configuration and every read or
+write are checked against the current grant (direction, pulls and open
+drain); a pin is owned by one client at a time. A pin is released when
+its client closes it, closes its session or ends, when `set-policy` or
+`clear-policy` takes away anything its configuration uses, and at its next
+use when a policy lookup no longer grants its configuration. A released
+pin is disabled without pulls (high impedance, on an ESP32
+`gpio_pool_put`), unless its grant names another release state
+(`release=low`, `high`, `pull-down` or `pull-up`): then the provider
+configures it so and holds it until it is opened again.
 
-**I2C.** Pairs of a bus and a 7-bit address (0x08 to 0x77) per image id.
-Transfers are at most 256 bytes; a container has at most 4 devices open
-(through all its clients; a sandbox may open 32 clients to one provider)
-and the provider at most 16; a device is closed when its grant is revoked (as for GPIO). Buses, their pins
-and frequency are the provider's configuration.
+**I2C.** Pairs of a bus and a 7-bit address (0x08 to 0x77) per image id;
+the grants are not exclusive (two images may be granted one address).
+Transfers are at most 256 bytes. A container (a group id) has at most 4
+devices open through all its clients (a sandbox may open 32 clients to
+one provider), the provider at most 16. A device is closed when its grant
+is revoked (as for GPIO). Buses, their pins and frequency are the
+provider's configuration.
 
 **Gaps.**
-- Grants name image ids, which an image's author chooses: when an image is
-  uninstalled and its id stays in a provider's configuration, the next
-  image installed with that id gets its grants. Remove an image's grants
-  when it is uninstalled. (Stored data is protected by the stamp, except
-  for an image with the same program and assets at the same offset: the
-  same image.)
-- The write budgets start with a 6 KB burst at every boot: the writes are
-  bounded by 64 KB per hour of uptime plus 6 KB per boot. A device that
-  reboots every 30 s writes up to about 780 KB per hour (the NVS partition
-  then lasts about 5 months, against about 5 years without reboots).
+- Images installed trusted keep the id their installer gave them: a
+  trusted installer that installs an untrusted author's image without the
+  untrusted flag gives that author the choice of the id (and much more).
+- Grants stay in a provider's configuration when an image is uninstalled:
+  an image installed later with the same id is the same bytes (content
+  ids), so it gets them as intended; remove the grants of an application
+  that should lose them.
+- Denial of service between sandboxes through the shared limits: with the
+  defaults one image may hold 16 KB of the 24 KB (on a classic ESP32 4 KB)
+  and half of the device's write budget, so a few images can make the
+  others' writes fail with `STORAGE_QUOTA_EXCEEDED` or
+  `STORAGE_RATE_EXCEEDED`; the namespace count and the device's free
+  bytes tell a sandbox how much the others store. The I2C provider's 16
+  devices and the network provider's connection limit are shared the same
+  way.
+- The write budgets start with a 6 KB burst at every start of the
+  provider: the writes are bounded by 64 KB per hour of uptime plus 6 KB
+  per boot. The NVS partition (about 6 GB of writes, about 3 GB with NVS's
+  overhead and the other buckets) lasts about 5 years at 64 KB per hour; a
+  device that reboots every 30 s writes up to about 780 KB per hour (about
+  5 months), one that reboots every 5 s about 4 MB per hour (about a
+  month).
+- The storage provider handles one request at a time with no time bound
+  per request: a GET of an uncached full namespace reads and decodes it
+  every time, and its rate is not limited, so one sandbox can keep the
+  provider busy and delay the others.
 - Raw I2C access to a granted address includes the device's own commands
   (changing its address, programming it).
 - A changed network policy applies to new connections; open ones stay.
@@ -1617,13 +1654,13 @@ and frequency are the provider's configuration.
   encoded record and the message to the system process, about three times
   the namespace quota plus a value: about 16 KB with the classic ESP32's
   default quota of 4 KB, about 52 KB with 16 KB (other devices). The
-  system process holds one more copy of the record while it writes it.
-- The records of the first version of the storage provider (named by
-  group id) are removed once, at the provider's first request: "gid-0" to
-  "gid-255" (a larger group id from a boot with more containers would
-  stay).
-- Not measured on a device: the time of the stamp (one SHA-256 over the
-  program pages and assets per image and boot) and the code size.
+  system process holds one more copy of every record it writes or reads
+  for the provider while it handles the request.
+- Records of the storage provider's first version from a boot with more
+  than 256 containers ("gid-256" and up) stay.
+- Not measured on a device: the time of the content id (one SHA-256 over
+  every byte of an image at its install), of the stamp (one SHA-256 over
+  the program pages and assets per image and boot) and the code size.
 
 ## Tests
 
@@ -1679,8 +1716,9 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   default CA roots, and HTTP/1.1 keep-alive pooling;
   `services/sandbox_storage` for key-value persistence per image with
   per-image and device-wide limits; `services/sandbox_gpio` and
-  `services/sandbox_i2c` for exclusive pin and bus/address grants per
-  image; see "Capability services").
+  `services/sandbox_i2c` for pin grants (a pin is used by one client at
+  a time) and bus/address grants (not exclusive) per image; see
+  "Capability services").
 - **Tier B — Constrained no-PSRAM** (classic ESP32 without PSRAM, EC618):
   use `Profile.SMALL` (`heap=24 KB`, 1–2 connections) with a single
   untrusted worker or non-TLS HTTP/local IPC. Device Kconfig defaults
@@ -1774,10 +1812,11 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   quota-bounded arguments (docs/sandbox-primitive-audit.md); the Rust ports
   are proven safe, not bounded in time.
 - The capability services (storage, GPIO, I2C, network policies per
-  image) have the gaps listed in "Capability services": grants of an
-  uninstalled image go to the next image installed with its id, the
-  storage write budgets restart at every boot, raw I2C access, no heap
-  quota on the providers.
+  image) have the gaps listed in "Capability services": trusted installs
+  keep their installer's image id, denial of service between sandboxes
+  through the shared limits, a write burst per boot, no time bound per
+  storage request, raw I2C access, no heap quota on the providers started
+  at boot.
 
 ## Resolved design questions (historical)
 
@@ -1838,7 +1877,8 @@ and must be updated when the gap is closed.
 | Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes`, `net/tls-policy` (on a classic ESP32 too) | holds (experimental provider) | |
 | Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
 | Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and CR/ESC sanitization with `[sandbox <gid>] ` prefixing on leading-`[` lines | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
-| Read, overwrite or clear another container's stored data; take its pins, bus addresses or network policy (after a reboot with another set or order of containers, by a group id that named another container before) | data and grants go to the installed image they belong to | `sandbox-storage-identity`, `sandbox-grant-identity`, `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | fixed (branch fix/service-identity): the providers keyed namespaces and grants by group id (a per-boot counter in load order); a container started first after a reboot read the data of the one that had its group id before. Now keyed by image id, with the install stamp for stored data | an image's author chooses its id: grants and data of an uninstalled image whose id is still configured go to the next image installed with that id (data: only if it is the same bytes at the same place); see "Capability services" |
-| Fill or wear out the flash partition behind the sandbox storage provider; grow the provider's memory | bounded for all namespaces together; deleted with the image | `sandbox-storage-limits`, `sandbox-storage-identity` | fixed (branch fix/service-identity): only a per-namespace quota; 128 KB stored in 8 namespaces, 78 MB written in a loop, every namespace cached, a failed write still served. Now 24 KB and 16 namespaces in all, 64 KB of writes per hour (32 KB per namespace), 4 KB cache, namespaces of uninstalled images deleted | the budgets restart full at every boot |
-| Configure a granted GPIO pin beyond its grant (pulls, open drain); keep pins or devices after the grant is revoked; open many I2C devices | refused; closed; bounded | `sandbox-grant-identity`, `sandbox-hardware-services` | fixed (branch fix/service-identity) | raw I2C writes to a granted address can reprogram the device |
+| Read, overwrite or clear another container's stored data; take its pins, bus addresses or network policy (after a reboot with another set or order of containers, by a group id that named another container before) | data and grants go to the installed image they belong to | `sandbox-storage-identity`, `sandbox-grant-identity`, `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | fixed (branch fix/service-identity): the providers keyed namespaces and grants by group id (a per-boot counter in load order); a container started first after a reboot read the data of the one that had its group id before. Now keyed by image id, with the install stamp for stored data | see the next row for the image id itself |
+| Fill or wear out the flash partition behind the sandbox storage provider; grow the provider's memory | bounded for all namespaces together; deleted with the image | `sandbox-storage-limits`, `sandbox-storage-identity` | fixed (branch fix/service-identity): only a per-namespace quota; 128 KB stored in 8 namespaces, 78 MB written in a loop, every namespace cached, a failed write still served. Now 24 KB and 16 namespaces in all, 64 KB of writes per hour (32 KB per namespace), 4 KB cache, namespaces of uninstalled images deleted | 6 KB more per boot (the budgets start with a burst); one image may hold 16 of the 24 KB (4 KB on a classic ESP32) and half the write budget; the providers have no heap quota when started at boot |
+| Take the grants or stored data of another application by writing its image id into an image's header (claim a configured id before the application is installed, or between the uninstall of a version and the install of its update; then block the application's install with `ALREADY_INSTALLED`); same program with other assets under the victim's id | the id of an untrusted image is its content id; the stamp covers the assets | `sandbox-identity-claim` | fixed (branch fix/service-identity, after the review): the id was 16 bytes the author wrote, unchecked, and the stamp left out the assets. Now the image writer refuses an untrusted image whose id is not the SHA-256 of its bytes (`INVALID_IMAGE_ID`), and the stamp covers the assets | images installed trusted keep their installer's id |
+| Configure a granted GPIO pin beyond its grant (pulls, open drain); keep pins or devices after the grant is revoked; open many I2C devices | refused; closed (also when only a pull or open drain is taken away); bounded per container | `sandbox-grant-identity`, `sandbox-grant-revocation`, `sandbox-hardware-services` | fixed (branch fix/service-identity; a narrowed pull or open drain stayed in force and the I2C bound was per service client, 20 devices through 5 clients, until the review) | raw I2C writes to a granted address can reprogram the device |
 | Timing and counting side channels | | | accepted: `Time.monotonic-us` shows the load of the machine; the own pid tells how many processes were created since boot | |

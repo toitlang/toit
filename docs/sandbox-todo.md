@@ -432,7 +432,10 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     counter in load order: after a reboot with another set of containers a
     container read another's stored data and got its grants. Namespaces
     and grants are now keyed by image id (`containers.identity-of`; storage
-    also by install stamp), the storage provider has device-wide byte,
+    also by install stamp). The id of an untrusted image is its content id
+    (the SHA-256 of its bytes, checked at the install), so an image's
+    author can't take another application's id; images installed trusted
+    keep their installer's id. The storage provider has device-wide byte,
     namespace and write-rate limits and deletes namespaces of uninstalled
     images, GPIO pulls and open drain are checked, revocation closes open
     pins and devices. New peripherals must key grants by image, not by

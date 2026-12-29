@@ -30,7 +30,8 @@ A namespace is named by the image id and records the install stamp of the
   place) finds the namespace deleted, not the old data. Every container of
   the same installed image shares the namespace; it survives restarts of the
   containers and reboots. An update of an application is a new image with a
-  new id and starts with an empty namespace.
+  new id and starts with an empty namespace; so does a reinstall of the
+  image at another offset (another stamp).
 
 Limits:
 - Per namespace ($StorageQuota): bytes (keys and values), keys, key size,

@@ -35,8 +35,10 @@ open --timeout/Duration=(Duration --ms=100) -> SandboxBucket:
 /**
 A key-value bucket backed by $SandboxStorageService, isolated per image:
   the containers of one installed image share it, no other container sees
-  it. It survives restarts and reboots, and is deleted when the image is
-  uninstalled. An update of the application (a new image) starts empty.
+  it. It survives restarts and reboots. After the image is uninstalled it
+  is deleted (at the storage provider's next start or when a limit is
+  reached). An update of the application (a new image) and a reinstall of
+  the image at another place in flash start empty.
 */
 class SandboxBucket:
   client_/SandboxStorageClient
