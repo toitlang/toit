@@ -38,6 +38,8 @@ use toit_spec::v2::verifier::task_class_ok;
 use toit_spec::v2::types::p1;
 #[cfg(verus_keep_ghost)]
 use toit_spec::spec_common::class_tag;
+#[cfg(verus_keep_ghost)]
+use toit_spec::v2::prim_core_read as rd;
 
 verus! {
 
@@ -643,7 +645,14 @@ pub fn list_add(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<V
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::LIST_ADD as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof {
+        reveal(rd::read_family_contract);
+        assert(prog_rel(c.p, heap.objs(), heap.addrs()));
+        assert(heap.class_bits() == c.p.ap@.class_bits);
+    }
     let p = c.p;
     let w = a.w[0];
     let ghost lv = a.vs@[0];
@@ -708,6 +717,7 @@ pub fn list_add(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghost<V
     proof {
         lemma_post_set_element(p, &h1, heap, aid@, size as int, v);
         lemma_post_trans(p, &h0, &h1, heap);
+        assert(heap.objs() =~= rd::list_stored(h0.objs(), lid, (size + 1) as i64, aid@, size as int, v));
     }
     let (rw, rv) = root(p, heap, ROOT_NULL);
     (PrimOutcome::Success(rw), rv)
@@ -733,6 +743,8 @@ fn list_add_large(a: &Args, heap: &mut Heap, c: &Ctx, w: usize, Ghost(lid): Ghos
         backing == enc(old(heap).addrs(), bv),
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::list_add_large(c.p.ap@, a.vs@, old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@),
+            lid, old(heap).objs()[lid].body->Instance_0),
 {
     let p = c.p;
     proof {
@@ -770,9 +782,45 @@ fn list_add_large(a: &Args, heap: &mut Heap, c: &Ctx, w: usize, Ghost(lid): Ghos
     proof {
         lemma_post_set_field(p, &h1, heap, lid, 1, nv@);
         lemma_post_trans(p, &h0, &h1, heap);
+        let n1 = (size + 1) as i64;
+        assert(heap.objs() =~= rd::list_stored(h0.objs(), lid, n1, aid@, j as int, v));
     }
     let (rw, rv) = root(p, heap, ROOT_NULL);
     (PrimOutcome::Success(rw), rv)
+}
+
+/// The heap `h` is `h0` with at most the elements of the array `nid`
+/// changed.
+pub open spec fn only_elements(h0: Seq<HeapObj>, h: Seq<HeapObj>, nid: int) -> bool {
+    &&& 0 <= nid < h0.len()
+    &&& h[nid].body is Array
+    &&& h == h0.update(nid, HeapObj { body: Body::Array(h[nid].body->Array_0), ..h0[nid] })
+}
+
+/// The integers of the heap stay when only an array's elements change.
+proof fn lemma_int_val_only_elements(h0: Seq<HeapObj>, h: Seq<HeapObj>, nid: int, v: Value)
+    requires only_elements(h0, h, nid), h0[nid].body is Array,
+    ensures toit_spec::v2::prim_core::int_val(h, v) == toit_spec::v2::prim_core::int_val(h0, v),
+{
+}
+
+/// A word of a value is zero exactly for the smi 0.
+proof fn lemma_zero_word(h: &Heap, w: usize, v: Value)
+    requires
+        heap_model_ok(h.objs(), h.addrs(), h.class_bits()),
+        w == enc(h.addrs(), v), good(h.objs(), v), encodable(h.addrs(), v),
+    ensures (w == 0) == (v == Value::Smi(0)),
+{
+    lemma_word(h, w, v);
+    assert(enc(h.addrs(), Value::Smi(0)) == 0);
+    lemma_enc_inj(h.objs(), h.addrs(), v, Value::Smi(0));
+}
+
+/// `&` of two words as 64-bit integers.
+proof fn lemma_and_u64(x: usize, y: usize)
+    ensures (x & y) as u64 == (x as u64) & (y as u64),
+{
+    assert((x & y) as u64 == (x as u64) & (y as u64)) by (bit_vector);
 }
 
 /// `rebuild_hash_index(old, new)`: inserts every hash-and-position of
@@ -781,7 +829,10 @@ pub fn rebuild_hash_index(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::REBUILD_HASH_INDEX as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(rd::read_family_contract); }
     let p = c.p;
     let ow = a.w[0];
     let nw = a.w[1];
@@ -799,12 +850,23 @@ pub fn rebuild_hash_index(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
         assert(heap.objs()[nid@].ro == in_ro(p, heap.addrs()[nid@]));
     }
     let new_length = heap.array_length(nw, nid);
+    proof { if new_length > 0 { lemma_and_u64(new_length, (new_length - 1) as usize); } }
     if new_length == 0 || (new_length & (new_length - 1)) != 0 { return fail(p, heap, ROOT_INVALID_ARGUMENT); }
     if is_ro(p, nw) { return fail(p, heap, ROOT_PERMISSION_DENIED); }
     let mask = new_length - 1;
     let length = heap.array_length(ow, oid);
     let ghost h0 = *heap;
-    proof { lemma_post_refl(p, heap); }
+    // The contract's view: the old elements, the index array's, whether
+    // both are one array.
+    let ghost same = a.vs@[0] == a.vs@[1];
+    let ghost old_e = h0.objs()[oid@].body->Array_0;
+    let ghost e0 = h0.objs()[nid@].body->Array_0;
+    let ghost m = mask as int;
+    proof {
+        lemma_post_refl(p, heap);
+        assert(same == (oid@ == nid@));
+        assert(h0.objs().update(nid@, HeapObj { body: Body::Array(e0), ..h0.objs()[nid@] }) =~= h0.objs());
+    }
     let mut i: usize = 0;
     while i < length
         invariant
@@ -819,20 +881,45 @@ pub fn rebuild_hash_index(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
             heap.objs()[nid@].body->Array_0.len() == new_length,
             !heap.objs()[nid@].ro,
             new_length > 0, mask == new_length - 1,
+            i <= length,
+            only_elements(h0.objs(), heap.objs(), nid@),
+            a.vs@.len() == 2, a.vs@[0] == Value::Obj(oid@ as usize), a.vs@[1] == Value::Obj(nid@ as usize),
+            same == (oid@ == nid@), old_e == h0.objs()[oid@].body->Array_0, e0 == h0.objs()[nid@].body->Array_0,
+            h0.objs()[nid@].body is Array, h0.objs()[oid@].body is Array, old_e.len() == length,
+            !same ==> heap.objs()[oid@].body->Array_0 == old_e,
+            m == mask as int, (new_length as u64) & ((new_length - 1) as u64) == 0, !h0.objs()[nid@].ro,
+            0 <= oid@ < h0.objs().len(), e0.len() == new_length, (same ==> length == new_length),
+            rd::rebuild_from(h0.objs(), same, old_e, e0, 0, m)
+                == rd::rebuild_from(h0.objs(), same, old_e, heap.objs()[nid@].body->Array_0, i as int, m),
         decreases length - i,
     {
         proof {
+            reveal(rd::read_family_contract);
             assert(heap.addrs().len() == heap.objs().len()) by {
                 assert(heap_model_ok(heap.objs(), heap.addrs(), heap.class_bits()));
             }
             lemma_element_good(p, heap, oid@, i as int);
+        }
+        let ghost cur = heap.objs()[nid@].body->Array_0;
+        let ghost src_v = heap.objs()[oid@].body->Array_0[i as int];
+        proof {
+            lemma_int_val_only_elements(h0.objs(), heap.objs(), nid@, src_v);
+            assert(src_v == (if same { cur } else { old_e })[i as int]);
         }
         let e = heap.element(ow, i, oid);
         let x = match ints::int_arg(heap, e, Ghost(heap.objs()[oid@].body->Array_0[i as int])) {
             Some(x) => x,
             None => {
                 let r = fail_post(p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT);
-                proof { assert(h0 == *old(heap)); assert(prim_post(p, &h0, heap, r.0, r.1@)); assert(prim_post(c.p, old(heap), heap, r.0, r.1@)); }
+                proof {
+                    assert(h0 == *old(heap)); assert(prim_post(p, &h0, heap, r.0, r.1@)); assert(prim_post(c.p, old(heap), heap, r.0, r.1@));
+                    assert(rd::with_elements(h0.objs(), nid@, cur) == heap.objs());
+                    assert(toit_spec::v2::prim_core::array_val(h0.objs(), a.vs@[0]) == Some(old_e));
+                    assert(toit_spec::v2::prim_core::array_val(h0.objs(), a.vs@[1]) == Some(e0));
+                    assert(toit_spec::v2::prim_core::int_val(h0.objs(), (if same { cur } else { old_e })[i as int]) is None);
+                    assert(rd::rebuild_from(h0.objs(), same, old_e, cur, i as int, m) is None);
+                    assert(rd::rebuild_from(h0.objs(), a.vs@[0] == a.vs@[1], old_e, e0, 0, e0.len() - 1) is None);
+                }
                 return r;
             },
         };
@@ -842,10 +929,12 @@ pub fn rebuild_hash_index(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
         proof {
             assert(MIN_SMI <= (x & MAX_SMI) | MIN_SMI <= MAX_SMI) by (bit_vector);
             assert(MIN_SMI <= x & MAX_SMI <= MAX_SMI) by (bit_vector);
+            assert(hp == rd::smi_wrap(x));
         }
         let mut slot = ((x as u64) & (mask as u64)) as usize;
         let mut step: usize = 1;
         proof { assert(((x as u64) & (mask as u64)) <= mask as u64) by (bit_vector); }
+        let ghost slot0 = slot as int;
         loop
             invariant
                 heap_inv(p, heap), heap_post(p, &h0, heap), h0 == *old(heap), p == c.p,
@@ -856,13 +945,45 @@ pub fn rebuild_hash_index(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
                 heap.objs()[nid@].body is Array,
                 heap.addrs().len() == heap.objs().len(),
                 new_length > 0, mask == new_length - 1,
+                cur == heap.objs()[nid@].body->Array_0,
+                only_elements(h0.objs(), heap.objs(), nid@),
+                a.vs@.len() == 2, a.vs@[0] == Value::Obj(oid@ as usize), a.vs@[1] == Value::Obj(nid@ as usize),
+                same == (oid@ == nid@), old_e == h0.objs()[oid@].body->Array_0, e0 == h0.objs()[nid@].body->Array_0,
+                h0.objs()[nid@].body is Array, !h0.objs()[nid@].ro, m == mask as int,
+                (new_length as u64) & ((new_length - 1) as u64) == 0,
+                0 <= oid@ < h0.objs().len(), h0.objs()[oid@].body is Array,
+                e0.len() == new_length, old_e.len() == length,
+                rd::rebuild_from(h0.objs(), same, old_e, e0, 0, m)
+                    == rd::rebuild_from(h0.objs(), same, old_e, cur, i as int, m),
+                i < length, old_e.len() == length, (same ==> length == new_length),
+                toit_spec::v2::prim_core::int_val(h0.objs(), (if same { cur } else { old_e })[i as int]) == Some(x),
+                slot0 == ((x as u64) & (mask as u64)) as int,
+                rd::probe_slot(cur, slot0, 1, m) == rd::probe_slot(cur, slot as int, step as int, m),
+            ensures cur[slot as int] == Value::Smi(0), slot < new_length, 1 <= step <= new_length + 1,
+                rd::probe_slot(cur, slot0, 1, m) == rd::probe_slot(cur, slot as int, step as int, m),
             decreases new_length + 1 - step,
         {
+            proof {
+                reveal(rd::read_family_contract);
+                lemma_element_good(p, heap, nid@, slot as int);
+                lemma_zero_word(heap, enc(heap.addrs(), cur[slot as int]), cur[slot as int]);
+            }
             if heap.element(nw, slot, nid) == 0 { break; }
-            if step > new_length { return fail_post(p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT); }
+            if step > new_length {
+                proof {
+                    assert(rd::with_elements(h0.objs(), nid@, cur) == heap.objs());
+                    assert(cur[slot as int] != Value::Smi(0));
+                    assert(rd::probe_slot(cur, slot as int, step as int, m) is None);
+                    assert(rd::rebuild_from(h0.objs(), same, old_e, cur, i as int, m) is None);
+                }
+                return fail_post(p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT);
+            }
             let s2: usize = slot + step;
             slot = s2 & mask;
-            proof { assert((s2 & mask) <= mask) by (bit_vector); }
+            proof {
+                assert((s2 & mask) <= mask) by (bit_vector);
+                lemma_and_u64(s2, mask);
+            }
             step += 1;
         }
         let ghost h1 = *heap;
@@ -871,8 +992,16 @@ pub fn rebuild_hash_index(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
         proof {
             lemma_post_set_element(p, &h1, heap, nid@, slot as int, sv@);
             lemma_post_trans(p, &h0, &h1, heap);
+            assert(rd::probe_slot(cur, slot as int, step as int, m) == Some(slot as int));
+            let cur2 = cur.update(slot as int, Value::Smi(rd::smi_wrap(x)));
+            assert(heap.objs()[nid@].body->Array_0 == cur2);
+            assert(heap.objs() =~= h0.objs().update(nid@, HeapObj { body: Body::Array(cur2), ..h0.objs()[nid@] }));
         }
         i += 1;
+    }
+    proof {
+        let cur = heap.objs()[nid@].body->Array_0;
+        assert(rd::with_elements(h0.objs(), nid@, cur) == heap.objs());
     }
     let (rw, rv) = root(p, heap, ROOT_NULL);
     (PrimOutcome::Success(rw), rv)
