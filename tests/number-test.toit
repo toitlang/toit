@@ -416,6 +416,14 @@ test-parse-float:
   expect-float-parsing-error: float.parse "3.14x"
   expect-float-parsing-error: float.parse ("3.14x".to-byte-array)
 
+  // A null character doesn't end the input.
+  ["1.5\x00", "1.5\x00junk", "1.5\x002", "\x00", "\x001.5"].do: | str/string |
+    expect-float-parsing-error: float.parse str
+    expect-float-parsing-error: float.parse str.to-byte-array
+    expect-float-parsing-error: float.parse "$(str)x"[..str.size]
+    expect-null (float.parse str --if-error=: null)
+  expect-identical 1.5 (float-parse-helper "1.5\x00"[..3])
+
 
 test-smis-and-floats:
   // -- Integer operations.

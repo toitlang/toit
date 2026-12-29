@@ -166,7 +166,9 @@ const FontCharacter* Font::_get_section_for_code_point(int code_point) {
   for (int i = 0; i < block_count_; i++) {
     const FontBlock* block = blocks_[i];
     if ((block->from() & _CACHE_MASK) <= code_point && code_point < block->to()) {
-      for (const FontCharacter* c = block->data(); !c->is_terminator(); c = c->next()) {
+      const FontCharacter* first = block->data();
+      if (first->is_terminator()) continue;
+      for (const FontCharacter* c = first; c != null; c = c->next()) {
         // Check if we found the first character in the same granularity
         // section as the code point we are seeking.
         if (_does_section_match(c, code_point)) return c;
@@ -517,10 +519,14 @@ PRIMITIVE(get_nonbuiltin) {
     }
     FontBlock* block = _new FontBlock(font_characters, was_allocated);
     if (!block) FAIL(MALLOC_FAILED);
-    if (!font->add(block)) FAIL(MALLOC_FAILED);
-    // TODO(kasper): This looks fishy. What happens if processing the next
-    // entry fails? Do we just leak the memory allocated up to that point?
+    // From now on the block owns the memory, and the font owns the block. If
+    // we fail to process a later entry, then the font is deleted.
     manager.keep_result();
+    if (was_allocated) font->add_external_size(length);
+    if (!font->add(block)) {
+      delete block;
+      FAIL(MALLOC_FAILED);
+    }
   }
 
   proxy->set_external_address(font_manager.keep_result());
