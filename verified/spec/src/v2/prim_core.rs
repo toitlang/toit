@@ -869,6 +869,7 @@ pub open spec fn core_contract(p: Program2, index: int, args: Seq<Value>,
     else if index == I_STRING_LENGTH { string_length_contract(p, args, h, h2, r) }
     else if crate::v2::prim_core_format::is_format_index(index) { crate::v2::prim_core_format::format_family_contract(p, index, args, h, h2, r) }
     else if crate::v2::prim_core_misc::is_misc_index(index) { crate::v2::prim_core_misc::misc_contract(p, index, args, h, h2, r) }
+    else if crate::v2::prim_core_string::is_string_index(index) { crate::v2::prim_core_string::string_family_contract(p, index, args, h, h2, r) }
     else { true }
 }
 
