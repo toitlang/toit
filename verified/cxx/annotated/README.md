@@ -5184,6 +5184,15 @@ call or overloaded operator whose object is a class-typed conditional
 &b)->append(x)`; a reference bound to the conditional is handled right.
 None in the jobs.
 
+**A row that disappears** (checked: mc-rows-check.sh, gate section
+`cxx-mc-rows`). `mc-rows.txt` has every row of `run.sh --list`, one a line and
+sorted, so that a merge of two branches gives the union of their rows; the
+check wants exactly these rows. `--list` names a job that was selected and
+could not be prepared, but a wrapper that prepares before it calls
+`filtered_out` or `mc_select` (`ec618_heap_range`, `esp32_heap_range`, ...)
+returns unseen: for those rows the table is the only net. After adding or
+removing a job: `mc-rows-check.sh --update`, and read what it prints.
+
 **Integers through pointers** (not checked mechanically). An integer that
 is no object's address (`Smi::from(i)` used as an object, 0x1000 as
 external memory, a nondet key word) does not round-trip through a pointer:

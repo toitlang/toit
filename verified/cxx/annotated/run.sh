@@ -969,8 +969,12 @@ ESP32_CONFIG=(-DESP_PLATFORM -DESP32 -D__FREERTOS__ -DCXXV_ESP32_CONFIG "-I$ANNO
 # device_pages family's ILP32 job, its ILP32-4k variant too (for the
 # wrappers that prepare a job's inputs before cpp_equivalence).
 filtered_out() {
-  [ -z "$filter" ] && return 1
-  [[ "$1/$2" == *"$filter"* ]] && return 1
+  if [[ "$1/$2" == *"$filter"* ]]; then
+    # (--list: selected before its inputs are prepared, so that a preparation
+    # that fails is reported there, not lost with its message.)
+    [ $LIST = 0 ] || echo "$1/$2" >> "$ACXX_WORK/selected.txt"
+    return 1
+  fi
   [[ "$2" = ILP32 && -n "${DEVICE_PAGES[$1]+x}" && "$1/ILP32-4k" == *"$filter"* ]] && return 1
   [[ "$2" = ILP32 && -n "${DEVICE_ABI[$1]+x}" && "$1/ILP32-abi" == *"$filter"* ]] && return 1
   [[ "$2" = ILP32 && -n "${DEVICE_ESP32[$1]+x}" && "$1/ILP32-esp32" == *"$filter"* ]] && return 1
@@ -4612,6 +4616,8 @@ if [ $LIST = 1 ]; then
       print $1 "\t" $2 "\t" kind "\t" $3 }' "$LIST_OUT" | tee "$ACXX_WORK/listing.tsv"
   # A check that was selected and is not listed: its mutation does not apply
   # once, or its inputs could not be prepared (spawn dropped the message).
+  # Not seen: a job whose wrapper prepares before it calls filtered_out or
+  # mc_select (ec618_heap_range, esp32_heap_range, ...).
   # The VeriFast mutants are not covered: they are listed as they are
   # written, and only a run applies them (mutant.sh fails if it can't).
   unlisted=$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$ACXX_WORK/selected.txt") <(cut -f1 "$LIST_OUT" | sed 's/:.*//' | LC_ALL=C sort -u))

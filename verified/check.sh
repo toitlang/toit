@@ -48,7 +48,8 @@
 #      spawner (verified/cxx/annotated/spawner-self-test.sh) and its
 #      model-checker memory pool (verified/cxx/annotated/pool-self-test.sh),
 #      layout check, the VeriFast proofs of the residual C++
-#      (verified/cxx/annotated) and their device-configuration check, spec
+#      (verified/cxx/annotated) and their device-configuration check, the
+#      check that no model-checker row is gone (mc-rows-check.sh), spec
 #      differential tests, the device
 #      library's no-panic check, the Xtensa code-generation check, sandbox
 #      ctests (also on the 32-bit host build with the proved collectors, with
@@ -120,7 +121,7 @@ done
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
 BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python counter-access size-writers epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-mc-rows cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox32 sandbox-4k sandbox-off
                redteam3-heap redteam3-asm
@@ -966,6 +967,24 @@ sec_cxx_device() {
     fail "the proved C++ differs on a device from what device-differences.toml lists, or the check's self-test failed"
   else
     grep -E '^(ok|self-test ok)|^device check' "$LOGS/cxx-device.log"
+  fi
+}
+
+sec_cxx_mc_rows() {
+  section "No model-checker row disappears (verified/cxx/annotated/mc-rows-check.sh, mc-rows.txt)"
+  # Every row of the committed table must be listed, and every listed row must
+  # be in the table; with the self-test (a lost row, a new one, a job whose
+  # inputs cannot be prepared, ... are found).
+  if ! tools_ready; then
+    fail "row check: cannot list the jobs (no toit)"
+    return
+  fi
+  TOIT="$TOIT_BIN" "$VERIFIED/cxx/annotated/mc-rows-check.sh" --self-test > "$LOGS/cxx-mc-rows.log" 2>&1
+  if [ $? -ne 0 ]; then
+    grep -E '^(FAIL|self-test FAIL)' "$LOGS/cxx-mc-rows.log" | cut -c1-400 | awk 'NR <= 40'
+    fail "the model-checker rows are not those of mc-rows.txt, or a job cannot be prepared (or the check's self-test failed)"
+  else
+    grep -E '^ok' "$LOGS/cxx-mc-rows.log"
   fi
 }
 
