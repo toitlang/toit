@@ -466,18 +466,11 @@ add_test(
 set_tests_properties(tests/sandbox/ec618-elf-check-self-test PROPERTIES TIMEOUT 40)
 
 # The drivers whose programs recurse deeper than a 4 kB page's stack holds
-# (SANDBOX_DEPTH_PERCENT above), and the page size for evacuate-test's
-# floor scenario (TOIT_TEST_PAGE_KB; 32 by default).
-if (TOIT_HOST_SMALL_PAGES)
-  if (TEST tests/sandbox/rust-gc/evacuate-test.toit)
-    set_property(TEST tests/sandbox/rust-gc/evacuate-test.toit APPEND PROPERTY ENVIRONMENT "TOIT_TEST_PAGE_KB=4")
-  endif()
-endif()
+# (SANDBOX_DEPTH_PERCENT above).
 if (NOT SANDBOX_DEPTH_PERCENT EQUAL 100)
   foreach(file
       "tests/sandbox/scheduler-starvation-test.toit"
-      "tests/sandbox/rust-gc/sweep-test.toit"
-      "tests/sandbox/rust-gc/evacuate-test.toit")
+      "tests/sandbox/rust-gc/sweep-test.toit")
     if (TEST ${file})
       set_property(TEST ${file} APPEND PROPERTY ENVIRONMENT "TOIT_TEST_DEPTH_PERCENT=${SANDBOX_DEPTH_PERCENT}")
     endif()
