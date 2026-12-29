@@ -1,3 +1,13 @@
 # Probes contract-sweep.sh may accept: KIND, UNIT, FUNCTION, CALLER (* for
 # any), and why. Contracts with `requires false` or `ensures false` and dead
 # branches need no line.
+
+# disown_external_memory (model/disown.render) requires the words of the object
+# it empties: its caller has taken the object out of the heap first
+# (remove_disposing_finalizers: solo_heap, lent_open). A `held` probe keeps the
+# object in the heap AND adds those words from the requires, so it holds them
+# twice; after the call (its ensures fixes their values) opening the object
+# merges the two chunks and gives false without any overlap lemma. Not a state
+# a caller can have; the call sites (`sites`) are refused.
+held	decoder/message_decoder.gen.c	ByteArray_disown_external_memory	*	the object in the heap and its words from the requires: held twice (above)
+held	decoder/message_decoder.gen.c	String_disown_external_memory	*	the object in the heap and its words from the requires: held twice (above)
