@@ -21,16 +21,9 @@ use vstd::prelude::*;
 
 verus! {
 
-/// TRUSTED (the ensures): the result is the target's binary64 operation
-/// `op` on `x` and `y`, `prim_core_misc::float_arith_bits` (uninterpreted:
-/// this says that the result is a function of `op`, `x` and `y` only, the
-/// one the C++ primitives compute; the primitive differential test
-/// compares them).
 #[verifier::external_body]
 #[inline(always)]
-pub fn binop(op: u8, x: u64, y: u64) -> (r: u64)
-    ensures r == toit_spec::v2::prim_core_misc::float_arith_bits(op, x, y),
-{
+pub fn binop(op: u8, x: u64, y: u64) -> u64 {
     let (a, b) = (f64::from_bits(x), f64::from_bits(y));
     // Two NaN operands: x86 returns the first operand of the instruction,
     // quieted. IEEE leaves the payload open, and the compilers commute the
