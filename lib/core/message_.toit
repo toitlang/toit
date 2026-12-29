@@ -216,9 +216,9 @@ monitor MessageProcessor_:
     // the caller). The reply handler drops malformed replies without
     // throwing, so it only fails when this process is out of memory.
     if type == SYSTEM-RPC-REPLY_
-        and (exception == "OUT_OF_MEMORY"
-            or exception == "ALLOCATION_FAILED"
-            or exception == "MALLOC_FAILED"):
+        and (identical exception "OUT_OF_MEMORY"
+            or identical exception "ALLOCATION_FAILED"
+            or identical exception "MALLOC_FAILED"):
       throw exception
 
   run message/Array_ -> bool:
