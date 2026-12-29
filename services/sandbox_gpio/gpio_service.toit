@@ -25,9 +25,11 @@ Grants pins to images: the policies map the id of an image (see
 Every operation and every configuration is checked against the current
   grant: input needs read, output needs write, a pull-up, a pull-down or
   open drain each need their own permission. Pins are owned exclusively. A
-  pin is closed (on a device: disabled, without pulls, high impedance) when
-  its client closes it, closes the session or ends, and when the grant of
-  its image no longer allows it (see $SandboxGpioProvider.set-policy).
+  pin is released when its client closes it, closes the session or ends,
+  and when the grant of its image no longer allows how it is configured
+  (see $SandboxGpioProvider.set-policy): disabled, without pulls, high
+  impedance, unless its grant names another release state (see
+  $PinGrant.release).
 */
 
 import gpio
@@ -41,17 +43,33 @@ Permissions granted to an image for one GPIO pin.
 
 A mode string (see $from-mode) names them: "r" (or "in", "input"), "w"
   ("out", "output") or "rw" ("inout", "read-write"), optionally followed
-  by ",pull-up", ",pull-down", ",pull" (both) and ",open-drain".
+  by ",pull-up", ",pull-down", ",pull" (both) and ",open-drain", and by
+  the $release state: ",release=floating" (the default), ",release=low",
+  ",release=high", ",release=pull-down" or ",release=pull-up".
 */
 class PinGrant:
+  static RELEASE-STATES ::= ["floating", "low", "high", "pull-down", "pull-up"]
+
   read/bool
   write/bool
   pull-up/bool
   pull-down/bool
   open-drain/bool
+  /**
+  The state the provider leaves the pin in when it is released (closed by
+    its client, revoked, or its client ended): "floating" (disabled, no
+    pulls, high impedance), "low" or "high" (driven), "pull-down" or
+    "pull-up" (an input with that pull). The provider holds a pin in a
+    state other than "floating" until the pin is opened again or the
+    provider ends. For a pin that drives a load whose board has no pull
+    resistor, "floating" may not be safe.
+  */
+  release/string
 
   constructor --.read/bool=false --.write/bool=false
-      --.pull-up/bool=false --.pull-down/bool=false --.open-drain/bool=false:
+      --.pull-up/bool=false --.pull-down/bool=false --.open-drain/bool=false
+      --.release/string="floating":
+    if not RELEASE-STATES.contains release: throw "INVALID_ARGUMENT"
 
   static input -> PinGrant:
     return PinGrant --read=true --write=false
@@ -78,9 +96,13 @@ class PinGrant:
     pull-up := false
     pull-down := false
     open-drain := false
+    release := "floating"
     parts[1..].do: | raw/string |
       part := raw.trim
-      if part == "pull-up": pull-up = true
+      if part.starts-with "release=":
+        release = part["release=".size..]
+        if not RELEASE-STATES.contains release: throw "INVALID_ARGUMENT"
+      else if part == "pull-up": pull-up = true
       else if part == "pull-down": pull-down = true
       else if part == "pull": pull-up = pull-down = true
       else if part == "open-drain": open-drain = true
@@ -91,6 +113,7 @@ class PinGrant:
         --pull-up=pull-up
         --pull-down=pull-down
         --open-drain=open-drain
+        --release=release
 
   /**
   Throws PERMISSION_DENIED unless this grant allows the configuration.
@@ -215,13 +238,17 @@ class GpioPinResource_ extends ServiceResource:
   pull-up_/bool := false
   pull-down_/bool := false
   open-drain_/bool := false
+  // The release state of the last grant that allowed the pin.
+  release_/string := "floating"
 
   constructor .provider_ client/int .num .identity .backend_
       --input/bool
       --output/bool
       --pull-up/bool
       --pull-down/bool
-      --open-drain/bool:
+      --open-drain/bool
+      --release/string:
+    release_ = release
     input_ = input
     output_ = output
     pull-up_ = pull-up
@@ -240,6 +267,7 @@ class GpioPinResource_ extends ServiceResource:
     if not allowed-by grant:
       close
       throw "PERMISSION_DENIED"
+    release_ = grant.release
     return grant
 
   get -> int:
@@ -289,9 +317,11 @@ class GpioPinResource_ extends ServiceResource:
     backend := backend_
     backend_ = null
     if backend:
-      // Closing a physical pin disables it, without pulls (high impedance).
-      catch: backend.close
-      provider_.release-pin_ num this
+      // The current grant's release state, else the last one that allowed
+      // the pin.
+      grant := provider_.current-grant_ identity num
+      release := grant ? grant.release : release_
+      provider_.release-pin_ num this backend release
 
 class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
   hardware_/GpioHardware
@@ -299,6 +329,8 @@ class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
   identities_/ContainerIdentityCache
   policies_/Map ::= {:}      // Map<string, Map<int, PinGrant>>, by image id.
   active-pins_/Map ::= {:}   // Map<int, GpioPinResource_>
+  // Released pins the provider holds in their release state.
+  held-pins_/Map ::= {:}     // Map<int, GpioPinBackend>
 
   /**
   Creates the provider.
@@ -380,9 +412,23 @@ class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
     if not grant: throw "PERMISSION_DENIED"
     return grant
 
-  release-pin_ num/int res/GpioPinResource_ -> none:
+  release-pin_ num/int res/GpioPinResource_ backend/GpioPinBackend release/string -> none:
     if (active-pins_.get num) == res:
       active-pins_.remove num
+    if release != "floating":
+      exception := catch:
+        backend.configure
+            --input=(release == "pull-down" or release == "pull-up")
+            --output=(release == "low" or release == "high")
+            --pull-up=(release == "pull-up")
+            --pull-down=(release == "pull-down")
+            --open-drain=false
+            --value=(release == "high" ? 1 : 0)
+      if not exception:
+        held-pins_[num] = backend
+        return
+    // Closing a physical pin disables it, without pulls (high impedance).
+    catch: backend.close
 
   pin-resource_ client/int handle/any -> GpioPinResource_:
     if handle is not int: throw "WRONG_OBJECT_TYPE"
@@ -424,6 +470,10 @@ class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
           --pull-down=pd-b
           --open-drain=od-b
       if active-pins_.contains num: throw "ALREADY_IN_USE"
+      held := held-pins_.get num
+      if held:
+        held-pins_.remove num
+        catch: held.close
       backend := hardware_.open-pin (num as int)
           --input=in-b
           --output=out-b
@@ -439,6 +489,7 @@ class SandboxGpioProvider extends ServiceProvider implements ServiceHandler:
             --pull-up=pu-b
             --pull-down=pd-b
             --open-drain=od-b
+            --release=grant.release
         active-pins_[num] = res
         return res.serialize-for-rpc
       finally: | is-exception _ |
