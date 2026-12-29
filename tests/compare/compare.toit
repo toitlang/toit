@@ -38,6 +38,7 @@ SKIPPED-TESTS ::= {
   "bytes-allocated-test.toit",         // Optimized code allocates less.
   "message-encoding-size-test.toit",   // Prints timings.
   "mixin-object-methods-test.toit",    // Prints the id of a class.
+  "monitor-oom-test.toit",             // Prints how often it ran out of stack.
   "program-name-test.toit",            // Prints the name of the executable.
   "program-path-test.toit",            // Prints the path of the executable.
   "rpc-reply-oom-test.toit",           // Prints the id of the program.
