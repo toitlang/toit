@@ -139,6 +139,22 @@ class Bucket extends ServiceResourceProxy:
     (client_ as StorageServiceClient).bucket-set handle_ key (tison.encode value)
     return value
 
+  /**
+  The stored encoding (tison) of the value under $key, or null: what
+    $get decodes. For a caller that decodes it itself.
+  */
+  get-encoded key/string -> ByteArray?:
+    return (client_ as StorageServiceClient).bucket-get handle_ key
+
+  /**
+  Stores the tison encoding $bytes of a value under $key, as it is: $get
+    then returns the decoded value (null if $bytes is not a valid
+    encoding). For a caller that has the encoding already, which spares
+    the bucket a second encoding of the value.
+  */
+  set-encoded key/string bytes/ByteArray -> none:
+    (client_ as StorageServiceClient).bucket-set handle_ key bytes
+
   remove key/string -> none:
     (client_ as StorageServiceClient).bucket-remove handle_ key
 

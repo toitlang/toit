@@ -104,6 +104,15 @@ class ApplicationContainerImage extends ContainerImageFromSnapshot:
   spawn container/Container arguments/any -> int:
     return launch-snapshot_ snapshot container.id id.to-byte-array arguments container.policy certificate
 
+  /**
+  The program that `toit run` runs trusted: the user vouches for it, and
+    sandboxes started from it (the host's sandbox tests start their own
+    program sandboxed) are its own code. With `toit run --untrusted` its id
+    is the snapshot's uuid, which the snapshot's author chose: not checked.
+  */
+  id-checked -> bool:
+    return ContainerImage.run-program-id-checked --flags=flags
+
   static launch-snapshot_ snapshot/ByteArray gid/int id/ByteArray arguments/any policy/any certificate/ByteArray? -> int:
     #primitive.snapshot.launch
 

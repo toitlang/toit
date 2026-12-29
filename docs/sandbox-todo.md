@@ -427,6 +427,22 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     analyzer warnings and 64-bit/32-bit CTests). *(Additional peripherals such
     as UART, ADC, or BLE can follow the exact same `ServiceProvider` +
     per-gid capability pattern.)*
+  - [x] **Correction (branch fix/service-identity, 2026-12-29):** the "per-gid"
+    isolation and grants above were keyed by the group id, a per-boot
+    counter in load order: after a reboot with another set of containers a
+    container read another's stored data and got its grants. Namespaces
+    and grants are now keyed by image id (`containers.identity-of`; storage
+    also by install stamp). The id of an untrusted image is its content id
+    (the SHA-256 of its bytes, checked at the install), so an image's
+    author can't take another application's id; images installed trusted
+    keep their installer's id, and the providers serve a sandbox by its
+    image id only if the system checked it (a header flag set at an
+    untrusted install). New peripherals must map callers through
+    `ContainerIdentityCache`, which refuses the others. The storage provider has device-wide byte,
+    namespace and write-rate limits and deletes namespaces of uninstalled
+    images, GPIO pulls and open drain are checked, revocation closes open
+    pins and devices. New peripherals must key grants by image, not by
+    group id. Remaining gaps: docs/sandbox-policy.md, "Capability services".
 
 - [ ] **T3.3 — Retire Format-1 VM C++ interpreter on verified builds & restore EC618 ELF check** *(Kconfig default, EC618 heap floor, Toit ELF checker, hardware profile tiers, and Format-1 scope COMPLETED; physical-hardware ESP-IDF WiFi/TLS fixes & optional host Format-1 test migration remaining)*
   - [x] **Device Kconfig default for `TOIT_CXX_INTERPRETER`:** Changed

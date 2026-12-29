@@ -69,7 +69,7 @@ run-driver -> none:
     active-gpio-policy = {
       2: PinGrant.output,
       4: PinGrant.input,
-      5: PinGrant.read-write,
+      5: PinGrant.from-mode "rw,open-drain",
     }
     c1 := containers.start image {ROLE-KEY: "gpio-a"} --untrusted --services=services
     expect-equals 0 c1.wait

@@ -40,17 +40,19 @@ main arguments:
             --scl=cfg["scl"]
             --frequency=(cfg.get "frequency" --if-absent=: i2c.DEFAULT-FREQUENCY)
         hw.add-bus bus-id bus
+  // The policies are keyed by image id (a group id names another container
+  // after a reboot): {"<image id>": {"<bus>": [<address>, ...]}}. The
+  // provider refuses any other key.
   raw-policies := config.get "policies"
   policies := {:}
   if raw-policies is Map:
-    (raw-policies as Map).do: | gid-key raw-map |
-      gid := gid-key is int ? gid-key : int.parse "$gid-key"
-      if raw-map is Map:
-        bus-map := {:}
-        (raw-map as Map).do: | bus-key addrs |
-          bus-id := bus-key is int ? bus-key : int.parse "$bus-key"
-          bus-map[bus-id] = addrs
-        policies[gid] = bus-map
+    (raw-policies as Map).do: | id raw-map |
+      if raw-map is not Map: throw "INVALID_ARGUMENT"
+      bus-map := {:}
+      (raw-map as Map).do: | bus-key addrs |
+        bus-id := bus-key is int ? bus-key : int.parse "$bus-key"
+        bus-map[bus-id] = addrs
+      policies[id] = bus-map
   provider := SandboxI2cProvider --hardware=hw --policies=policies
   provider.install
   while true: sleep --ms=1_000_000

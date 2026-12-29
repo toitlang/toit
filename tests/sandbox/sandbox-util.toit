@@ -5,9 +5,11 @@
 // Helpers for the sandbox / interpreter-hardening tests: compiling programs
 // to snapshots, running them, and patching the bytecodes of a snapshot.
 
+import crypto.sha256
 import host.directory
 import host.file
 import host.pipe
+import system
 
 with-tmp-directory [block]:
   tmp-dir := directory.mkdtemp "/tmp/toit-sandbox-test-"
@@ -137,3 +139,24 @@ find-bytecodes snapshot-bytes/ByteArray bytecodes/ByteArray -> int:
     if matches: return start
     i = start + 1
   return -1
+
+/**
+The offset of the image id in an image file of this word size (see
+  `content-id-offset` in tools/snapshot_to_image.toit).
+*/
+IMAGE-ID-OFFSET ::= system.BYTES-PER-WORD + 8
+
+/**
+Returns a copy of the image file $bytes (built for this word size) whose id
+  is its content id: the first 16 bytes of the SHA-256 of the bytes with
+  the id zeroed (see `content-id` in tools/snapshot_to_image.toit). The
+  system installs an untrusted image only with that id; a test that puts
+  an image together from parts gives it its content id with this.
+*/
+with-content-id bytes/ByteArray -> ByteArray:
+  result := bytes.copy
+  result.replace IMAGE-ID-OFFSET (ByteArray 16)
+  sha := sha256.Sha256
+  sha.add result
+  result.replace IMAGE-ID-OFFSET sha.get[..16]
+  return result

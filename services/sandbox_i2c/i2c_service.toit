@@ -16,12 +16,28 @@
 /**
 Trusted provider for $SandboxI2cService (experimental).
 
-Enforces per-container (`--gid`) `(bus, address)` allowlists and bounded
-  transfer sizes (`MAX-I2C-TRANSFER-BYTES`), preventing untrusted sandboxes
-  from probing or accessing unpermitted I2C peripherals.
+Grants `(bus, address)` pairs to images: the policies map the id of an image
+  (see `ContainerIdentity` in the system.containers library) to its buses
+  and 7-bit addresses. The provider learns the group id of every request
+  from the VM and asks the system process for the image of that group; a
+  group id is a per-boot counter in load order, so it can't name a
+  container in a configuration.
+
+Bounds the transfer sizes (`MAX-I2C-TRANSFER-BYTES`), the devices a
+  container may have open at once ($MAX-DEVICES-PER-CONTAINER, through
+  all its clients) and the devices open in the provider ($MAX-DEVICES).
+  Every transfer is checked against the current grant: a device whose
+  address the grant of its image no longer allows is closed (see
+  $SandboxI2cProvider.set-policy).
+  The bus frequency and pins are the provider's configuration; a client
+  can't change them. A client that may use an address may send it any
+  bytes (up to the transfer size), including commands that change the
+  device's address or program it.
 */
 
 import i2c
+import uuid
+import system.containers show ContainerIdentity ContainerIdentityCache
 import system.services show ServiceProvider ServiceHandler ServiceResource
 import system.api.sandbox-i2c show *
 
@@ -132,30 +148,62 @@ class MockI2cDevice_ implements I2cDeviceBackend:
     closed = true
     hw_.open-count--
 
-class I2cDeviceResource_ extends ServiceResource:
-  backend_/I2cDeviceBackend? := null
+/**
+The most devices a container (a group id: a sandbox is one process) may
+  have open at once, through all its service clients. Counted per
+  container rather than per image: the devices are released when the
+  container's clients close, and two containers of one image don't take
+  each other's devices.
+*/
+MAX-DEVICES-PER-CONTAINER ::= 4
 
-  constructor provider/ServiceProvider client/int .backend_:
-    super provider client
+/**
+The most devices open in the provider at once: each is a driver handle in
+  the provider, which has no heap quota of its own.
+*/
+MAX-DEVICES ::= 16
+
+class I2cDeviceResource_ extends ServiceResource:
+  provider_/SandboxI2cProvider
+  client/int
+  gid/int
+  identity/ContainerIdentity
+  bus/int
+  address/int
+  backend_/I2cDeviceBackend? := null
+  // Identity hash, so open devices can go in a set.
+  hash-code/int ::= (hash-code-next_++ & 0x1fff_ffff)
+  static hash-code-next_/int := 0
+
+  constructor .provider_ .client .gid .identity .bus .address .backend_:
+    super provider_ client
+
+  // Closes the device and throws PERMISSION_DENIED if the grant of its
+  // image no longer allows it.
+  check_ -> none:
+    if not backend_: throw "ALREADY_CLOSED"
+    if not provider_.is-allowed_ identity bus address:
+      close
+      throw "PERMISSION_DENIED"
 
   read size/int -> ByteArray:
-    if not backend_: throw "ALREADY_CLOSED"
+    check_
     if size <= 0 or size > MAX-I2C-TRANSFER-BYTES: throw "INVALID_ARGUMENT"
     return backend_.read size
 
   write bytes/ByteArray -> none:
-    if not backend_: throw "ALREADY_CLOSED"
+    check_
     if bytes.is-empty or bytes.size > MAX-I2C-TRANSFER-BYTES: throw "INVALID_ARGUMENT"
     backend_.write bytes
 
   read-address address-bytes/ByteArray size/int -> ByteArray:
-    if not backend_: throw "ALREADY_CLOSED"
+    check_
     if address-bytes.is-empty or address-bytes.size > MAX-I2C-ADDRESS-BYTES: throw "INVALID_ARGUMENT"
     if size <= 0 or size > MAX-I2C-TRANSFER-BYTES: throw "INVALID_ARGUMENT"
     return backend_.read-address address-bytes size
 
   write-address address-bytes/ByteArray bytes/ByteArray -> none:
-    if not backend_: throw "ALREADY_CLOSED"
+    check_
     if address-bytes.is-empty or address-bytes.size > MAX-I2C-ADDRESS-BYTES: throw "INVALID_ARGUMENT"
     if bytes.is-empty or bytes.size > MAX-I2C-TRANSFER-BYTES: throw "INVALID_ARGUMENT"
     backend_.write-address address-bytes bytes
@@ -163,36 +211,72 @@ class I2cDeviceResource_ extends ServiceResource:
   on-closed -> none:
     backend := backend_
     backend_ = null
-    if backend: catch: backend.close
+    if backend:
+      catch: backend.close
+      provider_.device-closed_ this
 
 class SandboxI2cProvider extends ServiceProvider implements ServiceHandler:
   hardware_/I2cHardware
   policy-lookup_/Lambda?
-  // Map<int, Map<int, Set>> mapping gid -> bus -> allowed 7-bit addresses.
+  identities_/ContainerIdentityCache
+  // Map<string, Map<int, Set>> mapping image id -> bus -> allowed 7-bit addresses.
   policies_/Map ::= {:}
+  devices_/Set ::= {}          // The open I2cDeviceResource_ objects.
+  devices-by-gid_/Map ::= {:}  // Map<int, int>: open devices per container.
 
+  /**
+  Creates the provider.
+
+  The $policies map image ids (strings, see `ContainerIdentity` in the
+    system.containers library) to maps from bus ids to lists or sets of
+    7-bit addresses. The $policy-lookup is called with the image id (a
+    string) of a caller without an entry in $policies and returns such a
+    map or null. The $identity-lookup maps a group id to the identity of
+    its container (default: the system process); tests give their own.
+  */
   constructor
       --hardware/I2cHardware
       --policies/Map?=null
-      --policy-lookup/Lambda?=null:
+      --policy-lookup/Lambda?=null
+      --identity-lookup/Lambda?=null:
     hardware_ = hardware
     policy-lookup_ = policy-lookup
+    identities_ = ContainerIdentityCache --lookup=identity-lookup
     super "system/sandbox-i2c" --major=0 --minor=1
     if policies:
-      policies.do: | gid bus-map |
-        if gid is not int or bus-map is not Map: throw "INVALID_ARGUMENT"
-        policies_[gid] = normalize-bus-map_ (bus-map as Map)
+      policies.do: | id bus-map |
+        if bus-map is not Map: throw "INVALID_ARGUMENT"
+        policies_[check-id_ id] = normalize-bus-map_ (bus-map as Map)
     provides SandboxI2cService.SELECTOR --handler=this
 
   accepts-untrusted-clients -> bool:
     return true
 
-  /** Sets allowed `bus -> List/Set of 7-bit addresses` for container $gid. */
-  set-policy gid/int bus-map/Map -> none:
-    policies_[gid] = normalize-bus-map_ bus-map
+  /**
+  Sets the allowed `bus -> List/Set of 7-bit addresses` of the image with
+    the given $id. Open devices of that image that the new map doesn't
+    allow are closed.
+  */
+  set-policy id/string bus-map/Map -> none:
+    policies_[check-id_ id] = normalize-bus-map_ bus-map
+    revoke_
 
-  clear-policy gid/int -> none:
-    policies_.remove gid
+  /** Removes the grants of the image with the given $id and closes its devices. */
+  clear-policy id/string -> none:
+    policies_.remove (check-id_ id)
+    revoke_
+
+  revoke_ -> none:
+    devices_.to-list.do: | res/I2cDeviceResource_ |
+      if not is-allowed_ res.identity res.bus res.address: res.close
+
+  /** The image id, in its canonical form; throws INVALID_ARGUMENT for anything else. */
+  static check-id_ id -> string:
+    if id is not string: throw "INVALID_ARGUMENT"
+    parsed := null
+    catch: parsed = uuid.Uuid.parse id
+    if not parsed: throw "INVALID_ARGUMENT"
+    return parsed.stringify
 
   static normalize-bus-map_ raw/Map -> Map:
     out := {:}
@@ -212,22 +296,34 @@ class SandboxI2cProvider extends ServiceProvider implements ServiceHandler:
       out[bus-id] = allowed
     return out
 
-  check-allowed_ gid/int bus/int address/int -> none:
+  is-allowed_ identity/ContainerIdentity bus/int address/int -> bool:
+    id := identity.stringify
+    bus-map/Map? := policies_.get id
+    if not bus-map and policy-lookup_:
+      looked := policy-lookup_.call id
+      if looked is Map: bus-map = normalize-bus-map_ (looked as Map)
+    if not bus-map or not bus-map.contains bus: return false
+    return (bus-map[bus] as Set).contains address
+
+  check-allowed_ identity/ContainerIdentity bus/int address/int -> none:
     // Reject reserved 7-bit I2C addresses (general call, high-speed, 10-bit prefix).
     if not 0x08 <= address <= 0x77: throw "INVALID_ARGUMENT"
-    bus-map/Map? := null
-    if policies_.contains gid:
-      bus-map = policies_[gid]
-    else if policy-lookup_:
-      looked := policy-lookup_.call gid
-      if looked is Map: bus-map = normalize-bus-map_ (looked as Map)
-    if not bus-map or not bus-map.contains bus: throw "PERMISSION_DENIED"
-    allowed/Set := bus-map[bus]
-    if not allowed.contains address: throw "PERMISSION_DENIED"
+    if not is-allowed_ identity bus address: throw "PERMISSION_DENIED"
+
+  device-closed_ res/I2cDeviceResource_ -> none:
+    devices_.remove res
+    count := (devices-by-gid_.get res.gid) or 0
+    if count <= 1:
+      devices-by-gid_.remove res.gid
+    else:
+      devices-by-gid_[res.gid] = count - 1
 
   device-resource_ client/int handle/any -> I2cDeviceResource_:
     if handle is not int: throw "WRONG_OBJECT_TYPE"
-    res := resource client (handle as int)
+    res := null
+    // A closed (for example revoked) device is no longer registered.
+    catch: res = resource client (handle as int)
+    if res == null: throw "ALREADY_CLOSED"
     if res is not I2cDeviceResource_: throw "INVALID_ARGUMENT"
     return res as I2cDeviceResource_
 
@@ -237,11 +333,16 @@ class SandboxI2cProvider extends ServiceProvider implements ServiceHandler:
       bus := arguments[0]
       address := arguments[1]
       if bus is not int or address is not int: throw "WRONG_OBJECT_TYPE"
-      check-allowed_ gid (bus as int) (address as int)
+      identity := identities_.get gid
+      check-allowed_ identity (bus as int) (address as int)
+      if ((devices-by-gid_.get gid) or 0) >= MAX-DEVICES-PER-CONTAINER: throw "QUOTA_EXCEEDED"
+      if devices_.size >= MAX-DEVICES: throw "QUOTA_EXCEEDED"
       backend := hardware_.open-device (bus as int) (address as int)
       res/I2cDeviceResource_? := null
       try:
-        res = I2cDeviceResource_ this client backend
+        res = I2cDeviceResource_ this client gid identity (bus as int) (address as int) backend
+        devices_.add res
+        devices-by-gid_[gid] = ((devices-by-gid_.get gid) or 0) + 1
         return res.serialize-for-rpc
       finally: | is-exception _ |
         if is-exception:

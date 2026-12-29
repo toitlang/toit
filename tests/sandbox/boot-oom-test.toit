@@ -48,7 +48,7 @@ main args:
     result := run-process [compiler, "-w", snapshot, source]
     expect-equals 0 result.exit-code
     image := "$dir/program.image"
-    result = run-process [toit, "tool", "snapshot-to-image", "--format=binary", "-m$bits", "-o", image, snapshot]
+    result = run-process [toit, "tool", "snapshot-to-image", "--untrusted", "--format=binary", "-m$bits", "-o", image, snapshot]
     expect-equals 0 result.exit-code
 
     environment := {"TOIT_FLASH_REGISTRY_FILE": flash}

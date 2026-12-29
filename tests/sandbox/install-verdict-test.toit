@@ -179,16 +179,36 @@ main args:
     other-bare := build-image toit compiler dir "other-bare" OTHER-PROGRAM bits --no-certificate
     other-bytes := file.read-contents other
     other-bare-bytes := file.read-contents other-bare
-    expect (other-bytes[..other-bare-bytes.size] == other-bare-bytes)
+    // The same bytes but for the id (each image's id is its content id).
+    expect (other-bytes[..IMAGE-ID-OFFSET] == other-bare-bytes[..IMAGE-ID-OFFSET])
+    expect (other-bytes[IMAGE-ID-OFFSET + 16..other-bare-bytes.size] == other-bare-bytes[IMAGE-ID-OFFSET + 16..])
     // The image without a certificate followed by the block of the other
-    // program (the block's chunks follow the program's).
+    // program (the block's chunks follow the program's), with its content
+    // id (an untrusted image needs it), so that the verifier sees it.
     forged := "$dir/forged.image"
-    file.write-contents --path=forged (file.read-contents bare) + other-bytes[other-bare-bytes.size..]
+    forged-bytes := with-content-id (file.read-contents bare) + other-bytes[other-bare-bytes.size..]
+    file.write-contents --path=forged forged-bytes
     [environment, device].do: | env/Map |
       result = run-process ["setarch", "-R", run, installer, "install", forged] --environment=env --timeout-ms=120_000
       print result.output
       expect (result.output.contains "verifier: rejected (shipped certificate)")
       expect (result.output.contains "commit failed: VERIFICATION_FAILED")
+
+    // A relocation bit on a header word: the VM reads the program's size
+    // from the header after relocation, so one content id would give a
+    // size (and a place of the assets) that depends on the install address.
+    // Refused for every header word, not only the id's, before anything is
+    // verified: here the word with the size and the last header word (48
+    // bytes, src/flash_allocation.h).
+    word-size := system.BYTES-PER-WORD
+    [30 / word-size, 47 / word-size].do: | header-word/int |
+      relocated := image-bytes.copy
+      relocated[header-word / 8] |= 1 << (header-word % 8)
+      relocated-path := "$dir/relocated-$(header-word).image"
+      file.write-contents --path=relocated-path (with-content-id relocated)
+      result = run-process ["setarch", "-R", run, installer, "install", relocated-path] --environment=environment --timeout-ms=120_000
+      print result.output
+      expect (result.output.contains "commit failed: INVALID_IMAGE_ID")
   print "install-verdict-test OK"
 
 build-image toit/string compiler/string dir/string name/string source/string bits/int
@@ -204,7 +224,7 @@ build-image toit/string compiler/string dir/string name/string source/string bit
     result := run-process [compiler, "--untrusted", "-Xcertificate=false", "-w", snapshot, "$dir/$(name).toit"]
     if result.exit-code != 0: throw "compilation failed: $result.output"
   image := "$dir/$(name).image"
-  command := [toit, "tool", "snapshot-to-image", "--format=binary", "-m$bits", "-o", image, snapshot]
+  command := [toit, "tool", "snapshot-to-image", "--untrusted", "--format=binary", "-m$bits", "-o", image, snapshot]
   if not certificate: command.add "--no-certificate"
   result := run-process command
   if result.exit-code != 0: throw "snapshot-to-image failed: $result.output"

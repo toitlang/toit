@@ -5,8 +5,8 @@
 /**
 Tests the T3.2 sandbox network upgrades without external packages or real
   network sockets:
-  1. Per-container (gid) destination policies (static map + dynamic
-     set-policy / clear-policy).
+  1. Per-image destination policies (static map + dynamic set-policy /
+     clear-policy), keyed by image id, not by group id.
   2. Shared firmware default roots fallback (with pin filtering and
      backwards-compatible TLS_NO_ROOTS when empty).
   3. HTTP/1.1 keep-alive connection pooling across sequential requests
@@ -26,6 +26,8 @@ import net.sandbox
 import net.sandbox-http
 import net.tcp
 import net.udp
+import system.containers show ContainerIdentity
+import uuid
 import system.api.sandbox-network show network-policy-list SandboxHttpService SandboxSocketService
 import ...services.sandbox_network.core show SandboxNetworkCore Profile
 import ...services.sandbox_network.http_service show SandboxHttpServiceProvider
@@ -193,15 +195,34 @@ class FakeHttpNetwork_ implements net.Interface:
         c2s.close
         s2c.close
 
+// The identity of a fake image $name.
+image-identity name/string -> ContainerIdentity:
+  return ContainerIdentity --id=(uuid.Uuid.uuid5 "sandbox-network-upgrade-test" name) --stamp=(ByteArray 16)
+
+image-id name/string -> string:
+  return (image-identity name).stringify
+
+// Group ids 101, 102 and 103 run the images "a", "b" and "c"; 104 runs "a"
+// too (a restarted container); others run "z".
+fake-identities_ := :: | gid/int |
+  if gid == 101 or gid == 104: image-identity "a"
+  else if gid == 102: image-identity "b"
+  else if gid == 103: image-identity "c"
+  else: image-identity "z"
+
 test-per-gid-policies -> none:
   fake := FakeHttpNetwork_
+  // Policies are keyed by image id; group ids are refused.
+  expect-throw "INVALID_ARGUMENT":
+    SandboxNetworkCore --policy=null --policies={101: null} --identity-lookup=fake-identities_
   core := SandboxNetworkCore
       --policy=(network-policy-list ["shared.example.test:80"])
       --policies={
-        101: network-policy-list ["api-a.example.test:80"],
-        102: network-policy-list ["api-b.example.test:80"],
-        103: null,
+        image-id "a": network-policy-list ["api-a.example.test:80"],
+        image-id "b": network-policy-list ["api-b.example.test:80"],
+        image-id "c": null,
       }
+      --identity-lookup=fake-identities_
       --open-network=(:: fake)
       --free-memory=(:: 1024 * 1024)
 
@@ -217,18 +238,26 @@ test-per-gid-policies -> none:
   // Explicit null override denies everything even though default allows shared.
   expect-throw "NETWORK_DENIED": core.grant 103
 
-  // Unlisted gid falls back to default policy.
+  // A restarted container (a new gid) of image "a" gets its policy, with a
+  // connection limit of its own and the image's rates and budgets.
+  g104 := core.grant 104
+  expect (g104.allows "api-a.example.test" 80 --path="/v1")
+  expect-not (identical g101 g104)
+  expect-identical g101.budget g104.budget
+  expect-not (identical g101.budget g102.budget)
+
+  // Unlisted image falls back to default policy.
   g999 := core.grant 999
   expect (g999.allows "shared.example.test" 80 --path="/v1")
   expect-not (g999.allows "api-a.example.test" 80 --path="/v1")
 
   // Dynamic set-policy / clear-policy updates cached grants immediately.
-  core.set-policy 101 (network-policy-list ["api-b.example.test:80"])
+  core.set-policy (image-id "a") (network-policy-list ["api-b.example.test:80"])
   g101-updated := core.grant 101
   expect (g101-updated.allows "api-b.example.test" 80 --path="/v1")
   expect-not (g101-updated.allows "api-a.example.test" 80 --path="/v1")
 
-  core.clear-policy 101
+  core.clear-policy (image-id "a")
   g101-cleared := core.grant 101
   expect (g101-cleared.allows "shared.example.test" 80 --path="/v1")
   expect-not (g101-cleared.allows "api-b.example.test" 80 --path="/v1")
@@ -241,6 +270,7 @@ test-default-roots -> none:
   // Default (no firmware default roots): backwards-compatible TLS_NO_ROOTS.
   core-empty := SandboxNetworkCore
       --policy=(network-policy-list ["api-a.example.test:443"])
+      --identity-lookup=fake-identities_
       --free-memory=(:: 1024 * 1024)
   g-empty := core-empty.grant 1
   expect-throw "TLS_NO_ROOTS":
@@ -252,6 +282,7 @@ test-default-roots -> none:
         "allow": ["api-a.example.test:443#$pin-1", "api-b.example.test:443"],
       })
       --default-roots=[fake-der-1, fake-der-2]
+      --identity-lookup=fake-identities_
       --free-memory=(:: 1024 * 1024)
   g-shared := core-shared.grant 1
   // Unpinned destination gets both firmware roots.

@@ -21,13 +21,17 @@ The part of the sandbox network provider (experimental) that both
   clients' root certificates.
 
 The provider is a trusted container (see main.toit). Its network policy
-  is its own configuration and applies to every client; the limits of the
-  policy are kept per client container. It learns the group id of every
-  request from the VM (the `--gid` of a service call, which the sender
-  can't choose; group ids are never reused). The policy of a group comes
-  from $SandboxNetworkCore.grant's lookup, which returns the provider's
-  policy for every group: the place where policies per container could
-  come back.
+  is its own configuration and applies to every client whose image has no
+  policy of its own (the policies by image id). A policy's connection limit
+  is per client container (group); its rates and budgets (attempts per
+  minute, bytes per second, bytes per day) are per image, shared by the
+  image's containers and kept while the provider runs. It learns the
+  group id of every request from the VM (the `--gid` of a service call,
+  which the sender can't choose; group ids are not reused during a boot)
+  and asks the system process for the image of that group (see
+  `ContainerIdentity` in the system.containers library): a group id is a
+  per-boot counter in load order, so it can't name a container in a
+  configuration.
 
 A connection is a notifiable service resource: it is closed (and its
   socket with it) when the client closes it, closes its service client, or
@@ -61,6 +65,8 @@ import net
 import system
 import tls
 import rpc.broker
+import uuid
+import system.containers show ContainerIdentityCache
 import system.services show ServiceProvider ServiceHandler ServiceResource
 import system.api.sandbox-network show CHUNK-SIZE STATE-CONNECTING STATE-OPEN
     STATE-INDEX READ-INDEX WRITE-INDEX CLOSE-WRITE-INDEX ADD-ROOT-INDEX STATS-INDEX
@@ -212,6 +218,7 @@ system-free-memory -> int:
 class SandboxNetworkCore:
   /** Containers whose policy is kept when they have no connection. */
   static MAX-CACHED-GRANTS ::= 32
+  static MAX-BUDGETS ::= 32
   static CONNECT-TIMEOUT-MS ::= 10_000
   static HANDSHAKE-TIMEOUT-MS ::= 15_000
 
@@ -227,14 +234,24 @@ class SandboxNetworkCore:
   // TLS handshakes need the most memory, so they take turns.
   handshakes_ ::= monitor.Semaphore --count=1
   // The grants by group id (false for a group without a policy), most
-  // recently used last. A grant holds the parsed policy and the limiter
-  // state of its container, so it stays while the container has
-  // connections.
+  // recently used last. A grant holds the parsed policy of the group's
+  // image and the group's open connections (the connection limit is per
+  // running container), so it stays while the group has connections.
   grants_/Map ::= {:}
-  // Per-container (gid) policy overrides; falls back to the default policy.
+  // The rates and budgets of the policies (attempts per minute, bytes per
+  // second, bytes per day) by image id, most recently used last: shared by
+  // the containers of an image, so a restarted container doesn't get fresh
+  // ones. At most $MAX-BUDGETS; beyond, the least recently used image's
+  // start again.
+  budgets_/Map ::= {:}
+  // The image id of every group in $grants_.
+  grant-ids_/Map ::= {:}
+  // Policy overrides by image id; the others get the default policy.
   policy-overrides_/Map ::= {:}
-  // Returns the network policy of a group (see `network-policy-list`).
+  // Returns the network policy of an image id (see `network-policy-list`).
   policy-lookup_/Lambda := :: null
+  // Maps the group id of a request to the identity of its container.
+  identities_/ContainerIdentityCache
 
   roots ::= RootStore
   client-roots_/Map ::= {:}  // Map<int, ClientRoots>, by client id.
@@ -247,48 +264,74 @@ class SandboxNetworkCore:
   /**
   Creates the core with the default network $policy (in the form of
     `network-policy-list`; null: no network), optional per-container
-    $policies (map of gid to policy), an optional $policy-lookup lambda
-    (`gid -> policy`), and optional firmware $default-roots (list of
+    $policies (map of image id, a string, to policy; see `ContainerIdentity`
+    in the system.containers library), an optional $policy-lookup lambda
+    (`image id -> policy`), and optional firmware $default-roots (list of
     $tls.RootCertificate, DER or PEM bytes/strings). Throws if any policy
     is malformed.
 
   The $open-network lambda opens the network interface (tests give a fake
-    one); $free-memory returns the system's free memory.
+    one); $free-memory returns the system's free memory; $identity-lookup
+    maps a group id to the identity of its container (default: the system
+    process).
   */
   constructor --policy/any
       --policies/Map?=null
       --policy-lookup/Lambda?=null
+      --identity-lookup/Lambda?=null
       --default-roots/List=[]
       --.profile/Profile=Profile.NORMAL
       --open-network/Lambda=(:: net.open)
       --free-memory/Lambda=(:: system-free-memory):
     open-network_ = open-network
     free-memory_ = free-memory
+    identities_ = ContainerIdentityCache --lookup=identity-lookup
     if policy != null: NetworkGrant policy  // Check it now.
     if policies:
-      policies.do: | gid p |
-        if gid is not int: throw "INVALID_ARGUMENT"
+      policies.do: | id p |
         if p != null: NetworkGrant p
-        policy-overrides_[gid] = p
+        policy-overrides_[check-id_ id] = p
     if policy-lookup:
       policy-lookup_ = policy-lookup
     else:
-      policy-lookup_ = :: | gid |
-        if policy-overrides_.contains gid: policy-overrides_[gid]
+      policy-lookup_ = :: | id |
+        if policy-overrides_.contains id: policy-overrides_[id]
         else: policy
     default-roots_ = default-roots.map: | r |
       roots.acquire (ClientRoots.to-der_ (root-bytes r))
 
-  /** Sets or replaces the network policy for container $gid. */
-  set-policy gid/int policy/any -> none:
+  /**
+  Sets or replaces the network policy for the image with the given $id.
+    Applies to new connections; open ones stay.
+  */
+  set-policy id/string policy/any -> none:
     if policy != null: NetworkGrant policy
-    policy-overrides_[gid] = policy
-    grants_.remove gid
+    id = check-id_ id
+    policy-overrides_[id] = policy
+    forget-grants_ id
 
-  /** Removes any per-container policy override for container $gid. */
-  clear-policy gid/int -> none:
-    policy-overrides_.remove gid
-    grants_.remove gid
+  /** Removes the policy override for the image with the given $id. */
+  clear-policy id/string -> none:
+    id = check-id_ id
+    policy-overrides_.remove id
+    forget-grants_ id
+
+  // Drops the cached grants of the groups of the image $id: their next
+  // connection gets the image's current policy (the image's budget stays).
+  forget-grants_ id/string -> none:
+    gids := []
+    grant-ids_.do: | gid image-id | if image-id == id: gids.add gid
+    gids.do: | gid |
+      grants_.remove gid
+      grant-ids_.remove gid
+
+  /** The image id, in its canonical form; throws INVALID_ARGUMENT for anything else. */
+  static check-id_ id -> string:
+    if id is not string: throw "INVALID_ARGUMENT"
+    parsed := null
+    catch: parsed = uuid.Uuid.parse id
+    if not parsed: throw "INVALID_ARGUMENT"
+    return parsed.stringify
 
   /** Registers a callback (`-> bool`) that evicts one idle pooled socket. */
   register-idle-evictor evictor/Lambda -> none:
@@ -300,8 +343,9 @@ class SandboxNetworkCore:
     return false
 
   /**
-  The network policy, with the limiter state, of the container of $gid;
-    throws NETWORK_DENIED if there is no policy.
+  The network policy of the image of the container of $gid, with the
+    connections of the group and the rates and budgets of the image; throws
+    NETWORK_DENIED if there is no policy or no such container runs.
   */
   grant gid/int -> NetworkGrant:
     result := grants_.get gid
@@ -310,21 +354,37 @@ class SandboxNetworkCore:
       grants_.remove gid
       grants_[gid] = result
     else:
-      policy := policy-lookup_.call gid
+      id/string? := null
+      catch: id = (identities_.get gid).stringify
+      if not id: throw "NETWORK_DENIED"
+      policy := policy-lookup_.call id
       result = false
       if policy != null:
-        catch: result = NetworkGrant policy
+        catch: result = NetworkGrant policy --budget=(budget-for_ id)
       evict-grants_
       grants_[gid] = result
+      grant-ids_[gid] = id
     if result is not NetworkGrant: throw "NETWORK_DENIED"
     return result
+
+  budget-for_ id/string -> NetworkBudget:
+    budget := budgets_.get id
+    if budget:
+      budgets_.remove id
+    else:
+      if budgets_.size >= MAX-BUDGETS: budgets_.remove budgets_.first
+      budget = NetworkBudget
+    budgets_[id] = budget
+    return budget
 
   evict-grants_ -> none:
     if grants_.size < MAX-CACHED-GRANTS: return
     victim := null
     grants_.do: | gid grant |
       if not victim and (grant is not NetworkGrant or grant.connections == 0): victim = gid
-    if victim != null: grants_.remove victim
+    if victim != null:
+      grants_.remove victim
+      grant-ids_.remove victim
 
   /** The roots of the client with the given id. */
   roots-of client/int -> ClientRoots:

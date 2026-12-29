@@ -140,6 +140,137 @@ uninstall id/uuid.Uuid -> none:
 notify-background-state-changed new-state/bool -> none:
   _client_.notify-background-state-changed new-state
 
+/**
+The identity of the running container with the group id $gid, or null if
+  no container with that group id runs.
+
+A service provider learns the group id of every request from the VM (the
+  `--gid` of $ServiceHandler.handle), which the sender can't choose. A
+  group id is a counter of the current boot, handed out in load order: it
+  names a different container after every reboot, so nothing that outlives
+  the boot (stored data, grants in a configuration) may be keyed by it.
+  This function maps it, through the system process, to the container's
+  image, which stays the same across reboots. Group ids are not reused
+  while the device runs, so the answer for a $gid never changes during a
+  boot (see $ContainerIdentityCache).
+
+Only trusted callers may ask: the system process refuses sandboxed ones
+  with PERMISSION_DENIED.
+*/
+identity-of gid/int -> ContainerIdentity?:
+  result := _client_.container-identity gid
+  if result == null: return null
+  return ContainerIdentity
+      --id=(uuid.Uuid result[0])
+      --stamp=result[1]
+      --sandboxed=(result.size > 2 ? result[2] : true)
+      --id-checked=(result.size > 3 ? result[3] : false)
+
+/**
+The identity of a container: the $id of its image, which stays the same
+  across reboots, and the $stamp of the installed copy of the image.
+
+The $id comes from the image's header. For an image installed untrusted
+  it is the image's content id: the first 16 bytes of the SHA-256 of the
+  bytes given to $ContainerImageWriter, with the id's 16 bytes zeroed
+  (`toit tool snapshot-to-image` writes it into an image with a
+  certificate, or with `--untrusted` into any; the system process
+  refuses another id with INVALID_IMAGE_ID). So an untrusted image's
+  author can't choose its id: it names the program, the assets and the
+  certificate. An image installed trusted, or part of the firmware, has
+  the id its trusted installer or firmware build gave it. No two installed images share an id
+  (a commit of an image with the id of an installed one is refused with
+  ALREADY_INSTALLED). After an image is uninstalled, an image with the
+  same id can be installed again.
+
+The $stamp tells two installations of an id apart: it is the first 16
+  bytes of the SHA-256 of the image's id, the offset of its allocation in
+  flash, its program (relocated to that offset) and its assets. The other
+  header fields (flags, verdict, epoch, checksum) and the certificate are
+  not covered: the firmware writes them, and they don't change what the
+  program does. The stamp is the same across reboots and differs when the
+  image is uninstalled and an image with the same id is installed in its
+  place, unless the new one has the same program and assets and lands at
+  the same offset (then it is the same image). Images that are part of the
+  firmware have the stamp $FIRMWARE-STAMP.
+
+Whether the $id can be trusted for a sandbox: $id-checked holds for an
+  image whose id the system checked at its install (installed untrusted by
+  a firmware with the check), for the images in the VM's embedded image
+  list (a device's firmware) and for the program `toit run` runs trusted;
+  not for images installed trusted (on a host envelope also its startup
+  and bundled images), whose id their installer chose, not for a program
+  run with `toit run --untrusted`, nor for images installed by an earlier
+  firmware. A container started
+  sandboxed ($sandboxed) from an image whose id is not checked could carry
+  the id of another application, so the providers serve it by its id only
+  if $id-usable (see $ContainerIdentityCache.get): such a sandbox gets no
+  grants and no storage.
+*/
+class ContainerIdentity:
+  static FIRMWARE-STAMP ::= ByteArray 16
+
+  id/uuid.Uuid
+  stamp/ByteArray
+  /** Whether the container runs sandboxed (with the untrusted policy). */
+  sandboxed/bool
+  /** Whether the image's id is bound to its bytes (see above). */
+  id-checked/bool
+
+  constructor --.id --.stamp --.sandboxed/bool=false --.id-checked/bool=false:
+
+  /**
+  Whether a provider may serve the container by its image id: a trusted
+    container may, a sandboxed one only if the image's id is checked.
+  */
+  id-usable -> bool:
+    return not sandboxed or id-checked
+
+  operator == other -> bool:
+    return other is ContainerIdentity and id == other.id and stamp == other.stamp
+
+  hash-code -> int:
+    return id.hash-code
+
+  stringify -> string:
+    return "$id"
+
+/**
+A bounded cache of $identity-of answers for a service provider.
+
+Caching is sound because a group id is not reused during a boot and the
+  image of a container never changes. Negative answers (no such running
+  container) are not cached. Holds at most $capacity entries (a few
+  hundred bytes for the default); the oldest is dropped first.
+*/
+class ContainerIdentityCache:
+  capacity/int
+  lookup_/Lambda
+  entries_/Map ::= {:}  // Map<int, ContainerIdentity>, oldest first.
+
+  /**
+  Creates a cache; $lookup maps a group id to a $ContainerIdentity or null
+    (default: $identity-of). Tests give a lookup of their own.
+  */
+  constructor --.capacity/int=8 --lookup/Lambda?=null:
+    lookup_ = lookup or (:: | gid/int | identity-of gid)
+
+  /**
+  The identity of the container of $gid; throws PERMISSION_DENIED if no
+    container with that group id runs, or if it runs sandboxed from an
+    image whose id is not checked (see $ContainerIdentity.id-usable).
+  */
+  get gid/int -> ContainerIdentity:
+    entries_.get gid --if-present=: return it
+    identity := lookup_.call gid
+    if identity is not ContainerIdentity: throw "PERMISSION_DENIED"
+    if not identity.id-usable: throw "PERMISSION_DENIED"
+    if entries_.size >= capacity:
+      oldest := entries_.first
+      entries_.remove oldest
+    entries_[gid] = identity
+    return identity
+
 class ContainerImage:
   id/uuid.Uuid
   name/string?
@@ -258,12 +389,36 @@ class ContainerImageWriter extends ServiceResourceProxy:
     _client_.image-writer-write handle_ bytes
 
   /**
+  The SHA-256 (32 bytes) of the bytes written, with the image id's 16 bytes
+    (at offset 8 of the image's header, which follows the relocation bits of
+    the first chunk, one word) zeroed; its first 16 bytes are the image's
+    content id (see $ContainerIdentity). Call it when every byte is
+    written, before $commit; null if bytes are written after it.
+
+  The image id has 128 bits: an author could look for two images with one
+    id (a chosen-prefix collision, about 2^64 SHA-256 computations), for
+    example a harmless one for review and a hostile one to install. An
+    installer that installs an image that was reviewed compares this digest
+    with the one computed the same way over the reviewed image file (`toit
+    tool snapshot-to-image` prints nothing for it; compute the SHA-256 of
+    the file with its 16 id bytes zeroed) and commits only if they are
+    equal; otherwise it closes the writer.
+  */
+  content-digest -> ByteArray?:
+    return _client_.image-writer-content-digest handle_
+
+  /**
   Commits the written image.
 
   With $untrusted the image is verified now (with the shipped
     certificate), and its containers always run sandboxed. A firmware
     built without sandbox support (Kconfig TOIT_SANDBOX) refuses the
     image with the error "SANDBOX_NOT_SUPPORTED".
+
+  The id of an untrusted image must be its content id (see
+    `ContainerIdentity`; `toit tool snapshot-to-image` writes it into an
+    image with a certificate, or with `--untrusted` into any), or the
+    commit fails with the error "INVALID_IMAGE_ID".
 
   The image of an untrusted program must come from a snapshot compiled
     with `toit compile --untrusted` (the compiler checks the program with

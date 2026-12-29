@@ -7,9 +7,10 @@ Capability-scoped I2C service for sandboxed containers (experimental).
 
 A sandboxed container cannot open raw I2C buses or probe arbitrary addresses.
   This service is provided by a trusted container (`services/sandbox_i2c/`)
-  that enforces per-container (`--gid`) `(bus, address)` allowlists and
-  bounded transfer sizes, exposing only explicitly granted I2C devices to
-  each sandbox.
+  that grants `(bus, address)` pairs to images (by image id; the provider
+  maps the VM-reported `--gid` of a call to the caller's image through the
+  system process) and bounds transfer sizes and open devices, exposing only
+  explicitly granted I2C devices to each sandbox.
 */
 
 import system.services show ServiceSelector ServiceClient

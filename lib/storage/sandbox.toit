@@ -33,7 +33,12 @@ open --timeout/Duration=(Duration --ms=100) -> SandboxBucket:
   return SandboxBucket.internal_ client
 
 /**
-A per-container isolated key-value bucket backed by $SandboxStorageService.
+A key-value bucket backed by $SandboxStorageService, isolated per image:
+  the containers of one installed image share it, no other container sees
+  it. It survives restarts and reboots. After the image is uninstalled it
+  is deleted (at the storage provider's next start or when a limit is
+  reached). An update of the application (a new image) and a reinstall of
+  the image at another place in flash start empty.
 */
 class SandboxBucket:
   client_/SandboxStorageClient
@@ -50,7 +55,9 @@ class SandboxBucket:
   /**
   Encodes $value as JSON and stores it under $key.
   Throws STORAGE_QUOTA_EXCEEDED if storing the entry would exceed the
-    container's byte, value-size, or key-count quota, or INVALID_ARGUMENT
+    container's byte, value-size, or key-count quota or the device-wide
+    limits of the provider, STORAGE_RATE_EXCEEDED if the provider's flash
+    write budget is used up (it refills over an hour), or INVALID_ARGUMENT
     if $key is empty or exceeds the maximum key size.
   */
   operator []= key/string value/any -> none:

@@ -32,14 +32,22 @@ main arguments:
   scheme := config.get "scheme" --if-absent=: "flash"
   path := config.get "path" --if-absent=: "sandbox-storage"
   quota := StorageQuota
-      --max-bytes=(config.get "max-bytes" --if-absent=: DEFAULT-MAX-BYTES)
+      --max-bytes=(config.get "max-bytes" --if-absent=: default-max-bytes)
       --max-keys=(config.get "max-keys" --if-absent=: DEFAULT-MAX-KEYS)
       --max-key-bytes=(config.get "max-key-bytes" --if-absent=: DEFAULT-MAX-KEY-BYTES)
       --max-value-bytes=(config.get "max-value-bytes" --if-absent=: DEFAULT-MAX-VALUE-BYTES)
   backing/StorageBacking := scheme == "memory"
       ? MemoryStorageBacking
       : BucketStorageBacking (storage.Bucket.open --scheme=scheme --path=path)
-  provider := SandboxStorageProvider --backing=backing --default-quota=quota
+  limits := StorageLimits
+      --max-total-bytes=(config.get "max-total-bytes" --if-absent=: DEFAULT-MAX-TOTAL-BYTES)
+      --max-namespaces=(config.get "max-namespaces" --if-absent=: DEFAULT-MAX-NAMESPACES)
+      --write-bytes-per-hour=(config.get "write-bytes-per-hour" --if-absent=: DEFAULT-WRITE-BYTES-PER-HOUR)
+      --namespace-write-bytes-per-hour=(config.get "namespace-write-bytes-per-hour"
+          --if-absent=: DEFAULT-NAMESPACE-WRITE-BYTES-PER-HOUR)
+      --write-burst-bytes=(config.get "write-burst-bytes" --if-absent=: DEFAULT-WRITE-BURST-BYTES)
+      --cache-bytes=(config.get "cache-bytes" --if-absent=: DEFAULT-CACHE-BYTES)
+  provider := SandboxStorageProvider --backing=backing --default-quota=quota --limits=limits
   provider.install
   while true: sleep --ms=1_000_000
 
