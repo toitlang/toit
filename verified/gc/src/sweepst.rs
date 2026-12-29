@@ -515,6 +515,11 @@ pub proof fn lemma_sw_fl_old(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVa
         assert(st.tp.contains_key((p, a)) && st.tp.contains_key((p, a + 1)) && st.tp.contains_key((p, a + 2)));
         assert(op[(p, a)] == st.tp[(p, a)] && op[(p, a + 1)] == st.tp[(p, a + 1)] && op[(p, a + 2)] == st.tp[(p, a + 2)]);
     }
+    // The sweep's (page, offset) order makes the runs pairwise disjoint.
+    assert forall|i: int, k: int| 0 <= i < runs.len() && 0 <= k < runs.len() && i != k implies
+        runs_disjoint(#[trigger] runs[i], #[trigger] runs[k]) by {
+        if i < k { assert(run_before(runs[i], runs[k])); } else { assert(run_before(runs[k], runs[i])); }
+    }
     assert(runs_free(oc, hf, ol, runs));
     assert(runs_regions(op, runs));
 }

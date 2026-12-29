@@ -962,12 +962,22 @@ pub open spec fn run_free(oc: OCtx, h: H, ol: Map<int, (int, int)>, r: FreeRun) 
             ooff(ol, j) + size(h, j) <= r.off as int || (r.off as int) + (r.len as int) <= ooff(ol, j)
 }
 
+/// Two runs share no word (other pages, or one ends before the other starts).
+pub open spec fn runs_disjoint(a: FreeRun, b: FreeRun) -> bool {
+    a.page != b.page || (a.off as int) + (a.len as int) <= b.off as int
+        || (b.off as int) + (b.len as int) <= a.off as int
+}
+
 /// THE FREE RUNS OF THE OLD PAGES: every run free (`run_free`), and the
-/// runs in (page, offset) order, so pairwise disjoint. What a minor
-/// collection that promotes into the runs needs of them (review defect D4).
+/// runs pairwise disjoint (in no particular order: a minor collection's
+/// `old_alloc` moves the last run into an exhausted one's slot; a sweep's
+/// runs are in (page, offset) order, `run_before`, which implies it). What a
+/// minor collection that promotes into the runs needs of them (review
+/// defect D4; `entry::scav_runs_dead`).
 pub open spec fn runs_free(oc: OCtx, h: H, ol: Map<int, (int, int)>, runs: Seq<FreeRun>) -> bool {
     &&& forall|i: int| 0 <= i < runs.len() ==> #[trigger] run_free(oc, h, ol, runs[i])
-    &&& forall|i: int, k: int| 0 <= i < k < runs.len() ==> run_before(#[trigger] runs[i], #[trigger] runs[k])
+    &&& forall|i: int, k: int| 0 <= i < runs.len() && 0 <= k < runs.len() && i != k ==>
+            runs_disjoint(#[trigger] runs[i], #[trigger] runs[k])
 }
 
 /// Every run is one `FreeListRegion` of its length in the old pages' words

@@ -464,17 +464,44 @@ pub uninterp spec fn scav_heap_wf(c: Ctx, fp: Map<(int, int), PointsTo<usize>>, 
 pub uninterp spec fn scav_cards_complete(c: Ctx, op: Map<(int, int), PointsTo<usize>>, ob: Seq<usize>, ou: Seq<usize>,
                                          oc: Seq<usize>, cp: Map<(int, int), PointsTo<u8>>) -> bool;
 
-/// (S6, D4) The free runs are dead: every run of `runs_io[0..*nruns_io]` that
-/// passes the entry's checks (`load_runs`: bounds, a `FreeListRegion` header
-/// of its length, disjoint from the others) lies in space that holds no
-/// object reachable from a root, an old object or a node, and no reference
-/// points into it. The sweeping full collection produces the runs from dead
-/// gaps (`freelist::free_run_valid`), the minor collection keeps their rest
-/// as free regions, and the mutator never allocates below an old page's top.
-/// Violated, a promoted object overwrites a live one.
-pub uninterp spec fn scav_runs_dead(c: Ctx, op: Map<(int, int), PointsTo<usize>>, ob: Seq<usize>, ou: Seq<usize>,
-                                    runs_p: Map<int, PointsTo<usize>>, runs_io: *mut usize, runs_cap: usize,
-                                    nruns_p: Map<int, PointsTo<usize>>) -> bool;
+/// The runs handed over: words `3 * k .. 3 * k + 3` of `runs_io` for the
+/// first `min(*nruns_io, runs_cap)` runs, as `(page, off, len)`.
+pub open spec fn runs_in(runs_p: Map<int, PointsTo<usize>>, runs_cap: usize, nruns_p: Map<int, PointsTo<usize>>) -> Seq<FreeRun> {
+    let n = if (nruns_p[0].value() as int) <= runs_cap as int { nruns_p[0].value() as int } else { runs_cap as int };
+    Seq::new(n as nat, |k: int| FreeRun {
+        page: runs_p[3 * k].value(), off: runs_p[3 * k + 1].value(), len: runs_p[3 * k + 2].value(),
+    })
+}
+
+/// (S6, D4) The free runs are free, in the vocabulary of the sweep's proof:
+/// there is a heap model `h` of the old pages (`heap_ok`, the pages `rtiled`
+/// over their used words) in which the runs handed over are `runs_free` (on
+/// an old page, at least `MIN_REUSE_WORDS` long, below the page's top, no
+/// object overlapping, pairwise disjoint) and `runs_regions` (each one
+/// `FreeListRegion` of its length). Not checked (the entry checks only what
+/// `load_runs` can afford: bounds, the region header, disjointness). Its
+/// backing, link by link: (1) a sweep records only dead gaps
+/// (`sweepst::lemma_sw_fl_old` derives this predicate from `sw_fl_done`:
+/// proved); (2) the glue remaps the sweep's runs to the kept pages
+/// (`rust_gen_after_full`, src/sandbox_gc.cc: C++, unchecked there; the
+/// collector checks each run's region header and length, `load_runs`); (3) no
+/// allocation lands in a run before a minor collection uses it
+/// (`copying_allocate_slow` never reads the runs, and an allocation in an old
+/// page's tail sets `rust_gen_full_next_`, so no minor collection follows:
+/// C++, unchecked; the policy obligation of `sandbox_gc_minor_verdicts`);
+/// and for runs a minor collection hands to the next, that the scavenger
+/// keeps them free (not proved: part of its functional proof). Violated, a
+/// promoted object overwrites a live one.
+pub open spec fn scav_runs_dead(c: Ctx, op: Map<(int, int), PointsTo<usize>>, ob: Seq<usize>, ou: Seq<usize>,
+                                runs_p: Map<int, PointsTo<usize>>, runs_io: *mut usize, runs_cap: usize,
+                                nruns_p: Map<int, PointsTo<usize>>) -> bool {
+    exists|oc: crate::gscan::OCtx, h: H, ol: Map<int, (int, int)>|
+        #![trigger rtiled(c, oc, h, ol, op)]
+        oc.no as int == ob.len() && oc.oss@ == ob && oc.ous@ == ou && heap_ok(c, h)
+        && rtiled(c, oc, h, ol, op)
+        && runs_free(oc, h, ol, runs_in(runs_p, runs_cap, nruns_p))
+        && runs_regions(op, runs_in(runs_p, runs_cap, nruns_p))
+}
 
 /// (S6, D3) The roots are complete: every object the process can still reach
 /// is an old object, a program-heap object, or reachable from `rptr[0..rlen]`,
