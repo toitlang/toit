@@ -68,11 +68,26 @@ class Constraint:
 
     return Constraint --simple-constraints=constraints --source=source
 
+  /**
+  Whether the given $version satisfies this constraint.
+
+  An upper bound "<2.0.0" also excludes the pre-releases of 2.0.0. They are lower
+    than 2.0.0, but contain the changes that the constraint wants to avoid. They
+    are only allowed if the constraint has another bound that is a pre-release of
+    the same version, like ">=2.0.0-alpha,<2.0.0".
+  */
   satisfies version/SemanticVersion -> bool:
-    simple-constraints.do:
-      if not it.satisfies version:
-        return false
-    return true
+    is-excluded-pre-release := false
+    names-pre-release := false
+    simple-constraints.do: | simple/SimpleConstraint |
+      if not simple.satisfies version: return false
+      bound := simple.constraint-version
+      if not version.pre-releases.is-empty and bound.triplet == version.triplet:
+        if not bound.pre-releases.is-empty:
+          names-pre-release = true
+        else if simple.comparator == "<":
+          is-excluded-pre-release = true
+    return names-pre-release or not is-excluded-pre-release
 
   filter versions/List -> List:
     return versions.filter: satisfies it
