@@ -1,0 +1,5 @@
+name: stable
+description: A package with pre-releases.
+url: localhost:<[*PORT*]>/pkg/stable
+version: 2.1.0
+hash: deadbeef1234567890abcdef1234567890abcdef
