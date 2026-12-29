@@ -38,6 +38,25 @@ Returns whether the object had a finalizer.
 remove-finalizer object -> bool:
   #primitive.core.remove-finalizer
 
+/**
+Adds the $finalizer to the $object, and then calls $create.
+Returns the result of $create, which is typically a native resource that the
+  $finalizer releases.
+
+Adding a finalizer allocates. If it is added first, then a lack of memory can't leave
+  a resource behind that nobody releases.
+
+If $create throws, removes the finalizer again. Otherwise the $object and the finalizer
+  would only be released once the finalizer has run. That never happens while
+  a program tries again without yielding, and it would run out of memory.
+*/
+create-with-finalizer_ object/any finalizer/Lambda [create] -> any:
+  add-finalizer object finalizer
+  try:
+    return create.call
+  finally: | is-exception _ |
+    if is-exception: remove-finalizer object
+
 // Internal functions for finalizer handling.
 
 pending-finalizers_ ::= FinalizationStack_
