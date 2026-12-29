@@ -1,0 +1,219 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The functions and objects that a model-checker job reaches in the call
+# graph and that have no body in its input (mc-callee-check.sh; README,
+# "Known model-checker pitfalls", "A call of a function without a body").
+# ESBMC gives a call of one an arbitrary result and no effects. A
+# name that is not here, or not here for the harness that reaches it, fails
+# the check: it may be a function that another branch split or renamed.
+# A "*" for every harness would hide that, so only the libraries have it.
+#
+# NAME HARNESS[,HARNESS...] KIND REASON
+#   NAME     demangled, without parameters, blanks as "_"; "*" at its end
+#            matches the rest.
+#   KIND     library, any-result, no-effect or not-reached (the README).
+#
+# --- The checkers, the C library, the C++ runtime ---
+__ESBMC_assert * library ESBMC's assertion: the property itself.
+__ESBMC_assume * library ESBMC's assumption.
+__ESBMC_same_object * library ESBMC's predicate on pointers.
+__CPROVER_assert * library CBMC's assertion: the property itself.
+__CPROVER_assume * library CBMC's assumption.
+nondet_* * library An arbitrary input, by name (prelude.h).
+malloc * library Modelled by the checker: a new object, or null unless the job says --force-malloc-success.
+calloc * library Modelled by the checker: a new object of zeros.
+free * library Modelled by the checker: the object's lifetime ends (a second free is found).
+operator_new * library Modelled by the checker, as malloc.
+operator_delete * library Modelled by the checker, as free.
+operator_delete[] * library Modelled by the checker, as free.
+memcmp * library Modelled by the checker (its C library).
+strlen * library Modelled by the checker (its C library).
+abort * library Modelled by the checker: the path ends.
+exit * library Modelled by the checker: the path ends.
+fprintf * library Output only (messages before a stop); its result is not used.
+printf * library Output only; its result is not used.
+perror * library Output only.
+stderr * library The stream, passed on to the output functions only.
+stdout * library The stream, passed on to the output functions only.
+__errno_location * library The address of errno, which the checker models.
+pthread_create * library Modelled by the checker (its threads).
+pthread_join * library Modelled by the checker (its threads).
+std::__glibcxx_assert_fail * library The C++ library's own assertion failed: it does not return.
+std::nothrow * library A tag that selects an overload; never read.
+__cxa_atexit * library Registers a static object's destructor, which runs after main (not checked).
+__dso_handle * library Passed on to __cxa_atexit only.
+__cxa_pure_virtual * library In the tables of abstract classes: called only if such an object is used while it is built, which the checker's own tables do not have.
+vtable_for___cxxabiv1::* * library The runtime's class of a type's description (typeid, dynamic_cast): not used, the VM has no RTTI.
+#
+# from the classes. An undefined static data member reads as 0 in ESBMC (an
+# extern object is arbitrary).
+#
+# --- The construction of an empty heap: main passes no initial page ---
+toit::GcMetadata::singleton_ boxed_allocation.cc,byte_array_initialization.cc,external_accounting.cc,external_accounting_threads.cc,external_blob_allocation.cc,finalizer_queue.cc,fresh_stack.cc,gc_current_task.cc,gc_process_roots.cc,instance_allocation.cc,internal_string_allocation.cc,old_chunk_expansion.cc not-reached Only the initial task and page of ObjectHeap's constructor use the metadata, and it returns before them because initial_chunk is null (heap.cc:449, object_memory_copying.cc:26).
+toit::GcMetadata::singleton_ task_id_exhaustion.cc not-reached allocate_task returns before it allocates because the process has no task id left, so no stored reference marks a card (planted assertion in HeapObject::_set_header, which comes first, holds in all jobs).
+toit::Space::size allocate_task.cc,boxed_allocation.cc,byte_array_initialization.cc,core_entry.cc,external_accounting.cc,external_accounting_threads.cc,external_blob_allocation.cc,finalizer_queue.cc,fresh_stack.cc,gc_current_task.cc,gc_process_roots.cc,instance_allocation.cc,internal_string_allocation.cc,process_array_allocation.cc,task_id_exhaustion.cc not-reached Only update_pending_limit in ObjectHeap's constructor asks for the size, after the return on the null initial_chunk (heap.cc:449).
+toit::TwoSpaceHeap::allocate core_entry.cc,external_accounting.cc,external_accounting_threads.cc,finalizer_queue.cc,gc_callable_finalizer.cc,gc_current_task.cc,gc_process_roots.cc,instance_allocation.cc not-reached Only allocate_task in ObjectHeap's constructor allocates through it, after the return on the null initial_chunk (heap.cc:449); the harness supplies its own objects or its own allocator.
+toit::HeapObject::_set_header core_entry.cc,external_accounting.cc,external_accounting_threads.cc,finalizer_queue.cc,gc_callable_finalizer.cc,gc_process_roots.cc,instance_allocation.cc,old_chunk_expansion.cc not-reached The overload with a program (objects.cc:154) is called only by allocate_task in ObjectHeap's constructor, after the return on the null initial_chunk (heap.cc:449).
+toit::HeapObject::_set_header task_id_exhaustion.cc not-reached allocate_task returns before it allocates because the process has no task id left; a planted assertion in the function holds in all six jobs.
+toit::TwoSpaceHeap::TwoSpaceHeap boxed_allocation.cc,byte_array_initialization.cc,core_entry.cc,external_accounting.cc,external_accounting_threads.cc,external_blob_allocation.cc,finalizer_queue.cc,fresh_stack.cc,gc_callable_finalizer.cc,gc_current_task.cc,gc_process_roots.cc,instance_allocation.cc,internal_string_allocation.cc,task_id_exhaustion.cc no-effect Drops the initial fields of the two spaces (two_space_heap.cc:16, no page); the heap is a local or new object whose fields stay arbitrary, a superset, and the harness sets the ones it reads.
+toit::OldSpace::OldSpace process_array_allocation.cc no-effect Drops the empty old space's initial fields (they stay arbitrary); the allocation that is checked reads only the harness's reservation and the new space's window.
+toit::SemiSpace::SemiSpace process_array_allocation.cc no-effect Drops the empty new space's initial fields (they stay arbitrary); the harness gives the window or the reservation itself.
+toit::Chunk::set_owner allocate_task.cc,old_chunk_expansion.cc not-reached SemiSpace's constructor returns on the null page before it sets the owner (object_memory_copying.cc:26).
+toit::Space::~Space allocate_task.cc,old_chunk_expansion.cc not-reached main ends in exit(0) (allocate_task.cc:269, old_chunk_expansion.cc:117), so the local heap is never destroyed.
+toit::Space::includes allocate_task.cc,old_chunk_expansion.cc not-reached Only SemiSpace::is_alive calls it, a virtual function of a collection, and the harness runs no collection.
+toit::Process::sandbox_heap_room old_chunk_expansion.cc not-reached The heap has no owner process (old_chunk_expansion.cc:56), and max_external_allocation returns on that (two_space_heap.cc:55) before it asks for the floor's room.
+toit::fail byte_array_initialization.cc not-reached compute_class_bits gets the constant instance size 0, so its range check (program.h) holds; the symbolic execution never calls it.
+toit::fail finalizer_queue.cc not-reached Only the marking shim of WeakMapFinalizerNode's weak_processing can stop (heap_roots.cc), in a collection, which this harness does not run; the symbolic execution never calls it.
+toit::HeapObject::roots_do finalizer_queue.cc not-reached Only WeakMapFinalizerNode's weak_processing calls it (heap_roots.cc), a virtual function of a collection, which this harness does not run; the symbolic execution never calls it.
+arbitrary_reference finalizer_queue.cc,event_monitor_lifetime.cc,event_notifiers.cc,monitor_notifier_oom.cc any-result The harness's own input: a declared function without a body gives any reference.
+toit::OS::free_pages gc_callable_finalizer.cc not-reached main unlinks its page and ends in exit(0) (gc_callable_finalizer.cc), so no page is freed.
+toit::OS::free_pages old_chunk_install.cc not-reached main ends in exit(0) (old_chunk_install.cc:121), so the page's destructor does not run.
+toit::FreeListRegion::create_at old_chunk_install.cc not-reached Only OldSpace::flush puts a region on the free list, and the installation does not flush; the symbolic execution never calls it.
+#
+# --- The core's entry and the collector's glue ---
+toit::HeapObject::size core_entry.cc not-reached Only the debugging check v2_validate visits objects, and it is off because getenv returns null in this harness (core_entry.cc:76, entry_glue_plain.cc; interpreter_v2.cc:279).
+toit::Space::iterate_objects core_entry.cc not-reached Only the debugging check v2_validate calls it, and it is off because getenv returns null in this harness (interpreter_v2.cc:279).
+std::function<void_ core_entry.cc not-reached Only the visitor of the debugging check v2_validate calls it, and it is off because getenv returns null in this harness (interpreter_v2.cc:279).
+toit::SemiSpace::append gc_scavenge_phases.cc not-reached A virtual function nobody calls here: pages go straight into chunk_list_; the symbolic execution never calls it.
+toit::SemiSpace::has_active_finalizer gc_scavenge_phases.cc not-reached A virtual function of the finalizer processing, which this harness stubs; the symbolic execution never calls it.
+toit::SemiSpace::is_alive gc_scavenge_phases.cc not-reached A virtual function of the finalizer processing, which this harness stubs; the symbolic execution never calls it.
+toit::SemiSpace::is_flushed gc_scavenge_phases.cc not-reached A virtual function that only assertions of a debug build call; the symbolic execution never calls it.
+toit::Space::append gc_scavenge_phases.cc not-reached A virtual function nobody calls here: the harness's constructor puts the page into chunk_list_; the symbolic execution never calls it.
+toit::OldSpace::allocate gc_scavenge_phases.cc not-reached Only the copy of an object calls it, and the phase stubs never hand a root to the visitor; the symbolic execution never calls it.
+toit::SemiSpace::allocate gc_scavenge_phases.cc not-reached Only the copy of an object calls it, and the phase stubs never hand a root to the visitor; the symbolic execution never calls it.
+toit::HeapObject::size gc_scavenge_phases.cc not-reached Only the copy of an object calls it, and the phase stubs never hand a root to the visitor; the symbolic execution never calls it.
+toit::Space::includes gc_scavenge_graph.cc not-reached Only SemiSpace::is_alive calls it, the liveness oracle of the finalizer processing, which this harness does not run.
+toit::HeapObject::size gc_collection_phases.cc not-reached Only HeapObjectPointerVisitor::visit calls it, and the harness's iterate_objects visits nothing; the symbolic execution never calls it.
+toit::HeapObject::roots_do gc_collection_phases.cc not-reached Only HeapObjectPointerVisitor::visit calls it, and the harness's iterate_objects visits nothing; the symbolic execution never calls it.
+toit::GcMetadata::mark_stack_overflow gc_collection_phases.cc not-reached Only the marking of a root pushes on the mark stack, and the harness's iterate_roots hands none over; the symbolic execution never calls it.
+toit::GcMetadata::singleton_ gc_collection_phases.cc not-reached Only MarkingVisitor::mark_pointer uses it, and the harness's iterate_roots and MarkingStack::process hand over no root (gc_collection_phases.cc).
+toit::GcMetadata::singleton_ program_class_ids.cc,program_heap.cc any-result Only its remembered_set_bias_ is copied into the core's tables, a word that no property of these harnesses reads.
+toit::Flags::tracegc heap_quota_gc.cc any-result main sets it before the collection reads it; it only selects trace output.
+toit::fail gc_object_roots.cc,gc_object_size.cc,gc_metadata_commit.cc not-reached The headers, class sizes and pages that main admits satisfy the checks that would stop; a planted assertion in it holds.
+toit::fail gc_stack_shrink.cc not-reached compute_class_bits gets the constant size 0 (program.h), and the harness's words have only the stack and free-word tags, which HeapObject::size handles (objects.cc:120).
+toit::fail gc_process_epoch.cc not-reached gc_count is asked only for the three kinds it knows; the symbolic execution never calls it.
+toit::Process::count_simulated_heap gc_process_epoch.cc no-effect Drops the update of the simulated system heap's two counters (process.cc:415), which only the simulated free memory reads and no property here.
+toit::CallableFinalizerNode::charge finalizer_prepend.cc no-effect Drops the charge of the node to the heap's external memory (heap_roots.cc:27); these harnesses check the queue's links and the node words only (the charge: heap_quota_step.cc).
+toit::CallableFinalizerNode::~CallableFinalizerNode finalizer_prepend.cc no-effect Runs at main's end, after all assertions; drops the refund of the node's charge (heap_roots.cc:31).
+#
+# --- A collection inside a call of the core (entry_glue_call.cc) ---
+#
+# --- The quota harnesses ---
+snprintf heap_quota_gc.cc no-effect Drops the text of two parts of the trace line (two_space_heap.cc:314, 426), which is only printed.
+toit::Space::Space heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc no-effect Drops the empty space's initial fields (object_memory_copying.cc:20); they stay arbitrary, a superset, and main sets the window, the page list and the used bytes that the quota code reads.
+toit::FinalizerNode::~FinalizerNode heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc no-effect The real destructor's body is empty (heap_roots.cc:25).
+toit::HeapObject::_set_header heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc no-effect Drops the header word of the fresh external string (objects.cc:154); the quota properties read only the charges and the result's nullness, never that header.
+toit::OS::get_heap_tag heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc,process_blob_allocation.cc,process_send.cc,ipc_byte_array_visit.cc,ipc_transferred_array.cc any-result HeapTagScope saves the thread's allocation tag and hands it back to set_heap_tag (os.h:314); nothing else reads it.
+toit::OS::set_heap_tag heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc,process_blob_allocation.cc,process_send.cc,ipc_byte_array_visit.cc,ipc_transferred_array.cc no-effect Drops the write of the thread's allocation tag, which only heap reports read.
+toit::Scheduler::next_process_id heap_quota_run.cc,mailbox_delivery.cc,mailbox_quota_run.cc,mailbox_quota_step.cc any-result Any process id; the real function also advances the scheduler's id counter, which no property of these harnesses reads.
+toit::Flags::sandbox_heap_floor heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc,mailbox_delivery.cc,mailbox_quota_run.cc,mailbox_quota_step.cc,sandbox_start.cc any-result main gives the flag any value before the code reads it.
+toit::Flags::sandbox_growth_headroom heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc,sandbox_start.cc any-result main gives the flag any value before the code reads it.
+toit::Flags::sandbox_system_heap heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc,mailbox_delivery.cc,mailbox_quota_run.cc,mailbox_quota_step.cc,sandbox_start.cc any-result main gives the flag any value before the code reads it.
+toit::Flags::sandbox_start_bytes sandbox_start.cc any-result main gives the flag any value before the code reads it.
+toit::OldSpace::is_alive heap_quota_gc.cc not-reached The liveness oracle is only handed to the harness's stubs of the finalizer processing (S4, S6), which ignore it.
+toit::Space::includes heap_quota_gc.cc not-reached Only SemiSpace::is_alive and assertions of a debug build call it, and the harness's stubs of the finalizer processing (S4, S6) ignore the oracle.
+toit::HeapObject::roots_do heap_quota_gc.cc not-reached Only HeapObjectPointerVisitor::visit calls it, and the harness's Space::iterate_objects (S4) visits no object.
+toit::GcMetadata::mark_stack_overflow heap_quota_gc.cc not-reached Only the marking of a root pushes on the mark stack, and the harness's iterate_roots (S5) hands over roots only in a scavenge.
+toit::OldSpace::report_new_space_progress heap_quota_gc.cc no-effect Drops the write of new_space_garbage_found_since_last_gc_ (object_memory_mark_sweep.cc:120), which nothing that the harness runs reads.
+toit::fail heap_quota_gc.cc not-reached The stops are for a missing spare page's mutex and a failed page allocation, and main supplies the mutex and the spare page.
+#
+# --- Processes, messages and the scheduler ---
+toit::ObjectHeap::ObjectHeap mailbox_delivery.cc,mailbox_quota_run.cc,mailbox_quota_step.cc,process_send.cc,scheduler_delivery.cc,scheduler_teardown.cc,scheduler_worker_handoff.cc,timer_create.cc no-effect Drops the initial fields of the process's heap, which this harness's code does not read except for those that main sets.
+toit::ObjectHeap::update_pending_limit mailbox_delivery.cc,mailbox_quota_run.cc,mailbox_quota_step.cc,process_send.cc,scheduler_delivery.cc,scheduler_teardown.cc,scheduler_worker_handoff.cc not-reached Process's constructor calls it only with a program (process.cc:89), and the harness passes null.
+toit::ObjectHeap::reserved_heap_bytes mailbox_delivery.cc,mailbox_quota_run.cc,mailbox_quota_step.cc,process_send.cc,scheduler_delivery.cc,scheduler_teardown.cc not-reached Only count_simulated_heap calls it, which Process's constructor calls only with a program (process.cc:110), and the harness passes null.
+toit::ObjectHeap::reserved_heap_bytes scheduler_gc_scan.cc,scheduler_worker_handoff.cc not-reached count_simulated_heap returns first because the undefined flag sandbox_system_heap reads as 0, its default (process.cc:417); the symbolic execution never calls it.
+toit::ObjectHeap::reserved_heap_bytes process_blob_allocation.cc not-reached sandbox_heap_room returns first because the undefined flag sandbox_heap_floor reads as 0 (process.cc:402); the symbolic execution never calls it.
+toit::Flags::sandbox_heap_floor process_blob_allocation.cc no-effect An undefined static object, which ESBMC reads as 0, the flag's default: the host jobs check the allocation without a floor, as main's comment says, and the ILP32-esp32 job checks it with one.
+toit::Flags::sandbox_growth_headroom process_blob_allocation.cc not-reached Read only after the test of the floor (process.cc:402), which is 0 in the host jobs.
+toit::Flags::sandbox_system_heap process_blob_allocation.cc not-reached Read only after the test of the floor (process.cc:402), which is 0 in the host jobs.
+toit::Flags::sandbox_system_heap mailbox_removal.cc any-result It only selects whether the counter of the simulated system heap is reduced (process.cc:609), which no property here reads.
+toit::Flags::sandbox_system_heap process_send.cc,scheduler_teardown.cc not-reached Only count_simulated_heap reads it, which Process's constructor calls only with a program (process.cc:110), and the harness passes null.
+toit::Flags::sandbox_system_heap scheduler_gc_scan.cc,scheduler_worker_handoff.cc any-result It only selects whether the counters of the simulated system heap are updated (process.cc:417), which no property here reads.
+toit::Flags::sandbox_system_heap scheduler_delivery.cc any-result It only selects whether the counter of the simulated system heap is updated (process.cc:603), which no property here reads; the free memory is not asked for because the floor is 0.
+toit::Flags::sandbox_heap_floor scheduler_delivery.cc any-result With any floor the outcome is the same: a message into the empty mailbox is taken before the floor counts (process.cc:576, no message is restricted), and a refused reply's kill is also reached by a failed error reply.
+toit::Flags::sandbox_heap_floor scheduler_notify.cc,event_monitor_lifetime.cc not-reached Only the delivery of a system message reads it, and the harness sends only the monitor's notification (ObjectNotifyMessage).
+toit::Flags::sandbox_system_heap scheduler_notify.cc,event_monitor_lifetime.cc not-reached Only the delivery or removal of a system message reads it, and the harness sends and removes only the monitor's notification (ObjectNotifyMessage).
+toit::Interpreter::preempt mailbox_delivery.cc,mailbox_quota_run.cc,mailbox_quota_step.cc not-reached Process::signal calls it only for a process bound to a scheduler thread (process.cc:817), and the constructor leaves it unbound; the symbolic execution never calls it.
+toit::Interpreter::preempt event_monitor_lifetime.cc,scheduler_notify.cc not-reached Only the kill for a lost reply signals the receiver, and the harness sends no reply; the symbolic execution never calls it.
+toit::Interpreter::preempt scheduler_delivery.cc,scheduler_gc_ownership.cc not-reached Process::signal calls it only for a process bound to a scheduler thread (process.cc:817), and here none is bound or running; a planted assertion in it holds.
+toit::MessageDecoder::decode_rpc_reply_id scheduler_delivery.cc no-effect Any success or failure; drops the write of the reply's id, which stays arbitrary and is only printed or encoded into the error reply.
+toit::MessageDecoder::decode_rpc_reply_id mailbox_delivery.cc not-reached Only a refused RPC reply is decoded, and the harness's message is an RPC request; the symbolic execution never calls it.
+toit::MessageDecoder::decode_rpc_reply_id event_monitor_lifetime.cc,scheduler_notify.cc not-reached Only a refused RPC reply is decoded, and the harness sends only the monitor's notification; the symbolic execution never calls it.
+toit::MessageEncoder::encode_rpc_error_reply scheduler_delivery.cc no-effect Any buffer or none; drops the buffer's allocation and its size, which then stays 0 and only adds to the mailbox's bytes, which no property here reads.
+toit::MessageEncoder::encode_rpc_error_reply mailbox_delivery.cc not-reached Only a refused RPC reply gets an error reply, and the harness's message is an RPC request; the symbolic execution never calls it.
+toit::MessageEncoder::encode_rpc_error_reply event_monitor_lifetime.cc,scheduler_notify.cc not-reached Only a refused RPC reply gets an error reply, and the harness sends only the monitor's notification; the symbolic execution never calls it.
+toit::SystemMessage::free_data_and_externals process_send.cc,scheduler_delivery.cc,scheduler_teardown.cc not-reached Only SystemMessage's destructor calls it, and the harness observes the deletion with its own function instead; the symbolic execution never calls it.
+toit::ProcessGroup::grant_send_to event_monitor_lifetime.cc,scheduler_notify.cc not-reached Only the delivery of an RPC request gives a grant, and the harness sends only the monitor's notification; the symbolic execution never calls it.
+toit::ByteArray::neuter mailbox_quota_run.cc,mailbox_quota_step.cc not-reached Only an encoder with transferred byte arrays neuters them, and the harness's messages have none; the symbolic execution never calls it.
+arbitrary_link mailbox_quota_step.cc,mailbox_removal.cc any-result The harness's own input: a declared function without a body gives any link of the mailbox.
+toit::OS::get_monotonic_time scheduler_teardown.cc not-reached take_termination_message asks for the time only for a process with a program (process.cc:270), and the harness's have none.
+toit::OS::process_mutex_ scheduler_teardown.cc not-reached take_termination_message takes the mailbox lock only for a process with a program (process.cc:270), and the harness's have none.
+toit::Program::absolute_bci_from_bcp encode_trace_readonly.cc any-result Any bytecode index, which the callback only writes into the native buffer; the real function is a subtraction and writes nothing (program.cc:22).
+toit::Program::absolute_bci_from_bcp scheduler_worker_handoff.cc any-result Any bytecode index, which only the profiler's counters get; the real function writes nothing (program.cc:22).
+toit::Stack::frames_do encode_trace_readonly.cc not-reached Only visit_stack walks the frames, and the modes that run it include objects.cc, which defines the function; in the other modes the symbolic execution never calls it.
+toit::Stack::absolute_bci_at_preemption scheduler_worker_handoff.cc any-result Any bytecode index, or -1 for none; the real function only reads the stack, and the result only goes to the profiler's counters.
+toit::Profiler::register_method scheduler_worker_handoff.cc no-effect Drops the profiler's method count, which no property reads (they count the notifications only).
+toit::Profiler::increment scheduler_worker_handoff.cc no-effect Drops the profiler's bytecode count, which no property reads (they count the notifications only).
+toit::Scheduler::serve_gc_request scheduler_worker_handoff.cc not-reached main sets gc_request_pending_ to false (scheduler_worker_handoff.cc:394), and only gc_on_scheduler_thread sets it (scheduler.cc:757), which the harness does not extract.
+toit::fail scheduler_worker_handoff.cc not-reached The one stop is for a signal that is neither KILL nor PREEMPT (run_process), and main admits only those two (scheduler_worker_handoff.cc:409), as do all calls of Process::signal.
+toit::fail scheduler_spawn.cc not-reached begin_process_teardown stops only for a process that is not in the group's list (process_group.cc:198), and the harness's construct_process puts the child there (scheduler_spawn.cc:51).
+toit::fail task_start.cc not-reached v2_table stops only for a group without a method table, and main installs one (task_start.cc); the symbolic execution never calls it.
+toit::ObjectHeap::next_finalizer_to_run event_monitor_lifetime.cc any-result Any closure; it is called only if a finalizer is runnable, and main makes that queue empty, so its result reaches no property.
+toit::ObjectHeap::allocate_array event_monitor_lifetime.cc not-reached Only the receipt of a system message allocates, and the harness's mailbox holds only the monitor's notification; the symbolic execution never calls it.
+toit::MessageDecoder::MessageDecoder event_monitor_lifetime.cc not-reached Only the receipt of a system message decodes, and the harness's mailbox holds only the monitor's notification; the symbolic execution never calls it.
+toit::MessageDecoder::decode event_monitor_lifetime.cc not-reached Only the receipt of a system message decodes, and the harness's mailbox holds only the monitor's notification; the symbolic execution never calls it.
+toit::MessageDecoder::register_external_allocations event_monitor_lifetime.cc not-reached Only the receipt of a system message charges blocks, and the harness's mailbox holds only the monitor's notification; the symbolic execution never calls it.
+toit::MessageDecoder::remove_disposing_finalizers event_monitor_lifetime.cc not-reached Only the receipt of a system message gives blocks back, and the harness's mailbox holds only the monitor's notification; the symbolic execution never calls it.
+toit::GcMetadata::singleton_ event_monitor_lifetime.cc not-reached Only the array of a received system message marks a card, and the harness's mailbox holds only the monitor's notification.
+toit::fail event_monitor_lifetime.cc not-reached The receipt stops only for a message of an unknown type, and the harness's is a notification; the symbolic execution never calls it.
+toit::ObjectNotifier::~ObjectNotifier event_read_state.cc not-reached Resource's destructor deletes a notifier only if there is one (resource.cc:26), and the timer has none; the symbolic execution never calls it.
+toit::Process::Process encode_error.cc,task_new.cc,timer_init.cc no-effect Drops the constructor of the harness's static caller, whose fields then start as zero; main sets the program, thread, task and counters that the primitive reads.
+toit::Process::~Process encode_error.cc,task_new.cc,timer_init.cc no-effect Runs at the end of the program, after all assertions, for the harness's static caller.
+toit::Process::~Process timer_create.cc not-reached The caller is a static object inside main, whose destructor ESBMC does not run; it would run after all assertions.
+toit::Resource::~Resource timer_create.cc not-reached A timer is only created here, never deleted; the symbolic execution never calls it.
+toit::ResourceGroup::tear_down timer_dispatch.cc not-reached A virtual function of the group's teardown, which the dispatch loop does not call; the symbolic execution never calls it.
+toit::Locker::enter timer_init.cc not-reached Only the group's teardown or a timer's event takes a lock, and the primitive only creates the group; the symbolic execution never calls it.
+toit::Locker::leave timer_init.cc not-reached Only the group's teardown or a timer's event takes a lock, and the primitive only creates the group; the symbolic execution never calls it.
+toit::Process::remove_resource_group timer_init.cc not-reached Only the group's teardown calls it, and the primitive only creates the group; the symbolic execution never calls it.
+toit::Scheduler::send_notify_message timer_init.cc not-reached Only a timer's event sends it, and the primitive only creates the group; the symbolic execution never calls it.
+toit::VM::current_ timer_init.cc not-reached EventSource::try_notify reads it to call send_notify_message, which the symbolic execution never calls: the primitive only creates the group.
+toit::ObjectHeap::allocate_double ipc_smi.cc not-reached The decoder allocates a double only for its tag, and the message holds the tag of a small integer; a planted assertion in it holds in both jobs.
+toit::Utils::is_valid_utf_8 ipc_byte_array_visit.cc,ipc_transferred_array.cc not-reached Only the copy of a string is checked, and the harness encodes a byte array; the symbolic execution never calls it.
+#
+# --- Inputs of the harness and program images ---
+arbitrary_bytecode_pointer v2_table_install.cc any-result The harness's own input: a declared function without a body gives any pointer.
+arbitrary_byte_pointer spawn_method_views.cc any-result The harness's own input: a declared function without a body gives any pointer.
+toit::arbitrary_byte_pointer v2_table_compute.cc any-result The harness's own input: a declared function without a body gives any pointer.
+arbitrary_class_id program_class_ids.cc any-result The harness's own input: a declared function without a body gives any class id.
+arbitrary_callback finalizer_prepend.cc any-result The harness's own input: a declared function without a body gives any closure.
+arbitrary_heap finalizer_prepend.cc any-result The harness's own input: a declared function without a body gives any heap.
+arbitrary_key finalizer_prepend.cc any-result The harness's own input: a declared function without a body gives any key.
+toit::AlignedMemory::AlignedMemory snapshot_bytecode_slice.cc,snapshot_image_layout.cc not-reached Only ImageAllocator's virtual initialize allocates the image, and the layout calls HeapAllocator::initialize; the symbolic execution never calls it.
+toit::ProtectableAlignedMemory::compute_alignment snapshot_bytecode_slice.cc,snapshot_image_layout.cc not-reached Only ImageAllocator's virtual initialize allocates the image, and the layout calls HeapAllocator::initialize; the symbolic execution never calls it.
+toit::ProgramBlock::allocate_raw snapshot_bytecode_slice.cc,snapshot_image_layout.cc not-reached Only ImageAllocator's virtual allocate_object calls it, and the harness reads no object; the symbolic execution never calls it.
+toit::fail snapshot_bytecode_slice.cc,snapshot_image_layout.cc not-reached Only ImageAllocator's virtual allocate_object can stop, and the harness reads no object; the symbolic execution never calls it.
+cmpct_free_already_locked ec618_coalesce.i not-reached CBMC has its body: the input defines it as a C99 inline function (coalesce.inc), for which only the check's compiler emits no symbol; without the body the job's assertion on the publication would fail.
+#
+# --- Virtual tables and type information ---
+vtable_for_toit::Space allocate_task.cc,old_chunk_expansion.cc not-reached The checker builds its own table from the class; the only virtual call on a space is flush in the rebuild and glue harnesses, where SemiSpace::flush has a body.
+vtable_for_toit::OldSpace allocate_task.cc,old_chunk_expansion.cc not-reached The checker builds its own table from the class, and the harness makes no virtual call on the old space.
+vtable_for_toit::OldSpace heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc not-reached The checker builds its own table from the class, and the symbolic execution warns of no virtual call to a function of a space without a body.
+vtable_for_toit::SemiSpace heap_quota_run.cc,heap_quota_rust.cc not-reached The checker builds its own table from the class; the virtual function called on the new space, flush, has a body in these harnesses, and the symbolic execution warns of none without one.
+vtable_for_toit::FinalizerNode byte_array_initialization.cc,finalizer_prepend.cc,heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc not-reached The checker builds its own table from the class; the objects are of derived classes, and the virtual functions called on them have bodies or are listed here.
+vtable_for_toit::VmFinalizerNode byte_array_initialization.cc,external_blob_allocation.cc,heap_quota_run.cc,heap_quota_rust.cc,heap_quota_step.cc not-reached The checker builds its own table from the class; the only virtual call is the deletion of a node, whose destructor is implicit and calls ~FinalizerNode.
+vtable_for_toit::CallableFinalizerNode finalizer_prepend.cc not-reached The checker builds its own table from the class; the only virtual call is keep_after_callback, which has its bodies in heap_roots.h.
+vtable_for_toit::ToitFinalizerNode finalizer_prepend.cc,heap_quota_step.cc not-reached The checker builds its own table from the class; the virtual functions called are keep_after_callback (heap_roots.h) and the destructor, which has a body or is listed here.
+vtable_for_toit::WeakMapFinalizerNode finalizer_prepend.cc,heap_quota_step.cc not-reached The checker builds its own table from the class; the virtual functions called are keep_after_callback (heap_roots.h) and the destructor, which has a body or is listed here.
+vtable_for_toit::CompactingVisitor gc_collection_phases.cc not-reached The checker builds its own table from the class, and the harness's iterate_objects calls no virtual function of the visitor.
+vtable_for_toit::FixPointersVisitor gc_collection_phases.cc not-reached The checker builds its own table from the class, and the harness's root stubs call no virtual function of the visitor.
+vtable_for_toit::ScavengeVisitor gc_scavenge_start.cc not-reached The checker builds its own table from the class, and main only constructs the visitor and reads its fields.
+vtable_for_toit::EncodeVisitor encoder_collections.cc,encoder_scalar.cc not-reached The checker builds its own table from the class; the visit functions that accept dispatches to have bodies, and the symbolic execution warns of none without one.
+vtable_for_toit::Resource timer_create.cc not-reached The checker builds its own table from the class, and the primitive makes no virtual call on the timer.
+vtable_for_toit::ResourceGroup timer_dispatch.cc not-reached The checker builds its own table from the class; the virtual functions that the loop calls are TimerResourceGroup's, which have bodies.
+vtable_for_toit::AlignedMemoryBase snapshot_bytecode_slice.cc,snapshot_image_layout.cc not-reached The checker builds its own table from the class, and no such object is made: ImageAllocator's virtual initialize is not called.
+vtable_for_toit::ProtectableAlignedMemory snapshot_bytecode_slice.cc,snapshot_image_layout.cc not-reached The checker builds its own table from the class, and no such object is made: ImageAllocator's virtual initialize is not called.
+typeinfo_for_toit::Space allocate_task.cc,old_chunk_expansion.cc not-reached Only typeid and dynamic_cast read it, and neither the VM's sources nor the harnesses use them.
+typeinfo_for_toit::FinalizerNode heap_quota_step.cc not-reached Only typeid and dynamic_cast read it, and neither the VM's sources nor the harnesses use them.
+typeinfo_for_toit::EncodeVisitor encoder_scalar.cc not-reached Only typeid and dynamic_cast read it, and neither the VM's sources nor the harnesses use them.
+typeinfo_for_toit::Resource timer_create.cc not-reached Only typeid and dynamic_cast read it, and neither the VM's sources nor the harnesses use them.
+typeinfo_for_toit::ResourceGroup timer_dispatch.cc not-reached Only typeid and dynamic_cast read it, and neither the VM's sources nor the harnesses use them.

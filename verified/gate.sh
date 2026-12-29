@@ -32,13 +32,16 @@
 #     core-store-test,
 #     counter-access, counter-access-self-test,
 #     size-writers, size-writers-self-test,
-#     mc-verdict-self-test, spawner-self-test, pool-self-test,
+#     mc-verdict-self-test, reached-undefined-self-test, spawner-self-test,
+#     pool-self-test,
 #     ctest-accept-self-test,
 #     epoch, epoch-self-test,
 #     nopanic, ec618-nopanic, ec618-codegen,
 #     xtensa-codegen
 #   host-tests-build, host32-build             host-sdk
-#   cxx, cxx-device, spec-tests, vmverify,     host-sdk
+#   cxx, cxx-device, cxx-mc-callee,            host-sdk
+#     cxx-mc-rows,
+#     spec-tests, vmverify,
 #     contracts, prim-arity, prim-arity-self-test,
 #     layout-table, audit-test
 #   audit                                      host-sdk, verus
@@ -199,6 +202,7 @@ declare -A DEPS=(
   [size-writers-self-test]=""
   # ESBMC on a planted harness (verified/cxx/annotated/tests); no build.
   [mc-verdict-self-test]=""
+  [reached-undefined-self-test]=""
   # Planted shell jobs through run.sh's spawner; no build.
   [spawner-self-test]=""
   # Planted shell jobs in a memory pool of their own; no build.
@@ -210,6 +214,9 @@ declare -A DEPS=(
   [cxx]="host-sdk"
   [cxx-slow]="host-sdk"
   [cxx-device]="host-sdk"
+  # Both list the jobs (run.sh --list), which runs Toit tools.
+  [cxx-mc-callee]="host-sdk"
+  [cxx-mc-rows]="host-sdk"
   [spec-tests]="host-sdk"
   [vmverify]="host-sdk"
   [nopanic]=""

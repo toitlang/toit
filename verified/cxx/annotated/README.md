@@ -509,7 +509,23 @@ in its evidence:
   verdict lines' positions in the committed renderings). Its self-tests: a
   family's only mutant removed, a rendering's mutants removed, a stale
   entry, an entry naming nothing, a missing group entry, an unattributable
-  mutant: each must fail.
+  mutant: each must fail. `run.sh --list` itself fails when a selected
+  model-checker check is not listed (a mutant whose text does not apply
+  once, inputs that can't be prepared: a checkout without the EC618 SDK or
+  the Toit packages can't be listed); a planted mutant whose text occurs
+  more than once tests that. The VeriFast mutants are listed as written; one
+  that does not apply fails only when it runs (`mutant.sh`).
+* A model-checker mutant that changes nothing in its job (the mutated text
+  is compiled out by the job's options, or is a comment) fails before the
+  checker runs: every run of a mutant (`cpp_violation`, and `device_mutant`
+  of `mc-mutants/device.sh`, ESBMC and CBMC) compares its preprocessed input
+  with the unmutated job's (`mutant_changes`; `RUN_MUTANT_INPUTS=1 run.sh --list`
+  does it for all, the slow tiers' too, and records the answers in
+  `mutant-inputs.tsv` beside the listing; such a mutant is then not listed,
+  so the listing fails). A family whose preparation expects the mutated
+  source gives the unmutated one its own (`MUTANT_PREPARE_PLAIN`). The
+  self-test (`mutation-check.sh`) plants a mutant of a comment of each kind
+  (`RUN_PLANTED_MUTANT`).
 * The evidence file gains `mutation_check=passed`, the totals
   (`mutation_families`, `_with_mutants`, `mutation_groups`, `_guarded`,
   `mutation_renderings`, `_with_mutants`, the contracts and conjuncts) and
@@ -5181,6 +5197,97 @@ call or overloaded operator whose object is a class-typed conditional
 (`?:` or `?:` without middle operand). Write if/else or `(c ? &a :
 &b)->append(x)`; a reference bound to the conditional is handled right.
 None in the jobs.
+
+**A call of a function without a body** (checked: mc-callee-check.sh, gate
+section `cxx-mc-callee`). ESBMC gives such a call an arbitrary result and NO
+effects, with a warning in the job's log only (CBMC reports the call, if the
+job reaches it, as a failed property). The warning "no body for function X#"
+does not name the function if it has a parameter of a class type: X is
+then the type of the last such parameter (`roots(Program*, Visitor*)`
+is reported as `Visitor#`). A log without the function's name is no
+evidence for such a function. A harness that extracts
+functions of `src/` depends on the names they call. When a function there is
+split or renamed, the extraction may still succeed and take the short
+wrapper, whose callee then has no body: the job no longer runs the code it
+is about. It fails only if a property asserts what that code had to do; a job
+that assumes it (`CXXV_ASSUME`) passes with nothing checked, and only its
+mutants and reach controls show it. Met when round 4b was merged (December
+2026): `collect_minor()` had become a loop around `collect_minor_once()` on
+another branch, and the jobs `entry-glue-minor*` (retired since) ran without
+the collector's glue; and 14 jobs of the experimental configuration did not
+compile, which `run.sh --list` does not notice. The check compiles every
+entry's input with Clang (about 1750, mutants included), takes what `main`
+and the static initializers reach in the call graph, and wants every function
+and object without a definition in `mc-no-body.txt`, per harness, with one of
+these kinds:
+
+| Kind | Meaning |
+|---|---|
+| `library` | the C and C++ libraries, the checkers' own functions, the `nondet_*` inputs: the checker has a model of them, or they only stop the run |
+| `any-result` | called; its arbitrary result covers every result of the real function, and the real one has no effect the properties depend on |
+| `no-effect` | called; the real function writes, and the reason says which writes are dropped and why no property reads them |
+| `not-reached` | in the call graph, but no path of the job calls it; the reason says how that was decided |
+
+`cxx-mc-callee` runs no checker: it takes the call graph of every input,
+mutants included, so it also finds a lost body behind a call that no run
+reaches, and it wants a reason in `mc-no-body.txt`. An OBJECT that the harness
+itself declares `extern` is arbitrary on purpose and needs no entry; a
+function always does. A static data member without a definition (`Flags::x`)
+is NOT arbitrary: ESBMC reads 0 unless the harness writes it, so its entry
+says who writes it or why 0 is enough. The entries are a reviewed text, not a
+proof (those carried over from round 4b were reviewed on that tree). Not
+seen: an overload that lost its body beside a listed one (names are compared
+without parameters), the virtual functions of a class whose table is itself
+without a definition, and what a stub WITH a body leaves out. Self-test: a
+callee planted in the extracted `TimerEventSource::on_unregister_resource`
+of a real job (`timer-arm/ILP32`), a function the harness only declares, a
+member function, a static initializer's callee, an input that does not
+compile, and stale or incomplete entries are reported; an `extern` object
+and a function `main` does not reach are not.
+
+**A function under test that lost its body, in the job itself** (checked
+by the job when its area file calls `reached_undefined` of
+reached-undefined.sh; self-test: gate section `reached-undefined-self-test`).
+ESBMC gives a call of a function without a body an arbitrary result and no
+effects, with a warning in the job's log only. A harness that extracts the
+functions under test of `src/` by name depends on the names they call: when
+one is split or renamed there, the extraction may still succeed and take the
+short wrapper, whose callee then has no body, and the job passes without the
+code it is about (met when round 4b was merged: `collect_minor()` had become a
+loop around `collect_minor_once()`). After the run, `reached_undefined` fails
+the job if ESBMC reached a function without a body that the family does not
+name as known. On this tree no area file calls it: the `entry-glue*` and
+`stack-view*` families it was written for were retired with the C++ glue. It
+reads what the solver met in this run, so it says that the call is on a path
+the job explores; it covers the families that call it only, and only a run
+that the tier made. The warning "no body for function X#" does not name the
+function if it has a parameter of a class type: X is then the type of the
+last such parameter (`on_unregister_resource(Locker&, Resource*)` is
+reported as `Resource#`), else the method's name without its class; so the
+script compiles the harness with the run's options and wants every function
+without a body that the name can stand for on the family's list, by its
+qualified name; of an overloaded function without a body only one is
+accepted. It does not see an overload that lost its body beside one that is
+listed as known, nor a virtual function without a body of a class whose table
+is not in the harness. The self-test runs `timer-arm/ILP32` (symbolic
+execution only) as it is and with
+`TimerEventSource::on_unregister_resource` lost from its extracted text, and
+small harnesses whose functions share the printed name. Which functions a
+warning can stand for is read off the format that ESBMC 8.6.0 prints. When
+ESBMC is updated, repeat the signature check (`guard-signatures/check.sh
+CHECKOUT WORK` in the project's artifacts, directory `mc-entry-glue`;
+seconds, no solver): ESBMC prints the warning of each of 86 functions of
+different signatures, and each must be a candidate for its own text at 32 and
+64 bits. The self-test has 28 of them.
+
+**A row that disappears** (checked: mc-rows-check.sh, gate section
+`cxx-mc-rows`). `mc-rows.txt` has every row of `run.sh --list`, one a line and
+sorted, so that a merge of two branches gives the union of their rows; the
+check wants exactly these rows. `--list` names a job that was selected and
+could not be prepared, but a wrapper that prepares before it calls
+`filtered_out` or `mc_select` (`ec618_heap_range`, `esp32_heap_range`, ...)
+returns unseen: for those rows the table is the only net. After adding or
+removing a job: `mc-rows-check.sh --update`, and read what it prints.
 
 **Integers through pointers** (not checked mechanically). An integer that
 is no object's address (`Smi::from(i)` used as an object, 0x1000 as

@@ -534,7 +534,8 @@ image_monitor() {
   local inc="$ACXX_WORK/$name-$bits"
   [[ -n "$filter" && "$name/$abi" != *"$filter"* ]] && return 0
   rm -rf "$inc"
-  MUTANT_PREPARE="monitor_notifier_oom_inc {SRC} $inc $deletes" cpp_violation "$name" "$abi" "$bits" monitor_notifier_oom resource.cc \
+  MUTANT_PREPARE_PLAIN="monitor_notifier_oom_inc {SRC} $inc" MUTANT_PREPARE="monitor_notifier_oom_inc {SRC} $inc $deletes" \
+    cpp_violation "$name" "$abi" "$bits" monitor_notifier_oom resource.cc \
     "$property" "$from" "$to" "-I$inc" --unwind 3 --memory-leak-check
 }
 for abi in LP64 ILP32; do
