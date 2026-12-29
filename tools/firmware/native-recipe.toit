@@ -57,7 +57,9 @@ FORCED-ATOMICS_ ::= ["-Xclang", "-target-feature", "-Xclang", "+forced-atomics"]
 
 LINK-FLAGS_ ::= {
   "{native}",
+  // These are files in the toolchain, not in the envelope.
   "--specs=nosys.specs",
+  "--specs=picolibc.specs",
   "-fno-lto",
   "-fno-rtti",
   "-nostartfiles",

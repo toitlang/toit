@@ -33,7 +33,7 @@ esp32-recipe -> Map:
     "linker": "riscv32-esp-elf-g++",
     "toolchain": "esp-14.2.0_20241119",
     "link": [
-      "-march=rv32imc_zicsr_zifencei", "-nostartfiles", "--specs=nosys.specs",
+      "-march=rv32imc_zicsr_zifencei", "-nostartfiles", "--specs=nosys.specs", "--specs=picolibc.specs",
       "-Wl,--gc-sections", "-Wl,--warn-common", "-Wl,--no-warn-rwx-segments",
       "-T", "{support}/build/esp-idf/esp_system/ld/memory.ld",
       "-T", "{support}/idf/components/esp_rom/esp32c3/ld/esp32c3.rom.eco3.ld",
@@ -132,6 +132,11 @@ test-link:
     ["-Wl,-Map=/home/user/.profile"],
     ["-specs={support}/evil.specs"],
     ["--specs=evil.specs"],
+    // Only the ones in the toolchain are allowed.
+    ["--specs={support}/picolibc.specs"],
+    ["--specs=/tmp/picolibc.specs"],
+    ["@{support}/flags"],
+    ["@/tmp/flags"],
     ["-fplugin={support}/evil.so"],
     ["-wrapper", "sh"],
     ["-B{support}"],

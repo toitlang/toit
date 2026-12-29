@@ -121,6 +121,34 @@ class NativeSupport:
 BYTECODES_LIBRARY = "libtoit_bytecodes.a"
 NO_BYTECODES_LIBRARY = "libtoit_no_bytecodes.a"
 
+def expand_response_files(args, build_dir):
+  """Replaces '@file' arguments with the arguments in the file."""
+  result = []
+  for arg in args:
+    if not arg.startswith("@"):
+      result.append(arg)
+      continue
+    with open(os.path.join(build_dir, arg[1:]), "r") as f:
+      result += expand_response_files(shlex.split(f.read()), build_dir)
+  return result
+
+def toolchain_specs(linker_path, path):
+  """Returns the name of the specs file of the toolchain to use instead of the given one.
+
+  Specs files can make the compiler run other programs, so the native support
+  can't have any. ESP-IDF generates them from the ones in the toolchain. It only
+  leaves out '--gc-sections', which firmware is linked with anyway.
+  """
+  name = os.path.basename(path)
+  original = subprocess.run([linker_path, "-print-file-name=" + name],
+                            check=True, capture_output=True, text=True).stdout.strip()
+  if not os.path.isabs(original): raise Exception("The toolchain doesn't have " + name)
+  with open(original, "r") as f: expected = f.read().replace("--gc-sections", "")
+  with open(path, "r") as f: actual = f.read()
+  if actual.split() != expected.split():
+    raise Exception(path + " isn't the same as " + original)
+  return name
+
 def link_recipe(support, command, elf_name):
   args = shlex.split(command)
   # Ninja wraps the link command in ': && ... && :'.
@@ -128,6 +156,7 @@ def link_recipe(support, command, elf_name):
   while args and args[-1] in [":", "&&"]: args.pop()
   linker_path = args.pop(0)
   linker = os.path.basename(linker_path)
+  args = expand_response_files(args, support.build_dir)
   # The linker looks for scripts in the current directory first, so they get
   # their full paths. The directories can come after the scripts.
   directories = [arg[2:] for arg in args if arg.startswith("-L")]
@@ -140,6 +169,13 @@ def link_recipe(support, command, elf_name):
     arg = args[i]
     i += 1
     if arg.startswith("-Wl,--Map=") or arg == "-Wl,--cref":
+      continue
+    # This only matters for compiling. The specs of picolibc look for other macros.
+    if arg.startswith("-D__PICOLIBC_ERRNO_FUNCTION="):
+      continue
+    match = re.match(r"--?specs=(.*/.*)", arg)
+    if match:
+      result.append("--specs=" + toolchain_specs(linker_path, os.path.join(support.build_dir, match.group(1))))
       continue
     if arg == "-o":
       result += ["-o", "{output}"]
@@ -163,6 +199,7 @@ def link_recipe(support, command, elf_name):
       continue
     result.append(arg)
   if not bytecodes: raise Exception("The firmware isn't linked with " + BYTECODES_LIBRARY)
+  if not "-Wl,--gc-sections" in result: raise Exception("The firmware isn't linked with --gc-sections")
   return linker, toolchain_version(linker_path), result, bytecodes
 
 def toolchain_version(linker_path):
