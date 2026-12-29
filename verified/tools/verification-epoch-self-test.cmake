@@ -227,6 +227,28 @@ gate(check pass "the pairs leave the copy's inputs as they were")
 file(RENAME "${WORK}/src/verifier_v2.h" "${WORK}/src/verifier_v2_renamed.h")
 gate(check fail "removed src/verifier_v2.h" MESSAGE "missing input 'src/verifier_v2.h'")
 
+# The binding: every file that binds a verdict to an image is an input
+# (TOIT_VERIFICATION_EPOCH_BINDING), and one that is not is found.
+toit_verification_epoch_binding("${files}" problems)
+if (problems)
+  foreach(problem ${problems})
+    message("FAIL: binding: ${problem}")
+  endforeach()
+  math(EXPR failures "${failures} + 1")
+else()
+  list(LENGTH TOIT_VERIFICATION_EPOCH_BINDING binding_count)
+  message("ok: binding: the ${binding_count} files that bind a verdict to an image are inputs")
+endif()
+set(without_start ${files})
+list(REMOVE_ITEM without_start src/primitive_programs_registry.cc)
+toit_verification_epoch_binding("${without_start}" problems)
+if (problems MATCHES "not an input: src/primitive_programs_registry.cc")
+  message("ok: binding: a binding file that is not an input is found")
+else()
+  message("FAIL: binding: a binding file that is not an input is not found")
+  math(EXPR failures "${failures} + 1")
+endif()
+
 # The coverage audit: every header the C++ inputs include (INCLUDE_CLOSURE,
 # a file with one repository-relative path per line, from the compiler's
 # dependency output; verified/check.sh section epoch-self-test makes it)

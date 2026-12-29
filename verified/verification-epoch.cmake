@@ -55,8 +55,12 @@
 #     builtin_classes_error, install_verdict; the method-table decoder) and
 #     the layouts and tables it reads (Program, objects and tags, the
 #     primitive arities, the opcode table), and the binding of the verdict
-#     to the image (src/flash_allocation.*: the checksum, the certificate
-#     block).
+#     to the image (TOIT_VERIFICATION_EPOCH_BINDING below: the checksum, the
+#     certificate block and its verdict log, src/flash_allocation.*; which
+#     bytes are verified and when the header is written, the commit paths
+#     src/resources/image.cc and src/primitive_flash_registry.cc; when a
+#     verdict or a record is taken or a program verified again,
+#     src/primitive_programs_registry.cc).
 # What it does not cover: a bug in checks that did not change (the epoch says
 # which checks ran, not that they are right); a relevant change in a file
 # that is not an input (bump TOIT_VERIFICATION_EPOCH_MANUAL then, or add the
@@ -82,7 +86,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "643257b15f47c6ee6c10e0a5c1732bec8b2a8bf654aa0266593b0ecd01b70af1")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "81c68a1bf26a7e4326b577c53105df2ac092a73cb4f290a0f8a23940823961df")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.
@@ -117,6 +121,24 @@ set(TOIT_VERIFICATION_EPOCH_INPUTS
   src/bytecodes.h
   src/flash_allocation.h
   src/flash_allocation.cc
+  src/resources/image.cc
+  src/primitive_flash_registry.cc
+  src/primitive_programs_registry.cc
+)
+
+# The files that bind a verdict to an image: what the install-time check
+# verifies (the program's bytes and size, the certificate), how the verdict
+# is recorded (the header's bit, epoch and checksum, the kept certificate
+# block and its verdict log) and when a firmware takes a verdict or a
+# record instead of verifying (the start of a program). Each must be an
+# input: the epoch self-test checks it.
+set(TOIT_VERIFICATION_EPOCH_BINDING
+  src/verifier_v2.cc
+  src/flash_allocation.h
+  src/flash_allocation.cc
+  src/resources/image.cc
+  src/primitive_flash_registry.cc
+  src/primitive_programs_registry.cc
 )
 
 # Inputs left out again (regular expressions on the relative path): the
@@ -138,7 +160,9 @@ set(TOIT_VERIFICATION_EPOCH_EXCLUDES
 #     accessors the decoder and the context code read, tags.h, bytecodes.h,
 #     top.h: the word size, page size and integer types every layout fact is
 #     stated in, entry_points.h: the entry-point table tables_ok checks),
-#     and the verdict's binding to the image (flash_allocation.*).
+#     and the verdict's binding to the image (TOIT_VERIFICATION_EPOCH_BINDING:
+#     flash_allocation.*, the commit paths resources/image.cc and
+#     primitive_flash_registry.cc, and the start, primitive_programs_registry.cc).
 #   - the core's other modules (step.rs with run_post, the handlers,
 #     primitive ports, process.rs, readonly.rs): proved against the inputs; they are the
 #     implementation, not what a verdict means, so a change that keeps the
@@ -208,7 +232,7 @@ set(TOIT_VERIFICATION_EPOCH_REVIEWED
   src/method_entries.h
   src/verifier.h
   # Image storage: the registry that finds an allocation (the verdict's
-  # binding to the image is flash_allocation.*), the VM's program memory and
+  # binding to the image is TOIT_VERIFICATION_EPOCH_BINDING), the VM's program memory and
   # the host-side snapshot reader (installed images are not snapshots; their
   # program heap is checked by image_layout_error and x_loaded_ok).
   src/flash_registry.h
@@ -222,6 +246,20 @@ set(TOIT_VERIFICATION_EPOCH_REVIEWED
 # include closure of the C++ inputs); sets [out_problems] to a list of
 # problems: a header that is neither an input nor reviewed, a reviewed one
 # that is no longer in the closure (stale), a reviewed one that is an input.
+# The binding check: sets [out_problems] to the files of
+# TOIT_VERIFICATION_EPOCH_BINDING that are not among [inputs] (the input
+# files, relative paths).
+function(toit_verification_epoch_binding inputs out_problems)
+  set(problems)
+  foreach(path ${TOIT_VERIFICATION_EPOCH_BINDING})
+    list(FIND inputs "${path}" found)
+    if (found EQUAL -1)
+      list(APPEND problems "not an input: ${path}")
+    endif()
+  endforeach()
+  set(${out_problems} "${problems}" PARENT_SCOPE)
+endfunction()
+
 function(toit_verification_epoch_coverage closure inputs out_problems)
   set(problems)
   foreach(path ${closure})
