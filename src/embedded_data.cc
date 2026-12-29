@@ -172,6 +172,7 @@ const uint8* EmbeddedData::uuid() {
   }
 
   uuid = unvoid_cast<uint8*>(malloc(UUID_SIZE));
+  if (uuid == null) FATAL("malloc failed");
 
   FILE* file = fopen(path, "r");
   if (file != null) {
@@ -180,15 +181,18 @@ const uint8* EmbeddedData::uuid() {
     if (success) return uuid;
   }
 
-  EntropyMixer::instance()->get_entropy(uuid, UUID_SIZE);
+  if (!EntropyMixer::instance()->get_entropy(uuid, UUID_SIZE)) {
+    FATAL("failed to get entropy");
+  }
   file = fopen(path, "w");
   if (file == null) {
     perror("OS::image_uuid/fopen");
+  } else {
+    if (fwrite(uuid, UUID_SIZE, 1, file) != 1) {
+      fprintf(stderr, "OS::image_uuid/fwrite failed: %s\n", strerror(ferror(file)));
+    }
+    fclose(file);
   }
-  if (fwrite(uuid, UUID_SIZE, 1, file) != 1) {
-    fprintf(stderr, "OS::image_uuid/fwrite failed: %s\n", strerror(ferror(file)));
-  }
-  fclose(file);
   return uuid;
 }
 
