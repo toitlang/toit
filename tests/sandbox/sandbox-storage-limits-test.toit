@@ -85,6 +85,7 @@ main:
   test-failed-write
   test-write-burst-per-start
   test-memory-on-esp32
+  test-legacy-records-removed
   print "sandbox-storage-limits-test OK"
 
 /** All namespaces together are bounded, not only each one. */
@@ -264,3 +265,24 @@ test-memory-on-esp32:
   expect stored is List
   expect-equals #[1, 2] (provider.handle GET "k" --gid=1 --client=0)
   bucket.close
+
+/**
+The first version of the provider named namespaces by group id ("gid-N");
+  its records stayed in the bucket, outside the limits, and nothing read or
+  removed them. The provider removes "gid-0" to "gid-255" once.
+*/
+test-legacy-records-removed:
+  setup := Setup --limits=StorageLimits
+  setup.backing.save "gid-0" (ByteArray 3000)
+  setup.backing.save "gid-3" (ByteArray 3000)
+  setup.backing.save "gid-255" (ByteArray 3000)
+  setup.add 1 "a"
+  setup.call 1 SET ["k", #[1]]
+  expect-null (setup.backing.load "gid-0")
+  expect-null (setup.backing.load "gid-3")
+  expect-null (setup.backing.load "gid-255")
+  // Once: a later start doesn't probe again.
+  writes := setup.backing.writes
+  setup.provider = setup.create StorageLimits StorageQuota
+  setup.call 1 GET "k"
+  expect-equals writes setup.backing.writes

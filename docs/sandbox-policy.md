@@ -1609,8 +1609,10 @@ and frequency are the provider's configuration.
   the namespace quota plus a value: about 16 KB with the classic ESP32's
   default quota of 4 KB, about 52 KB with 16 KB (other devices). The
   system process holds one more copy of the record while it writes it.
-- Records of the first version of the storage provider (named by group
-  id) stay in its bucket; nothing reads or deletes them.
+- The records of the first version of the storage provider (named by
+  group id) are removed once, at the provider's first request: "gid-0" to
+  "gid-255" (a larger group id from a boot with more containers would
+  stay).
 - Not measured on a device: the time of the stamp (one SHA-256 over the
   program pages and assets per image and boot) and the code size.
 

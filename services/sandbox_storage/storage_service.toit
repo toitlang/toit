@@ -260,6 +260,10 @@ class WriteBudget_:
 class SandboxStorageProvider extends ServiceProvider implements ServiceHandler:
   // The backing name of the list of namespace names (never an image id).
   static INDEX-NAME_ ::= "index"
+  // The backing name that records that the records of the first version
+  // of the provider are removed (never an image id).
+  static LEGACY-REMOVED-NAME_ ::= "legacy-removed"
+  static LEGACY-GROUP-IDS_ ::= 256
 
   backing_/StorageBacking
   default-quota_/StorageQuota
@@ -334,6 +338,7 @@ class SandboxStorageProvider extends ServiceProvider implements ServiceHandler:
   */
   ensure-loaded_ -> none:
     if loaded_: return
+    remove-legacy-records_
     names := []
     catch:
       decoded := tison.decode (backing_.load INDEX-NAME_)
@@ -343,6 +348,20 @@ class SandboxStorageProvider extends ServiceProvider implements ServiceHandler:
       if namespace: sizes_[ns] = namespace.bytes
     loaded_ = true
     collect-garbage_ --force-index=(names.size != sizes_.size)
+
+  /**
+  Removes the records of the provider's first version, which named the
+    namespaces by group id ("gid-0" to "gid-$(LEGACY-GROUP-IDS_ - 1)": the
+    group ids of a boot with that many containers), once: then it records
+    that it did ($LEGACY-REMOVED-NAME_). They are outside the limits and
+    nothing reads them. Probing a name that isn't stored writes nothing.
+  */
+  remove-legacy-records_ -> none:
+    if backing_.load LEGACY-REMOVED-NAME_: return
+    LEGACY-GROUP-IDS_.repeat: | gid |
+      legacy := "gid-$gid"
+      if backing_.load legacy: backing_.save legacy null
+    backing_.save LEGACY-REMOVED-NAME_ #[1]
 
   /**
   Deletes the namespaces of images that are no longer installed. Not
