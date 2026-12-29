@@ -14,11 +14,7 @@
 // directory of this repository.
 
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include <mbedtls/sha256.h>
-#if MBEDTLS_VERSION_MAJOR >= 3
-// Bring back the _ret names for sha functions.
-#include <mbedtls/compat-2.x.h>
-#endif
+#include <mbedtls/private/sha256.h>
 
 #include "top.h"
 #include "uuid.h"
@@ -40,8 +36,8 @@ static const char* const SOURCE_MAP_NAME = "source-map";
 static void update_sha256(mbedtls_sha256_context* context, const uint8* bytes, size_t length) {
   uint8 length_bytes[sizeof(uint32)];
   Utils::write_unaligned_uint32_le(length_bytes, length);
-  mbedtls_sha256_update_ret(context, length_bytes, sizeof(length_bytes));
-  mbedtls_sha256_update_ret(context, bytes, length);
+  mbedtls_sha256_update(context, length_bytes, sizeof(length_bytes));
+  mbedtls_sha256_update(context, bytes, length);
 }
 
 SnapshotBundle::SnapshotBundle(List<uint8> snapshot,
@@ -86,7 +82,7 @@ SnapshotBundle::SnapshotBundle(List<uint8> snapshot,
   mbedtls_sha256_init(&sha_context);
   static const int SHA256 = 0;
   static const int SHA256_HASH_LENGTH = 32;
-  mbedtls_sha256_starts_ret(&sha_context, SHA256);
+  mbedtls_sha256_starts(&sha_context, SHA256);
 
   // Add hashed components.
   const uint8* version_uint8 = reinterpret_cast<const uint8*>(sdk_version);
@@ -94,7 +90,7 @@ SnapshotBundle::SnapshotBundle(List<uint8> snapshot,
   update_sha256(&sha_context, snapshot.data(), snapshot.length());
 
   uint8 sum[SHA256_HASH_LENGTH];
-  mbedtls_sha256_finish_ret(&sha_context, sum);
+  mbedtls_sha256_finish(&sha_context, sum);
   mbedtls_sha256_free(&sha_context);
 
   // Fix checksum bytes to make a UUID5-like ID.

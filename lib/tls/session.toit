@@ -369,6 +369,8 @@ class Session:
         write-key-data.sequence-number_ = outgoing-sequence-numbers-used_
         read-key-data.sequence-number_ = incoming-sequence-numbers-used_
         symmetric-session_ = SymmetricSession_ this writer_ reader_ write-key-data read-key-data
+        // Without a session ID or a ticket the session can't be resumed.
+        if key-data[5].size == 0 and key-data[6].size == 0: session-state = null
 
   /**
   Gets the session state, a ByteArray that can be used to resume
@@ -636,18 +638,26 @@ class Session:
         // Unencrypted, so we use the message header to determine size, which
         // enables us to reassemble messages fragmented across multiple
         // records, something MbedTLS can't do alone.
-        reader_.ensure-buffered 4  // 4 byte handshake message header.
+        // The 4 byte handshake message header can be fragmented as well. Move
+        // its first bytes into the next record until it is complete.
+        while header.length < 4:
+          start := reader_.read-bytes header.length
+          next := RecordHeader_ (reader_.read-bytes RECORD-HEADER-SIZE_)
+          if next.type != content-type: throw "Unexpected content type in continued record"
+          if next.length > 0x4000: throw "PROTOCOL_ERROR"
+          next.length += start.size
+          reader_.unget start
+          header = next
+        reader_.ensure-buffered 4
         // Big endian 24 bit handshake message size.
         remaining-message-bytes = (reader_.peek-byte 1) << 16
         remaining-message-bytes += (reader_.peek-byte 2) << 8
         remaining-message-bytes += (reader_.peek-byte 3)
         remaining-message-bytes += 4  // Encoded size does not include the 4 byte handshake header.
 
-    // The protocol requires that records are less than 16k large, so if there is
-    // a single message that doesn't fit in a record we can't defragment.  MbedTLS
-    // has a lower limit, currently configured to 6000 bytes, so this isn't actually
-    // limiting us.
-    if remaining-message-bytes >= 0x4000: throw "TLS handshake message too large to defragment"
+    // The protocol requires that records are at most 16 KB large, so if there is
+    // a single message that doesn't fit in a record we can't defragment.
+    if remaining-message-bytes > 0x4000: throw "TLS handshake message too large to defragment"
     // Make a synthetic record that was not on the wire.
     // External, so tls-set-incoming_ can take the buffer instead of copying it.
     synthetic := ByteArray.external remaining-message-bytes + RECORD-HEADER-SIZE_  // Include space for header.

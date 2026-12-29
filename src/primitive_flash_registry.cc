@@ -276,9 +276,10 @@ PRIMITIVE(revoke_access) {
   PRIVILEGED;
   ARGS(int, client, int, handle);
   Locker locker(OS::global_mutex());
-  grants.remove_where([&](RegionGrant* grant) -> bool {
+  RegionGrant* removed = grants.remove_where([&](RegionGrant* grant) -> bool {
     return grant->client() == client && grant->handle() == handle;
   });
+  delete removed;
   return process->null_object();
 }
 
@@ -465,7 +466,7 @@ PRIMITIVE(region_is_erased) {
 #else
     uint8* region = reinterpret_cast<uint8*>(offset - 1);
     for (uword i = 0; i < size; i++) {
-      if (region[i] != 0xff) return BOOL(false);
+      if (region[from + i] != 0xff) return BOOL(false);
     }
     return BOOL(true);
 #endif

@@ -32,17 +32,20 @@ static const int RUN_MAX_DELAY_MS = 5 * 1000;
 SystemEventSource::SystemEventSource()
     : EventSource("System", 1)
     , run_cond_(OS::allocate_condition_variable(mutex()))
-    , in_run_(false) {
+    , in_run_(false)
+    , run_handler_instance_(null) {
   { HeapTagScope scope(ITERATE_CUSTOM_TAGS + THREAD_SPAWN_MALLOC_TAG);
     FATAL_IF_NOT_ESP_OK(esp_event_loop_create_default());
   }
-  FATAL_IF_NOT_ESP_OK(esp_event_handler_register(RUN_EVENT, ESP_EVENT_ANY_ID, on_event, this));
+  FATAL_IF_NOT_ESP_OK(esp_event_handler_instance_register(
+      RUN_EVENT, ESP_EVENT_ANY_ID, on_run_event, this, &run_handler_instance_));
   ASSERT(instance_ == null);
   instance_ = this;
 }
 
 SystemEventSource::~SystemEventSource() {
-  FATAL_IF_NOT_ESP_OK(esp_event_handler_unregister(RUN_EVENT, ESP_EVENT_ANY_ID, on_event));
+  FATAL_IF_NOT_ESP_OK(esp_event_handler_instance_unregister(
+      RUN_EVENT, ESP_EVENT_ANY_ID, run_handler_instance_));
   FATAL_IF_NOT_ESP_OK(esp_event_loop_delete_default());
   OS::dispose(run_cond_);
   instance_ = null;
@@ -73,6 +76,7 @@ void SystemEventSource::on_register_resource(Locker& locker, Resource* resource)
   SystemResource* system_resource = static_cast<SystemResource*>(resource);
   esp_event_base_t base = system_resource->event_base();
   int32_t id = system_resource->event_id();
+  esp_event_handler_instance_t handler_instance = null;
   { // The call to register the event handler must be done
     // without holding the lock, because registering might
     // be forced to wait until any ongoing event handling
@@ -80,46 +84,55 @@ void SystemEventSource::on_register_resource(Locker& locker, Resource* resource)
     // the mutex in SystemEventSource::on_event, then we
     // would get stuck here if we do not release the lock.
     Unlocker unlock(locker);
-    FATAL_IF_NOT_ESP_OK(esp_event_handler_register(base, id, on_event, this));
+    FATAL_IF_NOT_ESP_OK(esp_event_handler_instance_register(
+        base, id, on_resource_event, system_resource, &handler_instance));
   }
+  system_resource->set_handler_instance(handler_instance);
 }
 
 void SystemEventSource::on_unregister_resource(Locker& locker, Resource* resource) {
   SystemResource* system_resource = static_cast<SystemResource*>(resource);
+  esp_event_handler_instance_t handler_instance = system_resource->handler_instance();
+  if (handler_instance == null) return;
+  system_resource->set_handler_instance(null);
   esp_event_base_t base = system_resource->event_base();
   int32_t id = system_resource->event_id();
   { // The call to unregister the event handler must be done
     // without holding the lock. See comment for the equivalent
     // situation in SystemEventSource::on_register_resource.
     Unlocker unlock(locker);
-    FATAL_IF_NOT_ESP_OK(esp_event_handler_unregister(base, id, on_event));
+    FATAL_IF_NOT_ESP_OK(esp_event_handler_instance_unregister(base, id, handler_instance));
   }
 }
 
-void SystemEventSource::on_event(esp_event_base_t base, int32_t id, void* event_data) {
+void SystemEventSource::on_run_event(void* event_data) {
   Thread::ensure_system_thread();
   Locker locker(mutex());
 
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + EVENT_SOURCE_MALLOC_TAG);
-  if (base == RUN_EVENT) {
-    const std::function<void ()>* func = reinterpret_cast<const std::function<void ()>*>(event_data);
-    (*func)();
-    is_run_done_ = true;
-    OS::signal(run_cond_);
-  } else {
-    for (auto resource : resources()) {
-      SystemResource* system_resource = static_cast<SystemResource*>(resource);
-      if (system_resource->event_base() == base &&
-          (system_resource->event_id() == ESP_EVENT_ANY_ID || system_resource->event_id() == id)) {
-        SystemEvent event = {base, id, event_data};
-        dispatch(locker, system_resource, reinterpret_cast<word>(&event));
-      }
-    }
-  }
+  const std::function<void ()>* func = reinterpret_cast<const std::function<void ()>*>(event_data);
+  (*func)();
+  is_run_done_ = true;
+  OS::signal(run_cond_);
 }
 
-void SystemEventSource::on_event(void* arg, esp_event_base_t base, int32_t id, void* event_data) {
-  unvoid_cast<SystemEventSource*>(arg)->on_event(base, id, event_data);
+void SystemEventSource::on_event(SystemResource* system_resource, esp_event_base_t base, int32_t id, void* event_data) {
+  Thread::ensure_system_thread();
+  Locker locker(mutex());
+
+  if (!is_linked_resource(system_resource)) return;
+
+  HeapTagScope scope(ITERATE_CUSTOM_TAGS + EVENT_SOURCE_MALLOC_TAG);
+  SystemEvent event = {base, id, event_data};
+  dispatch(locker, system_resource, reinterpret_cast<word>(&event));
+}
+
+void SystemEventSource::on_run_event(void* arg, esp_event_base_t base, int32_t id, void* event_data) {
+  unvoid_cast<SystemEventSource*>(arg)->on_run_event(event_data);
+}
+
+void SystemEventSource::on_resource_event(void* arg, esp_event_base_t base, int32_t id, void* event_data) {
+  instance_->on_event(unvoid_cast<SystemResource*>(arg), base, id, event_data);
 }
 
 SystemEventSource* SystemEventSource::instance_ = null;
