@@ -183,6 +183,12 @@ Program* Backend::emit(ir::Program* ir_program,
   auto lookup_failure = ir_program->lookup_failure();
 
   DispatchTable dispatch_table = DispatchTable::build(ir_program);
+  if (dispatch_table.length() > UINT16_MAX) {
+    // The bytecodes for calls have two bytes for the index of the target.
+    fprintf(stderr, "error: Too many methods in the program\n");
+    fprintf(stderr, "Compilation failed\n");
+    exit(1);
+  }
 
   dispatch_table.for_each_selector_offset([&](DispatchSelector selector, word offset) {
     source_mapper()->register_selector_offset(offset, selector.name().c_str());
@@ -295,9 +301,12 @@ void Backend::emit_method(ir::Method* method,
     ASSERT(method->holder() != null);
     Selector<PlainShape> selector(method->name(), method->plain_shape());
     int table_offset = dispatch_table->dispatch_offset_for(selector);
+    // The interpreter reads the field index of accessors directly from their
+    // bytecodes, and only knows the ones with a one-byte operand.
     is_field_accessor = method->is_FieldStub()
         && !method->as_FieldStub()->is_throwing()
-        && !method->as_FieldStub()->is_checking_setter();
+        && !method->as_FieldStub()->is_checking_setter()
+        && method->as_FieldStub()->field()->resolved_index() <= UINT8_MAX;
 
     if (table_offset >= 0) {
       dispatch_offset = table_offset;
@@ -320,6 +329,7 @@ void Backend::emit_method(ir::Method* method,
     // the dispatch table.
     program_builder->set_dispatch_table_entry(dispatch_table->slot_index_for(method), id);
   } else {
+    program_builder->set_method_holder_range(id, method->holder()->start_id(), method->holder()->end_id());
     // A virtual call with a dynamic target occupying entries
     // in the dispatch table for each possible receiver type.
     bool was_executed;

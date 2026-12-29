@@ -38,6 +38,14 @@ bool is_This(Node* node, Class* holder, Method* method) {
   return target->as_Parameter()->index() == 0;
 }
 
+bool is_null_comparison(Expression* node) {
+  if (!node->is_CallVirtual()) return false;
+  auto call = node->as_CallVirtual();
+  return call->selector() == Token::symbol(Token::EQ) &&
+      call->arguments().length() == 1 &&
+      call->arguments()[0]->is_LiteralNull();
+}
+
 static Type find_literal_type(List<Type> literal_types, Symbol symbol) {
   for (auto literal_type : literal_types) {
     if (literal_type.klass()->name() == symbol) return literal_type;
@@ -49,11 +57,16 @@ static Type find_literal_type(List<Type> literal_types, Symbol symbol) {
 Type compute_guaranteed_type(Expression* node, Class* holder, Method* method, List<Type> literal_types) {
   if (node->is_ReferenceLocal()) {
     auto target = node->as_ReferenceLocal()->target();
-    if (!target->is_effectively_final()) return Type::invalid();
+    if (!target->is_effectively_final()) {
+      // Every assignment to a local with an explicit type is checked.
+      // If a lambda captures the local, then it contains a box instead.
+      if (!target->has_explicit_type() || target->is_captured()) return Type::invalid();
+    }
     // Inferred types may come from virtual calls whose target is overridden
     // with an incompatible return type.
     if (!target->has_guaranteed_type()) return Type::invalid();
     if (!target->type().is_class()) return Type::invalid();
+    if (node->as_ReferenceLocal()->is_non_null()) return target->type().to_non_nullable();
     return target->type();
   } else if (node->is_CallStatic()) {
     auto method = node->as_CallStatic()->target()->target();
@@ -73,6 +86,9 @@ Type compute_guaranteed_type(Expression* node, Class* holder, Method* method, Li
   } else if (node->is_Typecheck()) {
     auto check = node->as_Typecheck();
     if (check->is_as_check()) return check->type();
+    return find_literal_type(literal_types, Symbols::bool_);
+  } else if (node->is_Not() || is_null_comparison(node)) {
+    return find_literal_type(literal_types, Symbols::bool_);
   } else if (node->is_LiteralBoolean()) {
     return find_literal_type(literal_types, Symbols::bool_);
   } else if (node->is_LiteralInteger()) {
