@@ -39,7 +39,14 @@ main arguments:
   backing/StorageBacking := scheme == "memory"
       ? MemoryStorageBacking
       : BucketStorageBacking (storage.Bucket.open --scheme=scheme --path=path)
-  provider := SandboxStorageProvider --backing=backing --default-quota=quota
+  limits := StorageLimits
+      --max-total-bytes=(config.get "max-total-bytes" --if-absent=: DEFAULT-MAX-TOTAL-BYTES)
+      --max-namespaces=(config.get "max-namespaces" --if-absent=: DEFAULT-MAX-NAMESPACES)
+      --write-bytes-per-hour=(config.get "write-bytes-per-hour" --if-absent=: DEFAULT-WRITE-BYTES-PER-HOUR)
+      --namespace-write-bytes-per-hour=(config.get "namespace-write-bytes-per-hour"
+          --if-absent=: DEFAULT-NAMESPACE-WRITE-BYTES-PER-HOUR)
+      --cache-bytes=(config.get "cache-bytes" --if-absent=: DEFAULT-CACHE-BYTES)
+  provider := SandboxStorageProvider --backing=backing --default-quota=quota --limits=limits
   provider.install
   while true: sleep --ms=1_000_000
 

@@ -11,6 +11,7 @@
 //     "sandbox-storage", then starts each image ID in turn as a sandbox that
 //     may use the service, and prints its group id and exit code.
 //   uninstall ID: uninstalls the image.
+//   peek ID: whether the provider's bucket holds a namespace for image ID.
 
 import host.file
 import system.containers
@@ -31,6 +32,12 @@ main args:
         id := writer.commit --untrusted
         print "installed $path: $id"
       if exception: print "install failed $path: $exception"
+  else if command == "peek":
+    // Whether the provider's bucket holds a record for the namespace of
+    // the image ID (named by the image id; "gid-N" before).
+    bucket := storage.Bucket.open --scheme="flash" --path="sandbox-storage"
+    print "stored $args[1]: $((bucket.get "ns/$args[1]") != null)"
+    bucket.close
   else if command == "uninstall":
     containers.uninstall (uuid.Uuid.parse args[1])
     print "uninstalled $args[1]"

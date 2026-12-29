@@ -22,6 +22,7 @@
 //     not see A's data. A must find its secret again.
 //   boot 4: installing A a second time (an image with the id of an
 //     installed one) is refused: an image id names one installed image.
+//   boot 5: A is uninstalled: its namespace is deleted.
 // The children run without address-space randomization (setarch -R), as in
 // install-verdict-test.toit.
 
@@ -94,6 +95,16 @@ main args:
     // Boot 4: an image with the id of an installed one is refused.
     output = boot.call ["install", image-a]
     expect (output.contains "install failed $image-a: ALREADY_INSTALLED")
+
+    // Boot 5: A is uninstalled; the provider deletes its namespace when it
+    // starts (at its first request).
+    boot.call ["uninstall", id-a]
+    output = boot.call ["run", id-b]
+    expect (output.contains "B sees: keys=[b] token=null")
+    output = boot.call ["peek", id-a]
+    expect (output.contains "stored $id-a: false")
+    output = boot.call ["peek", id-b]
+    expect (output.contains "stored $id-b: true")
   print "sandbox-storage-identity-test OK"
 
 installed-id output/string image/string -> string:
