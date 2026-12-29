@@ -2045,8 +2045,12 @@ fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned
             1 <= start <= 65,
         decreases start,
     {
-        let quotient: u64 = remaining / base;
-        let digit: u64 = remaining % base;
+        // `checked_div`/`checked_rem`: `base` is not a constant here, and
+        // `/` and `%` by it would keep the division-by-zero panic path (no
+        // panic path, vmverify's nopanic_check.sh); `base >= 2`, so the
+        // `None` arms are unreachable.
+        let quotient: u64 = match remaining.checked_div(base) { Some(q) => q, None => 0 };
+        let digit: u64 = match remaining.checked_rem(base) { Some(d) => d, None => 0 };
         proof {
             assert(remaining == quotient * base + digit) by (nonlinear_arith)
                 requires 2 <= base <= 36, quotient == remaining / base, digit == remaining % base;
@@ -2065,12 +2069,15 @@ fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned
         remaining = quotient;
         start = start - 1;
         let ch: u8 = if digit < 10 { (b'0' as u64 + digit) as u8 } else { (b'a' as u64 + (digit - 10)) as u8 };
-        buf[start] = ch;
+        // The invariant bounds `start`, but LLVM does not see it: the
+        // explicit (always true) range checks let it drop the bounds checks
+        // (no panic path).
+        if start < 66 { buf[start] = ch; }
         if remaining == 0 { break; }
     }
     if negative {
         start = start - 1;
-        buf[start] = b'-';
+        if start < 66 { buf[start] = b'-'; }
     }
     let n: usize = 66 - start;
     let ghost h0 = *heap;
@@ -2091,7 +2098,8 @@ fn format_integer_impl(heap: &mut Heap, c: &Ctx, value: i64, base: u64, unsigned
             w == heap.addrs()[id@],
         decreases n - k,
     {
-        let byte = buf[start + k];
+        let i = start + k;
+        let byte = if i < 66 { buf[i] } else { 0 };
         let ghost h1 = *heap;
         heap.content_set(&dst, k, byte);
         proof {
