@@ -35,6 +35,10 @@ class AsyncEventThread : public Thread {
     // Stop might take the mutex, so the mutex must not be disposed before the
     // stop() call.
     stop();
+    while (auto element = queue_.remove_first()) {
+      delete element;
+    }
+    OS::dispose(queue_cond_);
     OS::dispose(mutex_);
   }
 
@@ -46,7 +50,7 @@ class AsyncEventThread : public Thread {
   /// The functions are run in the order they are enqueued.
   void enqueue(Resource* resource, const std::function<word (Resource*)>& func);
 
-  void start();
+  bool start(int stack_size = 0);
   // It is safe to call stop() multiple times.
   void stop();
 
@@ -71,6 +75,7 @@ class AsyncEventThread : public Thread {
   ConditionVariable* queue_cond_;
   Queue queue_;
   State state_ = IDLE;
+  bool started_ = false;
 
   void entry() override;
   void enqueue(const Locker& locker, Resource* resource, const std::function<word (Resource*)>& func);
