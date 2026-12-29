@@ -116,26 +116,28 @@ option(TOIT_SANDBOX "Support sandboxed (untrusted) containers" ON)
 # process. Trusted processes keep the generational collector either way.
 option(TOIT_SANDBOX_RUST_GC "Link the proved in-place collector for sandboxed heaps" OFF)
 # Hosts only, needs TOIT_SANDBOX_RUST_GC, default off: the proved collector's
-# sweeping full collection (verified/gc/SWEEP.md: crate feature `sweep`,
-# src/sandbox_gc.cc's glue under TOIT_SANDBOX_RUST_GC_SWEEP), selected per run
-# with TOIT_SANDBOX_GC=rust-sweep or rust-sweep-all. What the glue does with
-# its results is the assumption sandbox_gc_sweep_verdicts (SWEEP.md
-# section 6), in force since 2026-12-19; embedded builds ignore the option.
-option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping collection (SWEEP.md 6.1)" OFF)
-# The proved generational minor collection on top of TOIT_SANDBOX_RUST_GC (verified/gc/
-# GENERATIONAL.md section 15; stage C: its derivation point is in force
-# since 2026-12-19, verified/gc/TRUSTED.md section 11): hosts only, default off;
-# selected per run with TOIT_SANDBOX_GC=rust-inplace-minor (untrusted
-# processes) or rust-inplace-minor-all. Not offered for devices (no Kconfig).
+# FreeListRegion sweeping full collection (crate feature `sweep`,
+# src/sandbox_gc.cc's glue under TOIT_SANDBOX_RUST_GC_SWEEP), selected per
+# run with TOIT_SANDBOX_GC=rust-sweep or rust-sweep-all. Proved memory-safe
+# only [after gc/sweep-fl-proof]; what the glue does with its results is the assumption
+# sandbox_gc_sweep_verdicts (verified/gc/TRUSTED.md section 12,
+# docs/sandbox-guarantee.md section 2.8); embedded builds ignore the option.
+option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping collection" OFF)
+# The object-granular minor collection on top of TOIT_SANDBOX_RUST_GC (crate
+# feature `minor`; verified/gc/TRUSTED.md section 11): hosts only, default
+# off; selected per run with TOIT_SANDBOX_GC=rust-inplace-minor (untrusted
+# processes) or rust-inplace-minor-all. Proved memory-safe only
+# (docs/sandbox-guarantee.md section 2.8) [after gc/scavenger-fixes]. Not offered for devices (no Kconfig).
 if (NOT ${TOIT_IS_EMBEDDED})
   option(TOIT_SANDBOX_RUST_GC_GEN "Link the proved minor collection (hosts; needs TOIT_SANDBOX_RUST_GC)" OFF)
 endif()
 # EXPERIMENTAL, devices only, default off (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT;
-# verified/gc/DEVICE-GEN.md): a measurement build that links the minor,
-# sweeping and evacuating collections next to TOIT_SANDBOX_RUST_GC, the
-# collector chosen at build time (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV).
+# verified/gc/DEVICE-GEN.md): a measurement build that links the minor and
+# sweeping collections next to TOIT_SANDBOX_RUST_GC. Since 2026-12-26
+# src/sandbox_gc.cc reads no environment on devices, so this build selects
+# the C++ generational collector for every heap and uses neither.
 # Outside the in-force texts' scope: nothing is claimed for this build.
-option(TOIT_SANDBOX_RUST_GC_EXPERIMENT "Devices: link the proved minor, sweeping and evacuating collections (measurement only)" OFF)
+option(TOIT_SANDBOX_RUST_GC_EXPERIMENT "Devices: link the proved minor and sweeping collections (measurement only)" OFF)
 set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED OFF CACHE INTERNAL "")
 

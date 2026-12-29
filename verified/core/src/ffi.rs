@@ -307,8 +307,9 @@ impl Allocator {
     }
 
     /// A string of `length` bytes (`Process::allocate_string`: inline, or
-    /// external malloced memory for long strings); its bytes are
-    /// uninitialized: the primitive writes all of them before returning.
+    /// external malloced memory for long strings); its bytes are zeroed by
+    /// the C++ (assumed, verified/TRUSTED.toml). No contract states that the
+    /// primitive then writes all of them.
     #[verifier::external_body]
     pub fn string(&self, heap: &mut Heap, p: &crate::exec::Program, length: usize) -> (r: usize)
         ensures

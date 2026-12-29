@@ -1,5 +1,30 @@
 # The proved generational modes on a device (measurement)
 
+## Status since 2026-12-26 (read first)
+
+Every measurement here is of the experimental device build before the
+commit of 2026-12-26 (ce4e03ced), which removed the evacuating combined
+mode, aging, split promotion, the tails, the bound rule and their Kconfig
+options. In the experimental device build of 4ba75b7be, src/sandbox_gc.cc
+reads no environment on an embedded target, so the build selects the C++
+generational collector for every heap; none of these configurations can be
+built from that code. The measurements are kept as data for the proof plan
+(docs/sandbox-guarantee.md section 2.8, U10); nothing in this document is
+in force, with one exception: the collections handed to a scheduler thread
+(sections 52, 58 and 59) are common code that every build runs, and the
+in-force row "The collections handed to a scheduler thread" and item U10
+of docs/sandbox-guarantee.md section 2.8 cite section 58 (device soaks
+of the hand-off, as of e6bb5f500), section 59 (the trust status of the
+hand-off and its plan (2), lock reachability) and section 67 (the plan of
+a model-checker job of the retry loop, for G1, "every refusal follows a
+try-hard compaction"). They are cited as evidence and plans for code that
+still runs (the hand-off was fixed after section 58; its current statement
+is that row); the
+backing that section 67 lists for G1 ("(P1) model-checked") is gone
+with the bound rule's jobs.
+
+## Historical: describes the collector before 2026-12-26; not in force
+
 Branch `gc/gen-device` (from `gc/aging-proofs` a789d2578; a SIDE branch,
 everything trusted here was PROPOSED, in force since 2026-12-19 for hosts;
 the experimental device build stays outside the texts' scope; nothing

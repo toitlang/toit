@@ -1,5 +1,43 @@
 # A proved generational collector: specification and proof architecture
 
+## Status since 2026-12-26 (read first)
+
+The commit of 2026-12-26 (ce4e03ced) replaced the minor collection this
+document describes. The VM's minor collection is now the object-granular
+`scav_run::scavenge_minor` behind `entry::derive_scavenge`
+(verified/gc/TRUSTED.md section 11), proved memory-safe only; what is
+proved, assumed and UNPROVED for it is docs/sandbox-guarantee.md section
+2.8. For this document, per section:
+
+- Sections 1, 2, 8 and 10 to 12 (the abstract statement, the stage A
+  to B2 proofs, the tiling and the chain): the proofs still verify
+  (`verified/gc/check.sh`), but no product path calls the code they are
+  about: `gmin::minor_collect`, `gentry::check_octx` and
+  `grun::mark_running` are entry points that no verified code calls
+  (verified/THEOREMS.txt part 2), and `gspec::theorem_minor_collection`,
+  `gbridge::lemma_spec_minor` and the `gnext`, `gage`, `gpart`, `gmut`
+  chain theorems are about that code. They are kept for the proof work
+  that will reuse them (docs/sandbox-guarantee.md section 2.8, U2).
+- Section 3 (the write-barrier obligation): the analysis before stage D;
+  its 3.3 is the change that section 14 made (verified/core/TRUSTED.md
+  cites both).
+- Section 14 (stage D: the core's barrier contract, `view.rs`'s
+  `rs_held`, `Heap::set_word`): still true of the core; its trusted part
+  is verified/core/TRUSTED.md, which is in force. No collector derivation
+  point consumes it since 2026-12-26.
+- Section 13 (stress fixes): still true; it is about the proof stability
+  of modules the compacting collection uses (`slide`, `places`, `fin`,
+  `itrace`, `weak`); the functions it names did not change (fin.rs only
+  gained the unused `fate_gen` theorems).
+- Sections 4 to 7, 9 and 15 to 17 (design, plans, the trusted texts T1
+  and T2, the VM integration, the policy, the glue's model-checker jobs
+  and the reviews): about code, knobs and jobs that were removed.
+  **Section 9's T1 (`entry::derive_minor`) and T2 are not in force for
+  any code.** The name `sandbox_gc_minor_verdicts` now denotes a
+  different text, for the new glue (verified/CONTRACTS.toml).
+
+## Historical: describes the collector before 2026-12-26; not in force
+
 Growing the proved collector (`verified/gc`) into a generational one with
 the features of the C++ collector it replaces. Stage A: branch
 `gc/generational-stage-a` (from `wip/collector-proofs` c58df6cbf, merged as
@@ -634,7 +672,7 @@ stage; until then `otiled` stays a derivation clause, like `tail::tiled`.
 | E | C++ primitives' card clauses | 2-4 w |
 | F | measurements, policy | 1 w |
 
-## 9. The trusted texts of the minor collection (in force since 2026-12-19)
+## 9. The trusted texts of the minor collection (in force 2026-12-19 to 2026-12-26; not in force since: the code was removed)
 
 **In force since 2026-12-19 by independent review** (the owner's decision
 of 2026-12-19: trusted texts go into force after an independent critical
@@ -678,7 +716,7 @@ from the source only; **[assumed: H-...]** a named hypothesis of this
 text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 (E7, both cases) and H-CARDS-T (E7, case T).
 
-### T1, the minor derivation point (`entry::derive_minor`) — in force since 2026-12-19
+### T1, the minor derivation point (`entry::derive_minor`) — in force 2026-12-19 to 2026-12-26; not in force since (removed)
 
 > **The derivation point of a minor collection.** The C++ caller
 > (`SandboxRustCollector::collect_minor`, src/sandbox_gc.cc; CMake `TOIT_SANDBOX_RUST_GC_GEN`,
@@ -1040,7 +1078,7 @@ text, not proved: H-ROOTS-T (E1-E5 for trusted heaps, case T), H-CARDS-U
 >
 > What the C++ does with the results is the assumption `sandbox_gc_minor_verdicts` (T2).
 
-### T2, after a minor collection (`sandbox_gc_minor_verdicts`) — in force since 2026-12-19
+### T2, after a minor collection (`sandbox_gc_minor_verdicts`) — in force 2026-12-19 to 2026-12-26; not in force since (the name now denotes a different text, verified/CONTRACTS.toml)
 
 > **sandbox_gc_minor_verdicts** (the C++ side of a minor collection of a process heap,
 > `TOIT_SANDBOX_RUST_GC_GEN` on hosts, not the experimental device build

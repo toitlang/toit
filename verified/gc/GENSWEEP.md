@@ -1,5 +1,26 @@
 # The minor collection with the sweeping and evacuating full collections (stage S3)
 
+## Status since 2026-12-26 (read first)
+
+The commit of 2026-12-26 (ce4e03ced) replaced both collections this
+document combines and removed the evacuation; the combined mode
+`rust-minor-sweep[-all]` now combines `scav_run::scavenge_minor` with
+`freelist::collect_sw_fl`, both proved memory-safe only
+(docs/sandbox-guarantee.md section 2.8). For this document, per section:
+
+- Section 3 (the handover proofs, `gsweep::theorem_sw_next_minor`,
+  `gnext::theorem_chain_after_sweep` and the others): the proofs still
+  verify, but they are about the removed collections; no product path
+  calls the code they describe.
+- Sections 1, 2 and 4 to 8 (the merge, design, glue, tests, measurements,
+  the clauses, the combined model-checker jobs, the policy): about removed
+  code, knobs and jobs. **Section 7.1 (the clauses the combination adds,
+  as part of T1/T2 and SWEEP.md 6.1 / EVACUATE.md 9.8) is not in force for
+  any code.** Its harness `verified/cxx/harness/gen_sweep_glue.cc` is
+  still in the tree, but no job runs it.
+
+## Historical: describes the collector before 2026-12-26; not in force
+
 Branch `gc/gen-sweep` (a SIDE branch, hosts only; everything it adds to a
 trusted text was PROPOSED then; in force since 2026-12-19 by independent
 review, section 7.1). Durable copy, scripts and logs:
@@ -514,7 +535,7 @@ small C++ old space.
 
 ## 7. For the next stage (not done here)
 
-### 7.1 Clauses the combination adds or changes (in force since 2026-12-19, as part of T1/T2 and SWEEP.md 6.1 / EVACUATE.md 9.8)
+### 7.1 Clauses the combination adds or changes (in force 2026-12-19 to 2026-12-26 as part of T1/T2 and SWEEP.md 6.1 / EVACUATE.md 9.8; not in force since: the code was removed)
 
 Relative to T1/T2 (`trusted-texts-for-approval/README.md` 3.1, 3.2) and
 the sweep / evacuation texts (SWEEP.md 6.1/6.2, EVACUATE.md 9.8):

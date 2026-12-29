@@ -1158,13 +1158,13 @@ sec_sandbox_ctests() {
 # the proved in-place collector for the heap of every format-2 process
 # (TOIT_SANDBOX_GC=rust-inplace-all: the system process, the test drivers
 # and the trusted programs, not only sandboxes), in verify mode
-# (TOIT_SANDBOX_GC_VERIFY=1: after every collection every reference of the
-# runtime and of the kept objects must be an object start; freed space is
-# poisoned). --build names a build configured with TOIT_SANDBOX_RUST_GC
+# (TOIT_SANDBOX_GC_VERIFY=1: after every collection the kept pages must be
+# tiled by objects up to their tops, and every root and every reference of
+# the kept objects must be an object start on a kept page; nothing is
+# poisoned since 2026-12-26). --build names a build configured with TOIT_SANDBOX_RUST_GC
 # (for example build/host-rgc, or a 32-bit build with TOIT_HOST_SMALL_PAGES).
-# Environment: RUST_GC_ALL_MODE (default rust-inplace-all; rust-inplace-gen-all
-# runs the unproved tail-nursery prototype, src/sandbox_gc_tail.cc, which needs
-# a build with TOIT_SANDBOX_GC_PROTOTYPES too), RUST_GC_ALL_VERIFY=0 (no verify
+# Environment: RUST_GC_ALL_MODE (default rust-inplace-all; any mode
+# TOIT_SANDBOX_GC accepts in that build), RUST_GC_ALL_VERIFY=0 (no verify
 # mode), RUST_GC_ALL_STRESS=N
 # (TOIT_SANDBOX_GC_STRESS=N: a collection after every N bytes allocated),
 # RUST_GC_ALL_TIMEOUT (seconds per test, default 600), RUST_GC_ALL_JOBS
@@ -1246,10 +1246,12 @@ sandbox_ctests_modes() {
 # build/host32`, `ninja -C build/host32 build_tools build_test_assets`), with
 # the hosts' 32 kB pages: the word size of the devices, every test. Two
 # collector modes, as on the 64-bit host build with these options: the
-# default (the generational collector) and every proved collector for every
-# process with the verify mode (rust-minor-sweep-all: the proved object-granular
-# minor collection, the O(1) FreeListRegion sweeping full collection and the
-# compaction). The rust-gc tests and the other tests that set
+# default (the generational collector) and every collection of verified/gc
+# for every process with the verify mode (rust-minor-sweep-all: the
+# object-granular minor collection and the FreeListRegion sweeping full
+# collection, both proved memory-safe only
+# [after gc/scavenger-fixes] [after gc/sweep-fl-proof], and the compaction, proved to
+# be a spec collection; verified/CONTRACTS.toml gc_equiv_trans). The rust-gc tests and the other tests that set
 # TOIT_SANDBOX_GC themselves keep theirs. Environment: SANDBOX32_BUILD,
 # SANDBOX32_MODES (default "default rust-minor-sweep-all"), and those of
 # sandbox_ctests_modes.

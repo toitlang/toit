@@ -419,7 +419,7 @@ check-prim-cards root/string table/Map? prim-retry/Map? unreachable/Map? -> int:
   get := : | key | counts.get key --if-absent=: 0
   if failures == 0:
     lines.do: print it
-    print "ok    prim_cards: $allowed.size primitives of the untrusted set (for the generational collector; relied on by T1's E7, hosts' TOIT_SANDBOX_RUST_GC_GEN builds): $(get.call "verifast") verifast (write no reference), $(get.call "verifast-carded") verifast (write references, carded), $(get.call "esbmc") esbmc, $(get.call "unreachable") unreachable (Rust port), $(get.call "open") open (not yet proved); $writers.size write a reference into an existing object"
+    print "ok    prim_cards: $allowed.size primitives of the untrusted set (the remembered-set clause; relied on by T1's E7 until 2026-12-26, by no collector derivation point since [after gc/scavenger-fixes]): $(get.call "verifast") verifast (write no reference), $(get.call "verifast-carded") verifast (write references, carded), $(get.call "esbmc") esbmc, $(get.call "unreachable") unreachable (Rust port), $(get.call "open") open (not yet proved); $writers.size write a reference into an existing object"
   return failures
 
 // What a primitive whose call cannot fail for want of memory must not

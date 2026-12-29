@@ -163,7 +163,7 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     `toit_v2_primitive`, executing the **duplicate C++ implementation** and
     forcing 20 duplicate C++ VeriFast sidecars + mutants to stay in the gate.
   - **Done (net `TRUSTED.toml` delta `0`):**
-    1. Replaced dead `toit_v2_allocate_array` with VeriFast-proved
+    1. Replaced dead `toit_v2_allocate_array` (removed on 2026-12-26) with VeriFast-proved
        `toit_v2_collect(void* raw_process, uword step)` (`src/interpreter_v2.{h,cc}`,
        `verified/cxx/annotated/ffi/interpreter_v2.render`,
        `verified/core/src/{ffi,alloc}.rs`, `verified/TRUSTED.toml`,
@@ -334,6 +334,29 @@ verification-epoch bump or slow-tier ESBMC re-runs.
 ## Tier 3: Strategic Redesigns
 
 - [x] **T3.1 — Redesign Proved GC around Stateful Rust Heap Ownership & Object-Granular Scavenging**
+  - **Correction (reviews of 2026-12-26, verified/gc/TRUSTED.md sections
+    10 to 12, docs/sandbox-guarantee.md section 2.8):** of the entries
+    below, (1) `collect_sw_fl` and (3) `scavenge_minor` are proved
+    memory-safe only, not to be spec collections [after gc/sweep-fl-proof] [after gc/scavenger-fixes]; the minor
+    collection's derivation point `entry::derive_scavenge` assumes no heap
+    well-formedness, no tiling (`rtiled`) and no remembered-set invariant
+    [after gc/scavenger-fixes];
+    there is no stateful `SandboxHeap` (`heap.rs` has `PageIndex` and
+    helpers that no product code calls; the C++ still builds the tables on
+    every collection); "100% young page reclamation" fails after a fallback
+    from `OutOfOldSpace` (defect D1) [after gc/scavenger-fixes]; (2) `fin::fate_gen` is proved but no
+    executable code uses it; (4) the removed ESBMC jobs checked glue that
+    still runs (the page half, on devices too), which is unchecked since;
+    the `young_base` gap is not closed (verified/core/TRUSTED.md, the
+    `young_base` paragraph). TRUSTED.toml went from 247 items and 301
+    occurrences to 247 and 300 (core +1 item, gc -1).
+    The "226/226" CTest counts below were not reproduced by the review of
+    2026-12-29: the tree registers 244 sandbox tests; with
+    `TOIT_SANDBOX_GC=rust-minor-sweep-all` and the verify mode 241 passed,
+    `forge-rpc-reply-test` failed once (flaky under load),
+    `send-grant-reclaim-test` failed (also in the default mode) and
+    `cli/large-array-chain-snapshot` timed out at 1800 s (11 s without the
+    verify mode).
   - **Root cause of prior local maximum:** Keeping heap state in C++ and
     passing flat `malloc`'d arrays (`ftab`, `otab`, `roots`, `nodes`, `sbuf`)
     per GC while reducing minor GC (`gmin.rs`) and `sweep.rs` to in-place
@@ -365,7 +388,7 @@ verification-epoch bump or slow-tier ESBMC re-runs.
        finalizers, and 100% young page reclamation.
     4. **C++ glue & obsolete bounded-ESBMC retirement:** Shrunk
        `src/sandbox_gc.{h,cc}` + `src/sandbox_gc_tail.cc` from **7,065 -> 1,847
-       LOC (-74%)**; retired `TOIT_SANDBOX_GC_PROTOTYPES`,
+       LOC (-74%)**; retired (removed on 2026-12-26) `TOIT_SANDBOX_GC_PROTOTYPES`,
        `TOIT_SANDBOX_RUST_GC_EVACUATE`, `AGE_PCT`, `SPLIT`, `WASTE_TAILS`,
        `BOUND_RULE`, `src/sandbox_gc_tail.cc`, 7 obsolete bounded-2-page ESBMC
        mutant scripts + 8 harnesses (-5,012 LOC), and 79 lines of
