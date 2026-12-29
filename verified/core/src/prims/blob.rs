@@ -57,6 +57,8 @@ use toit_spec::v2::prim_core_format::{digits, digit_char, format_magnitude, form
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::prim_core_blob::{blob_bytes, blob_bytes_at};
 #[cfg(verus_keep_ghost)]
+use toit_spec::v2::prim_core_read as rd;
+#[cfg(verus_keep_ghost)]
 use toit_spec::v2::prim_core_misc::rune_utf8;
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::prim_core_string::{string_family_contract, utf8_decode, utf8_char_at, utf8_payload,
@@ -1086,37 +1088,54 @@ pub fn hash_of(h: &Heap, b: &Blob, from: usize, n: usize) -> (r: u16)
         proof { lemma_hash_step(h0, c, hash); }
         i += 1;
     }
+    proof { assert(t.subrange(0, n as int) =~= t); }
     if hash != STRING_NO_HASH_CODE { hash } else { 0 }
 }
 
 /// The bytes of two blobs are equal (`memcmp`).
 pub fn blob_eq(h: &Heap, a: &Blob, af: usize, b: &Blob, bf: usize, n: usize) -> (r: bool)
     requires blob_ok(h, a), blob_ok(h, b), af + n <= a.len, bf + n <= b.len,
+    ensures r == (blob_view(h, a).subrange(af as int, af + n) == blob_view(h, b).subrange(bf as int, bf + n)),
 {
+    let ghost x = blob_view(h, a).subrange(af as int, af + n);
+    let ghost y = blob_view(h, b).subrange(bf as int, bf + n);
     let mut i: usize = 0;
     while i < n
         invariant blob_ok(h, a), blob_ok(h, b), af + n <= a.len, bf + n <= b.len, i <= n,
+            x == blob_view(h, a).subrange(af as int, af + n),
+            y == blob_view(h, b).subrange(bf as int, bf + n),
+            forall|j: int| 0 <= j < i ==> x[j] == y[j],
         decreases n - i,
     {
-        if blob_at(h, a, af + i) != blob_at(h, b, bf + i) { return false; }
+        if blob_at(h, a, af + i) != blob_at(h, b, bf + i) {
+            proof { assert(x[i as int] != y[i as int]); }
+            return false;
+        }
         i += 1;
     }
+    proof { assert(x =~= y); }
     true
 }
 
 /// `String::compare` of two blobs: -1, 0 or 1.
 pub fn blob_compare(h: &Heap, a: &Blob, b: &Blob) -> (r: i64)
     requires blob_ok(h, a), blob_ok(h, b),
-    ensures -1 <= r <= 1,
+    ensures -1 <= r <= 1, r as int == rd::lex_compare(blob_view(h, a), blob_view(h, b)),
 {
+    let ghost sa = blob_view(h, a);
+    let ghost sb = blob_view(h, b);
     let n = if a.len < b.len { a.len } else { b.len };
     let mut i: usize = 0;
     while i < n
         invariant blob_ok(h, a), blob_ok(h, b), n <= a.len, n <= b.len, i <= n,
+            n == (if a.len < b.len { a.len } else { b.len }),
+            sa == blob_view(h, a), sb == blob_view(h, b),
+            rd::lex_compare(sa, sb) == rd::lex_compare_from(sa, sb, i as int),
         decreases n - i,
     {
         let x = blob_at(h, a, i);
         let y = blob_at(h, b, i);
+        proof { assert(x == sa[i as int] && y == sb[i as int]); }
         if x < y { return -1; }
         if x > y { return 1; }
         i += 1;
@@ -1301,6 +1320,8 @@ pub fn byte_array_arg(h: &Heap, w: usize, Ghost(v): Ghost<Value>) -> (r: ByteArg
             &&& (h.class_bits()[h.objs()[id].class_id as int] & 0xf) as usize == BYTE_ARRAY_TAG
             &&& !(h.objs()[id].body is Bytes)
         }),
+        r is Not ==> !(v is Obj && (h.objs()[v->Obj_0 as int].class_id as int) < h.class_bits().len()
+            && (h.class_bits()[h.objs()[v->Obj_0 as int].class_id as int] & 0xf) as usize == BYTE_ARRAY_TAG),
 {
     proof { lemma_word(h, w, v); }
     if w & 1 == 0 { return ByteArg::Not; }
@@ -1328,7 +1349,14 @@ pub fn byte_array_info(length: bool, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: 
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, if length { ix::BYTE_ARRAY_LENGTH as int } else { ix::BYTE_ARRAY_IS_RAW_BYTES as int },
+            a.vs@, old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof {
+        reveal(rd::read_family_contract);
+        assert(prog_rel(c.p, heap.objs(), heap.addrs()));
+        assert(heap.class_bits() == c.p.ap@.class_bits);
+    }
     let w = a.w[0];
     let id = match byte_array_arg(heap, w, Ghost(a.vs@[0])) {
         ByteArg::Bytes(id) => id,
@@ -1787,7 +1815,10 @@ pub fn string_hash_code(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::STRING_HASH_CODE as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(rd::read_family_contract); }
     let w = a.w[0];
     let id = match string_arg(heap, w, Ghost(a.vs@[0])) {
         Some(id) => id,
@@ -1843,7 +1874,13 @@ pub fn blob_equals(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghos
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::BLOB_EQUALS as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof {
+        reveal(rd::read_family_contract);
+        lemma_same_word(heap, a);
+    }
     if a.w[0] == a.w[1] {
         // `String::equals` of the same string; the same object is equal to
         // itself as a blob too, if it is one.
@@ -1866,14 +1903,38 @@ pub fn blob_equals(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Ghos
     // exactly the empty blobs.
     match (x, y) {
         (Some(x), Some(y)) => {
-            if x.len != y.len { return ok_bool(c.p, heap, false); }
+            if x.len != y.len {
+                proof { assert(blob_view(heap, &x).len() != blob_view(heap, &y).len()); }
+                return ok_bool(c.p, heap, false);
+            }
             let eq = blob_eq(heap, &x, 0, &y, 0, x.len);
+            proof {
+                assert(blob_view(heap, &x).subrange(0, x.len as int) =~= blob_view(heap, &x));
+                assert(blob_view(heap, &y).subrange(0, y.len as int) =~= blob_view(heap, &y));
+            }
             ok_bool(c.p, heap, eq)
         },
         (Some(x), None) => ok_bool(c.p, heap, x.len == 0),
-        (None, Some(y)) => ok_bool(c.p, heap, y.len == 0),
+        (None, Some(y)) => {
+            proof { if y.len == 0 { assert(blob_view(heap, &y) =~= Seq::<u8>::empty()); } }
+            ok_bool(c.p, heap, y.len == 0)
+        },
         (None, None) => ok_bool(c.p, heap, true),
     }
+}
+
+/// Two arguments with the same word are the same value.
+pub proof fn lemma_same_word(h: &Heap, a: &Args)
+    requires heap_model_ok(h.objs(), h.addrs(), h.class_bits()), args_rel(a, h), a.n >= 2,
+    ensures (a.w[0] == a.w[1]) == (a.vs@[0] == a.vs@[1]),
+{
+    let v0 = a.vs@[0];
+    let v1 = a.vs@[1];
+    assert(a.w@[0] == enc(h.addrs(), v0) && good(h.objs(), v0) && encodable(h.addrs(), v0));
+    assert(a.w@[1] == enc(h.addrs(), v1) && good(h.objs(), v1) && encodable(h.addrs(), v1));
+    lemma_word(h, a.w[0], v0);
+    lemma_word(h, a.w[1], v1);
+    lemma_enc_inj(h.objs(), h.addrs(), v0, v1);
 }
 
 /// `string_compare`.
@@ -1881,7 +1942,13 @@ pub fn string_compare(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, G
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::STRING_COMPARE as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof {
+        reveal(rd::read_family_contract);
+        lemma_same_word(heap, a);
+    }
     if a.w[0] == a.w[1] {
         let (rw, rv) = smi_res(heap, 0);
         return ok(c.p, heap, rw, rv);
@@ -1906,7 +1973,10 @@ pub fn blob_index_of(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gh
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 4,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::BLOB_INDEX_OF as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(rd::read_family_contract); }
     let k = blob_classes(c.p, heap);
     let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
@@ -1937,10 +2007,18 @@ pub fn blob_index_of(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gh
     let needle = (x & 0xff) as u8;
     let mut i = from as usize;
     let end = to as usize;
+    let ghost s = blob_view(heap, &b);
     while i < end
         invariant heap_inv(c.p, heap), blob_ok(heap, &b), end <= b.len, i <= end, end <= MAX_SMI,
+            *heap == *old(heap), a.vs@.len() == 4, s == blob_view(heap, &b), s.len() == b.len,
+            blob_bytes(c.p.ap@, heap.objs(), a.vs@[0], STRINGS_OR_BYTE_ARRAYS) == Some(s),
+            toit_spec::v2::prim_core::int32_val(a.vs@[1]) == Some(x), needle == (x & 0xff) as u8,
+            a.vs@[2] == Value::Smi(from), a.vs@[3] == Value::Smi(to), 0 <= from <= to, end == to,
+            from <= i,
+            rd::first_index_of(s, needle, from as int, to as int) == rd::first_index_of(s, needle, i as int, to as int),
         decreases end - i,
     {
+        proof { reveal(rd::read_family_contract); }
         if blob_at(heap, &b, i) == needle {
             let (rw, rv) = smi_res(heap, i as i64);
             return ok(c.p, heap, rw, rv);
@@ -1956,7 +2034,10 @@ pub fn string_rune_count(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 1,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::STRING_RUNE_COUNT as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(rd::read_family_contract); }
     let k = blob_classes(c.p, heap);
     let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
@@ -1967,15 +2048,27 @@ pub fn string_rune_count(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome
         // A neutered byte array: no runes.
         None => { let (rw, rv) = smi_res(heap, 0); return ok(c.p, heap, rw, rv); },
     };
+    let ghost s = blob_view(heap, &b);
     let mut n: usize = 0;
     let mut i: usize = 0;
     while i < b.len
         invariant blob_ok(heap, &b), i <= b.len, n <= i,
+            *heap == *old(heap), a.vs@.len() == 1,
+            blob_bytes(c.p.ap@, heap.objs(), a.vs@[0], STRINGS_OR_BYTE_ARRAYS) == Some(s),
+            s == blob_view(heap, &b), s.len() == b.len,
+            n == rd::rune_count(s.subrange(0, i as int)),
         decreases b.len - i,
     {
+        let ghost x = blob_view(heap, &b)[i as int];
+        proof {
+            assert(s.subrange(0, i + 1).drop_last() =~= s.subrange(0, i as int));
+            assert(s.subrange(0, i + 1).last() == x);
+            assert((x & 0xc0 != 0x80) == !(0x80 <= x <= 0xbf)) by (bit_vector);
+        }
         if blob_at(heap, &b, i) & 0xc0 != 0x80 { n += 1; }
         i += 1;
     }
+    proof { assert(s.subrange(0, b.len as int) =~= s); }
     // No blob is that long (the C++ makes the count a smi unchecked).
     if n > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }
     let (rw, rv) = smi_res(heap, n as i64);
@@ -2512,7 +2605,10 @@ pub fn json_skip_whitespace(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::JSON_SKIP_WHITESPACE as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(rd::read_family_contract); }
     let k = blob_classes(c.p, heap);
     let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
@@ -2524,12 +2620,20 @@ pub fn json_skip_whitespace(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutc
     };
     if offset < 0 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
     let mut i = offset as usize;
+    // The bytes the contract reads: the blob's, or none.
+    let ghost s: Seq<u8> = match &b { Some(bb) => blob_view(heap, bb), None => Seq::empty() };
     if let Some(b) = b {
         while i < b.len
             invariant heap_inv(c.p, heap), blob_ok(heap, &b),
+                s == blob_view(heap, &b), s.len() == b.len, offset <= i,
+                *heap == *old(heap), a.vs@.len() == 2, a.vs@[1] == Value::Smi(offset),
+                blob_bytes(c.p.ap@, heap.objs(), a.vs@[0], STRINGS_OR_BYTE_ARRAYS) == Some(s),
+                rd::json_skip_end(s, offset as int) == rd::json_skip_end(s, i as int),
+            ensures rd::json_skip_end(s, offset as int) == i as int,
             decreases b.len - i,
         {
             let x = blob_at(heap, &b, i);
+            proof { assert(x == s[i as int]); }
             if x != 0x20 && x != 0x0a && x != 0x09 && x != 0x0d { break; }
             i += 1;
         }
@@ -2545,7 +2649,10 @@ pub fn hash_simple_json_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimO
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::HASH_SIMPLE_JSON_STRING as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(rd::read_family_contract); }
     let k = blob_classes(c.p, heap);
     let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
@@ -2556,17 +2663,26 @@ pub fn hash_simple_json_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimO
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
     };
     if offset < 0 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+    let ghost s: Seq<u8> = match &b { Some(bb) => blob_view(heap, bb), None => Seq::empty() };
     if let Some(b) = b {
         let start = offset as usize;
         let mut i = start;
         while i < b.len
             invariant heap_inv(c.p, heap), blob_ok(heap, &b), start <= i,
+                s == blob_view(heap, &b), s.len() == b.len, start as int == offset,
+                *heap == *old(heap), a.vs@.len() == 2, a.vs@[1] == Value::Smi(offset),
+                blob_bytes(c.p.ap@, heap.objs(), a.vs@[0], STRINGS_OR_BYTE_ARRAYS) == Some(s),
+                rd::json_string_end(s, offset as int) == rd::json_string_end(s, i as int),
+            ensures rd::json_string_hash(s, offset as int) == -1,
             decreases b.len - i,
         {
+            proof { reveal(rd::read_family_contract); }
             let x = blob_at(heap, &b, i);
+            proof { assert(x == s[i as int]); }
             if x == 0x5c { break; }
             if x == 0x22 {
                 let hash = hash_of(heap, &b, start, i - start);
+                proof { assert(start + (i - start) == i); }
                 let (rw, rv) = smi_res(heap, hash as i64);
                 return ok(c.p, heap, rw, rv);
             }
@@ -2583,7 +2699,10 @@ pub fn compare_simple_json_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (Pr
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 3,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::COMPARE_SIMPLE_JSON_STRING as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(rd::read_family_contract); }
     let k = blob_classes(c.p, heap);
     let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
@@ -2607,16 +2726,25 @@ pub fn compare_simple_json_string(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (Pr
     let o = offset as usize;
     if o >= b.len || s.len >= b.len - o { return ok_bool(c.p, heap, false); }
     // The first quote at or after `offset` must be right after the string.
+    let ghost bv = blob_view(heap, &b);
     let mut i = o;
     while i < b.len
-        invariant blob_ok(heap, &b),
+        invariant blob_ok(heap, &b), o <= i, bv == blob_view(heap, &b), bv.len() == b.len,
+            *heap == *old(heap), a.vs@.len() == 3, a.vs@[1] == Value::Smi(offset), o as int == offset,
+            blob_bytes(c.p.ap@, heap.objs(), a.vs@[0], STRINGS_OR_BYTE_ARRAYS) == Some(bv),
+            blob_bytes(c.p.ap@, heap.objs(), a.vs@[2], STRINGS_ONLY) == Some(blob_view(heap, &s)),
+            blob_ok(heap, &s), o + s.len < b.len,
+            rd::first_quote(bv, o as int) == rd::first_quote(bv, i as int),
+        ensures rd::first_quote(bv, o as int) == i as int,
         decreases b.len - i,
     {
+        proof { assert(blob_view(heap, &b)[i as int] == content(heap.objs()[b.c.id()])[b.start + i]); }
         if blob_at(heap, &b, i) == 0x22 { break; }
         i += 1;
     }
     if i != o + s.len { return ok_bool(c.p, heap, false); }
     let eq = blob_eq(heap, &s, 0, &b, o, s.len);
+    proof { assert(blob_view(heap, &s).subrange(0, s.len as int) =~= blob_view(heap, &s)); }
     ok_bool(c.p, heap, eq)
 }
 
@@ -2626,7 +2754,10 @@ pub fn size_of_json_number(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutco
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::SIZE_OF_JSON_NUMBER as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(rd::read_family_contract); }
     let k = blob_classes(c.p, heap);
     let b = match blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {
         Ok(b) => b,
@@ -2643,13 +2774,21 @@ pub fn size_of_json_number(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutco
     };
     // `offset >= bytes.length() - 1` (signed).
     if offset < 0 || b.len == 0 || offset as usize >= b.len - 1 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+    let ghost s = blob_view(heap, &b);
     let mut i = offset as usize;
     let mut is_float = false;
     while i < b.len
-        invariant blob_ok(heap, &b),
+        invariant blob_ok(heap, &b), offset <= i, s == blob_view(heap, &b), s.len() == b.len,
+            *heap == *old(heap), a.vs@.len() == 2, a.vs@[1] == Value::Smi(offset), 0 <= offset < b.len - 1,
+            blob_bytes(c.p.ap@, heap.objs(), a.vs@[0], STRINGS_OR_BYTE_ARRAYS) == Some(s),
+            rd::json_number_end(s, offset as int) == rd::json_number_end(s, i as int),
+            is_float == rd::json_has_float_byte(s, offset as int, i as int),
+        ensures rd::json_number_end(s, offset as int) == i as int,
+            is_float == rd::json_has_float_byte(s, offset as int, i as int),
         decreases b.len - i,
     {
         let x = blob_at(heap, &b, i);
+        proof { assert(x == s[i as int]); }
         let bit = (x & 0x1f) as u32;
         proof { assert((x & 0x1f) < 32) by (bit_vector); }
         if (0x3ff6820u32 >> bit) & 1 == 0 { break; }
@@ -3129,7 +3268,10 @@ pub fn int_vector_equals(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome
     requires heap_inv(c.p, old(heap)), args_rel(a, old(heap)), a.n == 2,
     ensures prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes(r.0),
+        rd::read_family_contract(c.p.ap@, ix::INT_VECTOR_EQUALS as int, a.vs@, old(heap).objs(),
+            final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(rd::read_family_contract); }
     let x = match ints::int_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(x) => x,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
@@ -3141,18 +3283,65 @@ pub fn int_vector_equals(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome
     let mut z = (x ^ y) as u64;
     let mut bits: u64 = 0;
     let mut i: u64 = 0;
+    proof {
+        lemma_xor_cast(x, y);
+        assert(z >> 0u64 == z) by (bit_vector);
+        assert(0u64 < (1u64 << 0u64)) by (bit_vector);
+    }
     while i < 8
         invariant i <= 8,
+            i < 8 ==> z == ((x as u64) ^ (y as u64)) >> ((8 * i) as u64),
+            bits == rd::byte_eq_mask(x, y, i),
+            bits < (1u64 << i),
+            *heap == *old(heap), a.vs@.len() == 2,
+            toit_spec::v2::prim_core::int_val(heap.objs(), a.vs@[0]) == Some(x),
+            toit_spec::v2::prim_core::int_val(heap.objs(), a.vs@[1]) == Some(y),
         decreases 8 - i,
     {
+        proof {
+            lemma_xor_byte(x as u64, y as u64, (8 * i) as u64);
+            lemma_mask_step(bits, i);
+            if i < 7 { lemma_shr_step((x as u64) ^ (y as u64), (8 * i) as u64); }
+        }
         if z & 0xff == 0 { bits = bits | (1u64 << i); }
         z = z >> 8u64;
         i += 1;
     }
     let result = bits & 0xff;
-    proof { assert(bits & 0xff <= 255) by (bit_vector); }
+    proof {
+        assert(bits & 0xff <= 255) by (bit_vector);
+        assert(bits < (1u64 << 8u64) ==> bits & 0xff == bits) by (bit_vector);
+    }
     let (rw, rv) = smi_res(heap, result as i64);
     ok(c.p, heap, rw, rv)
+}
+
+proof fn lemma_xor_cast(x: i64, y: i64)
+    ensures ((x ^ y) as u64) == ((x as u64) ^ (y as u64)),
+{
+    assert(((x ^ y) as u64) == ((x as u64) ^ (y as u64))) by (bit_vector);
+}
+
+proof fn lemma_xor_byte(a: u64, b: u64, s: u64)
+    requires s < 64,
+    ensures ((((a ^ b) >> s) & 0xff) == 0) == (((a >> s) & 0xff) == ((b >> s) & 0xff)),
+{
+    assert(s < 64 ==> ((((a ^ b) >> s) & 0xff) == 0) == (((a >> s) & 0xff) == ((b >> s) & 0xff))) by (bit_vector);
+}
+
+proof fn lemma_shr_step(v: u64, s: u64)
+    requires s + 8 < 64,
+    ensures (v >> s) >> 8u64 == v >> ((s + 8) as u64),
+{
+    assert(s + 8 < 64 ==> (v >> s) >> 8u64 == v >> ((s + 8) as u64)) by (bit_vector);
+}
+
+proof fn lemma_mask_step(m: u64, i: u64)
+    requires i < 8, m < (1u64 << i),
+    ensures m | (1u64 << i) < (1u64 << ((i + 1) as u64)), m < (1u64 << ((i + 1) as u64)),
+{
+    assert(i < 8 && m < (1u64 << i) ==> m | (1u64 << i) < (1u64 << ((i + 1) as u64))
+        && m < (1u64 << ((i + 1) as u64))) by (bit_vector);
 }
 
 /// `string_from_rune(rune)`: the UTF-8 encoding of a code point (no
