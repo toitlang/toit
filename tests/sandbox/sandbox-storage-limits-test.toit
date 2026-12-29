@@ -20,8 +20,10 @@ Calls the provider's handler directly, with identities, installed images,
 
 import expect show *
 import system.containers show ContainerIdentity
-import system.api.sandbox-storage show SandboxStorageService
+import system.api.sandbox-storage show SandboxStorageService DEFAULT-MAX-BYTES
 import uuid
+import system
+import system.storage
 import ...services.sandbox_storage.storage_service show *
 
 GET ::= SandboxStorageService.GET-INDEX
@@ -82,6 +84,7 @@ main:
   test-cache-bounded
   test-failed-write
   test-write-burst-per-start
+  test-memory-on-esp32
   print "sandbox-storage-limits-test OK"
 
 /** All namespaces together are bounded, not only each one. */
@@ -232,3 +235,32 @@ test-write-burst-per-start:
   // The budget refills over time: the hourly rate after an hour.
   setup.now += 3_600_000_000
   setup.call 1 SET ["k0", ByteArray 400]
+
+/**
+The provider's memory on a classic ESP32: a change of a namespace holds its
+  entries, the encoded record and the message to the system process. The
+  record was encoded twice (by the provider and again by the bucket), and
+  the default namespace quota (16 KB) made that about 58-74 KB at the peak
+  on a device with about 82 KB free. Now the record is encoded once (the
+  bucket stores the provider's encoding as it is) and the default quota on
+  a classic ESP32 is 4 KB.
+*/
+test-memory-on-esp32:
+  expect-equals 4 * 1024 (default-max-bytes --architecture=system.ARCHITECTURE-ESP32)
+  expect-equals DEFAULT-MAX-BYTES (default-max-bytes --architecture=system.ARCHITECTURE-ESP32S3)
+  expect-equals DEFAULT-MAX-BYTES (default-max-bytes --architecture=system.ARCHITECTURE-X86-64)
+  bucket := storage.Bucket.open --ram "sandbox-storage-limits-test"
+  setup := Setup --limits=StorageLimits
+  setup.add 1 "a"
+  provider := SandboxStorageProvider
+      --backing=(BucketStorageBacking bucket)
+      --default-quota=StorageQuota
+      --limits=StorageLimits
+      --identity-lookup=(:: | gid | setup.identities.get gid)
+      --installed-lookup=(:: setup.installed)
+  provider.handle SET ["k", #[1, 2]] --gid=1 --client=0
+  // The bucket holds the namespace's record, not an encoding of it.
+  stored := bucket.get "ns/$((setup.identities[1] as ContainerIdentity).stringify)"
+  expect stored is List
+  expect-equals #[1, 2] (provider.handle GET "k" --gid=1 --client=0)
+  bucket.close

@@ -18,7 +18,11 @@ A sandboxed container cannot use `system.storage` directly because its
 
 import system.services show ServiceSelector ServiceClient
 
-/** Default per-container total storage quota in bytes (keys + values). */
+/**
+Default per-container total storage quota in bytes (keys + values); the
+  provider uses 4 KB on a classic ESP32 (`default-max-bytes` in
+  services/sandbox_storage/storage_service.toit).
+*/
 DEFAULT-MAX-BYTES ::= 16 * 1024
 /** Default maximum number of keys per container. */
 DEFAULT-MAX-KEYS ::= 64

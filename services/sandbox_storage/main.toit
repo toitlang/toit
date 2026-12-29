@@ -32,7 +32,7 @@ main arguments:
   scheme := config.get "scheme" --if-absent=: "flash"
   path := config.get "path" --if-absent=: "sandbox-storage"
   quota := StorageQuota
-      --max-bytes=(config.get "max-bytes" --if-absent=: DEFAULT-MAX-BYTES)
+      --max-bytes=(config.get "max-bytes" --if-absent=: default-max-bytes)
       --max-keys=(config.get "max-keys" --if-absent=: DEFAULT-MAX-KEYS)
       --max-key-bytes=(config.get "max-key-bytes" --if-absent=: DEFAULT-MAX-KEY-BYTES)
       --max-value-bytes=(config.get "max-value-bytes" --if-absent=: DEFAULT-MAX-VALUE-BYTES)

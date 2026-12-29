@@ -1560,7 +1560,7 @@ a limit is reached) and when a container of another installation of the
 same id calls (another stamp). An update of an application is a new image
 with a new id and starts empty: the provider only knows image ids, not
 which images are versions of one application. Limits: per namespace bytes
-(keys and values, 16 KB by default), keys (64), key size (64 bytes) and
+(keys and values, 4 KB by default on a classic ESP32, 16 KB elsewhere), keys (64), key size (64 bytes) and
 value size (4 KB); for all namespaces together 24 KB (plus 64 bytes per
 namespace) and 16 namespaces; flash writes 64 KB per hour for all
 namespaces and 32 KB per hour per namespace (token buckets that start
@@ -1601,10 +1601,14 @@ and frequency are the provider's configuration.
 - A changed network policy applies to new connections; open ones stay.
   The network limits (for example bytes per day) are kept per running
   container: a container its owner restarts starts with fresh ones.
-- The providers have no heap quota of their own. The storage provider's
-  memory is its cache (4 KB), its bookkeeping (under 2 KB) and one
-  namespace being changed (up to about twice its quota while it is
-  encoded: about 36 KB with the default 16 KB quota).
+- The providers have no heap quota of their own when they are started at
+  boot (a launcher can give one: `containers.start --quotas`). The storage
+  provider's memory is its cache (4 KB), its bookkeeping (under 2 KB) and
+  one namespace being changed: its entries, the request's value, the
+  encoded record and the message to the system process, about three times
+  the namespace quota plus a value: about 16 KB with the classic ESP32's
+  default quota of 4 KB, about 52 KB with 16 KB (other devices). The
+  system process holds one more copy of the record while it writes it.
 - Records of the first version of the storage provider (named by group
   id) stay in its bucket; nothing reads or deletes them.
 - Not measured on a device: the time of the stamp (one SHA-256 over the

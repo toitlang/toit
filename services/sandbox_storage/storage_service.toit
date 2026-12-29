@@ -44,14 +44,22 @@ Limits:
   the provider starts and when a limit is reached.
 - The provider keeps at most $StorageLimits.cache-bytes of entries in RAM
   and handles one request at a time, so its memory is the cache plus one
-  namespace being changed (up to twice the namespace quota while it is
-  encoded).
+  namespace being changed: its entries, the value of the request, the
+  encoded record and the message that carries it to the system process
+  (the bucket stores the record as it is, without encoding it again):
+  about three times the namespace quota plus a value, about 16 KB with
+  the classic ESP32's default quota of 4 KB ($default-max-bytes), about
+  52 KB with 16 KB. The system process holds one more copy of the record
+  while it writes it. The provider has no heap quota of its own unless
+  its launcher gives it one (`containers.start --quotas`); a provider
+  started at boot has none.
 
 Every change rewrites the namespace's record (one flash bucket entry).
 */
 
 import encoding.tison
 import monitor
+import system
 import system.containers show ContainerIdentity ContainerIdentityCache images
 import system.storage
 import system.services show ServiceProvider ServiceHandler
@@ -70,6 +78,18 @@ class StorageQuota:
       --.max-value-bytes/int=DEFAULT-MAX-VALUE-BYTES:
     if max-bytes < 0 or max-keys < 0 or max-key-bytes <= 0 or max-value-bytes < 0:
       throw "INVALID_ARGUMENT"
+
+/**
+The default $StorageQuota.max-bytes on the device with the given
+  $architecture (see `system.architecture`): 4 KB on a classic ESP32, whose
+  free heap (about 82 KB with the system and a few containers) must hold
+  the provider's copy of a namespace while it is changed (about three
+  times the namespace) and the system process's copy of its record;
+  $DEFAULT-MAX-BYTES elsewhere.
+*/
+default-max-bytes --architecture/string=system.architecture -> int:
+  if architecture == system.ARCHITECTURE-ESP32: return 4 * 1024
+  return DEFAULT-MAX-BYTES
 
 /** Default device-wide byte limit of all namespaces together. */
 DEFAULT-MAX-TOTAL-BYTES ::= 24 * 1024
@@ -159,15 +179,16 @@ class BucketStorageBacking implements StorageBacking:
 
   constructor .bucket_:
 
+  // The bucket holds the records as they are (they are tison encodings):
+  // the provider's encoding is the only one.
   load name/string -> ByteArray?:
-    raw := bucket_.get "ns/$name"
-    return raw is ByteArray ? raw : null
+    return bucket_.get-encoded "ns/$name"
 
   save name/string record/ByteArray? -> none:
     if record == null:
       bucket_.remove "ns/$name"
     else:
-      bucket_["ns/$name"] = record
+      bucket_.set-encoded "ns/$name" record
 
   close -> none:
     bucket_.close
