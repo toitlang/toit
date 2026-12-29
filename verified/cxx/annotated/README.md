@@ -5194,6 +5194,53 @@ call or overloaded operator whose object is a class-typed conditional
 &b)->append(x)`; a reference bound to the conditional is handled right.
 None in the jobs.
 
+**A call of a function without a body** (checked: mc-callee-check.sh, gate
+section `cxx-mc-callee`). ESBMC gives such a call an arbitrary result and NO
+effects, with a warning in the job's log only (CBMC reports the call, if the
+job reaches it, as a failed property). The warning "no body for function X#"
+does not name the function if it has a parameter of a class type: X is
+then the type of the last such parameter (`roots(Program*, Visitor*)`
+is reported as `Visitor#`). A log without the function's name is no
+evidence for such a function. A harness that extracts
+functions of `src/` depends on the names they call. When a function there is
+split or renamed, the extraction may still succeed and take the short
+wrapper, whose callee then has no body: the job no longer runs the code it
+is about. It fails only if a property asserts what that code had to do; a job
+that assumes it (`CXXV_ASSUME`) passes with nothing checked, and only its
+mutants and reach controls show it. Met when round 4b was merged (December
+2026): `collect_minor()` had become a loop around `collect_minor_once()` on
+another branch, and the jobs `entry-glue-minor*` (retired since) ran without
+the collector's glue; and 14 jobs of the experimental configuration did not
+compile, which `run.sh --list` does not notice. The check compiles every
+entry's input with Clang (about 1750, mutants included), takes what `main`
+and the static initializers reach in the call graph, and wants every function
+and object without a definition in `mc-no-body.txt`, per harness, with one of
+these kinds:
+
+| Kind | Meaning |
+|---|---|
+| `library` | the C and C++ libraries, the checkers' own functions, the `nondet_*` inputs: the checker has a model of them, or they only stop the run |
+| `any-result` | called; its arbitrary result covers every result of the real function, and the real one has no effect the properties depend on |
+| `no-effect` | called; the real function writes, and the reason says which writes are dropped and why no property reads them |
+| `not-reached` | in the call graph, but no path of the job calls it; the reason says how that was decided |
+
+`cxx-mc-callee` runs no checker: it takes the call graph of every input,
+mutants included, so it also finds a lost body behind a call that no run
+reaches, and it wants a reason in `mc-no-body.txt`. An OBJECT that the harness
+itself declares `extern` is arbitrary on purpose and needs no entry; a
+function always does. A static data member without a definition (`Flags::x`)
+is NOT arbitrary: ESBMC reads 0 unless the harness writes it, so its entry
+says who writes it or why 0 is enough. The entries are a reviewed text, not a
+proof (those carried over from round 4b were reviewed on that tree). Not
+seen: an overload that lost its body beside a listed one (names are compared
+without parameters), the virtual functions of a class whose table is itself
+without a definition, and what a stub WITH a body leaves out. Self-test: a
+callee planted in the extracted `TimerEventSource::on_unregister_resource`
+of a real job (`timer-arm/ILP32`), a function the harness only declares, a
+member function, a static initializer's callee, an input that does not
+compile, and stale or incomplete entries are reported; an `extern` object
+and a function `main` does not reach are not.
+
 **A function under test that lost its body, in the job itself** (checked
 by the job when its area file calls `reached_undefined` of
 reached-undefined.sh; self-test: gate section `reached-undefined-self-test`).

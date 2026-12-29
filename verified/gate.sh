@@ -36,7 +36,8 @@
 #     nopanic, ec618-nopanic, ec618-codegen,
 #     xtensa-codegen
 #   host-tests-build, host32-build             host-sdk
-#   cxx, cxx-device, cxx-mc-rows,              host-sdk
+#   cxx, cxx-device, cxx-mc-callee,            host-sdk
+#     cxx-mc-rows,
 #     spec-tests, vmverify,
 #     contracts, prim-arity, prim-arity-self-test,
 #     layout-table, audit-test
@@ -203,7 +204,8 @@ declare -A DEPS=(
   [cxx]="host-sdk"
   [cxx-slow]="host-sdk"
   [cxx-device]="host-sdk"
-  # Lists the jobs (run.sh --list), which runs Toit tools.
+  # Both list the jobs (run.sh --list), which runs Toit tools.
+  [cxx-mc-callee]="host-sdk"
   [cxx-mc-rows]="host-sdk"
   [spec-tests]="host-sdk"
   [vmverify]="host-sdk"
