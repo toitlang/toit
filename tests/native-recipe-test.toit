@@ -95,6 +95,11 @@ test-valid:
   arm["compile"].add-all ["-mcpu=cortex-a7", "-mfpu=neon-vfpv4", "-mfloat-abi=hard"]
   expect (is-allowed arm --is-host)
 
+  x86 := host-recipe
+  x86["target-flags"] = ["--target=i686-linux-gnu"]
+  x86["compile"].add "-m32"
+  expect (is-allowed x86 --is-host)
+
   mac := host-recipe
   mac["target-flags"] = ["-arch", "arm64", "-arch", "x86_64"]
   mac["link"].add-all ["-framework", "Foundation", "-lObjC", "-Wl,-dead_strip_dylibs", "-Wl,-x", "-Wl,-S"]

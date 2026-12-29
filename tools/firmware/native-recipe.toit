@@ -41,6 +41,7 @@ COMPILE-FLAGS_ ::= {
   "-fno-exceptions",
   "-fno-rtti",
   "-fno-unwind-tables",
+  "-m32",
   "-marm",
   "-msoft-float",
   "-w",

@@ -102,6 +102,10 @@ set(TOIT_NATIVE_COMPILE_FLAGS
   "-ffunction-sections" "-fdata-sections"
   "-fno-unwind-tables" "-fno-asynchronous-unwind-tables"
 )
+if ("${CMAKE_CXX_FLAGS}" MATCHES "(^| )-m32( |$)")
+  # The compiler of the host builds for 64-bit x86 unless it is told otherwise.
+  list(APPEND TOIT_NATIVE_COMPILE_FLAGS "-m32")
+endif()
 
 # The system program is native code too. It goes through the same steps as
 # the programs in the executables, so it is only compiled once if we can.
@@ -118,14 +122,16 @@ else()
   find_program(TOIT_NATIVE_SDK_CXX clang++)
 endif()
 if (TOIT_NATIVE_SDK_CXX)
-  # The file has an #error for versions that are too old.
+  # The file has an #error for versions that are too old. The flags
+  # matter because the compiler may not have the headers for 32-bit x86.
   execute_process(
-    COMMAND "${TOIT_NATIVE_SDK_CXX}" -std=gnu++11 -w -fsyntax-only -x c++ "${CMAKE_CURRENT_LIST_DIR}/native_abi.h"
+    COMMAND "${TOIT_NATIVE_SDK_CXX}" ${TOIT_NATIVE_COMPILE_FLAGS} -fsyntax-only -x c++ "${CMAKE_CURRENT_LIST_DIR}/native_abi.h"
     RESULT_VARIABLE TOIT_NATIVE_SDK_CXX_RESULT
     ERROR_QUIET
   )
   if (NOT "${TOIT_NATIVE_SDK_CXX_RESULT}" STREQUAL "0")
-    set(TOIT_NATIVE_SDK_CXX)
+    # Without a value, 'set' would bring back what 'find_program' has cached.
+    set(TOIT_NATIVE_SDK_CXX "")
   endif()
 endif()
 if (TOIT_NATIVE_SDK_CXX)

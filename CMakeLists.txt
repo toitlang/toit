@@ -202,8 +202,9 @@ set(TOIT_NATIVE_SUPPORTED FALSE)
 if (NOT ${TOIT_IS_EMBEDDED} AND NOT WIN32 AND "${CMAKE_BUILD_TYPE}" STREQUAL "Release")
   include(CheckCXXCompilerFlag)
   # Clang fails with an internal error if it can't do a tail call that it has
-  # to guarantee. For 32-bit ARM it can do them since version 20. Native code
-  # can't be Thumb code, see native_abi.h.
+  # to guarantee. For 32-bit ARM it can do them since version 20. GCC can't do
+  # direct tail calls in position-independent code (-fPIC) for 32-bit x86.
+  # Native code can't be Thumb code, see native_abi.h.
   include(CheckCXXSourceCompiles)
   set(TOIT_SAVED_TRY_COMPILE_TARGET_TYPE "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
   set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
@@ -211,15 +212,23 @@ if (NOT ${TOIT_IS_EMBEDDED} AND NOT WIN32 AND "${CMAKE_BUILD_TYPE}" STREQUAL "Re
     #if defined(__thumb__)
     #error
     #endif
+    #ifndef __has_cpp_attribute
+    #define __has_cpp_attribute(attribute) 0
+    #endif
     #if defined(__clang__)
     #define TAIL [[clang::musttail]] return
+    #elif __has_cpp_attribute(gnu::musttail)
+    #define TAIL [[gnu::musttail]] return
     #else
     #define TAIL return
     #endif
     typedef void (*Fn)(void**, void*, void*, long, void*);
-    void tail(void** sp, void* c, void* x, long y, void* t) {
+    void indirect(void** sp, void* c, void* x, long y, void* t) {
       void* top = *(sp++);
       TAIL reinterpret_cast<Fn>(t)(sp, c, x, y, top);
+    }
+    void direct(void** sp, void* c, void* x, long y, void* t) {
+      TAIL indirect(sp, c, x, y, t);
     }" TOIT_HAS_TAIL_CALLS)
   set(CMAKE_TRY_COMPILE_TARGET_TYPE "${TOIT_SAVED_TRY_COMPILE_TARGET_TYPE}")
   if (TOIT_HAS_TAIL_CALLS)
