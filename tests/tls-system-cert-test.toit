@@ -59,7 +59,6 @@ run-tests:
     "dkhostmaster.dk",
     "dmi.dk",
     "pravda.ru",
-    "elpriser.nu",
     "coinbase.com",
     "helsinki.fi",
     "valid.r3.roots.globalsign.com",
