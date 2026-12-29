@@ -28,26 +28,16 @@ class BoxVisitor : public ir::ReplacingVisitor {
   ir::Method* visit_Method(toit::compiler::ir::Method* node) {
     auto new_method = ir::ReplacingVisitor::visit_Method(node);
     ASSERT(new_method == node);
-    ListBuilder<ir::Expression*> new_instructions;
+    if (node->has_body()) {
+      node->replace_body(box_parameters(node->parameters(), node->body()));
+    }
+    return node;
+  }
 
-    auto parameters = node->parameters();
-    for (int i = 0; i < parameters.length(); i++) {
-      auto parameter = parameters[i];
-      if (!needs_boxing(parameter)) continue;
-      auto range = parameter->range();
-      auto box = create_box(zone_new<ir::ReferenceLocal>(parameter, 0, range), range);
-      box->as_CallConstructor()->mark_box_construction();
-      new_instructions.add(zone_new<ir::AssignmentLocal>(parameter, 0, box, range));
-    }
-    if (new_instructions.is_empty()) return node;
-    auto body = node->body();
-    if (body->is_Sequence()) {
-      auto sequence = body->as_Sequence();
-      new_instructions.add(sequence->expressions());
-    } else {
-      new_instructions.add(body);
-    }
-    node->replace_body(zone_new<ir::Sequence>(new_instructions.build(), node->body()->range()));
+  ir::Node* visit_Code(ir::Code* node) {
+    auto new_code = ir::ReplacingVisitor::visit_Code(node);
+    ASSERT(new_code == node);
+    node->replace_body(box_parameters(node->parameters(), node->body()));
     return node;
   }
 
@@ -169,6 +159,31 @@ class BoxVisitor : public ir::ReplacingVisitor {
   ir::Constructor* constructor_;
   ir::Field* field_;
   Map<ir::Local*, std::pair<ir::CapturedLocal*, int>> capture_replacements_;
+
+  /// Puts parameters into boxes if necessary.
+  ///
+  /// Returns the [body], prefixed with the instructions that replace the
+  /// parameters with their boxes.
+  ir::Expression* box_parameters(List<ir::Parameter*> parameters, ir::Expression* body) {
+    ListBuilder<ir::Expression*> new_instructions;
+    for (auto parameter : parameters) {
+      // The captured variables of a lambda are already in a box.
+      if (parameter->is_CapturedLocal()) continue;
+      if (!needs_boxing(parameter)) continue;
+      auto range = parameter->range();
+      auto box = create_box(zone_new<ir::ReferenceLocal>(parameter, 0, range), range);
+      box->as_CallConstructor()->mark_box_construction();
+      new_instructions.add(zone_new<ir::AssignmentLocal>(parameter, 0, box, range));
+    }
+    if (new_instructions.is_empty()) return body;
+    auto range = body->range();
+    if (body->is_Sequence()) {
+      new_instructions.add(body->as_Sequence()->expressions());
+    } else {
+      new_instructions.add(body);
+    }
+    return zone_new<ir::Sequence>(new_instructions.build(), range);
+  }
 
   bool needs_boxing(ir::Local* local) {
     return should_box_ &&
