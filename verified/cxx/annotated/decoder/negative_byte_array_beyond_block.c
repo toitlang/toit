@@ -3,7 +3,6 @@
 // MUST FAIL (run.sh: `external-byte-array-beyond-block`): a byte array one
 // byte longer than its block.
 
-#include <stdlib.h>
 #include <string.h>
 #include <external_blocks.h>
 

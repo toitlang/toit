@@ -38,7 +38,7 @@
 @overloaded MessageEncoder::MessageEncoder
 @raii MessageEncoder
 @verbatim
-#include <stdlib.h>
+#include "../model/c_malloc.h"
 #include <string.h>
 #include "../model/objects.gen.h"
 #include "../model/message_format.h"

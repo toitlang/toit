@@ -4,7 +4,6 @@
 // nothing has written. Verified before the contract asked for written
 // bytes (the review of core/string-content).
 
-#include <stdlib.h>
 #include <string.h>
 #include <external_blocks.h>
 

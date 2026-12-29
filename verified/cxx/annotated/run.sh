@@ -3471,6 +3471,14 @@ block_test external-string-unwritten   fail "No matching heap chunks: uchars" de
 block_test external-string-beyond-block fail "Cannot prove block_bytes\(4999, true\) <= 10" decoder/negative_length_beyond_block.c
 block_test external-string-no-terminator fail "Cannot prove block_bytes\(5000, true\) <= 5000" decoder/negative_no_terminator.c
 block_test external-byte-array-beyond-block fail "Cannot prove block_bytes\(5001, false\) <= 5000" decoder/negative_byte_array_beyond_block.c
+# The way back after a failed decode (block_given_back): the block with the
+# bytes of an object that has left the heap and whose finalizer bit is
+# clear, and nothing twice (decoder/given_back.c says what each variant is).
+block_test block-given-back            pass "" decoder/given_back.c
+block_test block-given-back-in-heap    fail "No matching heap chunks: uchars" decoder/given_back.c -D HEAP
+block_test block-given-back-twice      fail "No matching heap chunks: u_character" decoder/given_back.c -D TWICE
+block_test block-given-back-active     fail "Cannot prove bitand" decoder/given_back.c -D ACTIVE
+block_test block-given-back-live       fail "Cannot prove false" decoder/given_back.c -D VACUOUS
 
 # 4. Reverted bugs. f708ad5d (message encoder bounds):
 # - encode_array with only the release-dropped ASSERT(from <= to): the
@@ -3655,6 +3663,13 @@ mutant decoder-writes-decoded decoder/message_decoder.render src/messaging.cc "C
 # One finalizer bit left set: its block is still lent.
 mutant receive-give-back-bound decoder/message_decoder.render src/messaging.cc "lent|finalized|invariant|Cannot prove|No matching" "$DEC_OPTS" \
   "MessageDecoder::remove_disposing_finalizers()@@for (unsigned i = 0; i < externals_count(); i++)" "for (unsigned i = 0; i + 1 < externals_count(); i++)"
+# The finalizer bit of a given-back object left set (block_given_back needs
+# it clear), and `false` after the failure path: not provable (it was until
+# the new objects left the heap there).
+mutant receive-finalizer-kept decoder/message_decoder.render src/messaging.cc "active_flag|bitand" "$DEC_OPTS" \
+  "MessageDecoder::remove_disposing_finalizers()@@externals_[i]->clear_has_active_finalizer();" "HeapObject* kept = externals_[i];"
+mutant receive-failure-live decoder/message_decoder.render src/primitive_core.cc "Cannot prove false" "$DEC_OPTS" \
+  "own live data leaves no room@@decoder.remove_disposing_finalizers();" "decoder.remove_disposing_finalizers();\n      //@ assert false;\n      decoder.success();"
 # A dropped message freed without its blocks (a leak): the message is
 # whole again (msg_whole), which free does not take.
 mutant arguments-drop-leak decoder/message_decoder.render src/primitive_core.cc "leak|msg_blocks|malloc_block" "$DEC_OPTS" \

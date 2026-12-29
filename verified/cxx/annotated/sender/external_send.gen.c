@@ -36,7 +36,7 @@
 // not take the buffer although the class says so and send_ relies on it;
 // mutant sender-encoder-owns-buffer reverts the fix (since branch
 // ipc/prove-assumptions: the write-pass constructor's ownership flag).
-#include <stdlib.h>
+#include "../model/c_malloc.h"
 #include <string.h>
 #include "../model/objects.gen.h"
 #include "../model/message_format.h"

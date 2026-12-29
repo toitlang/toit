@@ -4,7 +4,6 @@
 // bytes over a block of 5000: no room for the terminator, which
 // allocate_external_string reads and may write.
 
-#include <stdlib.h>
 #include <string.h>
 #include <external_blocks.h>
 

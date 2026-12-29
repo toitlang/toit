@@ -233,6 +233,9 @@ predicate array_body(void *o; int len, list<void *> elems) =
 // TRUSTED.md V2, V5).
 predicate external_bytes(uword address, int length;) =
   uchars((uint8 *)address, length, _) &*& address + length <= UINTPTR_MAX;
+// A pointer read back from an address word: external memory is named by its
+// address (VeriFast gives such a pointer no provenance of its own).
+fixpoint bool by_address(uint8 *p) { return p == (uint8 *)(uword)p; }
 
 // A byte array: [header][raw length][content] or, external, [header]
 // [-1 - length][address][tag]. Only an external byte array tagged

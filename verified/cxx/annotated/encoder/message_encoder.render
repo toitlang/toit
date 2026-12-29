@@ -50,7 +50,7 @@
 @modular-arguments HeapTagScope::HeapTagScope
 @verbatim
 #include <stdio.h>
-#include <stdlib.h>
+#include "../model/c_malloc.h"
 #include <string.h>
 #include "../utf8/validator.gen.h"
 #include "../model/byte_array_ownership.gen.h"
