@@ -35,6 +35,12 @@ PRIMITIVE(current_id) {
 }
 
 PRIMITIVE(writer_create) {
+  // Only the system process writes images (its image writer,
+  // system/flash/image_writer.toit): another process could erase registry
+  // pages, and commit an image with the system process's flag bit 3
+  // (FlashAllocation::Header, content id checked), which the VM leaves as
+  // given. The same for the other writer primitives.
+  PRIVILEGED;
   ARGS(int, offset, int, byte_size);
   // The system process writes an image for a client: an allocation failure
   // fails the request (ContainerServiceProvider.image-writer-open) instead
@@ -85,6 +91,7 @@ static Object* write_image_chunk(Process* process, ImageOutputStream* output, co
 }
 
 PRIMITIVE(writer_write) {
+  PRIVILEGED;
   ARGS(ImageOutputStream, output, Blob, content_bytes, word, from, word, to);
   if (to < from || from < 0) FAIL(INVALID_ARGUMENT);
   if (to > content_bytes.length()) FAIL(OUT_OF_BOUNDS);
@@ -100,6 +107,7 @@ PRIMITIVE(writer_write) {
 }
 
 PRIMITIVE(writer_commit) {
+  PRIVILEGED;
   ARGS(ImageOutputStream, output, Blob, metadata_blob);
   // As writer_create. The allocations come before the header is written
   // (the error message of a verdict), so a failed call commits nothing.
@@ -183,6 +191,7 @@ PRIMITIVE(writer_commit) {
 }
 
 PRIMITIVE(writer_close) {
+  PRIVILEGED;
   ARGS(ImageOutputStream, output);
   delete output;
   output_proxy->clear_external_address();

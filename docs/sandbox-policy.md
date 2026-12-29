@@ -19,8 +19,12 @@ There are three kinds of policies:
 the old per-process privilege bit is gone. Only the system process gets the
 system policy. Launching programs (`snapshot.launch`), starting and
 killing flash containers (`programs_registry.spawn`, `kill`,
-`next_group_id`) and issuing messaging grants (`core.process_grant_send`)
-are `PRIVILEGED`.
+`next_group_id`), issuing messaging grants (`core.process_grant_send`),
+the flash registry's primitives (`flash_registry.*`, except the
+`region_*` ones a granted partition is used with) and writing images
+(`image.writer_create`, `writer_write`, `writer_commit`, `writer_close`,
+since 2026-12-30: they erase registry pages and commit images, flag bit 3
+included) are `PRIVILEGED`.
 
 ## Primitive gating
 
