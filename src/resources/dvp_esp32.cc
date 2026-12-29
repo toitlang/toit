@@ -1406,8 +1406,15 @@ void DvpResource::worker_loop() {
   }
   xSemaphoreGive(ready_sem_);
   if (err != ESP_OK) {
-    vTaskSuspend(null);
+#ifdef CONFIG_FREERTOS_UNICORE
+    // Self-deletion leaves the task's stack allocated until the idle task runs.
+    // On a single core the caller runs next, so let it delete this task and
+    // reclaim the stack immediately.
+    while (true) vTaskSuspend(null);
+#else
+    vTaskDelete(null);
     return;
+#endif
   }
 
   int active_slot = -1;
@@ -1492,7 +1499,14 @@ void DvpResource::worker_loop() {
   esp_intr_free(i2s_intr_handle_);
   i2s_intr_handle_ = null;
   xSemaphoreGive(stopped_sem_);
-  vTaskSuspend(null);
+#ifdef CONFIG_FREERTOS_UNICORE
+  // Self-deletion leaves the task's stack allocated until the idle task runs.
+  // On a single core the caller runs next, so let it delete this task and
+  // reclaim the stack immediately.
+  while (true) vTaskSuspend(null);
+#else
+  vTaskDelete(null);
+#endif
 }
 
 Object* DvpResource::start(Process* process) {
@@ -1538,7 +1552,10 @@ Object* DvpResource::start(Process* process) {
   xSemaphoreTake(ready_sem_, portMAX_DELAY);
   if (worker_init_err_ != ESP_OK) {
     esp_err_t err = worker_init_err_;
+#ifdef CONFIG_FREERTOS_UNICORE
+    // The worker has signaled and suspended itself; see worker_loop().
     vTaskDelete(worker_task_);
+#endif
     worker_task_ = null;
     stop();
     return Primitive::os_error(err, process);
@@ -1560,7 +1577,10 @@ void DvpResource::stop() {
       xQueueSend(hw_queue_, &stop_ev, portMAX_DELAY);
     }
     xSemaphoreTake(stopped_sem_, portMAX_DELAY);
+#ifdef CONFIG_FREERTOS_UNICORE
+    // The worker has signaled and suspended itself; see worker_loop().
     vTaskDelete(worker_task_);
+#endif
     worker_task_ = null;
   }
 
