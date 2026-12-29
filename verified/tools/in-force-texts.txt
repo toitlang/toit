@@ -1,0 +1,27 @@
+# The texts that verified/tools/stale_name_check.sh reads (paths from the
+# repository's root). Every sentence of these files is meant to be true for
+# the code of the same commit, except the parts of a document after the
+# heading "Historical: describes the collector before 2026-12-26; not in
+# force".
+#
+# A line `PATH pending BRANCH` names a file whose stale names BRANCH
+# removes: its hits are printed but do not fail the check. When BRANCH is
+# merged, drop the `pending` part in the same commit.
+docs/sandbox-guarantee.md
+docs/sandbox-todo.md
+verified/CONTRACTS.toml
+verified/TRUSTED.toml
+verified/core/TRUSTED.md
+verified/gc/TRUSTED.md
+verified/gc/GENERATIONAL.md
+verified/gc/SMALLHEAPS.md
+verified/gc/EVACUATE.md
+verified/gc/SWEEP.md
+verified/gc/GENSWEEP.md
+verified/gc/DEVICE-GEN.md
+verified/gc/DENSE.md
+verified/cxx/annotated/README.md
+verified/check.sh
+verified/CMakeLists.txt
+src/CMakeLists.txt pending gc/scavenger-fixes
+toolchains/idf/components/toit/Kconfig pending gc/scavenger-fixes

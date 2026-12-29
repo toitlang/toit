@@ -33,7 +33,8 @@
 #      contracts of verified/CONTRACTS.toml against both of their sides.
 #      The verifier's primitive table is the generator's output for
 #      src/primitive.h (verified/tools/prim_arity_check.sh).
-#      No Python in the repository (verified/tools/no_python_check.sh). The
+#      No Python in the repository (verified/tools/no_python_check.sh). No
+#      stale name in the in-force texts (verified/tools/stale_name_check.sh). The
 #      recorded verification epoch is the one of the sources
 #      (verified/verification-epoch.cmake).
 #   3. With --tests: the self-tests of the audit, the resource-margin
@@ -119,8 +120,8 @@ done
 
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
-BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python counter-access size-writers epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python stale-names counter-access size-writers epoch)
+TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test stale-names-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox32 sandbox-4k sandbox-off
                redteam3-heap redteam3-asm
@@ -583,6 +584,30 @@ sec_no_python() {
   fi
 }
 
+# The in-force texts (verified/tools/in-force-texts.txt) name no removed
+# function, job, option, knob, mode or harness (verified/tools/stale-names.txt)
+# except as removed or in a part marked historical, and claim no proof by an
+# exec entry point of verified/gc that nothing calls; every such name that
+# the last commit removed from the code is listed (STALE_NAMES_BASE, default
+# HEAD~1, against HEAD). A few seconds. It sees names, not meanings: it does
+# not replace the review of a "proved" sentence. Its self-test (a name next
+# to an unrelated "removed", a short name in a table cell, an unlisted
+# removal, ...) runs with --tests.
+sec_stale_names() {
+  section "Stale names in the in-force texts (verified/tools/stale_name_check.sh)"
+  if ! "$VERIFIED/tools/stale_name_check.sh" "$REPO"; then
+    fail "stale names or proof claims about uncalled code in the in-force texts (see above)"
+  fi
+  local base=${STALE_NAMES_BASE:-HEAD~1}
+  if git -C "$REPO" rev-parse -q --verify "$base^{commit}" > /dev/null 2>&1; then
+    if ! "$VERIFIED/tools/stale_name_check.sh" --removed "$base" HEAD "$REPO"; then
+      fail "names removed since $base are not in verified/tools/stale-names.txt (see above)"
+    fi
+  else
+    skip "stale names: no revision $base to compare with"
+  fi
+}
+
 # The heap quota's counters are written only by the functions the table
 # lists, and the functions between them and the heap jobs' steps are called
 # only from the listed functions (Clang's AST of every VM unit, host and
@@ -785,6 +810,13 @@ sec_proof_stress() {
   [ -n "${PROOF_STRESS_PARALLEL:-}" ] && args+=(--parallel "$PROOF_STRESS_PARALLEL")
   if ! "$VERIFIED/tools/proof_stress.sh" "${args[@]}"; then
     fail "proof stress run: a chosen function failed under some seed or name (see above)"
+  fi
+}
+
+sec_stale_names_self_test() {
+  section "Stale-name check self-test (verified/tools/stale_name_check.sh --self-test)"
+  if ! "$VERIFIED/tools/stale_name_check.sh" --self-test; then
+    fail "stale-name check self-test"
   fi
 }
 
