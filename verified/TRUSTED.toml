@@ -13,8 +13,7 @@
 # The license can be found in the file `LICENSE` in the top level
 # directory of this repository.
 
-# A justification tagged [after BRANCH] (here [after gc/scavenger-fixes] or
-# [after gc/sweep-fl-proof])
+# A justification tagged [after BRANCH] (here [after gc/scavenger-fixes])
 # describes the code without that branch and changes when it is merged
 # (docs/sandbox-guarantee.md section 2.8).
 #
@@ -1131,7 +1130,7 @@ file = "src/entry.rs"
 item = "derive"
 kind = "assume_new"
 count = 18
-justification = "The ghost state of derive's postcondition: the contexts' ghost fields (page starts, class bits, null id, mark and line word addresses), the heap description, the root and node values, and the permissions of the pages, the tables, the mark and line words, the node, new-top, and optional swept FreeRun output words (gc/TRUSTED.md section 10)."
+justification = "The ghost state of derive's postcondition: the contexts' ghost fields (page starts, class bits, null id, mark and line word addresses), the heap description, the root and node values, and the permissions of the pages, the tables, the mark and line words, the nodes and the new tops (E1-E5), and, for the sweeping entry, of the free-run output buffer's 3 * runs_cap words and the run-count word (E6: owned by the C++ for the call, distinct from each other and from every word of E1-E5; gc/TRUSTED.md section 10)."
 
 [[trusted]]
 crate = "gc"
@@ -1139,7 +1138,7 @@ file = "src/entry.rs"
 item = "derive"
 kind = "external_body"
 count = 1
-justification = "TRUSTED derivation point 1 of 2 (full collections: collect_inplace and collect_sweep; gc/TRUSTED.md section 10): the C++ caller (src/sandbox_gc.cc; Kconfig/CMake TOIT_SANDBOX_RUST_GC) hands over a heap satisfying entry::entry_ok, which is collect_ip's / collect_sw_fl's precondition: E1 the heap well formed (heap_ok, from_ok, the pages in address order), E2 the roots complete (sandbox_gc_roots), E3 each page's mark and line words (GcMetadata) and exclusive access to everything described for the call, E4 the finalizer nodes complete with their kinds, E5 the new-top table, E6 optional FreeRun output buffer; the contexts' executable fields are the arguments (postcondition). What the C++ does with the results is the assumption sandbox_gc_verdicts, after a sweep sandbox_gc_sweep_verdicts (CONTRACTS.toml). E6 and its two assume_new (the runs buffer and its count word) are backed by the glue's take(3*256) of its tables (src/sandbox_gc.cc, rust_gc_words), reviewed; the model-checker job that covered this glue (gc-rebuild) was removed on 2026-12-26. Only collect_inplace's result is proved to be a spec collection; collect_sw_fl's is proved memory-safe only (CONTRACTS.toml gc_equiv_trans (2)) [after gc/sweep-fl-proof]."
+justification = "TRUSTED derivation point 1 of 2 (full collections: collect_inplace and collect_sweep; gc/TRUSTED.md section 10): the C++ caller (src/sandbox_gc.cc; Kconfig/CMake TOIT_SANDBOX_RUST_GC) hands over a heap satisfying entry::entry_ok, which is collect_ip's / collect_sw_fl's precondition: E1 the heap well formed (heap_ok, from_ok, the pages in address order), E2 the roots complete (sandbox_gc_roots), E3 each page's mark and line words (GcMetadata) and exclusive access to everything described for the call, E4 the finalizer nodes complete with their kinds, E5 the new-top table, E6 optional FreeRun output buffer; the contexts' executable fields are the arguments (postcondition). What the C++ does with the results is the assumption sandbox_gc_verdicts, after a sweep sandbox_gc_sweep_verdicts (CONTRACTS.toml). E6 and its two assume_new (the runs buffer and its count word) are backed by the glue's take(3*256) of its tables (src/sandbox_gc.cc, rust_gc_words), reviewed; the model-checker job that covered this glue (gc-rebuild) was removed on 2026-12-26. collect_inplace's and collect_sw_fl's results are proved to be spec collections (CONTRACTS.toml gc_equiv_trans (1), (2))."
 
 [[trusted]]
 crate = "gc"

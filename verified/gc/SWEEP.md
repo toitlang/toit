@@ -5,7 +5,7 @@
 The commit of 2026-12-26 (ce4e03ced) replaced the sweep this document
 describes (`sweepst::collect_sw`: one-word fillers, no reuse until
 compaction) by `freelist::collect_sw_fl` (FreeListRegion headers and
-reusable FreeRuns), proved memory-safe only; what is proved, assumed and
+reusable FreeRuns). Since gc/sweep-fl-proof, `freelist::collect_sw_fl` is proved to be a spec collection (section 10 below); what is proved, assumed and
 UNPROVED for it is verified/gc/TRUSTED.md section 12 and
 docs/sandbox-guarantee.md section 2.8 (U1). For this document, per
 section:
@@ -13,16 +13,49 @@ section:
 - Section 8 (stage S2, the marker): still true; the marker
   (`itrace`/`mark`) is shared by the compacting collection and the
   current sweep and did not change.
-- Sections 3, 4 and 9.1 (the abstract statement and the proofs of
-  `collect_sw`, `swbridge::lemma_sw_spec`): the proofs still verify, but
-  no product path calls `collect_sw` (verified/THEOREMS.txt part 2); they
-  are the starting point of the plan U1.
+- Sections 3, 4 and 9.1: still verify; `swbridge::lemma_sw_spec` (section
+  3.2) now also covers the current sweep (section 10); no product path
+  calls `collect_sw`.
 - Sections 1, 2, 5, 6, 7 and 9.2 to 9.9 (measurements, design, plan, the
   trusted text, checks, the prototype's glue, tests, model-checker jobs
   and reviews):
   about removed code and jobs. **Section 6.1 (`sandbox_gc_sweep_verdicts`,
   clauses S1-S6) is not in force for any code**; the assumption of that
   name in verified/CONTRACTS.toml is a different text, for the new glue.
+
+## 10. The free-list sweep's proof (branch `gc/sweep-fl-proof`)
+
+On 2026-12-26 (commit ce4e03ced) the VM's sweeping entry
+`entry::collect_sweep` switched from `sweepst::collect_sw` (this
+document's sweep: one-word fillers) to `freelist::collect_sw_fl` (dead
+gaps of three words or more get a 3-word `FreeListRegion` header, tag 9;
+gaps of eight words or more are also recorded as reusable `FreeRun`s),
+whose ensures were numeric bounds only. This section records what restored
+the functional statement; section 6 is historical (see the status above);
+the proposals for the texts that name the sweep are in
+`opentoit-sandbox-artifacts/gc-sweep-fl-proof/TEXT-CHANGE.md`.
+
+- `collect_sw_fl` ensures `sweepst::sw_fl_done`: `sw_done_mbk` (section
+  3.1) with `swept` replaced by `freelist::rswept` (every page tiled up to
+  its new top by the survivors, one-word fillers and `FreeListRegion`s whose
+  words hold no survivor's), plus `hf.loc == h.loc && hf.addr == h.addr`
+  and the recorded runs `freelist::runs_swept` (each a dead gap of at least
+  8 words of one page below its new top, holding a `FreeListRegion` of its
+  length; the runs in (page, offset) order, so disjoint).
+- The statement reads only what both sweeps share, `sweep::swept_top`
+  (the new top, its sentinel, the survivors below it):
+  `sweepst::lemma_sweep_objs` now takes `sweep::tops_all`, which
+  `swept_all` and `rswept_all` both give. `swbridge::lemma_sw_spec`
+  requires `sw_done || sw_fl_done` (section 3.2's argument unchanged: the
+  bridge reads neither page predicate).
+- `sweepst::lemma_sw_fl_old`: right after a free-list sweep the swept
+  pages, taken as old pages, are `freelist::rtiled` and the runs satisfy
+  `freelist::runs_free` (no old object in a run) and `runs_regions`, for a
+  minor collection that promotes into them.
+- A `FreeListRegion` is not an object of the model: like the one-word
+  fillers, it is dead space below a page's top, described only by the
+  page-word predicate; `layout::lay` gives tags other than 0..8 no valid
+  layout, so no object of a model heap can carry tag 9 or 10.
 
 ## Historical: describes the collector before 2026-12-26; not in force
 
@@ -1705,37 +1738,3 @@ A1-A4 for this text; B1-B9 for the evacuation's, EVACUATE.md 9.11):
 - **A3 (scope list incomplete).** 6.2 items 7-13.
 - **A4** (S6's verify-mode double clear: review only): said in S6's tag.
 - 9.7's "what remains" for the model checker: done except `three/LP64`.
-
-## 10. The free-list sweep's proof (branch `gc/sweep-fl-proof`)
-
-On 2026-12-26 (commit ce4e03ced) the VM's sweeping entry
-`entry::collect_sweep` switched from `sweepst::collect_sw` (this
-document's sweep: one-word fillers) to `freelist::collect_sw_fl` (dead
-gaps of three words or more get a 3-word `FreeListRegion` header, tag 9;
-gaps of eight words or more are also recorded as reusable `FreeRun`s),
-whose ensures were numeric bounds only. This section records what restored
-the functional statement; nothing in section 6 (the trusted text) changed,
-and the proposals for the texts that name the sweep are in
-`opentoit-sandbox-artifacts/gc-sweep-fl-proof/TEXT-CHANGE.md`.
-
-- `collect_sw_fl` ensures `sweepst::sw_fl_done`: `sw_done_mbk` (section
-  3.1) with `swept` replaced by `freelist::rswept` (every page tiled up to
-  its new top by the survivors, one-word fillers and `FreeListRegion`s whose
-  words hold no survivor's), plus `hf.loc == h.loc && hf.addr == h.addr`
-  and the recorded runs `freelist::runs_swept` (each a dead gap of at least
-  8 words of one page below its new top, holding a `FreeListRegion` of its
-  length; the runs in (page, offset) order, so disjoint).
-- The statement reads only what both sweeps share, `sweep::swept_top`
-  (the new top, its sentinel, the survivors below it):
-  `sweepst::lemma_sweep_objs` now takes `sweep::tops_all`, which
-  `swept_all` and `rswept_all` both give. `swbridge::lemma_sw_spec`
-  requires `sw_done || sw_fl_done` (section 3.2's argument unchanged: the
-  bridge reads neither page predicate).
-- `sweepst::lemma_sw_fl_old`: right after a free-list sweep the swept
-  pages, taken as old pages, are `freelist::rtiled` and the runs satisfy
-  `freelist::runs_free` (no old object in a run) and `runs_regions`, for a
-  minor collection that promotes into them.
-- A `FreeListRegion` is not an object of the model: like the one-word
-  fillers, it is dead space below a page's top, described only by the
-  page-word predicate; `layout::lay` gives tags other than 0..8 no valid
-  layout, so no object of a model heap can carry tag 9 or 10.

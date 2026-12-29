@@ -118,8 +118,8 @@ option(TOIT_SANDBOX_RUST_GC "Link the proved in-place collector for sandboxed he
 # Hosts only, needs TOIT_SANDBOX_RUST_GC, default off: the proved collector's
 # FreeListRegion sweeping full collection (crate feature `sweep`,
 # src/sandbox_gc.cc's glue under TOIT_SANDBOX_RUST_GC_SWEEP), selected per
-# run with TOIT_SANDBOX_GC=rust-sweep or rust-sweep-all. Proved memory-safe
-# only [after gc/sweep-fl-proof]; what the glue does with its results is the assumption
+# run with TOIT_SANDBOX_GC=rust-sweep or rust-sweep-all. Proved to be a spec
+# collection (verified/CONTRACTS.toml gc_equiv_trans (2)); what the glue does with its results is the assumption
 # sandbox_gc_sweep_verdicts (verified/gc/TRUSTED.md section 12,
 # docs/sandbox-guarantee.md section 2.8); embedded builds ignore the option.
 option(TOIT_SANDBOX_RUST_GC_SWEEP "Hosts: link the proved collector's sweeping collection" OFF)

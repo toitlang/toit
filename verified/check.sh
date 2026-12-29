@@ -1280,10 +1280,10 @@ sandbox_ctests_modes() {
 # collector modes, as on the 64-bit host build with these options: the
 # default (the generational collector) and every collection of verified/gc
 # for every process with the verify mode (rust-minor-sweep-all: the
-# object-granular minor collection and the FreeListRegion sweeping full
-# collection, both proved memory-safe only
-# [after gc/scavenger-fixes] [after gc/sweep-fl-proof], and the compaction, proved to
-# be a spec collection; verified/CONTRACTS.toml gc_equiv_trans). The rust-gc tests and the other tests that set
+# object-granular minor collection, proved memory-safe only
+# [after gc/scavenger-fixes], and the FreeListRegion sweeping full
+# collection and the compaction, proved to be spec collections;
+# verified/CONTRACTS.toml gc_equiv_trans). The rust-gc tests and the other tests that set
 # TOIT_SANDBOX_GC themselves keep theirs. Environment: SANDBOX32_BUILD,
 # SANDBOX32_MODES (default "default rust-minor-sweep-all"), and those of
 # sandbox_ctests_modes.
