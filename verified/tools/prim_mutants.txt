@@ -56,3 +56,16 @@ put-float-byte-order	src/prims/blob.rs	prims::blob	bits as i64, false, Ghost(h0)
 byte-array-replace-source	src/prims/blob.rs	prims::blob	heap.content_copy(&dst.c, dst.start + index as usize, &src.c, src.start + from as usize, n);	heap.content_copy(&dst.c, dst.start + index as usize, &src.c, src.start, n);
 string-write-source	src/prims/blob.rs	prims::blob	heap.content_copy(&dst.c, dst.start + di as usize, &src.c, src.start + from as usize, n);	heap.content_copy(&dst.c, dst.start + di as usize, &src.c, src.start, n);
 mutable-blob-unshare-flag	src/prims/blob.rs	prims::blob	heap.set_field(cur, 1, true_w, Ghost(id), Ghost(true_v));	heap.set_field(cur, 1, new_ba, Ghost(id), Ghost(new_val));
+# crc and the UTF-8/UTF-16 primitives (prim_core_utf::utf_family_contract;
+# the deleted crc-table-length, crc-shift-count, blob-validation-convert-utf8,
+# utf16-capacity, utf16-to-8-byte-order, ...).
+crc-table-length	src/prims/blob.rs	prims::blob	if tb.len != 256 {	if tb.len < 256 {
+crc-step-shift	src/prims/blob.rs	prims::blob	checksum >> 8u64 }	checksum >> 4u64 }
+crc-width-bound	src/prims/blob.rs	prims::blob	|| width > 64 {	|| width > 63 {
+utf8-valid-surrogates	src/prims/blob.rs	prims::blob	if b1 < 0x80 || b1 > 0x9f	if b1 < 0x80 || b1 > 0xbf
+convert-to-string-unchecked	src/prims/blob.rs	prims::blob	if !is_valid_utf8_blob(heap, b, start as usize, n)	if false && !is_valid_utf8_blob(heap, b, start as usize, n)
+utf16-capacity	src/prims/blob.rs	prims::blob	u16_len += 2;	u16_len += 1;
+utf16-byte-order	src/prims/blob.rs	prims::blob	heap.content_set(&dst, pos, lo);	heap.content_set(&dst, pos, hi);
+utf16-short-write	src/prims/blob.rs	prims::blob	while k2 < 4	while k2 < 2
+utf16-to-8-byte-order	src/prims/blob.rs	prims::blob	let lo = blob_at(heap, &b, i * 2) as u32;	let lo = blob_at(heap, &b, i * 2 + 1) as u32;
+utf16-to-8-lead-byte	src/prims/blob.rs	prims::blob	(0xf0u32 | (cp >> 18u32)) as u8,	(0xe0u32 | (cp >> 18u32)) as u8,
