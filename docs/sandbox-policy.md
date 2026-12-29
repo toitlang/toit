@@ -1546,8 +1546,10 @@ certificate) with the id's 16 bytes zeroed. The image writer in the
 system process computes it while the image is written; the commit
 refuses another id, or relocation bits on the id's words, with
 `INVALID_IMAGE_ID` before anything is verified or written. `toit tool
-snapshot-to-image` writes that id into every image it builds (it differs
-between word sizes). So an untrusted image's author can't choose its id:
+snapshot-to-image --untrusted` writes that id (it differs between word
+sizes, so its UBJSON output gives every image its own "id"; without
+`--untrusted` the tool writes the id it always wrote, derived from the
+snapshot, and such an image can only be installed trusted). So an untrusted image's author can't choose its id:
 a grant or a namespace keyed by an id is bound to the image's bytes, and
 an image can't take the id of an application a configuration names.
 Images installed trusted and images in the firmware keep the id their

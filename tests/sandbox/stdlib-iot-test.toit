@@ -123,7 +123,7 @@ main args:
     compile-snapshot compiler "$dir/app.toit" snapshot --untrusted
     image := "$dir/app.image"
     res := run-process [
-      toit, "tool", "snapshot-to-image",
+      toit, "tool", "snapshot-to-image", "--untrusted",
       "--format=binary", "-m$bits",
       "--assets=$assets-path",
       "-o", image, snapshot,

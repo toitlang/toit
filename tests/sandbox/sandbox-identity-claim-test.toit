@@ -177,7 +177,7 @@ build-image toit/string compiler/string dir/string name/string source/string bit
   snapshot := "$dir/$(name).snapshot"
   compile-snapshot compiler "$dir/$(name).toit" snapshot --untrusted
   image := "$dir/$(name).image"
-  command := [toit, "tool", "snapshot-to-image", "--format=binary", "-m$bits", "-o", image]
+  command := [toit, "tool", "snapshot-to-image", "--untrusted", "--format=binary", "-m$bits", "-o", image]
   if assets: command += ["--assets", assets]
   result := run-process command + [snapshot]
   if result.exit-code != 0: throw "snapshot-to-image failed: $result.output"

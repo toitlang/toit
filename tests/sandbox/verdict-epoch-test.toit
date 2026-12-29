@@ -204,7 +204,7 @@ build-image toit/string compiler/string dir/string name/string bits/int --certif
   snapshot := "$dir/$(name).snapshot"
   compile-snapshot compiler "$dir/$(name).toit" snapshot --untrusted
   image := "$dir/$(name).image"
-  command := [toit, "tool", "snapshot-to-image", "--format=binary", "-m$bits", "-o", image, snapshot]
+  command := [toit, "tool", "snapshot-to-image", "--untrusted", "--format=binary", "-m$bits", "-o", image, snapshot]
   if not certificate: command.add "--no-certificate"
   result := run-process command
   if result.exit-code != 0: throw "snapshot-to-image failed: $result.output"
