@@ -120,6 +120,12 @@ main:
   // Runs everything once, so that globals are initialized.
   (M).set 1
   sleep --ms=1
+  finalized := false
+  add-finalizer (List 1):: finalized = true
+  while not finalized:
+    fill
+    ballast = null
+    yield
 
   test "unlock": | a b | test-unlock a b
   test "wake": | a b | test-wake a b
