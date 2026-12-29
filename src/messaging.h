@@ -15,6 +15,8 @@
 
 #pragma once
 
+#include <limits.h>
+
 #include "top.h"
 #include "objects.h"
 #include "heap.h"

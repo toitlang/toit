@@ -5,6 +5,7 @@
 import .gold-tester
 
 import expect show *
+import host.directory
 import host.file
 
 main args:
@@ -25,6 +26,19 @@ test tester/GoldTester:
   expect (with-sdk.contains "Package: Toit SDK")
   expect (with-sdk.contains "Upstream-Name: Toit SDK")
   expect (with-sdk.contains "Files: third_party/dragonbox/*")
+
+  // The path of a local package can be absolute.
+  absolute := "$tester.working-dir/absolute"
+  directory.mkdir --recursive "$absolute/src"
+  file.write-contents --path="$absolute/package.yaml" "name: absolute-package\n"
+  file.write-contents --path="$absolute/LICENSE" "The license of the absolute package.\n"
+  tester.run [
+    ["pkg", "install", "--local", absolute],
+    ["pkg", "licenses", "--no-include-sdk", "--ignore-license-policy", "--output=THIRD_PARTY_LICENSES"],
+  ]
+  with-absolute := (file.read-contents "$tester.working-dir/THIRD_PARTY_LICENSES").to-string
+  expect (with-absolute.contains "The license of the absolute package.")
+  tester.run [["pkg", "uninstall", "absolute-package"]]
 
   tester.gold "20-missing-license" [
     ["pkg", "install", "missing"],
