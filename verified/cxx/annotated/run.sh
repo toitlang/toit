@@ -3544,6 +3544,18 @@ mutant task-has-messages-mailbox decoder/message_decoder.render src/primitive_co
 mutant decoder-clear-main-arguments decoder/message_decoder.render src/process.h "No matching|Cannot prove" "$DEC_OPTS" \
   "void clear_main_arguments()@@main_arguments_ = null;" "spawn_arguments_ = null;"
 entry decoder               pass "" decoder/message_decoder.gen.c -allow_dead_code -prover z3v4.5
+# The memory left to a new owner (model/disown.render, branch
+# core/shared-bytes): a disowned array or string that keeps its address, or
+# its length.
+entry disown                pass "" model/disown.gen.c -prover z3v4.5
+mutant disown-array-address model/disown.render src/objects.h 'No matching|Cannot prove|leaks' "-prover z3v4.5" \
+  'as a neutered one. Does not touch the accounting.@@_set_external_address(null);' ''
+mutant disown-array-length model/disown.render src/objects.h 'No matching|Cannot prove|leaks' "-prover z3v4.5" \
+  'as a neutered one. Does not touch the accounting.@@_set_external_length(0);' ''
+mutant disown-string-address model/disown.render src/objects.h 'No matching|Cannot prove|leaks' "-prover z3v4.5" \
+  "the program can't reach. Does not touch the accounting.@@_set_external_address(null);" ''
+mutant disown-string-length model/disown.render src/objects.h 'No matching|Cannot prove|leaks' "-prover z3v4.5" \
+  "the program can't reach. Does not touch the accounting.@@_set_external_length(0);" ''
 # The contracts of the decoder's fixed-width readers that no other mutant
 # changes (mutation-check.sh's inventory): read_uint32's room check one
 # byte too large (a read past the input); decode_double without its
@@ -3667,7 +3679,14 @@ mutant receive-give-back-bound decoder/message_decoder.render src/messaging.cc "
 # it clear), and `false` after the failure path: not provable (it was until
 # the new objects left the heap there).
 mutant receive-finalizer-kept decoder/message_decoder.render src/messaging.cc "active_flag|bitand" "$DEC_OPTS" \
-  "MessageDecoder::remove_disposing_finalizers()@@externals_[i]->clear_has_active_finalizer();" "HeapObject* kept = externals_[i];"
+  "MessageDecoder::remove_disposing_finalizers()@@object->clear_has_active_finalizer();" ""
+# A dead object that still claims its block (branch core/shared-bytes): the
+# retry makes a second object over it, and the heap has two owners of the
+# block until the next collection.
+mutant receive-dead-array-owns decoder/message_decoder.render src/messaging.cc "Cannot prove dummy|disowned" "$DEC_OPTS" \
+  "MessageDecoder::remove_disposing_finalizers()@@ByteArray::cast(object)->disown_external_memory();" ""
+mutant receive-dead-string-owns decoder/message_decoder.render src/messaging.cc "Cannot prove dummy|disowned" "$DEC_OPTS" \
+  "MessageDecoder::remove_disposing_finalizers()@@String::cast(object)->disown_external_memory();" ""
 mutant receive-failure-live decoder/message_decoder.render src/primitive_core.cc "Cannot prove false" "$DEC_OPTS" \
   "own live data leaves no room@@decoder.remove_disposing_finalizers();" "decoder.remove_disposing_finalizers();\n      //@ assert false;\n      decoder.success();"
 # A dropped message freed without its blocks (a leak): the message is

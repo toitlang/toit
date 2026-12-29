@@ -77,6 +77,7 @@
 #include "../model/byte_array_ownership.gen.h"
 #include "../model/message_format.h"
 #include "external_blocks.h"
+#include "../model/disown.gen.h"
 #include "../model/retry.h"
 //@ #include "../model/arith.gh"
 //@ #include "../model/truncate.gh"
@@ -914,32 +915,86 @@ lemma void some_in_remove(list<option<void *> > os, list<void *> xs, void *o)
   }
 }
 
-// An object taken out of the heap, whose finalizer bit is clear: its
-// content's bytes and the lent block are the message's block again; the
-// rest of it is garbage.
-lemma void lent_back(void *o, void *p, int l, bool str, list<void *> objs, fixpoint(void *, oinfo) H, uword hw)
-  requires header(o, hw) &*& active_flag(hw) == false &*& lent_in(objs, H, lent_obj(o, p, l, str)) == true &*& lends_block(o, p, l, str) &*&
+// An object taken out of the heap as a heap of its own (blobs refer to no
+// object), for the test of its tag; and back.
+lemma void solo_heap(void *o, list<void *> old, list<void *> objs, fixpoint(void *, oinfo) H)
+  requires heap(old, H) &*& heap_obj(objs, H)(o) &*& (has_tag(H, o, STRING_TAG) || has_tag(H, o, BYTE_ARRAY_TAG)) == true;
+  ensures heap(cons(o, nil), H) &*& foreach(old, heap_obj(old, H)) &*& distinct(old) == true &*& o_words(H(o)) == nil;
+{
+  open heap(old, H);
+  open heap_obj(objs, H)(o);
+  open body(o, ?tag2, ?len, ?aux, ?number, ?words);
+  close [body_share(H, o)]body(o, tag2, len, aux, number, words);
+  close heap_obj(cons(o, nil), H)(o);
+  close foreach(nil, heap_obj(cons(o, nil), H));
+  close foreach(cons(o, nil), heap_obj(cons(o, nil), H));
+  close heap(cons(o, nil), H);
+}
+
+lemma void solo_back(void *o, list<void *> old, fixpoint(void *, oinfo) H)
+  requires heap(cons(o, nil), H) &*& foreach(old, heap_obj(old, H)) &*& distinct(old) == true;
+  ensures heap(old, H) &*& heap_obj(cons(o, nil), H)(o);
+{
+  open heap(cons(o, nil), H);
+  open foreach(cons(o, nil), _);
+  open foreach(nil, _);
+  close heap(old, H);
+}
+
+// The words of a lent object, taken out of the heap, that say where its
+// content is, and its content's bytes (disown_external_memory writes the
+// first and leaves the second).
+predicate lent_words(void *o, bool str) =
+  addr_ok(o) == true &*&
+  (str ?
+     half_word((uint8 *)raw(o) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, _) &*&
+     uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_LENGTH_WORD, _) &*& uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, _)
+   :
+     uintptr(raw(o) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, _) &*& uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, _));
+// The same words of an object that claims no memory: empty, at address 0. The
+// collectors and the core find such an object in the pages until the next
+// collection, when the block may already have a new object.
+predicate disowned(void *o, bool str) =
+  addr_ok(o) == true &*&
+  (str ?
+     half_word((uint8 *)raw(o) + LAYOUT_STRING_INTERNAL_LENGTH_BYTE, String_SENTINEL) &*&
+     uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_LENGTH_WORD, 0) &*& uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, 0)
+   :
+     uintptr(raw(o) + LAYOUT_BYTE_ARRAY_LENGTH_WORD, UINTPTR_MAX) &*& uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, 0));
+predicate lent_bytes(uint8 *p, int l, bool str) =
+  uchars(p, l, _) &*& (str ? u_character(p + l, 0) : true);
+
+lemma void lent_open(void *o, void *p, int l, bool str, list<void *> objs, fixpoint(void *, oinfo) H)
+  requires lent_in(objs, H, lent_obj(o, p, l, str)) == true &*&
            [body_share(H, o)]body(o, header_tag2(o_hw(H(o))), o_len(H(o)), o_aux(H(o)), o_number(H(o)), o_words(H(o)));
-  ensures msg_block(p, l, str);
+  ensures lent_words(o, str) &*& lent_bytes(p, l, str);
 {
   open body(o, _, _, _, _, _);
   if (str) {
     open string_body(o, _, _);
     assert uintptr(raw(o) + LAYOUT_STRING_EXTERNAL_ADDRESS_WORD, ?ea);
     open external_bytes(ea, l);
+    leak half_word((uint8 *)raw(o) + LAYOUT_STRING_HASH_CODE_BYTE, _);
   } else {
     open byte_array_body(o, _, _);
     assert uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_ADDRESS_WORD, ?ea);
     assert uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_TAG_WORD, ?et);
     if (et == RawByteTag) open external_bytes(ea, l); else close uchars(p, 0, nil);  // No block: no bytes.
+    leak uintptr(raw(o) + LAYOUT_BYTE_ARRAY_EXTERNAL_TAG_WORD, _);
   }
+  close lent_words(o, str);
+  close lent_bytes(p, l, str);
+}
+
+// That object, disowned and without its finalizer bit: the bytes and the lent
+// block are the message's block again; the rest of it is garbage.
+lemma void lent_back(void *o, void *p, int l, bool str, uword hw)
+  requires header(o, hw) &*& active_flag(hw) == false &*& lends_block(o, p, l, str) &*& disowned(o, str) &*& lent_bytes(p, l, str);
+  ensures msg_block(p, l, str);
+{
+  open lent_bytes(p, l, str);
   block_given_back(o, p, l, str);
-  leak header(o, hw);
-  if (str) {
-    leak half_word(_, _) &*& half_word(_, _) &*& uintptr(_, _) &*& uintptr(_, _);
-  } else {
-    leak uintptr(_, _) &*& uintptr(_, _) &*& uintptr(_, _);
-  }
+  leak header(o, hw) &*& disowned(o, str);
 }
 @*/
 
@@ -2486,7 +2541,7 @@ void MessageDecoder::remove_disposing_finalizers()
   for (unsigned i = 0; i < externals_count(); i++)
   /*@ invariant self->externals_count_ |-> k &*& pointers(self->externals_, k, ws) &*& 0 <= i &*& i <= k &*&
                 msg_blocks(take(i, ps), take(i, lens), take(i, ks)) &*& lent(old, cur, drop(i, take(k, ps)), drop(i, take(k, lens)), drop(i, take(k, ks)), drop(i, take(k, es)), drop(i, take(k, ls))) &*&
-                foreach(?garbage, heap_obj(objs, H)) &*& forall(drop(i, take(k, es)), (some_in)(garbage)) == true; @*/
+                heap(old, H) &*& foreach(?garbage, heap_obj(objs, H)) &*& forall(drop(i, take(k, es)), (some_in)(garbage)) == true; @*/
   {
     //@ lent_head(ps, lens, ks, es, ls, i, k);
     //@ open lent(old, cur, drop(i, take(k, ps)), _, _, drop(i, take(k, es)), drop(i, take(k, ls)));
@@ -2497,14 +2552,31 @@ void MessageDecoder::remove_disposing_finalizers()
     //@ switch (nth(i, es)) { case none: case some(x): }
     //@ foreach_remove(o, garbage);
     //@ some_in_remove(drop(i + 1, take(k, es)), garbage, o);
-    //@ open heap_obj(objs, H)(o);
+    HeapObject* object = externals_[i];
+    //@ forall_mem(lent_obj(o, nth(i, ps), nth(i, lens), nth(i, ks)), cur, (lent_in)(objs, H));
+    //@ bool str = nth(i, ks);
+    //@ solo_heap(o, old, objs, H);
+    if (is_byte_array(object)) {
+      //@ solo_back(o, old, H);
+      //@ open heap_obj(cons(o, nil), H)(o);
+      //@ lent_open(o, nth(i, ps), nth(i, lens), str, objs, H);
+      //@ open lent_words(o, str);
+      ByteArray::cast(object)->disown_external_memory();
+      //@ close disowned(o, str);
+    } else {
+      //@ solo_back(o, old, H);
+      //@ open heap_obj(cons(o, nil), H)(o);
+      //@ lent_open(o, nth(i, ps), nth(i, lens), str, objs, H);
+      //@ open lent_words(o, str);
+      String::cast(object)->disown_external_memory();
+      //@ close disowned(o, str);
+    }
     //@ open header(o, ?hw);
     //@ close header(o, hw);
-    externals_[i]->clear_has_active_finalizer();
+    object->clear_has_active_finalizer();
     //@ cleared_flag(hw);
-    //@ forall_mem(lent_obj(o, nth(i, ps), nth(i, lens), nth(i, ks)), cur, (lent_in)(objs, H));
     //@ assert header(o, ?hw2);
-    //@ lent_back(o, nth(i, ps), nth(i, lens), nth(i, ks), objs, H, hw2);
+    //@ lent_back(o, nth(i, ps), nth(i, lens), str, hw2);
     //@ msg_blocks_snoc(take(i, ps), nth(i, ps));
     //@ take_snoc(ps, i);
     //@ take_snoc(lens, i);

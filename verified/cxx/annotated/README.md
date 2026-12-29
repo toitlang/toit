@@ -2666,7 +2666,8 @@ against its length; ownership is never created, only moved), MessageDecoder::dea
 frees each block of the table once, and a decoder for a
 process holds it out (`dec_out`) until register_external records the
 token or mark_allocation_failed takes it back (`dec_af`).
-remove_disposing_finalizers clears every lent object's finalizer bit,
+remove_disposing_finalizers disowns every lent object (length 0, address 0:
+`disown_external_memory`, model/disown.render) and clears its finalizer bit,
 takes the objects the decode made out of the heap and turns every token
 and its object's bytes back into the block (`block_given_back`), and gives
 the whole message back (`dec_back`) with the heap of before the decode
@@ -2692,7 +2693,14 @@ path after it was void (found by the review of the branch). Now the setter
 is rendered and proved (it writes the header only), and
 remove_disposing_finalizers ends with `heap(old, H)`: the objects the
 decode made have left the heap, as garbage nobody owns, and their bytes are
-the blocks again. What makes that sound is part of the proof:
+the blocks again. (Since 2026-12-24, branch core/shared-bytes, the C++ also
+empties those objects: the collectors and the verified core's heap model see
+every object of the young pages, reachable or not, and a retry made a second
+object over each block. `lent_back` asks for the words of a disowned object;
+mutants receive-dead-array-owns and receive-dead-string-owns; the two
+setters are rendered and proved in model/disown.render, mutants disown-*.)
+What makes the
+removal sound is part of the proof:
 * no object of before the decode refers to one of the new ones: the old
   objects refer to old ones only (`heap_closed`, taken before the decode),
   and the decode writes none of them (`grows` keeps their words;
@@ -2943,7 +2951,7 @@ array, or an allocation of the decoder, failed), each part proved:
 * The externals the message carries are neither freed nor adopted: each
   block the decode took was lent to the external string or byte array
   allocated over it (`lends_block`: its VM finalizer would free it);
-  remove_disposing_finalizers clears that object's finalizer bit and takes
+  remove_disposing_finalizers empties that object, clears its finalizer bit and takes
   the object out of the heap, which
   gives the block back to the message; the block whose allocation failed
   is the decoder's again, the blocks after it were never taken. The
