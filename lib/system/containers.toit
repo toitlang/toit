@@ -140,6 +140,101 @@ uninstall id/uuid.Uuid -> none:
 notify-background-state-changed new-state/bool -> none:
   _client_.notify-background-state-changed new-state
 
+/**
+The identity of the running container with the group id $gid, or null if
+  no container with that group id runs.
+
+A service provider learns the group id of every request from the VM (the
+  `--gid` of $ServiceHandler.handle), which the sender can't choose. A
+  group id is a counter of the current boot, handed out in load order: it
+  names a different container after every reboot, so nothing that outlives
+  the boot (stored data, grants in a configuration) may be keyed by it.
+  This function maps it, through the system process, to the container's
+  image, which stays the same across reboots. Group ids are not reused
+  while the device runs, so the answer for a $gid never changes during a
+  boot (see $ContainerIdentityCache).
+
+Only trusted callers may ask: the system process refuses sandboxed ones
+  with PERMISSION_DENIED.
+*/
+identity-of gid/int -> ContainerIdentity?:
+  result := _client_.container-identity gid
+  if result == null: return null
+  return ContainerIdentity
+      --id=(uuid.Uuid result[0])
+      --stamp=result[1]
+
+/**
+The identity of a container: the $id of its image, which stays the same
+  across reboots, and the $stamp of the installed copy of the image.
+
+The $id comes from the image's header. It is derived from the program and
+  its assets when the image is built, but an image's author can write any
+  id into the header, and the system process only makes sure that no two
+  installed images share an id (a commit of an image with the id of an
+  installed one is refused with ALREADY_INSTALLED). After an image is
+  uninstalled, an image with the same id can be installed again.
+
+The $stamp tells two installations of an id apart: it is the first 16
+  bytes of the SHA-256 of the image's allocation in flash (its header,
+  which holds the id and the flags, and its program, relocated to its
+  place in flash). It is the same across reboots and differs when the
+  image is uninstalled and an image with the same id is installed in its
+  place (unless the new one is the same bytes at the same place in
+  flash). Images that are part of the firmware have the stamp
+  $FIRMWARE-STAMP.
+*/
+class ContainerIdentity:
+  static FIRMWARE-STAMP ::= ByteArray 16
+
+  id/uuid.Uuid
+  stamp/ByteArray
+
+  constructor --.id --.stamp:
+
+  operator == other -> bool:
+    return other is ContainerIdentity and id == other.id and stamp == other.stamp
+
+  hash-code -> int:
+    return id.hash-code
+
+  stringify -> string:
+    return "$id"
+
+/**
+A bounded cache of $identity-of answers for a service provider.
+
+Caching is sound because a group id is not reused during a boot and the
+  image of a container never changes. Negative answers (no such running
+  container) are not cached. Holds at most $capacity entries (a few
+  hundred bytes for the default); the oldest is dropped first.
+*/
+class ContainerIdentityCache:
+  capacity/int
+  lookup_/Lambda
+  entries_/Map ::= {:}  // Map<int, ContainerIdentity>, oldest first.
+
+  /**
+  Creates a cache; $lookup maps a group id to a $ContainerIdentity or null
+    (default: $identity-of). Tests give a lookup of their own.
+  */
+  constructor --.capacity/int=8 --lookup/Lambda?=null:
+    lookup_ = lookup or (:: | gid/int | identity-of gid)
+
+  /**
+  The identity of the container of $gid; throws PERMISSION_DENIED if no
+    container with that group id runs.
+  */
+  get gid/int -> ContainerIdentity:
+    entries_.get gid --if-present=: return it
+    identity := lookup_.call gid
+    if identity is not ContainerIdentity: throw "PERMISSION_DENIED"
+    if entries_.size >= capacity:
+      oldest := entries_.first
+      entries_.remove oldest
+    entries_[gid] = identity
+    return identity
+
 class ContainerImage:
   id/uuid.Uuid
   name/string?

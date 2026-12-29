@@ -9,9 +9,11 @@ Capability-scoped persistent key-value storage service for sandboxed
 A sandboxed container cannot use `system.storage` directly because its
   namespaces are global to the device. This service is provided by a
   trusted container (`services/sandbox_storage/`) that scopes every key
-  and quota to the caller's container identity (`--gid`, mapped to a
-  persistent container namespace by the provider) and enforces per-container
-  byte and key quotas.
+  and quota to the identity of the caller's image (the provider maps the
+  VM-reported `--gid` of a call to the image through the system process;
+  see `ContainerIdentity` in the system.containers library) and enforces
+  per-image byte and key quotas. Containers of the same installed image
+  share their storage.
 */
 
 import system.services show ServiceSelector ServiceClient

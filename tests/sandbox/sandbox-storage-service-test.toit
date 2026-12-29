@@ -4,20 +4,28 @@
 
 /**
 Tests the capability-scoped sandbox_storage service (T3.2 Part B):
-  1. Persistence across untrusted container restarts (and new gids mapped
-     to the same logical container namespace).
+  1. Persistence across untrusted container restarts (a new gid of a
+     container of the same image identity finds its namespace).
   2. Strict cross-container namespace isolation between untrusted
      containers A and B.
   3. Per-container byte, key-count, key-size, and value-size quota
      enforcement, accurate accounting on overwrite/remove/clear.
   4. Rejection of malformed RPC arguments from untrusted callers.
+  5. A sandbox may not map group ids to image identities.
+
+All containers run from this test's image, so the identities (the image id
+  and stamp the provider gets from the system process in production, see
+  sandbox-storage-identity-test.toit) are given by a lookup of the test: one
+  per started container, by its group id.
 */
 
 import expect show *
 import storage.sandbox as sandbox-storage
 import system.api.sandbox-storage show SandboxStorageService SandboxStorageClient
 import system.containers
-import ...services.sandbox_storage.storage_service show SandboxStorageProvider MemoryStorageBacking StorageQuota
+import system.api.containers show ContainerService
+import uuid
+import ...services.sandbox_storage.storage_service show SandboxStorageProvider MemoryStorageBacking StorageQuota Namespace_
 
 ROLE-KEY ::= "role"
 
@@ -34,54 +42,63 @@ main arguments:
       run-c-quota
     else if role == "d-malformed":
       run-d-malformed
+    else if role == "e-identity":
+      run-e-identity
     else:
       throw "unknown role: $role"
     return
 
   run-driver
 
+// The identity of a fake image $name (a stamp of zeros).
+identity-of-app name/string -> containers.ContainerIdentity:
+  return containers.ContainerIdentity
+      --id=(uuid.Uuid.uuid5 "sandbox-storage-service-test" name)
+      --stamp=(ByteArray 16)
+
 run-driver -> none:
   backing := MemoryStorageBacking
-  // Map container gids to logical namespaces as each container starts.
-  active-namespace := "app-a"
+  // The identity of each started container, by its group id. A container
+  // may call before $containers.start returned its group id: the lookup
+  // waits for it.
+  identities := {:}
+  lookup := :: | gid/int |
+    deadline := Time.monotonic-us + 5_000_000
+    while not identities.contains gid and Time.monotonic-us < deadline: sleep --ms=5
+    identities.get gid
   provider := SandboxStorageProvider
       --backing=backing
       --default-quota=(StorageQuota)
-      --namespace-lookup=(:: | gid | active-namespace)
-  provider.set-quota "app-c" (StorageQuota --max-bytes=128 --max-keys=2 --max-key-bytes=16 --max-value-bytes=64)
+      --identity-lookup=lookup
+  provider.set-quota (identity-of-app "app-c").stringify (StorageQuota --max-bytes=128 --max-keys=2 --max-key-bytes=16 --max-value-bytes=64)
   provider.install
   try:
     image := containers.current
     services := [SandboxStorageService.SELECTOR.uuid]
+    start := : | role/string app/string |
+      c := containers.start image {ROLE-KEY: role} --untrusted --services=services
+      identities[c.gid] = identity-of-app app
+      expect-equals 0 c.wait
 
     // 1. Container A writes state, then exits cleanly.
-    active-namespace = "app-a"
-    c1 := containers.start image {ROLE-KEY: "a-write"} --untrusted --services=services
-    expect-equals 0 c1.wait
-
-    // 2. Container B starts with a separate namespace: must NOT see A's keys.
-    active-namespace = "app-b"
-    c2 := containers.start image {ROLE-KEY: "b-isolated"} --untrusted --services=services
-    expect-equals 0 c2.wait
-
-    // 3. Container A restarts (brand new gid, same logical namespace):
-    //    must read back its persisted data untouched by B!
-    active-namespace = "app-a"
-    c3 := containers.start image {ROLE-KEY: "a-read"} --untrusted --services=services
-    expect-equals 0 c3.wait
-
+    start.call "a-write" "app-a"
+    // 2. Container B has another identity: must NOT see A's keys.
+    start.call "b-isolated" "app-b"
+    // 3. Container A restarts (a new gid, the same identity): must read
+    //    back its persisted data untouched by B.
+    start.call "a-read" "app-a"
     // 4. Container C exercises tight byte, key, key-length, and value-length quotas.
-    active-namespace = "app-c"
-    c4 := containers.start image {ROLE-KEY: "c-quota"} --untrusted --services=services
-    expect-equals 0 c4.wait
-
+    start.call "c-quota" "app-c"
     // 5. Container D sends malformed RPC arguments; provider rejects cleanly and stays alive.
-    active-namespace = "app-d"
-    c5 := containers.start image {ROLE-KEY: "d-malformed"} --untrusted --services=services
-    expect-equals 0 c5.wait
+    start.call "d-malformed" "app-d"
+    // 6. A sandbox that may use the container service can't map group ids
+    //    to identities.
+    c := containers.start image {ROLE-KEY: "e-identity"} --untrusted
+        --services=[ContainerService.SELECTOR.uuid]
+    expect-equals 0 c.wait
 
     // Verify backing store still holds A's data intact after all runs.
-    a-entries := backing.load "app-a"
+    a-entries := (Namespace_.decode (backing.load (identity-of-app "app-a").stringify)).entries
     expect (a-entries.contains "counter")
     expect (a-entries.contains "blob")
     print "sandbox storage service ok"
@@ -192,3 +209,9 @@ run-d-malformed -> none:
     expect-equals #[7] (client.get "ok")
   finally:
     client.close
+
+run-e-identity -> none:
+  // The container service doesn't serve sandboxes (it isn't discovered);
+  // its handler would refuse the call too.
+  exception := catch: containers.identity-of 1
+  expect (exception == "Cannot find service" or exception == "PERMISSION_DENIED")

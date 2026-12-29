@@ -19,6 +19,7 @@ import monitor
 
 import encoding.base64
 import encoding.tison
+import crypto.sha256 show Sha256
 
 import system
 import system.assets
@@ -277,6 +278,14 @@ abstract class ContainerImage:
   untrusted -> bool:
     return flags & ContainerService.FLAG-UNTRUSTED != 0
 
+  /**
+  The install stamp of this image (see `ContainerIdentity` in the
+    system.containers library): images that are part of the firmware have
+    the all-zero stamp.
+  */
+  stamp -> ByteArray:
+    return system-containers.ContainerIdentity.FIRMWARE-STAMP
+
   default-arguments -> any:
     // TODO(kasper): For now, the default arguments passed
     // to a container on start is an empty list. We could
@@ -289,9 +298,38 @@ abstract class ContainerImage:
 
 class ContainerImageFlash extends ContainerImage:
   allocation_/FlashAllocation? := ?
+  // Whether the image is part of the firmware (bundled), not installed in
+  // the flash registry.
+  bundled_/bool
+  stamp_/ByteArray? := null
 
-  constructor manager/ContainerManager .allocation_:
+  constructor manager/ContainerManager .allocation_ --bundled/bool=false:
+    bundled_ = bundled
     super manager
+
+  /**
+  The first 16 bytes of the SHA-256 of the image's id, the offset of its
+    allocation in the flash registry and its program pages (relocated to
+    that offset), computed once per boot. The rest of the header (flags,
+    verdict, epoch, checksum), the assets and the certificate block that
+    may follow the program are left out, so that the stamp doesn't change
+    when the firmware records something in the header.
+  */
+  stamp -> ByteArray:
+    if bundled_: return super
+    if not stamp_:
+      offset := allocation_.offset
+      bytes := container-allocation-bytes_ offset
+      pages := LITTLE-ENDIAN.uint16 bytes FLASH-ALLOCATION-HEADER-SIZE-OFFSET
+      end := min bytes.size (pages * FLASH-REGISTRY-PAGE-SIZE)
+      where := ByteArray 4
+      LITTLE-ENDIAN.put-uint32 where 0 offset
+      sha := Sha256
+      sha.add allocation_.id.to-byte-array
+      sha.add where
+      sha.add bytes FLASH-ALLOCATION-HEADER-SIZE end
+      stamp_ = sha.get[..16]
+    return stamp_
 
   id -> uuid.Uuid:
     return allocation_.id
@@ -358,13 +396,19 @@ abstract class ContainerServiceProvider extends ServiceProvider
       return send-container-event --gid=gid
           system-containers.Container.EVENT-BACKGROUND-STATE-CHANGE
           arguments
+    if index == ContainerService.CONTAINER-IDENTITY-INDEX:
+      // Sandboxes may not map group ids to images.
+      if SystemServiceManager.is-untrusted_ ((pid --client=client) or -1): throw "PERMISSION_DENIED"
+      if arguments is not int: throw "WRONG_OBJECT_TYPE"
+      return container-identity arguments
     unreachable
 
   abstract image-registry -> FlashRegistry
   abstract images -> List
-  abstract add-flash-image allocation/FlashAllocation -> ContainerImage
+  abstract add-flash-image allocation/FlashAllocation --bundled/bool=false -> ContainerImage
   abstract lookup-image id/uuid.Uuid -> ContainerImage?
   abstract send-container-event --gid/int event-kind/int event-value/any -> none
+  abstract container-identity gid/int -> List?
 
   list-images -> List:
     names := {:}
@@ -434,6 +478,14 @@ abstract class ContainerServiceProvider extends ServiceProvider
     // The commit verified an untrusted image with its shipped certificate
     // and erased the certificate block: its pages are free again.
     image-registry.release-tail allocation writer.reserved-size
+    // An image id names one installed image: services key stored data and
+    // grants by it (see `ContainerIdentity` in the system.containers
+    // library). An image's author can write any id into its header, so an
+    // image with the id of an installed one (or of one in the firmware) is
+    // refused instead of shadowing it.
+    if lookup-image allocation.id:
+      image-registry.free allocation
+      throw "ALREADY_INSTALLED"
     image := add-flash-image allocation
     return image.id
 
@@ -465,6 +517,12 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
 
     image-registry.do: | allocation/FlashAllocation |
       if allocation.type != FLASH-ALLOCATION-TYPE-PROGRAM: continue.do
+      // Two installed images with the same id (installed by a firmware that
+      // didn't refuse it, see $image-writer-commit): only the first one
+      // found is known, so an id names one image.
+      if images_.contains allocation.id:
+        catch: print_ "[containers: ignoring a second image with id $allocation.id]"
+        continue.do
       add-flash-image allocation
 
     // Run through the bundled images in the VM, but skip the
@@ -474,7 +532,7 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     bundled := container-bundled-images_
     for i := 2; i < bundled.size; i += 2:
       allocation := FlashAllocation bundled[i]
-      if not images_.contains allocation.id: add-flash-image allocation
+      if not images_.contains allocation.id: add-flash-image allocation --bundled
 
   system-image -> ContainerImage:
     return system-image_
@@ -498,8 +556,8 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
   lookup-container id/int -> Container?:
     return containers-by-id_.get id
 
-  add-flash-image allocation/FlashAllocation -> ContainerImage:
-    image := ContainerImageFlash this allocation
+  add-flash-image allocation/FlashAllocation --bundled/bool=false -> ContainerImage:
+    image := ContainerImageFlash this allocation --bundled=bundled
     register-image image
     return image
 
@@ -614,6 +672,20 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     container/Container? := lookup-container gid
     if container: container.send-event [event-kind, event-value]
 
+  /**
+  The identity of the running container of group $gid: [image id, stamp]
+    (see `ContainerIdentity` in the system.containers library), or null.
+
+  A group id is handed out once per boot (programs-registry.next-group-id)
+    and the container keeps its image, so the answer never changes while
+    the container runs; after it stopped there is no answer.
+  */
+  container-identity gid/int -> List?:
+    container/Container? := lookup-container gid
+    if not container: return null
+    image/ContainerImage := container.image
+    return [image.id.to-byte-array, image.stamp]
+
 trace-using-print message/ByteArray --from=0 --to=message.size:
   // Print a trace message on output so that that you can easily decode.
   // The message is base64 encoded to limit the output size.
@@ -668,3 +740,6 @@ container-kill-pid_ pid/int -> bool:
 
 container-bundled-images_ -> Array_:
   #primitive.programs-registry.bundled-images
+
+container-allocation-bytes_ offset/int -> ByteArray:
+  #primitive.flash.get-all-pages

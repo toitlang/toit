@@ -10,7 +10,7 @@ interface ContainerService:
   static SELECTOR ::= ServiceSelector
       --uuid="358ee529-45a4-409e-8fab-7a28f71e5c51"
       --major=0
-      --minor=8
+      --minor=9
 
   static FLAG-RUN-BOOT     /int ::= 1 << 0
   static FLAG-RUN-CRITICAL /int ::= 1 << 1
@@ -80,6 +80,16 @@ interface ContainerService:
   notify-background-state-changed new-state/any -> none
   static NOTIFY-BACKGROUND-STATE-CHANGED-INDEX /int ::= 8
 
+  /**
+  The identity of the running container with the group id $gid: a list of
+    the id of its image (16 bytes) and the image's install stamp (16
+    bytes, see `identity-of` in the system.containers library), or null if
+    no container with that group id runs. Refused (PERMISSION_DENIED) for
+    sandboxed callers.
+  */
+  container-identity gid/int -> List?
+  static CONTAINER-IDENTITY-INDEX /int ::= 9
+
 class ContainerServiceClient extends ServiceClient implements ContainerService:
   static SELECTOR ::= ContainerService.SELECTOR
   constructor selector/ServiceSelector=SELECTOR:
@@ -119,3 +129,6 @@ class ContainerServiceClient extends ServiceClient implements ContainerService:
 
   notify-background-state-changed new-state/bool -> none:
     invoke_ ContainerService.NOTIFY-BACKGROUND-STATE-CHANGED-INDEX new-state
+
+  container-identity gid/int -> List?:
+    return invoke_ ContainerService.CONTAINER-IDENTITY-INDEX gid

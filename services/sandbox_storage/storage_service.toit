@@ -16,13 +16,27 @@
 /**
 Trusted provider for $SandboxStorageService (experimental).
 
-Isolates each sandboxed container's key-value store by container namespace
-  (resolved from the VM-authenticated `--gid`, so a sandbox cannot forge or
-  escape its namespace) and enforces per-container byte, value-size,
-  key-size, and key-count quotas.
+Isolates the key-value store of each container by the identity of its image
+  (see `ContainerIdentity` in the system.containers library): the provider
+  learns the group id of every request from the VM (the `--gid` of a service
+  call, which the sender can't choose) and asks the system process for the
+  image of that group. A group id is a per-boot counter in load order, so it
+  can't key data that outlives the boot: after a reboot with another set of
+  containers, it names another container.
+
+A namespace is named by the image id and records the install stamp of the
+  image that wrote it. A container of an image with the same id but another
+  stamp (the image was uninstalled and an image with its id installed in its
+  place) finds the namespace deleted, not the old data. Every container of
+  the same installed image shares the namespace; it survives restarts of the
+  containers and reboots. An update of an application is a new image with a
+  new id and starts with an empty namespace.
+
+Enforces per-namespace byte, value-size, key-size, and key-count quotas.
 */
 
 import encoding.tison
+import system.containers show ContainerIdentity ContainerIdentityCache
 import system.storage
 import system.services show ServiceProvider ServiceHandler
 import system.api.sandbox-storage show *
@@ -41,29 +55,32 @@ class StorageQuota:
     if max-bytes < 0 or max-keys < 0 or max-key-bytes <= 0 or max-value-bytes < 0:
       throw "INVALID_ARGUMENT"
 
-/** Persistence backend storing `Map<string, ByteArray>` per container namespace. */
+/**
+Persistence backend storing one record (a byte array) per name.
+*/
 interface StorageBacking:
-  load namespace/string -> Map
-  save namespace/string entries/Map -> none
+  /** The record stored under $name, or null. */
+  load name/string -> ByteArray?
+  /** Stores $record under $name; removes the name if $record is null. */
+  save name/string record/ByteArray? -> none
 
-/** In-memory backing store (survives container restarts/evictions within provider lifetime). */
+/** In-memory backing store (survives container restarts within the provider's lifetime). */
 class MemoryStorageBacking implements StorageBacking:
-  namespaces_/Map ::= {:}
+  records_/Map ::= {:}
 
-  load namespace/string -> Map:
-    existing := namespaces_.get namespace
-    if not existing: return {:}
-    copy := {:}
-    (existing as Map).do: | k v | copy[k] = (v as ByteArray).copy
-    return copy
+  load name/string -> ByteArray?:
+    record := records_.get name
+    return record and (record as ByteArray).copy
 
-  save namespace/string entries/Map -> none:
-    if entries.is-empty:
-      namespaces_.remove namespace
-      return
-    copy := {:}
-    entries.do: | k v | copy[k] = (v as ByteArray).copy
-    namespaces_[namespace] = copy
+  save name/string record/ByteArray? -> none:
+    if record == null:
+      records_.remove name
+    else:
+      records_[name] = record.copy
+
+  /** The names stored (for tests). */
+  names -> List:
+    return records_.keys
 
 /** `system.storage.Bucket`-backed store (survives container restarts and device reboots). */
 class BucketStorageBacking implements StorageBacking:
@@ -71,70 +88,100 @@ class BucketStorageBacking implements StorageBacking:
 
   constructor .bucket_:
 
-  load namespace/string -> Map:
-    raw := bucket_.get "ns/$namespace"
-    if raw is not ByteArray: return {:}
-    decoded := null
-    exception := catch: decoded = tison.decode (raw as ByteArray)
-    if exception or decoded is not Map: return {:}
-    result := {:}
-    (decoded as Map).do: | k v |
-      if k is string and v is ByteArray:
-        result[k] = v
-    return result
+  load name/string -> ByteArray?:
+    raw := bucket_.get "ns/$name"
+    return raw is ByteArray ? raw : null
 
-  save namespace/string entries/Map -> none:
-    if entries.is-empty:
-      bucket_.remove "ns/$namespace"
-      return
-    bucket_["ns/$namespace"] = tison.encode entries
+  save name/string record/ByteArray? -> none:
+    if record == null:
+      bucket_.remove "ns/$name"
+    else:
+      bucket_["ns/$name"] = record
 
   close -> none:
     bucket_.close
 
+/**
+A namespace: the install stamp of the image that owns it and its entries
+  (`Map<string, ByteArray>`).
+*/
+class Namespace_:
+  stamp/ByteArray
+  entries/Map
+
+  constructor .stamp .entries:
+
+  static decode record/ByteArray? -> Namespace_?:
+    if record == null: return null
+    decoded := null
+    exception := catch: decoded = tison.decode record
+    if exception or decoded is not List or decoded.size != 2: return null
+    stamp := decoded[0]
+    raw := decoded[1]
+    if stamp is not ByteArray or raw is not Map: return null
+    entries := {:}
+    (raw as Map).do: | k v |
+      if k is string and v is ByteArray: entries[k] = v
+    return Namespace_ stamp entries
+
+  encode -> ByteArray:
+    return tison.encode [stamp, entries]
+
 class SandboxStorageProvider extends ServiceProvider implements ServiceHandler:
   backing_/StorageBacking
   default-quota_/StorageQuota
-  namespace-lookup_/Lambda?
-  gid-namespaces_/Map ::= {:}
+  identities_/ContainerIdentityCache
   quotas_/Map ::= {:}
-  cache_/Map ::= {:}  // Map<string, Map<string, ByteArray>>
+  cache_/Map ::= {:}  // Map<string, Namespace_>
 
+  /**
+  Creates the provider.
+
+  The $identity-lookup maps a group id to the `ContainerIdentity` of its
+    container, or null (default: the system process, through
+    `containers.identity-of`). Tests give one of their own.
+  */
   constructor
       --backing/StorageBacking=(MemoryStorageBacking)
       --default-quota/StorageQuota=(StorageQuota)
-      --namespace-lookup/Lambda?=null:
+      --identity-lookup/Lambda?=null:
     backing_ = backing
     default-quota_ = default-quota
-    namespace-lookup_ = namespace-lookup
+    identities_ = ContainerIdentityCache --lookup=identity-lookup
     super "system/sandbox-storage" --major=0 --minor=1
     provides SandboxStorageService.SELECTOR --handler=this
 
   accepts-untrusted-clients -> bool:
     return true
 
-  /** Maps a container's VM group id $gid to a persistent logical $namespace. */
-  set-namespace gid/int namespace/string -> none:
-    if namespace.is-empty: throw "INVALID_ARGUMENT"
-    gid-namespaces_[gid] = namespace
+  /** Sets a custom $quota for the namespace of the image with the given $id. */
+  set-quota id/string quota/StorageQuota -> none:
+    quotas_[id] = quota
 
-  /** Sets a custom $quota for logical $namespace. */
-  set-quota namespace/string quota/StorageQuota -> none:
-    quotas_[namespace] = quota
+  quota-for_ name/string -> StorageQuota:
+    return quotas_.get name --if-absent=: default-quota_
 
-  namespace-for_ gid/int -> string:
-    if gid-namespaces_.contains gid: return gid-namespaces_[gid]
-    if namespace-lookup_:
-      ns := namespace-lookup_.call gid
-      if ns is string and not (ns as string).is-empty: return ns
-      throw "PERMISSION_DENIED"
-    return "gid-$gid"
+  /**
+  The namespace of $identity: the cached or stored one if it was written by
+    the same installation of the image, otherwise a new empty one (a stored
+    namespace of another installation with the same id is deleted).
+  */
+  namespace-for_ identity/ContainerIdentity -> Namespace_:
+    ns := identity.stringify
+    cached/Namespace_? := cache_.get ns
+    if cached and cached.stamp == identity.stamp: return cached
+    stored := Namespace_.decode (backing_.load ns)
+    if stored and stored.stamp != identity.stamp:
+      // Another installation of an image with this id wrote it: it never
+      // goes to this one.
+      backing_.save ns null
+      stored = null
+    result := stored or (Namespace_ identity.stamp {:})
+    cache_[ns] = result
+    return result
 
-  quota-for_ namespace/string -> StorageQuota:
-    return quotas_.get namespace --if-absent=: default-quota_
-
-  entries-for_ namespace/string -> Map:
-    return cache_.get namespace --init=: backing_.load namespace
+  save_ name/string namespace/Namespace_ -> none:
+    backing_.save name (namespace.entries.is-empty ? null : namespace.encode)
 
   static used-bytes_ entries/Map -> int:
     total := 0
@@ -143,13 +190,13 @@ class SandboxStorageProvider extends ServiceProvider implements ServiceHandler:
     return total
 
   handle index/int arguments/any --gid/int --client/int -> any:
-    namespace := namespace-for_ gid
-    quota := quota-for_ namespace
+    identity := identities_.get gid
+    ns := identity.stringify
+    quota := quota-for_ ns
     if index == SandboxStorageService.GET-INDEX:
       if arguments is not string: throw "WRONG_OBJECT_TYPE"
       key := check-key_ (arguments as string) quota
-      entries := entries-for_ namespace
-      value := entries.get key
+      value := (namespace-for_ identity).entries.get key
       return value ? (value as ByteArray).copy : null
     if index == SandboxStorageService.SET-INDEX:
       if arguments is not List or arguments.size != 2: throw "WRONG_OBJECT_TYPE"
@@ -157,7 +204,8 @@ class SandboxStorageProvider extends ServiceProvider implements ServiceHandler:
       key := check-key_ (arguments[0] as string) quota
       value/ByteArray := arguments[1]
       if value.size > quota.max-value-bytes: throw "STORAGE_QUOTA_EXCEEDED"
-      entries := entries-for_ namespace
+      namespace := namespace-for_ identity
+      entries := namespace.entries
       existing/ByteArray? := entries.get key
       if existing == null and entries.size >= quota.max-keys:
         throw "STORAGE_QUOTA_EXCEEDED"
@@ -166,29 +214,28 @@ class SandboxStorageProvider extends ServiceProvider implements ServiceHandler:
       if (used-bytes_ entries) - old-bytes + new-bytes > quota.max-bytes:
         throw "STORAGE_QUOTA_EXCEEDED"
       entries[key] = value.copy
-      backing_.save namespace entries
+      save_ ns namespace
       return null
     if index == SandboxStorageService.REMOVE-INDEX:
       if arguments is not string: throw "WRONG_OBJECT_TYPE"
       key := check-key_ (arguments as string) quota
-      entries := entries-for_ namespace
-      if entries.contains key:
-        entries.remove key
-        backing_.save namespace entries
+      namespace := namespace-for_ identity
+      if namespace.entries.contains key:
+        namespace.entries.remove key
+        save_ ns namespace
       return null
     if index == SandboxStorageService.KEYS-INDEX:
-      entries := entries-for_ namespace
       result := []
-      entries.do --keys: result.add it
+      (namespace-for_ identity).entries.do --keys: result.add it
       return result
     if index == SandboxStorageService.STATS-INDEX:
-      entries := entries-for_ namespace
+      entries := (namespace-for_ identity).entries
       return [used-bytes_ entries, quota.max-bytes, entries.size, quota.max-keys]
     if index == SandboxStorageService.CLEAR-INDEX:
-      entries := entries-for_ namespace
-      if not entries.is-empty:
-        entries.clear
-        backing_.save namespace entries
+      namespace := namespace-for_ identity
+      if not namespace.entries.is-empty:
+        namespace.entries.clear
+        save_ ns namespace
       return null
     throw "INVALID_ARGUMENT"
 
