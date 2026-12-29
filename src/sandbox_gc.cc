@@ -819,14 +819,28 @@ void TwoSpaceHeap::rust_gen_after_full(bool ran, uword pages_since, uword pages_
   rust_gen_old_count_ = tn;
   rust_gen_old_bytes_ = total_words << WORD_SHIFT;
   // Record swept reusable FreeRuns (>= 8 words) remapped to kept old page indices.
+  // entry::scav_runs_dead, link (2): a run is kept only if it lies strictly
+  // after the previous kept run (the sweep's order, preserved by the
+  // increasing map of kept pages) and its first two words are still the
+  // FreeListRegion header and size the sweep wrote (the collector checks
+  // the same words again, entry::load_runs).
   if (runs_out != null && run_cnt > 0 && rust_gen_runs_ != null) {
+    static const uword FREE_REGION_WORD = ~static_cast<uword>(45);  // freelist::free_region_word.
     uword out = 0;
+    uword prev_pg = 0;
+    uword prev_end = 0;
     for (uword i = 0; i < run_cnt && out < RUST_GEN_MAX_RUNS; i++) {
       uword orig_pg = runs_out[3 * i];
       uword off = runs_out[3 * i + 1];
       uword len = runs_out[3 * i + 2];
       uword mapped = kept_map != null ? kept_map[orig_pg] : orig_pg;
-      if (mapped < tn && off + len <= rust_gen_used_[mapped]) {
+      if (mapped < tn && len >= 2 && off < rust_gen_used_[mapped] &&
+          len <= rust_gen_used_[mapped] - off &&
+          (out == 0 || mapped > prev_pg || (mapped == prev_pg && off >= prev_end)) &&
+          reinterpret_cast<const uword*>(chunks[mapped]->start())[off] == FREE_REGION_WORD &&
+          reinterpret_cast<const uword*>(chunks[mapped]->start())[off + 1] == (len << WORD_SHIFT)) {
+        prev_pg = mapped;
+        prev_end = off + len;
         rust_gen_runs_[3 * out] = mapped;
         rust_gen_runs_[3 * out + 1] = off;
         rust_gen_runs_[3 * out + 2] = len;
@@ -1539,9 +1553,18 @@ bool SandboxRustCollector::collect_minor() {
   uword no = heap_->rust_gen_old_count_;
   uword nf = 0;
   uword idx = 0;
+  // entry::scav_runs_dead, link (3): allocation writes only into the window
+  // (top_ .. limit_), which never starts below an old page's recorded top,
+  // so no run (all lie below their page's top) was written since the full
+  // collection that recorded it. Checked for the window's page here; the
+  // collector checks each run's header words (entry::load_runs).
+  Chunk* window = space_->chunk_list_.is_empty() ? null : heap_->copying_current_chunk();
   for (auto chunk : space_->chunk_list_) {
     if (idx < no) {
       if (chunk != heap_->rust_gen_old_[idx]) FATAL("sandbox Rust GC: page list lost old prefix");
+      if (chunk == window && space_->top() < chunk->start() + (heap_->rust_gen_used_[idx] << WORD_SHIFT)) {
+        FATAL("sandbox Rust GC: allocation window below an old page's top");
+      }
     } else {
       nf++;
     }

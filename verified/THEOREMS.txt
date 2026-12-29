@@ -1448,7 +1448,7 @@ pub fn collect_minor(
     runs_io: *mut usize, runs_cap: usize, nruns_io: *mut usize, tail_pg_io: *mut usize,
     sp_bases: *mut usize, sp_cards: *mut usize, nspares: usize,
 ) -> (r: usize)
-    ensures r == 0 || r == MINOR_RESULT_FULL || (1 <= r && r - 1 <= ocap),
+    ensures r == 0 || r == MINOR_RESULT_FULL || r == MINOR_RESULT_ABORT || (1 <= r && r - 1 <= ocap),
 
 --- collect_ev  (gc/src/evst.rs)
 pub fn collect_ev(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize,
