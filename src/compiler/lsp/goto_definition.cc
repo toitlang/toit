@@ -284,7 +284,10 @@ void GotoDefinitionHandler::expord(ast::Node* node, ResolutionEntry entry, Modul
   terminate();
 }
 
-void GotoDefinitionHandler::return_label(ast::Node* node, int label_index, const std::vector<std::pair<Symbol, ast::Node*>>& labels) {
+void GotoDefinitionHandler::return_label(ast::Node* node,
+                                         int label_index,
+                                         const std::vector<std::pair<Symbol, ast::Node*>>& labels,
+                                         int min_label_index) {
   if (label_index != -1) {
     // We don't want the whole range of the black/lambda, as VSCode wouldn't jump
     //   to the beginning. Just take the from position.
