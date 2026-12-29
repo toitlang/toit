@@ -174,7 +174,8 @@ const uint8* EmbeddedData::uuid() {
   uuid = unvoid_cast<uint8*>(malloc(UUID_SIZE));
   if (uuid == null) FATAL("malloc failed");
 
-  FILE* file = fopen(path, "r");
+  // Without the 'b' the bytes are changed on Windows.
+  FILE* file = fopen(path, "rb");
   if (file != null) {
     bool success = fread(uuid, UUID_SIZE, 1, file) == 1;
     fclose(file);
@@ -184,7 +185,7 @@ const uint8* EmbeddedData::uuid() {
   if (!EntropyMixer::instance()->get_entropy(uuid, UUID_SIZE)) {
     FATAL("failed to get entropy");
   }
-  file = fopen(path, "w");
+  file = fopen(path, "wb");
   if (file == null) {
     perror("OS::image_uuid/fopen");
   } else {
