@@ -50,7 +50,6 @@ class FontCharacter {
   // 0x000000-0x00007f: 0xxx xxxx
   // 0x000080-0x003fff: 10xx xxxx xxxx xxxx
   // 0x004000-0x1fffff: 110x xxxx xxxx xxxx xxxx xxxx
-  // End of font block: 1111 1111
   // This covers up to max Unicode 0x10ffff.
   //
   // Variable length 1-3 byte code-point field, followed by variable
@@ -85,8 +84,12 @@ class FontCharacter {
     return length_field + length_field_bytes;
   }
 
-  bool is_terminator() const { return code_point_field_ == 0xff; }
+  // The glyphs of a font block are terminated by a single 0xff byte. There is
+  // nothing behind it, so no other field may be read. As a consequence, a glyph
+  // can't have a pixel width of 255.
+  bool is_terminator() const { return pixel_width == 0xff; }
 
+  // Returns null if this is the last glyph of the block.
   const FontCharacter* next() const {
     // Skip two variable length encoded integers.
     int code_point_bytes = cardinal_size(&code_point_field_);
@@ -161,9 +164,15 @@ class Font : public SimpleResource {
      for (int i = 0; i < block_count_; i++) {
        delete blocks_[i];
      }
-     delete blocks_;
+     delete[] blocks_;
      blocks_ = null;
+     if (external_size_ != 0) {
+       resource_group()->process()->unregister_external_allocation(external_size_);
+     }
    }
+
+   // Hands over the accounting for memory that is owned by the blocks.
+   void add_external_size(word size) { external_size_ += size; }
 
    // Returns false on allocation error.
    bool add(const FontBlock* block) {
@@ -183,6 +192,7 @@ class Font : public SimpleResource {
    // Null terminated array of block pointers.
    const FontBlock* const* blocks_;
    int block_count_;
+   word external_size_ = 0;
    static const int _CACHE_SIZE = 32;
    static const int _CACHE_GRANULARITY_BITS = 3;
    static const int _CACHE_GRANULARITY = 1 << _CACHE_GRANULARITY_BITS;
@@ -190,7 +200,8 @@ class Font : public SimpleResource {
    const FontCharacter* cache_[_CACHE_SIZE];
 
  public:
-  const FontCharacter* get_char(int cp, bool substitute_mojibake=true);
+  // Returns null if the font does not have the character.
+  const FontCharacter* find_char(int cp);
 
  private:
   // Checks whether we have found the correct section (range of 16 code
