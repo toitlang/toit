@@ -29,6 +29,7 @@
 #     ieee, no-python, no-python-self-test,
 #     heap-writers, heap-writers-self-test,
 #     trusted-quotes, trusted-quotes-self-test,
+#     core-store-test,
 #     counter-access, counter-access-self-test,
 #     size-writers, size-writers-self-test,
 #     mc-verdict-self-test, spawner-self-test, pool-self-test,
@@ -190,6 +191,8 @@ declare -A DEPS=(
   [no-python-self-test]=""
   [heap-writers-self-test]=""
   [trusted-quotes-self-test]=""
+  # The core's store frame executed (cargo, in a directory of its own).
+  [core-store-test]=""
   [counter-access-self-test]=""
   # As counter-access: clang-query over the VM's units; no build.
   [size-writers]=""
