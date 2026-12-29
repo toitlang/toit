@@ -70,6 +70,7 @@ class ContainerImageWriter extends ServiceResource:
   // are relocated.
   digest_/Sha256? := Sha256
   content-id_/uuid.Uuid? := null
+  content-digest_/ByteArray? := null
   written_/int := 0
   stream-id_/ByteArray ::= ByteArray FLASH-ALLOCATION-HEADER-ID-SIZE
   first-relocation-bits_/ByteArray ::= ByteArray IMAGE-WORD-SIZE
@@ -132,6 +133,7 @@ class ContainerImageWriter extends ServiceResource:
     if not digest_:
       // Written after $content-id was asked for: no content id.
       content-id_ = null
+      content-digest_ = null
       return
     from := written_
     to := from + data.size
@@ -166,7 +168,8 @@ class ContainerImageWriter extends ServiceResource:
   */
   content-id -> uuid.Uuid?:
     if content-id_ or not digest_: return content-id_
-    expected := digest_.get[..FLASH-ALLOCATION-HEADER-ID-SIZE]
+    content-digest_ = digest_.get
+    expected := content-digest_[..FLASH-ALLOCATION-HEADER-ID-SIZE]
     digest_ = null
     bits := IMAGE-WORD-SIZE == 4
         ? LITTLE-ENDIAN.uint32 first-relocation-bits_ 0
@@ -176,6 +179,22 @@ class ContainerImageWriter extends ServiceResource:
     if written_ < IMAGE-ID-TO_ or expected != stream-id_: return null
     content-id_ = uuid.Uuid expected
     return content-id_
+
+  /**
+  The whole SHA-256 (32 bytes) whose first 16 bytes are the content id
+    (see $content-id): of every byte written, with the id's 16 bytes
+    zeroed. Call it when every byte is written; null if bytes were written
+    after it (or $content-id) was asked for.
+
+  A trusted installer compares it with the digest computed the same way
+    over the image file that was reviewed, before it commits the image: the
+    image id has 128 bits, so an author could look for two images with one
+    id (a collision, about 2^64 SHA-256 computations), but not for two with
+    one digest.
+  */
+  content-digest -> ByteArray?:
+    content-id
+    return content-digest_
 
   on-closed -> none:
     digest_ = null

@@ -40,6 +40,7 @@
 // boot on a flash registry file, without address-space randomization
 // (setarch -R), as sandbox-storage-identity-test.toit.
 
+import crypto.sha256 show Sha256
 import expect show *
 import host.file
 import system
@@ -123,6 +124,15 @@ main args:
     output = boot.call "c.registry" ["install", image-v]
     expect (output.contains "install failed $image-v: ALREADY_INSTALLED")
 
+    // The writer's whole content digest, which an installer compares with
+    // that of the reviewed file: the SHA-256 of the file with the id's
+    // bytes zeroed, the id its first 16 bytes.
+    output = boot.call "d.registry" ["install-digest", image-v]
+    expected-digest := content-digest (file.read-contents image-v)
+    expect (output.contains "digest $image-v: $(hex expected-digest)")
+    expect (output.contains "installed $image-v: $id-v")
+    expect-equals (uuid-bytes id-v) expected-digest[..16]
+
     // E. H1 with V's id, installed trusted (also with the checked flag
     // among its installer's flags), run sandboxed: no pin, no storage.
     ["install-trusted", "install-flagged"].do: | install/string |
@@ -201,6 +211,17 @@ header-offset path/string id/string -> int:
     if bytes[page..page + 4] == #[0xce, 0xfa, 0xad, 0xde] and bytes[page + 8..page + 24] == needle:
       return page
   throw "no allocation with id $id"
+
+content-digest bytes/ByteArray -> ByteArray:
+  offset := system.BYTES-PER-WORD + 8
+  sha := Sha256
+  sha.add bytes 0 offset
+  sha.add (ByteArray 16)
+  sha.add bytes (offset + 16) bytes.size
+  return sha.get
+
+hex bytes/ByteArray -> string:
+  return (List bytes.size: "$(%02x bytes[it])").join ""
 
 uuid-bytes id/string -> ByteArray:
   hex := id.replace --all "-" ""

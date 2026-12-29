@@ -417,6 +417,9 @@ abstract class ContainerServiceProvider extends ServiceProvider
     if index == ContainerService.IMAGE-WRITER-COMMIT-INDEX:
       writer ::= (resource client arguments[0]) as ContainerImageWriter
       return (image-writer-commit writer arguments[1] arguments[2]).to-byte-array
+    if index == ContainerService.IMAGE-WRITER-CONTENT-DIGEST-INDEX:
+      writer ::= (resource client arguments) as ContainerImageWriter
+      return image-writer-content-digest writer
     if index == ContainerService.NOTIFY-BACKGROUND-STATE-CHANGED-INDEX:
       return send-container-event --gid=gid
           system-containers.Container.EVENT-BACKGROUND-STATE-CHANGE
@@ -523,6 +526,9 @@ abstract class ContainerServiceProvider extends ServiceProvider
       throw "ALREADY_INSTALLED"
     image := add-flash-image allocation
     return image.id
+
+  image-writer-content-digest writer/ContainerImageWriter -> ByteArray?:
+    return writer.content-digest
 
   notify-background-state-changed new-state/bool:
     unreachable  // Here to satisfy the checker.

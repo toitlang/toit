@@ -1563,7 +1563,13 @@ serve a sandboxed container by its image id only if the flag is set: a
 sandbox started from an image installed trusted, or installed untrusted
 by an earlier firmware (without the flag), gets no grants, no storage
 and no network (`PERMISSION_DENIED`, `NETWORK_DENIED`); such an image
-must be uninstalled and installed again untrusted. The system process refuses to install an image with the id of
+must be uninstalled and installed again untrusted. The image writer
+also gives a trusted installer the whole SHA-256 whose first 16 bytes
+are the content id (`ContainerImageWriter.content-digest`, after the
+last byte is written and before the commit), so that it can compare it
+with the digest computed the same way over the image file that was
+reviewed and commit only an image with the same bytes. The system
+process refuses to install an image with the id of
 an installed one (`ALREADY_INSTALLED`), except the same untrusted image
 with the same flags and data, which succeeds and changes nothing. At
 boot, of two installed images with one id (left by an older firmware)

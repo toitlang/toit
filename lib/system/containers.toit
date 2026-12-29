@@ -386,6 +386,25 @@ class ContainerImageWriter extends ServiceResourceProxy:
     _client_.image-writer-write handle_ bytes
 
   /**
+  The SHA-256 (32 bytes) of the bytes written, with the image id's 16 bytes
+    (at offset 8 of the image's header, which follows the relocation bits of
+    the first chunk, one word) zeroed; its first 16 bytes are the image's
+    content id (see $ContainerIdentity). Call it when every byte is
+    written, before $commit; null if bytes are written after it.
+
+  The image id has 128 bits: an author could look for two images with one
+    id (a chosen-prefix collision, about 2^64 SHA-256 computations), for
+    example a harmless one for review and a hostile one to install. An
+    installer that installs an image that was reviewed compares this digest
+    with the one computed the same way over the reviewed image file (`toit
+    tool snapshot-to-image` prints nothing for it; compute the SHA-256 of
+    the file with its 16 id bytes zeroed) and commits only if they are
+    equal; otherwise it closes the writer.
+  */
+  content-digest -> ByteArray?:
+    return _client_.image-writer-content-digest handle_
+
+  /**
   Commits the written image.
 
   With $untrusted the image is verified now (with the shipped
@@ -395,8 +414,7 @@ class ContainerImageWriter extends ServiceResourceProxy:
 
   The id of an untrusted image must be its content id (see
     `ContainerIdentity`; `toit tool snapshot-to-image --untrusted` writes
-    it), or the
-    commit fails with the error "INVALID_IMAGE_ID".
+    it), or the commit fails with the error "INVALID_IMAGE_ID".
 
   The image of an untrusted program must come from a snapshot compiled
     with `toit compile --untrusted` (the compiler checks the program with
