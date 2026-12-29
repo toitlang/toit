@@ -54,9 +54,6 @@
 
 #include <driver/gpio.h>
 
-#if SOC_TOUCH_SENSOR_SUPPORTED
-#include <driver/touch_pad.h>
-#endif
 #if CONFIG_IDF_TARGET_ESP32
   #include <soc/sens_reg.h>
   #include <esp32/rom/rtc.h>
@@ -427,8 +424,15 @@ PRIMITIVE(ext1_wakeup_status) {
 PRIMITIVE(touchpad_wakeup_status) {
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
   FAIL(UNIMPLEMENTED);
-#elif SOC_TOUCH_SENSOR_SUPPORTED
-  touch_pad_t pad = esp_sleep_get_touchpad_wakeup_status();
+#elif defined(TOIT_HAS_LEGACY_TOUCH) && SOC_TOUCH_SENSOR_SUPPORTED && SOC_TOUCH_SENSOR_VERSION < 3
+  int status = esp_sleep_get_touchpad_wakeup_status();
+  if (status < 0) return Smi::from(-1);
+#if SOC_TOUCH_SENSOR_VERSION == 1
+  if (status == 0) return Smi::from(-1);
+  touch_pad_t pad = static_cast<touch_pad_t>(__builtin_ffs(status) - 1);
+#else
+  touch_pad_t pad = static_cast<touch_pad_t>(status);
+#endif
   return Primitive::integer(touch_pad_to_pin_num(pad), process);
 #else
   return Smi::from(-1);

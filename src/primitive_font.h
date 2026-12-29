@@ -50,7 +50,6 @@ class FontCharacter {
   // 0x000000-0x00007f: 0xxx xxxx
   // 0x000080-0x003fff: 10xx xxxx xxxx xxxx
   // 0x004000-0x1fffff: 110x xxxx xxxx xxxx xxxx xxxx
-  // End of font block: 1111 1111
   // This covers up to max Unicode 0x10ffff.
   //
   // Variable length 1-3 byte code-point field, followed by variable
@@ -85,8 +84,12 @@ class FontCharacter {
     return length_field + length_field_bytes;
   }
 
-  bool is_terminator() const { return code_point_field_ == 0xff; }
+  // The glyphs of a font block are terminated by a single 0xff byte. There is
+  // nothing behind it, so no other field may be read. As a consequence, a glyph
+  // can't have a pixel width of 255.
+  bool is_terminator() const { return pixel_width == 0xff; }
 
+  // Returns null if this is the last glyph of the block.
   const FontCharacter* next() const {
     // Skip two variable length encoded integers.
     int code_point_bytes = cardinal_size(&code_point_field_);
