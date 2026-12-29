@@ -624,6 +624,18 @@ jobs:
           cat aarch64_output
           grep "hello world" aarch64_output
 
+      # This is after the steps with the arm-runner-action, because that needs
+      # qemu-user-static, which can conflict with the packages of qemu-user.
+      - name: Install tools for running the firmware of host envelopes
+        run: sudo apt-get install -q lld qemu-user
+
+      - name: Run the firmware of host envelopes
+        env:
+          REQUIRE_NATIVE: 1
+        run: |
+          tests/cross/run-envelope-tests.sh host
+          tests/cross/run-envelope-tests.sh aarch64
+
       - name: Pack artifacts
         shell: bash
         run: |

@@ -18,7 +18,8 @@
 #
 # If the SDK of the target has a native folder, the firmware is also
 # extracted as native code. The generated code is compiled with clang++, or
-# with TOIT_CXX, which must be able to compile for the target.
+# with TOIT_CXX, which must be able to compile for the target. Without the
+# folder, the native modes are skipped, or fail if REQUIRE_NATIVE is 1.
 
 set -euo pipefail
 
@@ -186,6 +187,11 @@ if [[ -n "${CLANG_TARGET}" && -f "${NATIVE_DIR}/native.flags" ]]; then
   EXPECTED=("${EXPECTED[@]:0:2}")
   run_mode native-no-interpreter --native --no-interpreter
   run_mode combined-native-no-interpreter --combine --native --no-interpreter
+elif [[ "${REQUIRE_NATIVE:-}" == 1 ]]; then
+  echo "The SDK for ${TARGET} has no support for native code" >&2
+  exit 1
+else
+  echo "=== ${TARGET} native modes skipped: the SDK has no support for native code"
 fi
 
 echo "All ${TARGET} firmware modes passed."
