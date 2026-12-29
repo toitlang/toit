@@ -326,6 +326,19 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     d5a355134 up to this change have no log and are still verified at
     every boot. Tests: `tests/ctest/verdict-log-test.cc`,
     `tests/sandbox/verdict-epoch-test.toit`, `install-verdict-test.toit`.
+  - **Correction (2026-12-29, same branch, review question 2):** item 1's
+    "adding denied primitives preserves `policy_id`" holds only where no
+    allowed primitive moves: a module or primitive inserted before an
+    allowed one (also a denied one) changes the id, and so does any new
+    allowed primitive (also one that a module allowed as a whole, such as
+    `math`, gets later). The id is not a soundness binding (the checker
+    always uses the running firmware's table); a changed id makes the kept
+    certificates fail `HEADER_POLICY` at re-verification, so those
+    containers need a reinstall. Neither the id nor the epoch sees changes
+    of an allowed primitive's behaviour or of limits outside
+    `src/primitive_policy.*` and `src/primitive.h`.
+    `verified/spec/format/18-shipped-certificate.md` now says exactly what
+    the id binds; code unchanged.
 
 - [x] **T2.4 — Sender-attributed outbound mailbox quotas**
   - **Problem:** `restricted_count_` and `restricted_bytes_` (`src/process.cc`)

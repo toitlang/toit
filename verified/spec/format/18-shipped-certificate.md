@@ -85,7 +85,7 @@ Header (64 bytes, version 2 since 2026-11-26):
 | 0 | magic `0x54524354` ("TCRT") |
 | 4 | version, 2 |
 | 8 | number of methods (must equal the program's) |
-| 12 | policy: the identity of the primitive table the certificate was made for (`cert::policy_id`: 32-bit FNV-1a over the number of modules and, per module, its number of primitives and their arities, 0xff for a denied and 0xfe for an absent primitive) |
+| 12 | policy: the identity of the primitive table the certificate was made for (`cert::policy_id`: 32-bit FNV-1a over `(module index, primitive index, arity)` of every allowed primitive, in table order; denied (0xff) and absent (0xfe) entries are left out. Since d5a355134, 2026-12-26; before, over the number of modules and, per module, its number of primitives and every arity, 0xff and 0xfe included) |
 | 16 + 8i | section i: offset (from the certificate start), length |
 
 The checker reads the header first (`cert::x_header_error`) and rejects a
@@ -96,6 +96,39 @@ another primitive policy" and so on). The policy is part of the header
 only to reject early with a clear message: the verdict is computed with
 the table the device passes (the one of the program's policy), whatever
 the header says.
+
+What `policy_id` binds, and what it does not (checked against
+`cert::policy_id`, `x_header_error` and `parse_cert`, whose `XGlobal`
+holds the caller's table, and `src/verifier_v2.cc` `v2_input`, which passes
+`PrimitivePolicy::verifier_arities_of(UNTRUSTED)` of the running firmware):
+
+* It is not a soundness binding. A certificate is attacker input to a full
+  check against the running firmware's table; no `policy_id`, matching or
+  not, lets a certificate certify a program the current table rejects.
+* It names the set of allowed primitives, each with its position (module
+  index, index in the module) and arity. It changes when an allowed
+  primitive is added, removed or changes arity, and when a module or a
+  primitive is inserted or removed before an allowed one (the positions
+  after it shift), also a denied or absent one. It does not change when
+  denied or absent entries change without moving an allowed primitive
+  (for example a denied primitive added at the end of a module, or a
+  module added at the end).
+* It does not see what an allowed primitive does: its behaviour, its
+  argument types (same arity), the quotas and limits it enforces, or the
+  authority a container gets through services and grants. Neither does
+  the verification epoch, except for what is written in its inputs
+  (`src/primitive_policy.*`, `src/primitive.h`: the tables and the limits
+  defined there; the primitives' implementations, such as
+  `src/primitive_core.cc`, are not inputs). None of these changes what a
+  verdict means (memory safety of the bytecode against the table), so
+  neither needs to; they change what a container may do, which no part of
+  the verdict machinery tracks.
+* After a firmware update whose `policy_id` differs, an installed
+  certificate fails `HEADER_POLICY` when the program is verified again
+  (step 5 below), so the container is refused until it is reinstalled
+  with a certificate made for the new table. Any change of
+  `src/primitive_policy.*` changes the epoch too, so the program is always
+  verified again then; only a change of `policy_id` makes that fail.
 
 Sections (4-byte aligned in what the encoder writes; the decoder does not
 need alignment):
