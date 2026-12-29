@@ -98,6 +98,13 @@ PRIMITIVE(info) {
 PRIMITIVE(erase) {
   PRIVILEGED;
   ARGS(word, offset, word, size);
+  if (offset < 0 || size <= 0 ||
+      !Utils::is_aligned(offset, FLASH_PAGE_SIZE) ||
+      offset >= FlashRegistry::allocations_size() ||
+      size > FlashRegistry::allocations_size() - offset) {
+    return Smi::from(0);
+  }
+  if (FlashRegistry::allocation(offset) != null) FlashRegistry::invalidate(offset);
   return Smi::from(FlashRegistry::erase_chunk(offset, size));
 }
 
@@ -273,9 +280,10 @@ PRIMITIVE(revoke_access) {
   PRIVILEGED;
   ARGS(int, client, int, handle);
   Locker locker(OS::global_mutex());
-  grants.remove_where([&](RegionGrant* grant) -> bool {
+  RegionGrant* removed = grants.remove_where([&](RegionGrant* grant) -> bool {
     return grant->client() == client && grant->handle() == handle;
   });
+  delete removed;
   return process->null_object();
 }
 
@@ -464,7 +472,7 @@ PRIMITIVE(region_is_erased) {
 #else
     uint8* region = reinterpret_cast<uint8*>(offset - 1);
     for (uword i = 0; i < size; i++) {
-      if (region[i] != 0xff) return BOOL(false);
+      if (region[from + i] != 0xff) return BOOL(false);
     }
     return BOOL(true);
 #endif
