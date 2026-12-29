@@ -332,6 +332,14 @@ listed_jobs() {
       fi
     done
   fi
+  # The Toit packages of verified/tools (not in git; read only): without
+  # them the listing cannot prepare the jobs whose wrappers run a tool that
+  # imports a package (process-array-allocation: array_allocation.toit),
+  # and run.sh --list fails for a selected job it cannot list.
+  if [ -d "$GIT_ROOT/verified/tools/.packages" ] && [ -d "$d/src/verified/tools" ] &&
+     [ ! -e "$d/src/verified/tools/.packages" ]; then
+    ln -s "$(cd "$GIT_ROOT/verified/tools/.packages" && pwd -P)" "$d/src/verified/tools/.packages"
+  fi
   if ! ACXX_WORK="$d/work" "$d/src/verified/cxx/annotated/run.sh" --list > "$d/log" 2>&1 ||
      [ ! -s "$d/work/list/jobs.tsv" ]; then
     echo "stale_name_check: run.sh --list failed at $id:" >&2; tail -5 "$d/log" >&2
