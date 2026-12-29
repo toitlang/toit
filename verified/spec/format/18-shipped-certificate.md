@@ -35,8 +35,11 @@ flash.
 * Devices build the verifier without the inference (cargo feature
   `infer` off) and reject untrusted programs without a certificate. Hosts
   keep the inference as a fallback.
-* The installer may drop the certificate once the verdict is recorded:
-  it costs no flash at run time.
+* The installer keeps the certificate of an untrusted program it verified
+  with it (since d5a355134, 2026-12-26): a firmware update that changes the
+  verification epoch then verifies the program again with it instead of
+  refusing it until it is reinstalled (see "What the installer does"). It
+  costs the block's pages of flash per installed untrusted program.
 
 ## Alternatives
 
@@ -187,20 +190,27 @@ compiler output is tested (below), not proven.
       u32 marker 0x31424354 ("TCB1")   u32 length   certificate   padding to 4096
 
   encoded like the assets (relocation words of 0). `--no-certificate`
-  leaves it out. The image id does not cover it.
+  leaves it out. The image id does not cover it. The padding is erased
+  bytes (0xff) and is the block's verdict log: from the first 16-byte
+  boundary after the certificate it has at least 64 bytes
+  (`VERDICT_LOG_MIN`, so the block may get one more page than the
+  certificate needs). Images of toolchains before 2026-12-29 pad with
+  zeros: they get no log (see below).
 * **Flash** (installing an image: `ContainerImageWriter`,
   `src/resources/image.cc`): the installer reserves and writes the whole
   image, so the block lands right after the program's allocation:
   `writer_commit` does not count a block that starts with the marker as
   assets. `FlashAllocation::size()` (program pages plus the padded assets)
-  does not include it.
+  includes it only for a program that keeps it (below).
 
 ### What the installer does (coordination with `phase5/portability`)
 
-Implemented (branch device/certificate-and-size): both commit paths
-(`image.writer-commit`, `flash_registry.allocate`) follow the steps below,
-erasing the block before the header is written; verified/vmverify/README.md
-"Where it runs" has the details and the test.
+Implemented (branch device/certificate-and-size; steps 3 and 5 changed by
+d5a355134, 2026-12-26, and fix/epoch-raw-bytes, 2026-12-29): both commit
+paths (`image.writer-commit`, `flash_registry.allocate`) follow the steps
+below; verified/vmverify/README.md "Where it runs" has the details, the
+tests are tests/sandbox/install-verdict-test.toit and
+verdict-epoch-test.toit and tests/ctest/verdict-log-test.cc.
 
 1. Locate: `end = allocation + allocation->size()` (after the assets if the
    allocation has them). If `end + 8` is inside the flash registry
@@ -215,12 +225,17 @@ erasing the block before the header is written; verified/vmverify/README.md
    length)`). The safest place is `writer_commit` before the header is
    written (a rejected program never becomes a valid allocation; the
    program is complete in flash at that point, the header is in RAM).
-3. Record the verdict, then drop the block: erase its pages
-   (`flash.erase`, whole pages from `end` for `round_up(8 + length,
-   4096)`). They become an ordinary hole. Until then the pages are already
-   outside every allocation: a registry rescan treats them as a hole, so
-   the block must not be relied on after the install finishes (verify at
-   install, not at a later spawn), and nothing else needs to free them.
+3. Record the verdict in the header (the verdict bit and the firmware's
+   verification epoch, under the header checksum). For an untrusted
+   program verified with the block (`FLAGS_PROGRAM_HAS_CERTIFICATE_MASK`)
+   keep the block: its pages stay part of the allocation
+   (`FlashAllocation::size()`), and if the log at its end (from the first
+   16-byte boundary after the certificate, at least 64 bytes, to the end of
+   the block's last page) is erased and inside the image, the block keeps
+   that log too and the header gets `FLAGS_PROGRAM_VERDICT_LOG_MASK`
+   (`FlashAllocation::kept_certificate_block_size`). Erase every other page
+   of the reservation (the whole block of other images) before the header
+   is written: those pages become an ordinary hole.
 4. A rescan of a hole accepts any page with a valid allocation header, so
    data left in a hole could pose as an allocation. Freed allocations (and
    their assets) already leave arbitrary data behind (`free` erases only
@@ -229,12 +244,37 @@ erasing the block before the header is written; verified/vmverify/README.md
    (outside this note): erase holes before trusting a header in them, or
    keep verdicts with the allocation.
 
-Spawning from flash never looks for the block (it is gone): images flagged
-untrusted carry the install-time verdict (taken only if it is of the
-running firmware's verification epoch, verified/verification-epoch.cmake;
-else the image is refused until it is reinstalled); others started untrusted are
-verified on spawn, which on hosts infers (`FlashRegistry::is_verified`
-caches the verdict) and on devices rejects.
+5. After a firmware update that changed the verification epoch, the
+   verdict in the header is of another epoch. At the image's next start
+   (`PRIMITIVE(spawn)`), a program that kept its block is verified again
+   with it, by the new firmware's full install-time check
+   (`V2Verifier::verify_installed`). The new verdict is written into the
+   first free slot of the log (`FlashAllocation::record_reverification`:
+   16 bytes, `epoch ~epoch checksum ~checksum`, the checksum being the
+   header's; one write per image and epoch, no erase, outside the bytes the
+   header checksum covers), and later starts and boots take it from there
+   (`program_reverified`). Flash writes only clear bits, so a record whose
+   write was cut short is no record (a word is not its pair's complement)
+   and its slot is skipped: at worst the program is verified again. The
+   log is taken only if the VM found it erased at commit, and only the VM
+   writes the registry's flash, so every record was written by a firmware
+   that verified the program (while the block's pages stay the
+   allocation's: a firmware that counts fewer of them in the allocation's
+   size, before d5a355134 or, for the log's extra page, before 2026-12-29,
+   may give them to another image, so downgrades across these changes are
+   not supported). Without a log (older images), with a full
+   log (more epochs than slots) or when the write fails, the verdict cache
+   keeps the verdict for the boot (`FlashRegistry::is_verified`) and every
+   boot verifies again: 4.0-5.0 s per 55-63 KB image on a classic ESP32
+   (docs/format2-migration.md, "Install time").
+
+Images flagged untrusted carry the install-time verdict (taken if it is of
+the running firmware's verification epoch, verified/verification-epoch.cmake),
+or a record of the running firmware's epoch in their log, or are verified
+again with their kept block (step 5); without a kept block they are refused
+until they are reinstalled. Others started untrusted are verified on spawn,
+which on hosts infers (`FlashRegistry::is_verified` caches the verdict for
+the boot) and on devices rejects.
 
 ## Versioning
 

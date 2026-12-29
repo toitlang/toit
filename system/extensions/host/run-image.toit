@@ -365,8 +365,9 @@ A backup is $MAGIC_, the size of the metadata (4 bytes, little endian),
   the metadata (a UBJSON map with the "flags" and the "data" the image was
   committed with, and the "sha256" of the image), and the image, as it was
   written to the containers service. The image includes its shipped
-  certificate, which the installer drops from the flash, so that an
-  untrusted image is verified again when it is reinstalled. The backup
+  certificate (which the installer keeps in the flash only for an untrusted
+  program it verified with it), so that an untrusted image is verified again
+  when it is reinstalled. The backup
   has no verdict: the VM computes it again, from the bytes it installs.
 
 Older builds wrote the image alone (the flags were lost). Such a backup

@@ -64,7 +64,9 @@ class FlashRegistry:
   A program ($type FLASH-ALLOCATION-TYPE-PROGRAM) may be smaller than the
     reservation ($size): the rest of the reservation may hold the program's
     shipped certificate (after its assets), which the VM verifies the program
-    with and then erases. The rest becomes a hole.
+    with. The VM keeps the certificate's pages of an untrusted program it
+    verified with it (they count in the allocation's size) and erases the
+    rest, which becomes a hole.
   */
   allocate reservation/FlashReservation -> FlashAllocation
       --type/int
@@ -88,8 +90,9 @@ class FlashRegistry:
   /**
   Gives the pages of a reservation of $reserved-size bytes that follow the
     $allocation made at its start back as a hole. The VM erased them when it
-    committed the allocation (the installer drops an image's shipped
-    certificate block, verified/spec/format/18-shipped-certificate.md).
+    committed the allocation (an image's shipped certificate block, unless
+    the VM kept it as part of the allocation,
+    verified/spec/format/18-shipped-certificate.md).
   */
   release-tail allocation/FlashAllocation reserved-size/int -> none:
     end := allocation.offset + allocation.size

@@ -242,8 +242,16 @@ of the install-time checks and of the contract they establish, kept in the
 allocation header under its checksum). Otherwise it is refused like an
 image without a verdict (`VERIFICATION_FAILED`, "verdict of verification
 epoch X, not Y: reinstall it" on the console), the boot goes on, and it
-stays installed until it is reinstalled; the device cannot verify it again
-(the certificate is not kept). Trusted containers and the envelope's
+stays installed until it is reinstalled. Since d5a355134 (2026-12-26) an
+image installed with its certificate keeps it in flash, and the new
+firmware verifies it again with it at its first start and records that
+verdict in the block's verdict log, so later boots do not verify it again
+(2026-12-29; verified/spec/format/18-shipped-certificate.md, step 5).
+Images installed by firmware before d5a355134, or without a certificate,
+are still refused until they are reinstalled; images installed by
+firmware from d5a355134 up to 2026-12-29 (or built by a toolchain that
+pads the block with zeros) have no log and are verified again at every
+boot. Trusted containers and the envelope's
 bundled containers are not affected (they have no verdict).
 
 ### The method table in flash

@@ -308,6 +308,24 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     (`FlashRegistry::verified_generation`);
     `tests/ctest/verdict-cache-test.cc` swaps an image at the same offset
     and size past the write paths (the old key accepted it).
+  - **Correction (2026-12-29, same branch, review finding 5):** "permanently
+    bricking" overstated the old state (those containers were refused until
+    they were reinstalled), and item 3 did not record the new verdict: after
+    a firmware update every boot verified every untrusted container again,
+    forever (4.0-5.0 s per 55-63 KB image on a classic ESP32,
+    docs/format2-migration.md "Install time"). Now the verdict is written
+    back: the kept certificate block ends in a verdict log (the toolchain
+    pads the block with erased bytes, at least 64 bytes from the first
+    16-byte boundary after the certificate; the VM gives an image the log,
+    `FLAGS_PROGRAM_VERDICT_LOG_MASK`, only if it finds it erased at commit),
+    and the first start after the update writes one 16-byte record
+    (`epoch ~epoch checksum ~checksum`) into it; later starts and boots
+    take the record (`FlashAllocation::program_reverified`,
+    `record_reverification`). A record cut short is never a record, so a
+    torn write costs one more verification. Images installed from
+    d5a355134 up to this change have no log and are still verified at
+    every boot. Tests: `tests/ctest/verdict-log-test.cc`,
+    `tests/sandbox/verdict-epoch-test.toit`, `install-verdict-test.toit`.
 
 - [x] **T2.4 — Sender-attributed outbound mailbox quotas**
   - **Problem:** `restricted_count_` and `restricted_bytes_` (`src/process.cc`)

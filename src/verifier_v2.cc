@@ -264,8 +264,11 @@ const char* V2Verifier::builtin_classes_error(Program* program) {
 const char* V2Verifier::install_verdict(const void* memory, word program_size, uint8* metadata,
                                         const uint8* certificate, word certificate_length,
                                         Process* process) {
+  // The bits only the VM sets: whatever the installer passed, they start
+  // cleared.
   metadata[0] &= ~(FlashAllocation::Header::FLAGS_PROGRAM_VERIFIED_MASK |
-                   FlashAllocation::Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK);
+                   FlashAllocation::Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK |
+                   FlashAllocation::Header::FLAGS_PROGRAM_VERDICT_LOG_MASK);
   if ((metadata[0] & FlashAllocation::Header::FLAGS_PROGRAM_UNTRUSTED_MASK) == 0) return null;
   if (!SANDBOX_SUPPORTED) {
     // A VM without sandboxes (CMake/Kconfig TOIT_SANDBOX) installs no image

@@ -24,8 +24,10 @@
 # a verdict of this firmware. If it was installed with its certificate by a
 # firmware that keeps the certificate in flash (FLAGS_PROGRAM_HAS_CERTIFICATE_MASK),
 # the new firmware verifies it again, with its own checks, when it is next
-# started (PRIMITIVE(spawn), src/primitive_programs_registry.cc); otherwise
-# it is refused (VERIFICATION_FAILED) until it is reinstalled.
+# started (PRIMITIVE(spawn), src/primitive_programs_registry.cc), and records
+# that verdict with its epoch in the certificate block's verdict log
+# (FlashAllocation::record_reverification); otherwise it is refused
+# (VERIFICATION_FAILED) until it is reinstalled.
 #
 # The epoch is computed from the sources, so it cannot be forgotten: it is
 # the first 32 bits of SHA-256 over the manual component below and the
@@ -80,7 +82,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "f82a02c06ef5589d9ed09726e1c0cd4e7c5de56a382fc7cc0c2886b4051a09ce")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "8ca9ed211c7272f86665a2510dc7b35e6fd4a2b9f9dbaa797915c0f6b0a9c78b")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.

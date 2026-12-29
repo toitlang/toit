@@ -226,7 +226,9 @@ check-progress output/string -> none:
 /**
 Checks that the allocation of the untrusted image $id in the flash registry
   file $path retains its trailing TCB1 certificate block right after the
-  program pages, with FLAGS_PROGRAM_HAS_CERTIFICATE_MASK (1 << 5) set.
+  program pages, with FLAGS_PROGRAM_HAS_CERTIFICATE_MASK (1 << 5) set, and
+  that the block ends in an erased verdict log of at least 64 bytes, with
+  FLAGS_PROGRAM_VERDICT_LOG_MASK (1 << 4) set.
 */
 check-block-retained path/string id/string -> none:
   bytes := file.read-contents path
@@ -238,8 +240,13 @@ check-block-retained path/string id/string -> none:
     found = true
     flags := bytes[offset + 24]
     expect-not-equals 0 (flags & (1 << 5))
+    expect-not-equals 0 (flags & (1 << 4))
     end := offset + (LITTLE-ENDIAN.uint16 bytes offset + 30) * PAGE-SIZE
     expect-equals CERTIFICATE-MARKER bytes[end..end + 4]
+    length := LITTLE-ENDIAN.uint32 bytes end + 4
+    log := end + ((8 + length + 15) & -16)
+    log-end := (log + 64 + PAGE-SIZE - 1) & -PAGE-SIZE
+    expect (bytes[log..log-end].every: it == 0xff)
   expect found
 
 /**

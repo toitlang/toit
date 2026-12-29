@@ -177,8 +177,9 @@ Every untrusted launch, before any bytecode runs:
   `-Xrequire_certificate` or `TOIT_REQUIRE_CERTIFICATE=1`. A shipped
   certificate is never replaced by the inference: a wrong one rejects.
   The test above also checks: install with the block (accepted with the
-  shipped certificate, the block's pages erased and no block left in the
-  flash file), install without it (host: inferred; device configuration:
+  shipped certificate, the block kept after the program with an erased
+  verdict log, since d5a355134 and 2026-12-29), install without it (host:
+  inferred, no block left in the flash file; device configuration:
   rejected), install with the block of another program (rejected in both
   configurations), with the device configuration accepting the image
   with its block; 64-bit and 32-bit hosts. Images: `toit tool

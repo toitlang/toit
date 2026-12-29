@@ -6,12 +6,19 @@
 // container re-verification (verified/verification-epoch.cmake,
 // src/flash_allocation.h, src/primitive_programs_registry.cc):
 //
-// 1. An untrusted image installed WITH a shipped TCB1 certificate retains its
-//    TCB1 block in flash:
-//    - Same epoch: runs immediately on the recorded verdict (0 re-verifications).
-//    - Different epoch (firmware OTA): lazily re-verifies against its retained
-//      TCB1 certificate on start and at boot (surviving the OTA seamlessly!),
-//      while refusing to start if the retained TCB1 certificate is corrupted.
+// 1. An untrusted image installed WITH a shipped TCB1 certificate keeps its
+//    TCB1 block in flash, with an erased verdict log at its end:
+//    - Same epoch: runs on the recorded verdict (no verification).
+//    - Different epoch (a firmware update): verified again with the kept
+//      certificate at the first start, which records the verdict in the log
+//      (one record); later starts and boots take the record and do not
+//      verify again. A record cut short is skipped (verified again, the
+//      next slot used); a record of another firmware's epoch is not taken.
+//      Once recorded, the certificate is no longer read; without a record,
+//      a corrupted certificate refuses the start.
+//    - An image whose log is not erased when it is installed (padding of an
+//      older toolchain, or anything else) gets no log: it is verified again
+//      at every start, and nothing is written into its block.
 // 2. An untrusted image installed WITHOUT a certificate (--no-certificate,
 //    host inference):
 //    - Same epoch: runs on the recorded verdict.
@@ -54,6 +61,7 @@ main args:
     bare-image := build-image toit compiler dir "bare" bits --no-certificate
     test-ota-reverify-start run dir cert-image
     test-ota-reverify-boot run dir cert-image
+    test-no-log run dir (without-log dir cert-image bits)
     test-bare-start run dir bare-image
     test-bare-boot run dir bare-image
   print "verdict-epoch-test OK"
@@ -85,22 +93,61 @@ test-ota-reverify-start run/string dir/string image/string -> none:
   expect (output.contains TARGET)
   expect (output.contains "exit: 0")
 
-  // Different epoch (firmware OTA): lazily re-verifies using the retained TCB1
-  // block in flash and succeeds!
+  // The log is there and empty.
+  expect-equals [] (log-records flash id)
+
+  // Different epoch (a firmware update): verified again with the kept
+  // certificate, and the verdict recorded in the log.
   write-epoch flash id other
   output = start.call
   expect ((new-verifier-lines output baseline).any: it.starts-with "verifier: accepted (shipped certificate)")
+  expect (output.contains "verified again with its certificate; verdict recorded")
   expect (output.contains TARGET)
   expect (output.contains "exit: 0")
+  checksum := read-checksum flash id
+  expect-equals [record epoch checksum] (log-records flash id)
 
-  // Corrupt the retained TCB1 certificate payload in flash (outside the
-  // program checksum, so the allocation stays listed): re-verification rejects!
+  // The next start (a new VM, as after a reboot) takes the record.
+  output = start.call
+  expect-equals [] (new-verifier-lines output baseline)
+  expect-not (output.contains "verified again")
+  expect (output.contains TARGET)
+  expect-equals [record epoch checksum] (log-records flash id)
+
+  // A record whose write was cut short (a bit of its third word not
+  // cleared): no record. Verified again, recorded in the next slot.
+  torn := record epoch checksum
+  torn[2] |= ~checksum & 0xffff_ffff & -(~checksum & 0xffff_ffff)
+  write-record flash id 0 torn
+  output = start.call
+  expect ((new-verifier-lines output baseline).any: it.starts-with "verifier: accepted (shipped certificate)")
+  expect (output.contains "verdict recorded")
+  expect-equals [torn, record epoch checksum] (log-records flash id)
+  output = start.call
+  expect-equals [] (new-verifier-lines output baseline)
+
+  // A record of another firmware's epoch is not this firmware's verdict.
+  write-record flash id 1 (record (epoch ^ 1) checksum)
+  output = start.call
+  expect ((new-verifier-lines output baseline).any: it.starts-with "verifier: accepted (shipped certificate)")
+  expect-equals [torn, record (epoch ^ 1) checksum, record epoch checksum] (log-records flash id)
+  output = start.call
+  expect-equals [] (new-verifier-lines output baseline)
+
+  // Once recorded, the certificate is not read again: corrupting it (it is
+  // outside the program's checksum, so the allocation stays listed) changes
+  // nothing.
   bytes := file.read-contents flash
   offset := find-header bytes id
   cert-offset := offset + (LITTLE-ENDIAN.uint16 bytes offset + SIZE-OFFSET) * PAGE-SIZE
-  // Flip magic byte inside the TCRT header (at cert-offset + 8).
   bytes[cert-offset + 8] ^= 0xff
   file.write-contents bytes --path=flash
+  output = start.call
+  expect-equals [] (new-verifier-lines output baseline)
+  expect (output.contains TARGET)
+
+  // Without this epoch's record, the corrupted certificate refuses the start.
+  write-record flash id 2 (record (epoch ^ 2) checksum)
   output = start.call
   expect (output.contains "listed: true")
   expect-not (output.contains TARGET)
@@ -123,8 +170,47 @@ test-ota-reverify-boot run/string dir/string image/string -> none:
   result = run-process ["setarch", "-R", run, installer, "app"] --environment=environment --timeout-ms=60_000
   print result.output
   expect (result.output.contains TARGET)
+  expect (result.output.contains "verdict recorded")
   expect (result.output.contains "boot-refused app ran")
   expect-equals 0 result.exit-code
+
+  // The next boot takes the recorded verdict.
+  result = run-process ["setarch", "-R", run, installer, "app"] --environment=environment --timeout-ms=60_000
+  print result.output
+  expect (result.output.contains TARGET)
+  expect-not (result.output.contains "verified again")
+  expect (result.output.contains "boot-refused app ran")
+  expect-equals 0 result.exit-code
+
+/**
+An image whose certificate block's log is not erased when it is installed:
+  the VM gives it no log (flags bit 4 clear), verifies it again at every
+  start after a firmware update, and writes nothing into its block.
+*/
+test-no-log run/string dir/string image/string -> none:
+  flash := "$dir/no-log.registry"
+  environment := {"TOIT_FLASH_REGISTRY_FILE": flash, "TOIT_VERIFY_TIME": "1"}
+  installer := "tests/sandbox/install-verdict-installer.toit"
+  baseline := baseline-output run installer environment "$dir/no-log-baseline.registry"
+  result := run-process ["setarch", "-R", run, installer, "install", image] --environment=environment --timeout-ms=120_000
+  print result.output
+  expect (result.output.contains "verified: 1")
+  id := (result.output.split "id: ")[1].trim[..36]
+  bytes := file.read-contents flash
+  offset := find-header bytes id
+  flags := bytes[offset + 24]
+  expect-not-equals 0 (flags & (1 << 5))
+  expect-equals 0 (flags & (1 << 4))
+  epoch := read-epoch flash id
+  write-epoch flash id (epoch ^ 0x0100_0001)
+  before := file.read-contents flash
+  2.repeat:
+    result = run-process ["setarch", "-R", run, installer, "start", id] --environment=environment --timeout-ms=60_000
+    print result.output
+    expect ((new-verifier-lines result.output baseline).any: it.starts-with "verifier: accepted (shipped certificate)")
+    expect (result.output.contains "not recorded (the image has no verdict log)")
+    expect (result.output.contains TARGET)
+  expect-equals before (file.read-contents flash)
 
 test-bare-start run/string dir/string image/string -> none:
   flash := "$dir/start.registry"
@@ -220,6 +306,71 @@ find-header bytes/ByteArray id/string -> int:
     if bytes[offset + ID-OFFSET..offset + ID-OFFSET + 16] != id-bytes: continue
     return offset
   throw "no allocation for $id"
+
+read-checksum path/string id/string -> int:
+  bytes := file.read-contents path
+  return LITTLE-ENDIAN.uint32 bytes (find-header bytes id) + CHECKSUM-OFFSET
+
+/** A record of the verdict log (src/flash_allocation.h, VERDICT_RECORD_SIZE). */
+record epoch/int checksum/int -> List:
+  return [epoch, ~epoch & 0xffff_ffff, checksum, ~checksum & 0xffff_ffff]
+
+/**
+The offset in the flash file of the verdict log of the allocation $id (it
+  has no assets): from the first 16-byte boundary after its certificate.
+*/
+log-start bytes/ByteArray id/string -> int:
+  offset := find-header bytes id
+  block := offset + (LITTLE-ENDIAN.uint16 bytes offset + SIZE-OFFSET) * PAGE-SIZE
+  expect-equals 0x3142_4354 (LITTLE-ENDIAN.uint32 bytes block)
+  length := LITTLE-ENDIAN.uint32 bytes block + 4
+  return block + ((8 + length + 15) & -16)
+
+/** The records in the log of $id up to its first free slot. */
+log-records path/string id/string -> List:
+  bytes := file.read-contents path
+  result := []
+  slot := log-start bytes id
+  while true:
+    words := List 4: LITTLE-ENDIAN.uint32 bytes slot + it * 4
+    if (words.every: it == 0xffff_ffff): return result
+    result.add words
+    slot += 16
+
+/** Writes $words into slot $index of the log of $id. */
+write-record path/string id/string index/int words/List -> none:
+  bytes := file.read-contents path
+  slot := (log-start bytes id) + index * 16
+  words.size.repeat: LITTLE-ENDIAN.put-uint32 bytes slot + it * 4 words[it]
+  file.write-contents bytes --path=path
+
+/**
+A copy of the image file $image (binary, words of $bits) whose certificate
+  block has a byte of its log cleared, as an image whose padding is not
+  erased. The block's bytes come in chunks of `bits * bits / 8` bytes, each
+  after a relocation word of zero (tools/snapshot_to_image.toit,
+  write-unrelocated).
+*/
+without-log dir/string image/string bits/int -> string:
+  bytes := file.read-contents image
+  word-size := bits / 8
+  chunk := word-size * 8 * word-size
+  marker := #[0x54, 0x43, 0x42, 0x31]
+  start := -1
+  for i := word-size; i + 8 <= bytes.size; i++:
+    if bytes[i..i + 4] == marker and (bytes[i - word-size..i].every: it == 0):
+      start = i
+      break
+  expect start >= 0
+  length := LITTLE-ENDIAN.uint32 bytes start + 4
+  log := (8 + length + 15) & -16
+  // The block's data byte at [log], past the relocation words.
+  at := start + (log / chunk) * (chunk + word-size) + log % chunk
+  expect-equals 0xff bytes[at]
+  bytes[at] = 0
+  path := "$dir/without-log.image"
+  file.write-contents bytes --path=path
+  return path
 
 read-epoch path/string id/string -> int:
   bytes := file.read-contents path

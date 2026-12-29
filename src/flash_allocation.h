@@ -55,11 +55,19 @@ class FlashAllocation {
     // (is_valid). The checksum covers the epoch as every other header byte.
     // A verdict of another epoch is no verdict (program_verified).
     static const int FLAGS_PROGRAM_VERIFIED_MASK = 1 << 6;
-    // Set only by the VM when an untrusted program image is committed with a
-    // trailing TCB1 certificate block retained in flash after the program
-    // (and any assets), enabling lazy post-OTA re-verification when a firmware
-    // update advances verification_epoch().
+    // Set only by the VM (install_verdict), with the verdict bit, when an
+    // untrusted program was verified with its shipped certificate: the
+    // certificate block is kept in flash after the program and its assets
+    // (it is part of the allocation's size()), so a firmware with another
+    // verification epoch can verify the program again with it
+    // (PRIMITIVE(spawn), src/primitive_programs_registry.cc).
     static const int FLAGS_PROGRAM_HAS_CERTIFICATE_MASK = 1 << 5;
+    // Set only by the VM, with FLAGS_PROGRAM_HAS_CERTIFICATE_MASK, when the
+    // kept certificate block ends in a verdict log that the VM found erased
+    // when it committed the image (kept_certificate_block_size): the
+    // records of later firmwares that verified the program again
+    // (program_reverified, record_reverification).
+    static const int FLAGS_PROGRAM_VERDICT_LOG_MASK = 1 << 4;
     static const unsigned EPOCH_SIZE = 4;
     static const unsigned ID_SIZE = UUID_SIZE;
     static const unsigned METADATA_SIZE = 5;  // Picked for 16 byte alignment.
@@ -156,6 +164,12 @@ class FlashAllocation {
     return (program_flags() & Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK) != 0;
   }
 
+  // Whether the retained certificate block ends in a verdict log.
+  bool program_has_verdict_log() const {
+    return program_has_certificate() &&
+        (program_flags() & Header::FLAGS_PROGRAM_VERDICT_LOG_MASK) != 0;
+  }
+
   // Get the total size of the appended program assets if any.
   int program_assets_size(uint8** bytes, word* length) const;
 
@@ -169,10 +183,58 @@ class FlashAllocation {
   // allocation (program and padded assets), page aligned,
   //   u32 marker "TCB1"   u32 length   certificate   padding to a page.
   // The marker is larger than any assets length, so a block right after the
-  // program is told apart from assets. The block is not part of the
-  // allocation: the installer verifies the program with it before the
-  // header is written and then erases its pages.
+  // program is told apart from assets. The installer verifies the program
+  // with it before the header is written. For a program verified with it
+  // (FLAGS_PROGRAM_HAS_CERTIFICATE_MASK) the block's pages are kept; else
+  // they are erased.
   static const uint32 CERTIFICATE_BLOCK_MARKER = 0x31424354;  // "TCB1".
+
+  // The verdict log at the end of a kept certificate block
+  // (FLAGS_PROGRAM_VERDICT_LOG_MASK): from the first 16-byte boundary after
+  // the certificate to the end of the block's last page, slots of
+  // VERDICT_RECORD_SIZE bytes, filled in order. A record is four u32s,
+  //   epoch   ~epoch   checksum   ~checksum
+  // where epoch is the verification epoch of a firmware that verified the
+  // program again with the certificate and checksum is the allocation's
+  // header checksum. Flash writes only clear bits, so a record whose write
+  // was cut short has a word that is not the complement of its pair: it is
+  // no record, and its slot is skipped. A slot with all bits set is free.
+  // The VM commits the bit only if the whole log was erased, and only the
+  // VM writes the registry's flash afterwards, so every record was written
+  // by a firmware after it verified the program. The image's shipped
+  // padding is erased (0xff) and leaves at least VERDICT_LOG_MIN bytes for
+  // the log (tools/snapshot_to_image.toit); an image whose padding is not
+  // erased (an older toolchain's zeros) gets no log. The log is outside the
+  // bytes the header checksum covers.
+  static const int VERDICT_RECORD_SIZE = 16;
+  static const int VERDICT_LOG_MIN = 4 * VERDICT_RECORD_SIZE;
+
+  // The size of a certificate block whose certificate has [length] bytes:
+  // with a verdict log of at least VERDICT_LOG_MIN bytes, or without.
+  static word certificate_block_size(word length, bool with_log);
+
+  // At commit, for a program whose install_verdict set
+  // FLAGS_PROGRAM_HAS_CERTIFICATE_MASK in [metadata]: the size of the
+  // certificate block at [block] to keep (the certificate has [length]
+  // bytes; the image's bytes end at [limit]). Sets
+  // FLAGS_PROGRAM_VERDICT_LOG_MASK in [metadata] if the block with a log
+  // fits below [limit] and its log is erased, and clears it otherwise.
+  static word kept_certificate_block_size(const uint8* block, word length, const void* limit,
+                                          uint8* metadata);
+
+  // Whether the verdict log holds a record of this VM's verification epoch
+  // for this allocation: a firmware with this epoch verified the program
+  // again (the record is then as good as program_verified()). Meaningful
+  // for a valid allocation with the verdict bit only.
+  bool program_reverified() const;
+
+  // After this VM verified the program again with its kept certificate:
+  // writes a record of this VM's epoch into the first free slot of the
+  // verdict log, unless one is there. Returns whether the log holds such a
+  // record afterwards; false without a log, when the log is full or when
+  // the write failed (the program is then verified again at its next
+  // start). Sets [reason] to why not.
+  bool record_reverification(const char** reason) const;
 
   // Finds the certificate block at [block] if the bytes up to [limit] hold
   // one: sets [certificate] and [length] to the certificate's bytes and

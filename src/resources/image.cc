@@ -128,7 +128,8 @@ PRIMITIVE(writer_commit) {
   }
 
   // A shipped certificate (format 2 note 18) may follow the allocation as a
-  // trailing block. It is not part of the allocation.
+  // trailing block. It is not part of the program's pages; it is kept (and
+  // counted by FlashAllocation::size()) only for a program verified with it.
   uword allocation_end = reinterpret_cast<uword>(image.begin()) + allocation_size;
   const uint8* certificate = null;
   word certificate_length = 0;
@@ -152,12 +153,15 @@ PRIMITIVE(writer_commit) {
     return Error::from(message);
   }
 
-  // Retain the TCB1 certificate block in flash for untrusted programs so they
-  // can lazily re-verify after a firmware OTA epoch change; drop trailing
-  // pages for trusted images and any slack beyond the retained block.
+  // Keep the certificate block of a program verified with it (a firmware
+  // with another verification epoch verifies the program again with it, and
+  // records that in the block's verdict log, if the image's padding left an
+  // erased one); drop the pages after it, and the whole block of other
+  // images.
   word kept_size = allocation_size;
   if ((metadata[0] & FlashAllocation::Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK) != 0) {
-    kept_size += Utils::round_up(certificate_length + 2 * static_cast<word>(sizeof(uint32)), FLASH_PAGE_SIZE);
+    kept_size += FlashAllocation::kept_certificate_block_size(
+        reinterpret_cast<const uint8*>(allocation_end), certificate_length, image.end(), metadata);
   }
   word tail = image.byte_size() - kept_size;
   if (tail > 0) {

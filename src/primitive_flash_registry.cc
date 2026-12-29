@@ -293,11 +293,14 @@ PRIMITIVE(allocate) {
         if (message == null) FAIL(ALLOCATION_FAILED);
         return Error::from(message);
       }
-      // Retain the TCB1 certificate block for untrusted programs (for lazy
-      // post-OTA re-verification); drop any remaining pages of the reservation.
+      // As in image.writer-commit: keep the certificate block (and its
+      // verdict log) of a program verified with it; drop the rest of the
+      // reservation.
       word kept_size = allocation_size;
       if ((meta[0] & FlashAllocation::Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK) != 0) {
-        kept_size += Utils::round_up(certificate_length + 2 * static_cast<word>(sizeof(uint32)), FLASH_PAGE_SIZE);
+        kept_size += FlashAllocation::kept_certificate_block_size(
+            reinterpret_cast<const uint8*>(memory) + allocation_size, certificate_length,
+            reinterpret_cast<const void*>(reservation_end), meta);
       }
       word tail = reservation->size() - kept_size;
       if (tail > 0 && !FlashRegistry::erase_chunk(offset + kept_size, tail)) FAIL(HARDWARE_ERROR);
