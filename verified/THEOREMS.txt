@@ -494,7 +494,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (61)
+Top-level theorems: crate gc (62)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -1242,7 +1242,41 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
         null2(ap) == Value::Obj(c.nullid@ as usize),
         weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
     ensures
-        exists|hf: H| heap_ok(c, hf) && #[trigger] sw_spec(ap, cb, c, s, h, hf, st),
+        exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
+            #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st)
+            && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
+            && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+            && (sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs) ==> sw_fl_words(c, h, hf, st, mk, runs)),
+
+--- lemma_ip_spec  (gc/src/swbridge.rs)
+pub proof fn lemma_ip_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
+                           rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
+                           tused: *mut usize, tn: int)
+    requires
+        ctx_ok(c), heap_ok(c, h),
+        crate::icollect::ip_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, tn),
+        nodes.len() == nn,
+        keys_ok(h, nodes, ncb), c.map_cid != c.list_cid, 0 <= ncb <= nodes.len(),
+        toit_spec::v2::sound::running_ok(ap, s),
+        roots_core(s, rv),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+        0 <= n0 <= s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] s.heap[i].ro <==> i < n0),
+        forall|i: int| 0 <= i < s.heap.len() ==> (#[trigger] from(h, i) <==> i >= n0),
+        forall|i: int| 0 <= i < ap.roots.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.roots[i]),
+        forall|i: int| 0 <= i < ap.literals.len() ==> gcbridge::ro_const(s.heap, #[trigger] ap.literals[i]),
+        null2(ap) == Value::Obj(c.nullid@ as usize),
+        weak_keys_maps(ap, saved(s), h, nodes, ncb), cids_ok(ap, c),
+    ensures
+        exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
+            #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
+            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st)
+            && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn)
+            && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
+            && crate::tiling::kept_dense(hf, st, tn),
 
 --- lemma_sw_fl_old  (gc/src/sweepst.rs)
 pub proof fn lemma_sw_fl_old(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
