@@ -93,7 +93,15 @@ class FlashRegistry {
   // since.
   static bool is_verified(const FlashAllocation* allocation);
   static uword verified_generation();
-  static void set_verified(const FlashAllocation* allocation, uword generation);
+  // Returns whether the entry was recorded.
+  static bool set_verified(const FlashAllocation* allocation, uword generation);
+
+#ifdef TOIT_POSIX
+  // Tests only: the next [count] calls of write_chunk clear the verdict
+  // cache's entries as always, then fail without writing (as a flash error
+  // does on a device).
+  static void fail_writes_for_testing(int count);
+#endif
 
   // Clears the verdict cache's entries that overlap [address, address + size)
   // in the flash chip's address space, for writes that do not go through

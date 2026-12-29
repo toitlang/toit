@@ -13,6 +13,12 @@
 //     it, the page after that is a hole, and an image installed there puts
 //     bytes its author chose where a later firmware would look for records
 //     if the log reached into that page. The log never does.
+//   * A record write that fails (a flash error; an encrypted registry): the
+//     verdict is kept for the boot (the write's own clearing of the verdict
+//     cache does not drop it), so the next start does not verify again and
+//     use up another slot. (Not an attack: the review's case 3.)
+//   * A verdict computed while the flash was written is kept nowhere: not in
+//     the log either.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +159,44 @@ static void test_downgrade() {
   attack("downgrade (certificates ending within 100 bytes of a page end)", works != 0);
 }
 
+static void test_failed_write() {
+  const word length = 200;
+  write_image(length);
+  word kept;
+  const FlashAllocation* x = commit(length, &kept);
+  EXPECT(x->program_has_verdict_log());
+  // PRIMITIVE(spawn): the generation before the verification ...
+  uword generation = FlashRegistry::verified_generation();
+  // ... the verification accepts, and the record's write fails.
+  FlashRegistry::fail_writes_for_testing(1);
+  const char* reason = null;
+  FlashAllocation::ReverificationKept kept_where = x->keep_reverification(generation, &reason);
+  EXPECT(kept_where == FlashAllocation::KEPT_FOR_BOOT);
+  EXPECT(reason != null && strcmp(reason, "the flash write failed") == 0);
+  bool cached = FlashRegistry::is_verified(x);
+  printf("failed record write: the verdict %s kept for the boot\n", cached ? "is" : "is NOT");
+  EXPECT(cached);
+  EXPECT(x->reverification() == FlashAllocation::REVERIFICATION_NOT_APPLICABLE);
+}
+
+static void test_write_during_verification() {
+  const word length = 300;
+  write_image(length);
+  word kept;
+  const FlashAllocation* x = commit(length, &kept);
+  EXPECT(x->program_has_verdict_log());
+  uword generation = FlashRegistry::verified_generation();
+  // Another write of the registry while the program is verified.
+  uint8 zero = 0;
+  EXPECT(FlashRegistry::write_chunk(&zero, REGION - 1, 1));
+  const char* reason = null;
+  EXPECT(x->keep_reverification(generation, &reason) == FlashAllocation::KEPT_NOT);
+  bool recorded = x->program_reverified();
+  printf("write during the verification: the verdict %s recorded\n", recorded ? "IS" : "is not");
+  EXPECT(!recorded);
+  EXPECT(!FlashRegistry::is_verified(x));
+}
+
 }  // namespace toit
 
 int main(int argc, char** argv) {
@@ -161,6 +205,8 @@ int main(int argc, char** argv) {
   toit::OS::set_up();
   toit::FlashRegistry::set_up();
   toit::test_downgrade();
+  toit::test_failed_write();
+  toit::test_write_during_verification();
   toit::FlashRegistry::tear_down();
   if (toit::failures != 0) {
     printf("verdict-log-attack-test: %d failures\n", toit::failures);

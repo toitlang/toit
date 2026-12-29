@@ -88,6 +88,12 @@ static bool is_free(const uint32* words) {
   return words[0] == 0xffffffffu && words[1] == 0xffffffffu && words[2] == 0xffffffffu && words[3] == 0xffffffffu;
 }
 
+// Writes a record (FlashAllocation::record_reverification).
+static bool write_record(const FlashAllocation* allocation, const char** reason) {
+  bool wrote = false;
+  return allocation->record_reverification(reason, &wrote);
+}
+
 // Puts [words] into a slot as raw memory (as a previous firmware, or a
 // cut-short write, left it).
 static void put(uint32* slot, uint32 a, uint32 b, uint32 c, uint32 d) {
@@ -105,7 +111,7 @@ static void test_log_and_records() {
   EXPECT(allocation->program_verified());
   EXPECT(!allocation->program_reverified());
   const char* reason = "unset";
-  EXPECT(allocation->record_reverification(&reason));
+  EXPECT(write_record(allocation, &reason));
   EXPECT(reason == null);
   EXPECT(allocation->program_reverified());
   uint32 epoch = FlashAllocation::verification_epoch();
@@ -113,7 +119,7 @@ static void test_log_and_records() {
   uint32* first = slot(length, 0);
   EXPECT(first[0] == epoch && first[1] == ~epoch && first[2] == checksum && first[3] == ~checksum);
   // One write per epoch: a second call finds the record.
-  EXPECT(allocation->record_reverification(&reason));
+  EXPECT(write_record(allocation, &reason));
   EXPECT(is_free(slot(length, 1)));
   // A record of another epoch, or of another header, is not this one's.
   put(first, epoch ^ 1, ~(epoch ^ 1), checksum, ~checksum);
@@ -121,7 +127,7 @@ static void test_log_and_records() {
   put(first, epoch, ~epoch, checksum ^ 1, ~(checksum ^ 1));
   EXPECT(!allocation->program_reverified());
   // ... and the next record goes into the next slot.
-  EXPECT(allocation->record_reverification(&reason));
+  EXPECT(write_record(allocation, &reason));
   EXPECT(allocation->program_reverified());
   uint32* second = slot(length, 1);
   EXPECT(second[0] == epoch && second[3] == ~checksum);
@@ -158,7 +164,7 @@ static void test_cut_short() {
     EXPECT(!(torn[1] == ~torn[0] && torn[3] == ~torn[2]));
     EXPECT(!allocation->program_reverified());
     const char* reason = null;
-    EXPECT(allocation->record_reverification(&reason));
+    EXPECT(write_record(allocation, &reason));
     EXPECT(allocation->program_reverified());
     uint32* second = slot(length, 1);
     EXPECT(memcmp(second, record, sizeof(record)) == 0);
@@ -181,7 +187,7 @@ static void test_full_log() {
     put(slot(length, i), other, ~other, checksum, ~checksum);
   }
   const char* reason = null;
-  EXPECT(!allocation->record_reverification(&reason));
+  EXPECT(!write_record(allocation, &reason));
   EXPECT(reason != null && strcmp(reason, "the verdict log is full") == 0);
   EXPECT(!allocation->program_reverified());
 }
@@ -201,7 +207,7 @@ static void test_no_log_at_commit() {
   EXPECT(!allocation->program_has_verdict_log());
   EXPECT(!allocation->program_reverified());
   const char* reason = null;
-  EXPECT(!allocation->record_reverification(&reason));
+  EXPECT(!write_record(allocation, &reason));
   EXPECT(reason != null && strcmp(reason, "the image has no verdict log") == 0);
   // Its block is still kept and found.
   const uint8* certificate = null;

@@ -243,9 +243,43 @@ class FlashAllocation {
   // writes a record of this VM's epoch into the first free slot of the
   // verdict log, unless one is there. Returns whether the log holds such a
   // record afterwards; false without a log, when the log is full or when
-  // the write failed (the program is then verified again at its next
-  // start). Sets [reason] to why not.
-  bool record_reverification(const char** reason) const;
+  // the write failed. Sets [reason] to why not, and [wrote] to whether it
+  // called FlashRegistry::write_chunk (once at most).
+  bool record_reverification(const char** reason, bool* wrote) const;
+
+  // The re-verification of an untrusted program after a firmware update
+  // changed the verification epoch (format note 18, step 5; the decision
+  // of PRIMITIVE(spawn), kept here, an input of the verification epoch).
+  enum Reverification {
+    // Not an image flagged untrusted with a verdict of another epoch and a
+    // kept certificate block: the caller's other checks decide.
+    REVERIFICATION_NOT_APPLICABLE,
+    // A record of this VM's epoch in the log (program_reverified) or the
+    // verdict cache's entry (FlashRegistry::is_verified): as good as
+    // program_verified().
+    REVERIFICATION_ACCEPTED,
+    // Verify the program again with its kept certificate
+    // (V2Verifier::verify_installed), then call keep_reverification.
+    REVERIFICATION_NEEDED,
+  };
+  Reverification reverification() const;
+
+  // How keep_reverification kept a verdict.
+  enum ReverificationKept {
+    KEPT_IN_LOG,    // A record in the verdict log: for later boots too.
+    KEPT_FOR_BOOT,  // The verdict cache's entry: this boot only.
+    KEPT_NOT,       // Not kept: the next start verifies again.
+  };
+
+  // After this VM accepted the program with its kept certificate
+  // (REVERIFICATION_NEEDED), with [generation] the verdict cache's
+  // generation (FlashRegistry::verified_generation) taken before the
+  // verification: keeps the verdict. Nothing is kept if the registry's
+  // flash was written meanwhile (the verdict may be of other bytes).
+  // Otherwise the verdict is recorded in the log, or, if that fails, in
+  // the verdict cache for this boot. Sets [reason] to why it is not in the
+  // log.
+  ReverificationKept keep_reverification(uword generation, const char** reason) const;
 
   // Finds the certificate block at [block] if the bytes up to [limit] hold
   // one: sets [certificate] and [length] to the certificate's bytes and

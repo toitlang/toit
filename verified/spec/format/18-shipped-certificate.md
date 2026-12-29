@@ -298,7 +298,13 @@ verdict-epoch-test.toit and tests/ctest/verdict-log-test.cc.
    log (more epochs than slots) or when the write fails, the verdict cache
    keeps the verdict for the boot (`FlashRegistry::is_verified`) and every
    boot verifies again: 4.0-5.0 s per 55-63 KB image on a classic ESP32
-   (docs/format2-migration.md, "Install time").
+   (docs/format2-migration.md, "Install time"). The decision and where the
+   verdict is kept are `FlashAllocation::reverification` and
+   `keep_reverification` (an input of the verification epoch): the
+   generation of the verdict cache is taken before the verification, and
+   if the registry's flash was written meanwhile the verdict is kept
+   nowhere (not in the log either); the record's own write is allowed for
+   when the cache keeps the verdict after a failed write.
 
 ### The verdict log's bytes
 

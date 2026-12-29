@@ -107,19 +107,20 @@ uword FlashRegistry::verified_generation() {
   return verified_generation_counter;
 }
 
-void FlashRegistry::set_verified(const FlashAllocation* allocation, uword generation) {
+bool FlashRegistry::set_verified(const FlashAllocation* allocation, uword generation) {
   word offset, size;
-  if (!allocation_range(allocation, &offset, &size)) return;
+  if (!allocation_range(allocation, &offset, &size)) return false;
   uint32 checksum = allocation->header_checksum();
   Locker locker(verified_lock());
   // The flash was written while the verdict was computed: it may be of
   // other bytes.
-  if (generation != verified_generation_counter) return;
+  if (generation != verified_generation_counter) return false;
   if (verified_count == VERIFIED_CACHE_SIZE) {
     memmove(&verified_cache[0], &verified_cache[1], (VERIFIED_CACHE_SIZE - 1) * sizeof(VerifiedAllocation));
     verified_count--;
   }
   verified_cache[verified_count++] = { offset, size, checksum };
+  return true;
 }
 
 #ifndef TOIT_ESP32

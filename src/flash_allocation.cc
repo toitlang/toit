@@ -280,8 +280,9 @@ bool FlashAllocation::program_reverified() const {
   return false;
 }
 
-bool FlashAllocation::record_reverification(const char** reason) const {
+bool FlashAllocation::record_reverification(const char** reason, bool* wrote) const {
   *reason = null;
+  *wrote = false;
   if (!is_program() || !program_has_verdict_bit() || !program_has_verdict_log() ||
       FlashRegistry::region_limit(this) == 0) {
     *reason = "the image has no verdict log";
@@ -304,6 +305,7 @@ bool FlashAllocation::record_reverification(const char** reason) const {
     // A slot whose write was cut short (or a record of another epoch).
     if (!is_free_record(words)) continue;
     const uint32 record[4] = { epoch, ~epoch, checksum, ~checksum };
+    *wrote = true;
     bool written = FlashRegistry::write_chunk(record, FlashRegistry::offset(words), sizeof(record));
     FlashRegistry::flush();
     if (written && is_record_of(words, epoch, checksum)) return true;
@@ -312,6 +314,34 @@ bool FlashAllocation::record_reverification(const char** reason) const {
   }
   *reason = "the verdict log is full";
   return false;
+}
+
+FlashAllocation::Reverification FlashAllocation::reverification() const {
+  if (!is_program() || !program_untrusted() || program_verified() ||
+      !program_has_verdict_bit() || !program_has_certificate()) {
+    return REVERIFICATION_NOT_APPLICABLE;
+  }
+  if (FlashRegistry::is_verified(this) || program_reverified()) return REVERIFICATION_ACCEPTED;
+  return REVERIFICATION_NEEDED;
+}
+
+FlashAllocation::ReverificationKept FlashAllocation::keep_reverification(uword generation,
+                                                                         const char** reason) const {
+  *reason = null;
+  // The registry's flash was written while the program was verified: the
+  // verdict may be of other bytes. Keep it nowhere (the verdict cache's
+  // rule, FlashRegistry::set_verified).
+  if (FlashRegistry::verified_generation() != generation) {
+    *reason = "the flash was written while the program was verified";
+    return KEPT_NOT;
+  }
+  bool wrote = false;
+  if (record_reverification(reason, &wrote)) return KEPT_IN_LOG;
+  // The record's own write cleared the verdict cache once
+  // (FlashRegistry::write_chunk, clear_verified): a generation one higher is
+  // that write's; any other write since makes the cache record nothing.
+  uword expected = generation + (wrote ? 1 : 0);
+  return FlashRegistry::set_verified(this, expected) ? KEPT_FOR_BOOT : KEPT_NOT;
 }
 
 }  // namespace toit

@@ -111,17 +111,20 @@ PRIMITIVE(spawn) {
     // flagged untrusted with a verdict of another epoch and its kept
     // certificate block is verified again with the certificate, by this
     // firmware's checks (the full install-time check, verify_installed),
-    // before anything is allocated for the start. The new verdict goes into
-    // the block's verdict log (FlashAllocation::record_reverification: one
-    // flash write per image and epoch), so later starts and boots of this
-    // firmware take it from there; for an image without a log (or a full
-    // one, or a failed write) the verdict cache keeps it for this boot, and
-    // the next boot verifies again.
-    if (program->is_format2() && allocation->program_untrusted() && !allocation->program_verified() &&
-        allocation->program_has_verdict_bit() && allocation->program_has_certificate()) {
-      if (FlashRegistry::is_verified(allocation) || allocation->program_reverified()) {
-        reverified = true;
-      } else {
+    // before anything is allocated for the start. The decision and where
+    // the new verdict is kept are FlashAllocation's (reverification,
+    // keep_reverification): in the block's verdict log (one flash write per
+    // image and epoch), so later starts and boots of this firmware take it
+    // from there; for an image without a log, with a full one or when the
+    // write fails, in the verdict cache for this boot; nowhere if the flash
+    // was written during the verification.
+    FlashAllocation::Reverification state = program->is_format2()
+        ? allocation->reverification()
+        : FlashAllocation::REVERIFICATION_NOT_APPLICABLE;
+    if (state == FlashAllocation::REVERIFICATION_ACCEPTED) {
+      reverified = true;
+    } else if (state == FlashAllocation::REVERIFICATION_NEEDED) {
+      {
         const uint8* cert = null;
         word cert_len = 0;
         if (allocation->program_certificate_size(&cert, &cert_len) == 0 || cert == null) {
@@ -148,16 +151,16 @@ PRIMITIVE(spawn) {
         }
         reverified = true;
         const char* not_recorded = null;
-        if (allocation->record_reverification(&not_recorded)) {
+        FlashAllocation::ReverificationKept kept = allocation->keep_reverification(generation, &not_recorded);
+        unsigned old_epoch = static_cast<unsigned>(allocation->program_verdict_epoch());
+        unsigned epoch = static_cast<unsigned>(FlashAllocation::verification_epoch());
+        if (kept == FlashAllocation::KEPT_IN_LOG) {
           fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: verified again with its certificate; verdict recorded\n",
-                  static_cast<unsigned>(allocation->program_verdict_epoch()),
-                  static_cast<unsigned>(FlashAllocation::verification_epoch()));
+                  old_epoch, epoch);
         } else {
-          fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: verified again with its certificate; not recorded (%s): verified again at the next boot\n",
-                  static_cast<unsigned>(allocation->program_verdict_epoch()),
-                  static_cast<unsigned>(FlashAllocation::verification_epoch()),
-                  not_recorded);
-          FlashRegistry::set_verified(allocation, generation);
+          fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: verified again with its certificate; not recorded (%s): %s\n",
+                  old_epoch, epoch, not_recorded,
+                  kept == FlashAllocation::KEPT_FOR_BOOT ? "kept for this boot" : "verified again at the next start");
         }
       }
     }
