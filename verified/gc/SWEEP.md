@@ -7,15 +7,16 @@ describes (`sweepst::collect_sw`: one-word fillers, no reuse until
 compaction) by `freelist::collect_sw_fl` (FreeListRegion headers and
 reusable FreeRuns). Since gc/sweep-fl-proof, `freelist::collect_sw_fl` is proved to be a spec collection (section 10 below); what is proved, assumed and
 UNPROVED for it is verified/gc/TRUSTED.md section 12 and
-docs/sandbox-guarantee.md section 2.8 (U1). For this document, per
+docs/sandbox-guarantee.md section 2.8 (U1 done; its glue: U4, U6, U7). For this document, per
 section:
 
 - Section 8 (stage S2, the marker): still true; the marker
   (`itrace`/`mark`) is shared by the compacting collection and the
   current sweep and did not change.
-- Sections 3, 4 and 9.1: still verify; `swbridge::lemma_sw_spec` (section
-  3.2) now also covers the current sweep (section 10); no product path
-  calls `collect_sw`.
+- Sections 3, 4 and 9.1: still verify; their `sweepst::lemma_sweep_objs`
+  (now taking `sweep::tops_all`) and `swbridge::lemma_sw_spec` (section
+  3.2) also prove the current sweep (section 10); no product path calls
+  `collect_sw`.
 - Sections 1, 2, 5, 6, 7 and 9.2 to 9.9 (measurements, design, plan, the
   trusted text, checks, the prototype's glue, tests, model-checker jobs
   and reviews):
@@ -32,8 +33,9 @@ gaps of three words or more get a 3-word `FreeListRegion` header, tag 9;
 gaps of eight words or more are also recorded as reusable `FreeRun`s),
 whose ensures were numeric bounds only. This section records what restored
 the functional statement; section 6 is historical (see the status above);
-the proposals for the texts that name the sweep are in
-`opentoit-sandbox-artifacts/gc-sweep-fl-proof/TEXT-CHANGE.md`.
+the texts in force that name the sweep are verified/gc/TRUSTED.md
+sections 10 and 12, verified/CONTRACTS.toml (`gc_equiv_trans` (2),
+`sandbox_gc_sweep_verdicts`) and docs/sandbox-guarantee.md section 2.8.
 
 - `collect_sw_fl` ensures `sweepst::sw_fl_done`: `sw_done_mbk` (section
   3.1) with `swept` replaced by `freelist::rswept` (every page tiled up to

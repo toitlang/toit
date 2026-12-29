@@ -618,8 +618,8 @@ noted):
   distinct from all of the above. After the call, in a VM built with
   TOIT_SANDBOX_RUST_GC_GEN, `TwoSpaceHeap::rust_gen_after_full` reads
   `run_cnt` and the first `3 * run_cnt` words (`runs_out_`, `run_cnt_`,
-  l.1229-1230; l.784-798); without that option they are not read. This is the
-  assumption `sandbox_gc_sweep_verdicts`.
+  l.1229-1230; l.784-798); without that option they are not read. What the C++ does with
+  them is part of the assumption `sandbox_gc_sweep_verdicts`.
 
 **What the C++ does with the results**, the assumption
 **`sandbox_gc_verdicts`** (verified/CONTRACTS.toml): it writes every root
