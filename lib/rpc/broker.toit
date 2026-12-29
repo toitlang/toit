@@ -312,7 +312,15 @@ monitor RpcRequestQueue_:
         assert: identical processing-tasks_[task-index] Task.current
         try:
           while not Task.current.is-canceled:
-            next := remove-first task-index
+            next/RpcRequest_? := null
+            // While there are no requests, the task only waits to avoid creating a
+            // new task for the next one. If there isn't enough memory for
+            // that, the task ends. An uncaught exception would end the
+            // whole program.
+            catch: next = remove-first task-index
+            // If the call failed after it dequeued a request, we still have to
+            // process that request. Otherwise its client would wait forever.
+            if not next: next = processing-requests_[task-index]
             if not next: break
             try:
               next.process
