@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The pinned bodies of the trusted functions whose contracts
+# verified/core/TRUSTED.md quotes or must quote (trusted-quotes.txt): every
+# `external_body` function among them, with the sha256 of its body (from
+# the body's `{` to its `}`, line comments dropped, white space collapsed:
+# verified/tools/trusted_quotes_check.sh, function body_hash). Checked by
+# the section `trusted-quotes` of verified/check.sh: a body whose hash
+# differs fails, an unpinned one fails, a line for a function that is not
+# pinned fails.
+#
+# The rule: a trusted body is part of the trusted text. A line here
+# changes only in a commit that also changes verified/core/TRUSTED.md or
+# verified/core/TRUSTED-PENDING.txt (the trusted text, or the pending list
+# naming the proposal that covers the new body), so that the review of the
+# text sees the body; the check enforces it on the last commit that
+# changed this file (and on an uncommitted change).
+#
+# Format: TYPE::NAME SHA256
+Allocator::array 112bb5888d365f3c4c9744918a5a0e3c9523aa322d990e2ee106b628362fec65
+Allocator::byte_array 0a589a54643031ae9004640d5d116b269bee1f73ccc9f6465583f214efffb931
+Allocator::double 43195a2e465e507716caca3a27cdbecab8390887d3464d57249892ce455616f3
+Allocator::large_integer 0c4915143093bf8a91ccfeb21ade6070c68e9fee0ff6be6a79e3e4dae8feee2b
+Allocator::string 5fae4f0f36ca4bcdbf8eef3fbda2e32f2fef3bf189ae1743c5c1a6349226c630
+Heap::set_byte 4e012cbb21b7ea09b4b7b29289441dfae35d96ce6b7edd5cdce646e076b4601f
+Heap::set_word 8d5f35b93e002d881f7b529b5a8afe595dfd40b188b92b9ea9cc661433d58712

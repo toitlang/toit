@@ -1,0 +1,52 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The pinned bodies of the C++ functions the trusted contracts of the core
+# rest on: the allocations behind `ffi::Allocator` (its frame
+# `view::cxx_allocated`, verified/core/TRUSTED.md "The remembered-set
+# invariant in the heap view", 3): the entries the core calls, the heap's
+# allocators, the young and old spaces' allocation, the copying mode's
+# slow path, the external content and the byte arrays' clearing. Checked by
+# the section `trusted-quotes` of verified/check.sh
+# (verified/tools/trusted_quotes_check.sh): a changed body fails, an anchor
+# that is not found exactly once fails. Not pinned (named in TRUSTED.md):
+# `ByteArray::_initialize` (objects.h; its signature line occurs three
+# times: its body is `_set_length` and the pinned `_clear`).
+#
+# The rule: as for TRUSTED-BODIES.txt, a line here changes only in a commit
+# that also changes verified/core/TRUSTED.md or
+# verified/core/TRUSTED-PENDING.txt (the check enforces it on the last
+# commit that changed this file and on an uncommitted change).
+#
+# Format: FILE<TAB>ANCHOR<TAB>SHA256. FILE relative to the repository;
+# ANCHOR a fixed text on exactly one line of FILE, the definition's first
+# line; the hash is of the body from its `{` to the matching `}`, line
+# comments dropped, white space collapsed.
+src/interpreter_v2.cc	uword toit_v2_try_allocate_large_integer(void* raw_process, int64 value) {	d8f0d99c59de86c9c0f52f46dda93a43332f4cca5f32d0a0064b99bdbe80e3b4
+src/interpreter_v2.cc	uword toit_v2_try_allocate_double(void* raw_process, uint64 bits) {	c3fa87760db818ddb6d75eb3d975c59817724b5bbea377bbedb2c838fa209e5a
+src/interpreter_v2.cc	uword toit_v2_try_allocate_array(void* raw_process, uword length, void* filler) {	f212a352caae92447ea01fdde788e57ea439075e6fbedf9423003b61851ffd87
+src/interpreter_v2.cc	uword toit_v2_try_allocate_string(void* raw_process, uword length) {	2b21da386c5ba96400e461efaf0162bba4e858d02534028ff73efc72045aaaf9
+src/interpreter_v2.cc	uword toit_v2_try_allocate_byte_array(void* raw_process, uword length) {	aecce183ddd5fdac3c797df13cd0d919e81a58db2eccf679378c391584773cf0
+src/heap.cc	Array* ObjectHeap::allocate_array(word length, Object* filler) {	5b909b58d9ff2d94318c673f9eefee0496bdd956baa3a3e3e2652ce46be256a0
+src/heap.cc	ByteArray* ObjectHeap::allocate_internal_byte_array(word length) {	1fb77b8a30d60ee20e3a53e199d0a169dd5401a092ac97f6714d896131596629
+src/heap.cc	Double* ObjectHeap::allocate_double(double value) {	916674f8e240ebefb4916993ec3d55769577921d96d35c8932dd7bbfca67c16f
+src/heap.cc	LargeInteger* ObjectHeap::allocate_large_integer(int64 value) {	4dc62f810142681fab64a7e8a8b171c6b8dc6fb17d355fe29f232dc3aa19c120
+src/heap.cc	String* ObjectHeap::allocate_internal_string(word length) {	42947de7a33fa7144a9ad1b9c5a4e4f09798300560c8da3a3efb4ed13efded4d
+src/heap.cc	ByteArray* ObjectHeap::allocate_external_byte_array(word length, uint8* memory, bool dispose, bool clear_content) {	41a4a108735a5d2c8c562da7e790c0f495e0f2e8661eb660bbe69786fc9ac07a
+src/heap.cc	String* ObjectHeap::allocate_external_string(word length, uint8* memory, bool dispose) {	9c027a4c0d20fd8a35590967e5901bad793946fb3facce840aebe5164fff96a0
+src/heap.cc	void ObjectHeap::add_vm_finalizer(HeapObject* key, VmFinalizerNode* node) {	480d3600d41a28bc328a6e19042d8cfcb0a1cc378d32471a5c57d54cd5772782
+src/heap.h	  HeapObject* _allocate_raw(word byte_size) {	df9adea47592b76b955fc1e4dda40639a7618a6e5212ddbf3a35c19f4775a3e6
+src/heap.h	  HeapObject* allocate_raw(word byte_size) {	32e5b969ee10cb3de3935f6835f67295ff98dbb853ae9027502adf56d48afd87
+src/process.cc	String* Process::allocate_string(word length) {	f63d1600b1f4ada513bae3f48238a1deb499eda1d6435b1bf82a7a1cb0cf64f3
+src/process.cc	ByteArray* Process::allocate_byte_array(word length, bool force_external) {	e278b2fc5ab65bbe0740cf468f29034af7e0e529a6a9bc67f13541e9f186f302
+src/process.h	  uint8* alloc(word length) {	cd59344efb95684415dc5af92c1150d969c2962ce41a14a22473db42d2333071
+src/objects.h	  void _clear() {	23e96fb536d063c14a54aa776222a9e6e778dd6d6c7ea719d908f0c5ddb8371e
+src/objects.h	  void _initialize_external_memory(word length, uint8* external_address, bool clear_content = true) {	3318b634f8d0fdc8fa732210240a303d233171f42308093d3fbf4589d15dd1e8
+src/third_party/dartino/object_memory_copying.cc	uword SemiSpace::allocate(uword size) {	bce8c4e67cf3b8d7556f3b5b908709d0eae41a01bc0296688f25c47d197e53cf
+src/third_party/dartino/object_memory.h	uword SemiSpace::try_allocate(uword size) {	202cf1d1afa67d0bf655cc974b0da5e2e2fc02059a659f34eec0c7e9244949ec
+src/third_party/dartino/two_space_heap.cc	HeapObject* TwoSpaceHeap::allocate(uword size) {	e8bdbdef453f381f03723ba48d05415463433a61f297d1ff4ec9554fd32c1f76
+src/third_party/dartino/two_space_heap.cc	HeapObject* TwoSpaceHeap::new_space_allocation_failure(uword size) {	b77dc352ea23163ab35b3d4f2783981d78cf8d1694248c50355fb192878b6684
+src/third_party/dartino/two_space_heap.cc	void TwoSpaceHeap::record_direct_old_allocation(uword address, uword size) {	5e6f660f6191083cd26b2e48d77d95f7dcd59239d56e5a14c228d9eed43068bd
+src/third_party/dartino/two_space_heap.h	  inline uword allocate_new_space(uword size) {	1374a337d626f7dcefd3a0ab36ba7b126737e21b9d5f84cde095271659336174
+src/third_party/dartino/two_space_heap.h	  HeapObject* copying_allocate(uword size) {	89aa416befd0fb6528da7cbbc81896590366b45b1d36d0f1732a757dc02b4121
+src/sandbox_gc.cc	uword TwoSpaceHeap::copying_allocate_slow(uword size) {	62e46a6251efa94c02fee65150fb7690f0c92cc578890b5147d4102413fcf0b9
+src/third_party/dartino/object_memory_mark_sweep.cc	uword OldSpace::allocate(uword size) {	9dc735aaae2a2a177d686a1d5203f52fb978b59dfc69d21edd1d91faf1a00c1e

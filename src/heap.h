@@ -213,7 +213,8 @@ class ObjectHeap {
   bool add_callable_finalizer(Instance* key, Object* lambda, bool make_weak);
   // Removes the Toit finalizer or weak-map registration of the key, if any.
   void remove_callable_finalizer(Instance* key);
-  bool add_vm_finalizer(HeapObject* key);
+  // Registers a node allocated beforehand (it cannot fail).
+  void add_vm_finalizer(HeapObject* key, VmFinalizerNode* node);
 
   bool has_finalizer_to_run() const { return !runnable_finalizers_.is_empty(); }
   Object* next_finalizer_to_run();

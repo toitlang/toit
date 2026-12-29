@@ -1409,8 +1409,11 @@ through the native queue append and header flag update. It covers borrowed
 and owned blocks, an empty queue or a queue with a prior node, and failure
 of either the raw reservation or the nothrow finalizer allocation. The byte
 array uses the decoder's `clear_content=false` path. A symbolic payload
-index checks preservation of every input byte. These checks assume that raw
-reservation returns fresh storage of the requested size or reports failure.
+index checks preservation of every input byte. A call that fails leaves no
+reserved header, and the finalizer node of a refused reservation is deleted
+(the harness defines the node's destructor and counts). These checks assume
+that raw reservation returns fresh storage of the requested size or reports
+failure.
 
 `ipc-tree-disposal` (retired by branch ipc/prove-assumptions) checked the
 recursive disposal walk of the old format against a description of one

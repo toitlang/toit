@@ -97,11 +97,16 @@ New:
 ```rust
     /// Stores into word `k` of an object of the process heap, with the
     /// write barrier: the object at `obj` (a writable instance or array of
-    /// the model, `k` one of its field or element words, `v` the word of a
-    /// value of the model) keeps its class, flag and other modelled words,
-    /// word `k` holds `v`; the other objects, the addresses and the
-    /// remembered-set bookkeeping stay; the card of `obj` is marked and no
-    /// mark is lost (its body stores the word and the card byte). These
+    /// the model, `k` one of its field or element words, `v` the word of an
+    /// encodable value of the model) keeps its class, flag and other
+    /// modelled words, word `k` holds `v` (the model's value there is
+    /// encodable, so a well-formed object of the model stays one); the
+    /// other objects, the addresses, the remembered-set bookkeeping and
+    /// the layout words of the strings and byte arrays (`blob_layout`)
+    /// stay; the card of `obj` is marked and no mark is lost (its body
+    /// stores the word and the card byte); of the memory the heap holds
+    /// (`held_words` and its siblings) exactly that word (its permission's
+    /// address is `word_address(obj, k)`) and that card byte change. These
     /// ensures imply `Heap::inv`'s remembered-set clause
     /// (`view::lemma_set_word_rs`); the rest of `Heap::inv` after the call
     /// is, as for every external_body `&mut self` function, the body's own
@@ -109,8 +114,8 @@ New:
     /// not checked by Verus): its four stores check the object's kind, the
     /// word's bounds and that the object is writable at run time; that `obj`
     /// and `v` are values of the model is the checked loop's own, unverified
-    /// operand-stack integrity (TRUSTED.md section 4 and "AWAITING THE
-    /// OWNER").
+    /// operand-stack integrity (TRUSTED.md section 4 and "The
+    /// remembered-set invariant in the heap view").
     #[verifier::external_body]
     #[inline(always)]
     pub fn set_word(&mut self, obj: usize, k: usize, v: usize)
@@ -121,7 +126,7 @@ New:
                 && (old(self).objs()[id].body is Instance || old(self).objs()[id].body is Array)
                 && is_word(old(self).objs()[id], k as int) && k >= 1
                 && !(old(self).objs()[id].body is Array && k == ARRAY_LENGTH_WORD),
-            exists|val: Value| crate::abs::enc(old(self).addrs(), val) == v,
+            exists|val: Value| crate::abs::encodable(old(self).addrs(), val) && crate::abs::enc(old(self).addrs(), val) == v,
         ensures
             final(self).acct() == old(self).acct(),
             final(self).addrs() == old(self).addrs(),
@@ -142,15 +147,21 @@ New:
                 &&& forall|j: int, x: usize| j != k && is_word(old(self).objs()[i], j) ==>
                         #[trigger] word_val(final(self).objs()[i], old(self).class_bits(), old(self).addrs(), j, x)
                             == word_val(old(self).objs()[i], old(self).class_bits(), old(self).addrs(), j, x)
+                &&& crate::abs::obj_model_ok(old(self).objs()[i], old(self).class_bits(), old(self).addrs()) ==>
+                        crate::abs::obj_model_ok(final(self).objs()[i], old(self).class_bits(), old(self).addrs())
             },
             final(self).card_marked(obj),
             forall|other: usize| #[trigger] final(self).card_marked(other) ==
                 (old(self).card_marked(other) || card_index(obj) == card_index(other)),
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            exists|i: int| 0 <= i < old(self).objs().len() && #[trigger] old(self).addrs()[i] == obj
+                && final(self).held_words() == old(self).held_words().insert((i, k as int), (word_address(obj, k as int), v)),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes() == old(self).held_bytes(),
+            final(self).held_cards() == old(self).held_cards().insert(card_address(obj, old(self).bias()),
+                (card_address(obj, old(self).bias()) as int, NEW_SPACE_POINTERS)),
 ```
-
-The doc comment's 'AWAITING THE OWNER' names this section by its former
-title; view.rs is an epoch input, so it is left until the file changes
-for another reason.
 
 The body is unchanged (the word store, then `*(((obj - HEAP_TAG) >>
 CARD_SIZE_LOG_2).wrapping_add(bias)) = NEW_SPACE_POINTERS`). Why it is
@@ -184,13 +195,19 @@ field accessor of INVOKE_AT_PUT) store field `f` after `field_store_ok`
 (`f <` the instance's field count from its class bits; not a task's stack
 or id field) and `!is_ro`. The rest is not checked: that `obj` (a
 heap-tagged word of the checked loop's operand stack) is an object of the
-model, and that `v` (another such word) is the word of a value of the
-model, rest on the checked loop keeping every operand-stack word a value,
+model, and that `v` (another such word) is the word of an encodable value
+of the model (`abs::encodable`: a smi in range, an object of the model, a
+block reference, a token), rest on the checked loop keeping every
+operand-stack word a value,
 which is that loop's own unverified integrity (the trusted "checked loop"
 row of section 0, section 4: plain Rust, exercised under ASan with programs not
 accepted), not on heap integrity or `Heap::new`, which speak of the state
-at entry. That the C++'s `is_ro` range is the model's `ro` flag is the
-derivation's (`Heap::new`). No
+at entry. That the C++'s `is_ro` range is the model's `ro` flag is
+`abs::heap_model_ok` (section 6, "Heap model integrity": the read-only
+objects are exactly those in the program-heap range), part of
+`Machine::refines`, which nothing establishes for the checked loop (its
+ghost state is `Ghost::assume_new`): it too is the checked loop's own
+integrity, not `Heap::new`'s. No
 verified code calls `set_word`, so no proof uses these ensures; no VeriFast
 or ESBMC job covers its body (it is Rust). The card address it computes is
 the core's verified `write_barrier`'s (same expression); that this address

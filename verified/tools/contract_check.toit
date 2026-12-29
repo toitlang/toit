@@ -19,6 +19,8 @@ Checks verified/CONTRACTS.toml against both of its renderings: the
   whitespace aside) and the requires/ensures conjuncts of the VeriFast
   contract of the C++ function in its generated rendering. Reports the
   clauses one side lacks ("MISSING": known disagreements) without failing.
+  The Verus clauses that wait for a reviewed text change are listed in
+  verified/CONTRACTS-PENDING.toml (reported; a stale entry fails).
 
 Usage: toit run verified/tools/contract_check.toit -- [--root DIR]
 Exit status 1 on any difference between the table and a source.
@@ -173,9 +175,38 @@ run root/string:
   bridges := table["bridge"]
   failures := 0
   gaps := []
+  // The Verus clauses that wait for the review of a proposed text change
+  // (CONTRACTS.toml is an in-force text): CONTRACTS-PENDING.toml, entries
+  // [[pending]] with contract, side, name, after (the name of the table
+  // clause of the same side it follows; "" for the first), verus and
+  // reference (the proposal). Compared like table clauses on the Verus side
+  // (they have no VeriFast side); an entry whose contract or `after` clause
+  // the table does not have, or whose text the table already has (stale:
+  // remove it with the integration), fails.
+  pending-path := "$root/CONTRACTS-PENDING.toml"
+  pending := []
+  if file.is-file pending-path:
+    pending = (parse-toml (file.read-contents pending-path).to-string).get "pending" --if-absent=: []
+  pending.do: | p/Map |
+    problems := []
+    if (contracts.filter: it["name"] == p["contract"]).is-empty: problems.add "no contract `$p["contract"]` in CONTRACTS.toml"
+    if (p.get "reference" --if-absent=: "") == "": problems.add "no reference (the proposal that clears it)"
+    if (p.get "verus" --if-absent=: "") == "": problems.add "no Verus text"
+    after := p.get "after" --if-absent=: ""
+    if after != "" and (clauses.filter: it["contract"] == p["contract"] and it["side"] == p["side"] and it["name"] == after).is-empty:
+      problems.add "no clause `$after` ($p["side"]) to follow in contract `$p["contract"]`"
+    if not (clauses.filter: it["contract"] == p["contract"] and it["side"] == p["side"] and (normalize it["verus"]) == (normalize (p.get "verus" --if-absent=: ""))).is-empty:
+      problems.add "STALE: CONTRACTS.toml has this clause now (remove the pending entry)"
+    if problems.is-empty:
+      print "pending contract $p["contract"], $p["side"] `$p["name"]`: in the Verus source, not yet in CONTRACTS.toml: $p["reference"]"
+    else:
+      failures++
+      print "FAIL  pending clause $p["contract"], $p["side"] `$p["name"]` (CONTRACTS-PENDING.toml):"
+      problems.do: print "    $it"
   contracts.do: | c/Map |
     name := c["name"]
     mine := clauses.filter: it["contract"] == name
+    mine-pending := pending.filter: it["contract"] == name
     problems := []
     mine.do: | cl/Map |
       b := cl.get "bridge"
@@ -189,7 +220,11 @@ run root/string:
       ["requires", "ensures"].do: | side |
         // An empty Verus text: a VeriFast conjunct the Verus side states
         // by a type (the views of a `&mut Heap`), compared on one side only.
-        want := ((mine.filter: it["side"] == side and it["verus"] != "MISSING" and it["verus"] != "").map: normalize it["verus"])
+        want := []
+        (mine-pending.filter: it["side"] == side and (it.get "after" --if-absent=: "") == "").do: want.add (normalize it["verus"])
+        (mine.filter: it["side"] == side).do: | cl/Map |
+          if cl["verus"] != "MISSING" and cl["verus"] != "": want.add (normalize cl["verus"])
+          (mine-pending.filter: it["side"] == side and (it.get "after" --if-absent=: "") == cl["name"]).do: want.add (normalize it["verus"])
         have := verus[side]
         if not (same want have):
           problems.add "Verus $side of $c["verus_fn"] ($c["verus_file"]):\n      table:  $(want.join " | ")\n      source: $(have.join " | ")"

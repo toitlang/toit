@@ -532,8 +532,22 @@ void ObjectHeap::unregister_external_allocation(word size) {
 }
 
 ByteArray* ObjectHeap::allocate_external_byte_array(word length, uint8* memory, bool dispose, bool clear_content) {
+  // The finalizer node first, so that a failure returns before the heap is
+  // written (an object allocated and then dropped would stay in the young
+  // space, which the view of the verified core does not hold).
+  VmFinalizerNode* node = null;
+  if (dispose) {
+    node = _new VmFinalizerNode(null, this);
+    if (node == null) {
+      set_last_allocation_result(ALLOCATION_OUT_OF_MEMORY);
+      return null;  // Allocation failure.
+    }
+  }
   ByteArray* result = unvoid_cast<ByteArray*>(allocate_raw(ByteArray::external_allocation_size()));
-  if (result == null) return null;  // Allocation failure.
+  if (result == null) {
+    delete node;
+    return null;  // Allocation failure.
+  }
   // Initialize object.
   result->_set_header(program_, program_->byte_array_class_id());
   result->_initialize_external_memory(length, memory, clear_content);
@@ -542,17 +556,28 @@ ByteArray* ObjectHeap::allocate_external_byte_array(word length, uint8* memory, 
     if (Flags::allocation) printf("External memory for byte array %p [length = %" PRIdPTR "] setup for finalization.\n", memory, length);
     Process* process = owner();
     ASSERT(process != null);
-    if (!add_vm_finalizer(result)) {
-      set_last_allocation_result(ALLOCATION_OUT_OF_MEMORY);
-      return null;  // Allocation failure.
-    }
+    add_vm_finalizer(result, node);
   }
   return result;
 }
 
 String* ObjectHeap::allocate_external_string(word length, uint8* memory, bool dispose) {
+  // The finalizer node first, so that a failure returns before the heap is
+  // written (an object allocated and then dropped would stay in the young
+  // space, which the view of the verified core does not hold).
+  VmFinalizerNode* node = null;
+  if (dispose) {
+    node = _new VmFinalizerNode(null, this);
+    if (node == null) {
+      set_last_allocation_result(ALLOCATION_OUT_OF_MEMORY);
+      return null;  // Allocation failure.
+    }
+  }
   String* result = unvoid_cast<String*>(allocate_raw(String::external_allocation_size()));
-  if (result == null) return null;  // Allocation failure.
+  if (result == null) {
+    delete node;
+    return null;  // Allocation failure.
+  }
   // Initialize object.
   result->_set_header(program(), program()->string_class_id());
   result->_set_external_length(length);
@@ -569,10 +594,7 @@ String* ObjectHeap::allocate_external_string(word length, uint8* memory, bool di
     if (Flags::allocation) printf("External memory for string %p [length = %" PRIdPTR "] setup for finalization.\n", memory, length);
     Process* process = owner();
     ASSERT(process != null);
-    if (!add_vm_finalizer(result)) {
-      set_last_allocation_result(ALLOCATION_OUT_OF_MEMORY);
-      return null;  // Allocation failure.
-    }
+    add_vm_finalizer(result, node);
   }
   return result;
 }
@@ -949,14 +971,11 @@ void ObjectHeap::unlink_callable_finalizers(Instance* key) {
   });
 }
 
-bool ObjectHeap::add_vm_finalizer(HeapObject* key) {
+void ObjectHeap::add_vm_finalizer(HeapObject* key, VmFinalizerNode* node) {
   ASSERT(!key->can_be_toit_finalized(program()));
-  // We should already have checked whether the object is already registered.
-  auto node = _new VmFinalizerNode(key, this);
-  if (node == null) return false;  // Allocation failed.
+  node->set_key(key);
   registered_vm_finalizers_.append(node);
   key->set_has_active_finalizer();
-  return true;
 }
 
 Object* ObjectHeap::next_finalizer_to_run() {

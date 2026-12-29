@@ -33,11 +33,25 @@
 #      contracts of verified/CONTRACTS.toml against both of their sides.
 #      The verifier's primitive table is the generator's output for
 #      src/primitive.h (verified/tools/prim_arity_check.sh).
+#      The items of the core that could change the heap view (view.rs) or
+#      write memory outside Verus' permissions (the crate) are exactly the
+#      ones verified/core/heap-writers.txt lists, with their kinds, and
+#      `Heap`'s fields are private to view.rs
+#      (verified/tools/heap_writers_check.sh; verified/gc/REFINE.md 8.11).
+#      The contracts verified/core/TRUSTED.md quotes are the code's
+#      (whitespace-normalised), but for the differences
+#      verified/core/TRUSTED-PENDING.txt lists with the proposal that clears
+#      each, and the trusted bodies of the quoted and required functions
+#      are the ones verified/core/TRUSTED-BODIES.txt pins, and the C++ the
+#      Allocator frame rests on the bodies TRUSTED-CXX-BODIES.txt pins
+#      (verified/tools/trusted_quotes_check.sh).
 #      No Python in the repository (verified/tools/no_python_check.sh). The
 #      recorded verification epoch is the one of the sources
 #      (verified/verification-epoch.cmake).
 #   3. With --tests: the self-tests of the audit, the resource-margin
-#      check, the Verus and CaDiCaL pins (verified/tools/verus_pinned.sh,
+#      check, the heap-writers and trusted-quotes checks, the trusted
+#      stores' memory frame executed (verified/core/tests/store_frame.rs, 64
+#      and 32 bits), the Verus and CaDiCaL pins (verified/tools/verus_pinned.sh,
 #      cadical_pinned.sh) and the pinned-tools check, the primitive table
 #      check, the no-Python check, the hot flash list check of the classic
 #      ESP32 (toolchains/idf/components/toit/hot_flash_check.sh), the check
@@ -119,8 +133,8 @@ done
 
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
-BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit contracts layout-table prim-arity no-python counter-access size-writers epoch)
-TEST_SECTIONS=(ieee audit-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
+BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit heap-writers contracts trusted-quotes layout-table prim-arity no-python counter-access size-writers epoch)
+TEST_SECTIONS=(ieee audit-test heap-writers-self-test trusted-quotes-self-test core-store-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test counter-access-self-test size-writers-self-test mc-verdict-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox32 sandbox-4k sandbox-off
                redteam3-heap redteam3-asm
@@ -524,6 +538,81 @@ sec_contracts() {
     fail "contract table: cannot run verified/tools/contract_check.toit"
   elif ! "$TOIT_BIN" run "$VERIFIED/tools/contract_check.toit" -- --root "$VERIFIED"; then
     fail "contract table: a Verus or VeriFast contract differs from verified/CONTRACTS.toml (see above)"
+  fi
+}
+
+# The items that could change the heap view or write memory outside Verus'
+# permissions (verified/gc/REFINE.md 8.11: `Heap`'s fields private to
+# view.rs; view.rs's items with `mut`, `unsafe`, a by-value `Heap`, a
+# `Heap { .. }` or an item macro, and the crate's escape hatches, exactly
+# verified/core/heap-writers.txt with their kinds; the memory's types named
+# nowhere else). Its self-test (each violation planted in a copy, the
+# review's eight writers among them) runs with --tests.
+sec_heap_writers() {
+  section "Heap view writers (verified/tools/heap_writers_check.sh, verified/core/heap-writers.txt)"
+  if ! "$VERIFIED/tools/heap_writers_check.sh" --root "$REPO"; then
+    fail "heap writers: a function may write the heap view's memory that verified/core/heap-writers.txt does not list, or the list is stale (see above)"
+  fi
+}
+
+sec_heap_writers_self_test() {
+  section "Heap view writers check self-test (verified/tools/heap_writers_check.sh --self-test)"
+  if ! "$VERIFIED/tools/heap_writers_check.sh" --self-test; then
+    fail "heap writers check self-test"
+  fi
+}
+
+# The contracts quoted in verified/core/TRUSTED.md (an in-force trusted
+# text) against the code, whitespace-normalised; the required quotes of
+# verified/core/trusted-quotes.txt; every difference listed, with the
+# proposal that clears it, in verified/core/TRUSTED-PENDING.txt (printed),
+# no stale entry. Its self-test (planted drifts, removed and stale entries)
+# runs with --tests.
+sec_trusted_quotes() {
+  section "Contracts quoted in verified/core/TRUSTED.md (verified/tools/trusted_quotes_check.sh)"
+  if ! "$VERIFIED/tools/trusted_quotes_check.sh" --root "$REPO"; then
+    fail "trusted quotes: a contract quoted in verified/core/TRUSTED.md differs from the code and verified/core/TRUSTED-PENDING.txt does not list it, an entry there is stale, or a pinned Rust or C++ body changed (see above)"
+  fi
+}
+
+# The trusted stores' memory frame, executed: verified/core/tests/store_frame.rs
+# runs the bodies of `Heap::set_word` and `Heap::set_byte` (plain Rust, on
+# a simulated heap, card table and external buffer) and checks that exactly
+# the memory their trusted contracts name changes; 64-bit words (the host)
+# and 32-bit words (i686). Then the heap-writers check against each build's
+# dep-info (rustc's list of the files it read for the crate).
+sec_core_store_test() {
+  section "Trusted stores' memory frame, executed (verified/core/tests/store_frame.rs, 64 and 32 bits)"
+  local t log
+  for t in host "$WORD32_TARGET"; do
+    log="$LOGS/core-store-test.$t.log"
+    if (cd "$VERIFIED/core" && cargo test --offline --quiet --test store_frame \
+          --target-dir "$REPO/build/core-store-test" ${t:+$( [ "$t" != host ] && echo --target "$t")} > "$log" 2>&1); then
+      echo "$t: $(grep -E '^test result' "$log" | head -1)"
+    else
+      tail -40 "$log"
+      fail "trusted stores' memory frame test ($t)"
+    fi
+    # The heap-writers check against rustc's dep-info of this build of the
+    # core: every file the compiler read for the crate is one it scanned.
+    local dir="$REPO/build/core-store-test/debug/deps" dep
+    [ "$t" != host ] && dir="$REPO/build/core-store-test/$t/debug/deps"
+    dep="$(ls -t "$dir"/toit_verified_core-*.d 2>/dev/null | head -1)"
+    if [ -z "$dep" ]; then
+      fail "heap-writers against the dep-info ($t): no toit_verified_core-*.d in $dir"
+    elif ! "$VERIFIED/tools/heap_writers_check.sh" --root "$REPO" --dep-info "$dep" > "$LOGS/core-store-test.$t.dep-info.log" 2>&1; then
+      grep -A20 '^FAIL' "$LOGS/core-store-test.$t.dep-info.log" | head -40
+      fail "heap-writers against the dep-info ($t): see above"
+    else
+      echo "$t: $(grep '^ok (7): the ' "$LOGS/core-store-test.$t.dep-info.log")"
+    fi
+  done
+}
+
+sec_trusted_quotes_self_test() {
+  section "Trusted quotes check self-test (verified/tools/trusted_quotes_check.sh --self-test)"
+  if ! "$VERIFIED/tools/trusted_quotes_check.sh" --self-test; then
+    fail "trusted quotes check self-test"
   fi
 }
 

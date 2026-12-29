@@ -29,6 +29,15 @@ extern Process owner;
 static bool string;
 static HeapObject* reserved;
 static unsigned requests;
+static unsigned node_frees;
+static FinalizerNode* freed_node;
+
+// Every deletion of a finalizer node ends here (src/heap_roots.cc, which
+// defines the destructor with an empty body, is not included): count them.
+FinalizerNode::~FinalizerNode() {
+  ++node_frees;
+  freed_node = this;
+}
 
 HeapObject* TwoSpaceHeap::allocate(uword size) {
   ++requests;
@@ -80,11 +89,21 @@ int main() {
   } else {
     result = heap->allocate_external_byte_array(length, memory, dispose, false);
   }
-  bool register_node = reserved != nullptr && dispose;
-  CXXV_ASSERT(requests == 1 && node_requests == (register_node ? 1 : 0), "request a finalizer only for an owned header");
-  CXXV_ASSERT(result == (register_node && node_oom ? nullptr : reserved), "propagate reservation and finalizer exhaustion");
+  // A failed allocation leaves no new object: the finalizer node is
+  // allocated before the header is reserved, so the call returns null only
+  // when no header was reserved (the verified core's view of a failed
+  // ffi::Allocator call is the heap before it). What the real
+  // TwoSpaceHeap::allocate writes when it fails is outside this harness:
+  // the stub above writes nothing.
+  CXXV_ASSERT(result != nullptr || reserved == nullptr, "a failed allocation leaves no object in the heap");
+  CXXV_ASSERT(node_requests == (dispose ? 1 : 0), "request a finalizer node exactly when disposing");
+  CXXV_ASSERT(requests == (dispose && node_oom ? 0 : 1), "reserve no header once the finalizer node is refused");
+  CXXV_ASSERT(result == reserved, "propagate the reservation");
+  bool unused_node = dispose && !node_oom && reserved == nullptr;
+  CXXV_ASSERT(node_frees == (unused_node ? 1 : 0) && (!unused_node || freed_node != prior),
+              "free the requested node exactly when the reservation is refused");
   if (length != 0) CXXV_ASSERT(memory[index] == original, "preserve every existing payload byte");
-  bool registered = register_node && !node_oom;
+  bool registered = reserved != nullptr && dispose;
   auto* tail = heap->registered_vm_finalizers_.last();
   if (registered) {
     CXXV_ASSERT(tail != nullptr && tail != prior && tail->key() == result && tail->heap_ == heap,
@@ -113,7 +132,7 @@ int main() {
                   "initialize external bytes over the original payload");
     }
   }
-  if (register_node && node_oom) {
+  if (dispose && node_oom) {
     CXXV_ASSERT(heap->last_allocation_result_ == ObjectHeap::ALLOCATION_OUT_OF_MEMORY, "record finalizer allocation failure");
   }
   if (!registered) free(memory);

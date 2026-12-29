@@ -1,0 +1,48 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# Known differences between the contracts quoted in verified/core/TRUSTED.md
+# and the code, each waiting for a proposed wording to be reviewed and
+# applied (TRUSTED.md is an in-force trusted text: it changes only after
+# the independent review). Checked by verified/tools/trusted_quotes_check.sh
+# (section `trusted-quotes` of verified/check.sh): the section passes only
+# while every difference is listed here with its kind, fails on an unlisted
+# difference, and fails on an entry whose difference is gone (clear the
+# entry in the change that applies the wording).
+#
+# Format: TYPE::NAME KIND REFERENCE
+#   KIND: drift       TRUSTED.md quotes the function, and the quote differs
+#                     from the code (whitespace-normalised)
+#         missing     the function is required (trusted-quotes.txt) and
+#                     TRUSTED.md quotes no contract of it
+#         unresolved  TRUSTED.md quotes a function the core's sources do
+#                     not have (or have more than once)
+#   REFERENCE: the proposal that clears it (non-empty).
+
+Heap::set_byte missing opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 3 (the new trusted contract of Heap::set_byte)
+Allocator::large_integer missing opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 5 (the Allocator contracts quoted, with the held-view frame cxx_allocated)
+Allocator::double missing opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 5
+Allocator::array missing opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 5
+Allocator::string missing opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 5
+Allocator::byte_array missing opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 5
+
+# Not a difference, a note for the commit rule of the pins: the C++ bodies
+# the Allocator frame (view::cxx_allocated) rests on are pinned in
+# verified/core/TRUSTED-CXX-BODIES.txt since core-store-frame-2 (phase 2,
+# finding B3); their list is part of
+# opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 5.
+# Phase 3 (finding B2) reordered ObjectHeap::allocate_external_string and
+# allocate_external_byte_array (the finalizer node before the object) and
+# added the two-argument ObjectHeap::add_vm_finalizer: their pins changed
+# and the new function is pinned (TEXT-CHANGE.md section 5, the B2 item).
+# Phase 4 removed the one-argument add_vm_finalizer (no caller left in the
+# VM) and with it its pin: 29 functions.
+
+# Integration round 5 (onto the 2026-12-26 line, 4ba75b7be): three of the
+# pinned C++ bodies changed under the Allocator frame there and are
+# re-pinned FOR REVIEW: ObjectHeap::allocate_internal_string and
+# Process::allocate_string(word) now zero a new string's content bytes
+# (8d4f22061, T1.1), TwoSpaceHeap::copying_allocate_slow was rewritten with
+# the collector (ce4e03ced, T3.1). Whether view::cxx_allocated still holds
+# of them, and the texts that say a new string's bytes are not written by
+# the call: opentoit-sandbox-artifacts/integrate-round-5/TEXT-CHANGE.md,
+# items S1 and S2.

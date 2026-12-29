@@ -245,7 +245,11 @@ impl Runtime {
 /// TRUSTED: each allocation appends exactly one object of the program's
 /// builtin class (`p.ap@.builtin[k]`) at a fresh address outside the
 /// program heap (`view::appended`), with the stated body; the memory of
-/// every other object is untouched. The accounting clause (quota.rs):
+/// every other object is untouched: the frame `view::cxx_allocated` (the
+/// young boundary, the running stack and the bias stay; every permission
+/// the heap held stays, with its address and value, but a card byte may
+/// become marked; a new one is the new object's; since branch
+/// core/store-frame-2, PENDING REVIEW). The accounting clause (quota.rs):
 /// the allocation keeps the C++ heap's accounting invariant
 /// (`quota::acct_ok`; ESBMC heap-quota-grow and -external, every
 /// configuration's `TwoSpaceHeap::allocate`/`copying_allocate` and
@@ -266,6 +270,7 @@ impl Allocator {
                 && final(heap).objs().last() == (HeapObj {
                     class_id: p.ap@.builtin[BUILTIN_LARGE_INTEGER as int], ro: false, body: Body::LargeInt(v) }),
             crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
+            r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size),
     {
         unsafe { toit_v2_try_allocate_large_integer(self.process, v) }
     }
@@ -279,6 +284,7 @@ impl Allocator {
                 && final(heap).objs().last() == (HeapObj {
                     class_id: p.ap@.builtin[BUILTIN_DOUBLE as int], ro: false, body: Body::Double(bits) }),
             crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
+            r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size),
     {
         unsafe { toit_v2_try_allocate_double(self.process, bits) }
     }
@@ -300,6 +306,7 @@ impl Allocator {
                     class_id: p.ap@.builtin[BUILTIN_ARRAY as int], ro: false,
                     body: Body::Array(Seq::new(length as nat, |i: int| fv)) }),
             crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
+            r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size),
     {
         // The VM exposes heap addresses as tagged words. Pass the filler with
         // exposed provenance, just like a tagged Object* from a C++ caller.
@@ -307,8 +314,13 @@ impl Allocator {
     }
 
     /// A string of `length` bytes (`Process::allocate_string`: inline, or
-    /// external malloced memory for long strings); its bytes are
-    /// uninitialized: the primitive writes all of them before returning.
+    /// external malloced memory for long strings); since 8d4f22061 the call
+    /// zeroes its bytes (`ObjectHeap::allocate_internal_string`, the
+    /// external path's `memset`), which no contract here states. That the
+    /// primitive writes all of them before returning is shown by reading
+    /// only; no contract states it. PENDING REVIEW: proposed in
+    /// core-store-frame-2/TEXT-CHANGE.md section 11, corrected for the
+    /// zeroing in integrate-round-5/TEXT-CHANGE.md item S1.
     #[verifier::external_body]
     pub fn string(&self, heap: &mut Heap, p: &crate::exec::Program, length: usize) -> (r: usize)
         ensures
@@ -318,6 +330,7 @@ impl Allocator {
                 && final(heap).objs().last().body is Str
                 && content(final(heap).objs().last()).len() == length,
             crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
+            r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size),
     {
         unsafe { toit_v2_try_allocate_string(self.process, length) }
     }
@@ -333,6 +346,7 @@ impl Allocator {
                     class_id: p.ap@.builtin[BUILTIN_BYTE_ARRAY as int], ro: false,
                     body: Body::Bytes(Seq::new(length as nat, |i: int| 0u8)) }),
             crate::quota::acct_ok(old(heap).acct()) ==> crate::quota::acct_ok(final(heap).acct()),
+            r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size),
     {
         unsafe { toit_v2_try_allocate_byte_array(self.process, length) }
     }
@@ -647,6 +661,7 @@ fn allocate_modeled(top_slot: *mut usize, limit_slot: *mut usize,
             &&& p.ro_size == 0 || end + WORD_SIZE <= p.ro_start || p.ro_start + p.ro_size <= r.0
             &&& end == r.0 + obj_words(o) * WORD_SIZE
             &&& r.1@.slots[end].is_init() && r.1@.slots[end].value() == CHUNK_END_SENTINEL
+            &&& r.1@.owns_word(end)
             &&& forall|k: int| is_word(o, k) ==>
                 #[trigger] r.1@.model_word(r.0, k, o, p.ap@.class_bits, addr)
         },
@@ -688,6 +703,7 @@ fn allocate_modeled(top_slot: *mut usize, limit_slot: *mut usize,
         proof {
             assert(p.roots@[0] == crate::abs::enc(addr, p.ap@.roots[0]));
             assert(layout.word_count() == obj_words(o));
+            assert(after.owns_word(after.top.value()));
             assert forall|k: int| is_word(o, k) implies #[trigger]
                 after.model_word(top, k, o, p.ap@.class_bits, addr) by {
                 let j = k as usize;
@@ -764,6 +780,8 @@ impl Runtime {
                     g: Ghost(toit_spec::v2::spec::alloc2(old(m).g@, req.model(p.ap@, old(m).g@))), ..*final(m)
                 }).with(r).refines(p)
                 && tagged == crate::abs::enc(final(m).addr(), toit_spec::v2::spec::new_ref2(old(m).g@)),
+            tagged != 0 ==> inline_allocated(&old(m).heap, &final(m).heap, tagged, p.ro_start, p.ro_size,
+                req.model(p.ap@, old(m).g@)),
     {
         let Tracked(window) = self.allocation_window();
         let ghost g = m.g@;
@@ -795,9 +813,33 @@ impl Runtime {
                 }
             }
         }
+        // The chunk-end sentinel's permission (the window wrote it,
+        // `reserve_new_space`): set aside, to show that no permission the
+        // heap holds meets it (`view::inline_allocated`).
+        let ghost end: usize = initialized.top.value();
+        proof {
+            assert(end == top + obj_words(o) * WORD_SIZE);
+            assert(initialized.owns_word(end));
+            assert(after.slots.contains_key(end));
+        }
+        let ghost kept = after;
+        let tracked mut sentinel = after.slots.tracked_remove(end);
+        proof {
+            assert(sentinel.ptr()@.addr == end);
+            assert forall|k: int| is_word(o, k) implies #[trigger] after.model_word(top, k, o, p.ap@.class_bits, m.addr()) by {
+                assert(kept.model_word(top, k, o, p.ap@.class_bits, m.addr()));
+                assert(0 <= k < obj_words(o));
+                assert(top + k * WORD_SIZE < end) by (nonlinear_arith)
+                    requires 0 <= k < obj_words(o), end == top + obj_words(o) * WORD_SIZE, WORD_SIZE > 0;
+            }
+        }
         let tracked token = after.exposed;
         let tracked words = take_inline_words(after, top, m.heap.objs().len() as int, o, p.ap@.class_bits, m.addr());
         m.heap.register_inline(p, Ghost(top), Ghost(tagged), Ghost(o), Tracked(token), Tracked(words));
+        m.heap.prove_unheld(Ghost(end as int), Tracked(&mut sentinel));
+        proof {
+            assert(end as int == word_address(tagged, obj_words(o)));
+        }
         proof {
             let h0 = &before.heap;
             let h1 = &m.heap;

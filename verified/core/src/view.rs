@@ -1004,6 +1004,47 @@ pub open spec fn bword(m: HeapMem, id: int, k: int) -> usize {
     m.bwords[(id, k)].value()
 }
 
+/// THE FRAME OF THE HEAP VIEW (verified/gc/REFINE.md 8.9, finding F1 of
+/// stage R5): the memory a permission map holds, per key (object id and
+/// word index, byte offset or byte index), as the permission's address and
+/// value. A verified function writes memory only through permissions it
+/// holds, so the memory a store changes is where these maps change; every
+/// store of this module ensures its exact update of them (`Heap::held_words`
+/// and its siblings).
+pub open spec fn held_map<T>(perms: Map<(int, int), PointsTo<T>>) -> Map<(int, int), (int, T)> {
+    perms.map_values(|p: PointsTo<T>| (p.ptr()@.addr as int, p.value()))
+}
+
+/// The card bytes a card table holds, keyed by address, as the
+/// permission's address and value (`Heap::held_cards`).
+pub open spec fn held_card_map(c: CardBytes) -> Map<usize, (int, u8)> {
+    c.bytes.map_values(|p: PointsTo<u8>| (p.ptr()@.addr as int, p.value()))
+}
+
+/// The address of word `k` of the object at the tagged address `obj`.
+pub open spec fn word_address(obj: usize, k: int) -> int {
+    obj - HEAP_TAG + k * WORD_SIZE
+}
+
+/// The byte `Heap::set_byte(obj, address, offset, _)` writes (its body):
+/// at `address + offset` (external bytes), or at offset `offset` of the
+/// object at the tagged address `obj` when `address` is 0.
+pub open spec fn byte_target(obj: usize, address: usize, offset: usize) -> int {
+    if address != 0 { address + offset } else { obj - HEAP_TAG + offset }
+}
+
+/// The permission of word `k` of object `id` (`word_ok`) is at
+/// `word_address` (exact: the object lies in the address space).
+proof fn lemma_word_address(m: HeapMem, id: int, k: int)
+    requires 0 <= id < m.objs.len(), obj_fits(m, id), is_word(m.objs[id], k),
+    ensures at_index(obj_ptr(m, id), k)@.addr as int == word_address(m.addrs[id], k),
+{
+    let n = obj_words(m.objs[id]);
+    assert(0 <= k < n);
+    assert(n * WORD_SIZE == WORD_SIZE * n) by (nonlinear_arith);
+    lemma_at_index_exact(obj_ptr(m, id), k, n);
+}
+
 /// Content byte `i` of object `id`: at its content pointer, the model's.
 pub open spec fn byte_ok(m: HeapMem, id: int, i: int) -> bool {
     &&& m.bytes.contains_key((id, i))
@@ -1188,12 +1229,16 @@ fn write_heap_word(Tracked(m): Tracked<&mut HeapMem>, Ghost(id): Ghost<int>, k: 
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
         final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
+        final(m).halves == old(m).halves, final(m).bwords == old(m).bwords,
+        final(m).bytes == old(m).bytes,
+        held_map(final(m).words) == held_map(old(m).words).insert((id, k as int), (p@.addr as int, w)),
     no_unwind
 {
     let ghost m0 = *m;
     proof { assert(word_ok(m0, id, k as int)); }
     ptr_mut_write(p, Tracked(m.words.tracked_borrow_mut((id, k as int))), w);
     proof {
+        assert(held_map(m.words) =~= held_map(m0.words).insert((id, k as int), (p@.addr as int, w)));
         m.objs = m0.objs.update(id, o2);
         assert forall|j: int| 0 <= j < m.objs.len() implies #[trigger] obj_fits(*m, j) by {
             assert(obj_fits(m0, j));
@@ -1260,6 +1305,9 @@ fn write_content_byte(Tracked(m): Tracked<&mut HeapMem>, Ghost(id): Ghost<int>, 
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
         final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
+        final(m).halves == old(m).halves, final(m).bwords == old(m).bwords,
+        final(m).words == old(m).words,
+        held_map(final(m).bytes) == held_map(old(m).bytes).insert((id, i), (p@.addr as int, v)),
     no_unwind
 {
     let ghost m0 = *m;
@@ -1270,6 +1318,7 @@ fn write_content_byte(Tracked(m): Tracked<&mut HeapMem>, Ghost(id): Ghost<int>, 
     }
     ptr_mut_write(p, Tracked(m.bytes.tracked_borrow_mut((id, i))), v);
     proof {
+        assert(held_map(m.bytes) =~= held_map(m0.bytes).insert((id, i), (p@.addr as int, v)));
         let o2 = with_content(o, content(o).update(i, v));
         m.objs = m0.objs.update(id, o2);
         assert(m.bytes.dom() =~= m0.bytes.dom());
@@ -1329,7 +1378,8 @@ pub open spec fn card_index(obj: usize) -> usize {
     ((obj - HEAP_TAG) as usize) >> CARD_SIZE_LOG_2
 }
 
-spec fn card_address(obj: usize, bias: usize) -> usize {
+/// The card byte of the object at `obj` under the bias `bias`.
+pub open spec fn card_address(obj: usize, bias: usize) -> usize {
     card_index(obj).wrapping_add(bias)
 }
 
@@ -1349,10 +1399,14 @@ fn mark_card(Tracked(c): Tracked<&mut CardBytes>, a: usize)
         final(c).bytes[a].is_init(), final(c).bytes[a].value() == NEW_SPACE_POINTERS,
         forall|k: usize| k != a && old(c).bytes.contains_key(k) ==>
             #[trigger] final(c).bytes[k] == old(c).bytes[k],
+        held_card_map(*final(c)) == held_card_map(*old(c)).insert(a, (a as int, NEW_SPACE_POINTERS)),
     no_unwind
 {
     let p: *mut u8 = with_exposed_provenance(a, Tracked(c.exposed));
     ptr_mut_write(p, Tracked(c.bytes.tracked_borrow_mut(a)), NEW_SPACE_POINTERS);
+    proof {
+        assert(held_card_map(*c) =~= held_card_map(*old(c)).insert(a, (a as int, NEW_SPACE_POINTERS)));
+    }
 }
 
 /// The card of the object at `obj` is marked: the card byte at
@@ -1620,6 +1674,7 @@ proof fn install_inline_card(tracked m: &mut HeapMem, a: usize, tracked incoming
         heap_ok(*old(m)) ==> heap_ok(*final(m)),
         rs_held(old(m).objs, old(m).addrs, old(m).young_base, old(m).running, old(m).cards, bias) ==>
             rs_held(final(m).objs, final(m).addrs, final(m).young_base, final(m).running, final(m).cards, bias),
+        final(m).cards.bytes == old(m).cards.bytes.union_prefer_right(incoming),
 {
     let ghost m1 = *m;
     m.cards.bytes.tracked_union_prefer_right(incoming);
@@ -1662,6 +1717,8 @@ proof fn install_inline_words(tracked m: &mut HeapMem, tagged: usize, o: HeapObj
         final(m).addrs == old(m).addrs.push(tagged), final(m).class_bits == old(m).class_bits,
         final(m).cptrs == old(m).cptrs.push(addr_ptr(*old(m), 0)),
         final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
+        final(m).words == old(m).words.union_prefer_right(words),
+        final(m).halves == old(m).halves, final(m).bwords == old(m).bwords, final(m).bytes == old(m).bytes,
 {
     let before = *m;
     let n = m.objs.len() as int;
@@ -1747,6 +1804,55 @@ impl Heap {
         }
     }
 
+    /// An exclusively owned word permission (the allocation window's, at
+    /// the chunk-end sentinel) meets no permission the heap holds.
+    #[inline(always)]
+    pub(crate) fn prove_unheld(&self, Ghost(a): Ghost<int>, Tracked(fresh): Tracked<&mut PointsTo<usize>>)
+        requires old(fresh).ptr()@.addr == a,
+        ensures *final(fresh) == *old(fresh), unheld(self, a),
+        no_unwind
+    {
+        proof {
+            let m = self.mem@;
+            if exists|key: (int, int)| #[trigger] self.held_words().contains_key(key)
+                && !(self.held_words()[key].0 + WORD_SIZE <= a || a + WORD_SIZE <= self.held_words()[key].0) {
+                let key = choose|key: (int, int)| #[trigger] self.held_words().contains_key(key)
+                    && !(self.held_words()[key].0 + WORD_SIZE <= a || a + WORD_SIZE <= self.held_words()[key].0);
+                let tracked p = self.mem.borrow().words.tracked_borrow(key);
+                fresh.is_disjoint(p);
+            }
+            if exists|key: (int, int)| #[trigger] self.held_bwords().contains_key(key)
+                && !(self.held_bwords()[key].0 + WORD_SIZE <= a || a + WORD_SIZE <= self.held_bwords()[key].0) {
+                let key = choose|key: (int, int)| #[trigger] self.held_bwords().contains_key(key)
+                    && !(self.held_bwords()[key].0 + WORD_SIZE <= a || a + WORD_SIZE <= self.held_bwords()[key].0);
+                let tracked p = self.mem.borrow().bwords.tracked_borrow(key);
+                fresh.is_disjoint(p);
+            }
+            if exists|key: (int, int)| #[trigger] self.held_halves().contains_key(key)
+                && !(self.held_halves()[key].0 + WORD_SIZE / 2 <= a || a + WORD_SIZE <= self.held_halves()[key].0) {
+                let key = choose|key: (int, int)| #[trigger] self.held_halves().contains_key(key)
+                    && !(self.held_halves()[key].0 + WORD_SIZE / 2 <= a || a + WORD_SIZE <= self.held_halves()[key].0);
+                let tracked p = self.mem.borrow().halves.tracked_borrow(key);
+                fresh.is_disjoint(p);
+                assert(vstd::layout::size_of::<HalfWord>() == WORD_SIZE / 2);
+            }
+            if exists|key: (int, int)| #[trigger] self.held_bytes().contains_key(key)
+                && !(self.held_bytes()[key].0 + 1 <= a || a + WORD_SIZE <= self.held_bytes()[key].0) {
+                let key = choose|key: (int, int)| #[trigger] self.held_bytes().contains_key(key)
+                    && !(self.held_bytes()[key].0 + 1 <= a || a + WORD_SIZE <= self.held_bytes()[key].0);
+                let tracked p = self.mem.borrow().bytes.tracked_borrow(key);
+                fresh.is_disjoint(p);
+            }
+            if exists|c: usize| #[trigger] self.held_cards().contains_key(c)
+                && !(self.held_cards()[c].0 + 1 <= a || a + WORD_SIZE <= self.held_cards()[c].0) {
+                let c = choose|c: usize| #[trigger] self.held_cards().contains_key(c)
+                    && !(self.held_cards()[c].0 + 1 <= a || a + WORD_SIZE <= self.held_cards()[c].0);
+                let tracked p = self.mem.borrow().cards.bytes.tracked_borrow(c);
+                fresh.is_disjoint(p);
+            }
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn register_inline(&mut self, p: &crate::exec::Program, Ghost(top): Ghost<usize>,
                                   Ghost(tagged): Ghost<usize>, Ghost(o): Ghost<HeapObj>,
@@ -1763,12 +1869,7 @@ impl Heap {
             words.dom() == inline_keys(old(self).objs().len() as int, o),
             forall|k: int| is_word(o, k) ==> #[trigger] inline_word(
                 words, old(self).objs().len() as int, k, top, o, old(self).class_bits(), old(self).addrs()),
-        ensures
-            final(self).acct() == old(self).acct(),
-            appended(old(self), final(self), tagged, p.ro_start, p.ro_size),
-            final(self).objs() == old(self).objs().push(o),
-            forall|a: usize| old(self).card_marked(a) ==> #[trigger] final(self).card_marked(a),
-            final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+        ensures inline_registered(old(self), final(self), tagged, p.ro_start, p.ro_size, o),
     {
         proof {
             use_type_invariant(&*self);
@@ -1779,13 +1880,63 @@ impl Heap {
             let needs_count_bound = WORD_SIZE == 8 && before.objs.len() + 1 >= 0x4000_0000;
             lemma_rs_cards(before.objs, before.addrs, before.young_base, before.running, old_cards, bias);
             if needs_count_bound || !card_ok(old_cards, a) {
-                let tracked incoming = inline_page_metadata(&self.mem.borrow().cards, self.mem.borrow(), bias, tagged, o, &words);
+                let tracked mut incoming = inline_page_metadata(&self.mem.borrow().cards, self.mem.borrow(), bias, tagged, o, &words);
                 if !card_ok(old_cards, a) {
+                    if self.mem@.cards.bytes.contains_key(a) {
+                        // A permission held under the key `a` is not one
+                        // for the byte at `a` (that one is `incoming`'s).
+                        let ghost inc0 = incoming;
+                        let tracked held = self.mem.borrow().cards.bytes.tracked_borrow(a);
+                        incoming.tracked_borrow_mut(a).is_disjoint(held);
+                        assert(incoming =~= inc0);
+                        assert(old_cards.bytes[a].ptr()@.addr != a);
+                    }
                     install_inline_card(self.mem.borrow_mut(), a, incoming, bias);
                 }
             }
             lemma_rs_push(before.objs, before.addrs, before.young_base, before.running, self.mem@.cards, bias, o, tagged);
+            let mid = self.mem@;
             install_inline_words(self.mem.borrow_mut(), tagged, o, token, words);
+            // The frame (`inline_held`).
+            let n = before.objs.len() as int;
+            let keys = Seq::new(obj_words(o) as nat, |k: int| (n, k));
+            assert(mid.words == before.words && mid.bwords == before.bwords && mid.halves == before.halves
+                && mid.bytes == before.bytes);
+            assert forall|key: (int, int)| #[trigger] held_map(self.mem@.words).contains_key(key) <==>
+                (held_map(before.words).contains_key(key) || (key.0 == n && 0 <= key.1 < obj_words(o))) by {
+                if key.0 == n && 0 <= key.1 < obj_words(o) {
+                    assert(keys[key.1] == key);
+                    assert(keys.contains(key));
+                }
+                if words.contains_key(key) {
+                    assert(keys.contains(key));
+                    let j = choose|j: int| 0 <= j < keys.len() && keys[j] == key;
+                }
+            }
+            assert forall|key: (int, int)| held_map(before.words).contains_key(key) && !(key.0 == n && 0 <= key.1 < obj_words(o))
+                implies #[trigger] held_map(self.mem@.words)[key] == held_map(before.words)[key] by {
+                if words.contains_key(key) {
+                    assert(keys.contains(key));
+                    let j = choose|j: int| 0 <= j < keys.len() && keys[j] == key;
+                }
+            }
+            assert forall|k: int| 0 <= k < obj_words(o) implies (#[trigger] held_map(self.mem@.words)[(n, k)]).0 == word_address(tagged, k) by {
+                assert(keys[k] == (n, k));
+                assert(keys.contains((n, k)));
+                assert(is_word(o, k));
+                assert(inline_word(words, n, k, top, o, before.class_bits, before.addrs));
+            }
+            assert forall|a2: usize| #[trigger] held_card_map(self.mem@.cards).contains_key(a2) && a2 != a
+                implies held_card_map(old_cards).contains_key(a2) && held_card_map(self.mem@.cards)[a2] == held_card_map(old_cards)[a2] by {
+            }
+            assert forall|a2: usize| #[trigger] held_card_map(self.mem@.cards).contains_key(a2)
+                && held_card_map(old_cards).contains_key(a2)
+                && held_card_map(self.mem@.cards)[a2].0 == held_card_map(old_cards)[a2].0
+                implies held_card_map(self.mem@.cards)[a2] == held_card_map(old_cards)[a2] by {
+                if a2 == a && !card_ok(old_cards, a) {
+                    assert(card_ok(self.mem@.cards, a));
+                }
+            }
             #[cfg(target_pointer_width = "32")]
             header_count_32(self.mem@);
             assert forall|obj: usize| old(self).card_marked(obj) implies #[trigger] self.card_marked(obj) by {
@@ -1898,9 +2049,16 @@ impl Heap {
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
             final(self).card_marked(obj),
             forall|other: usize| #[trigger] final(self).card_marked(other) ==
                 (old(self).card_marked(other) || card_index(obj) == card_index(other)),
+            final(self).held_words() == old(self).held_words().insert((id, k as int), (word_address(obj, k as int), w)),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes() == old(self).held_bytes(),
+            final(self).held_cards() == old(self).held_cards().insert(card_address(obj, old(self).bias()),
+                (card_address(obj, old(self).bias()) as int, NEW_SPACE_POINTERS)),
     {
         proof {
             use_type_invariant(&*self);
@@ -1908,6 +2066,7 @@ impl Heap {
             assert(card_ok(self.mem@.cards, card_address(obj, self.remembered_set_bias)));
             let m = self.mem@;
             lemma_rs_store(m.objs, m.addrs, m.young_base, m.running, m.cards, self.remembered_set_bias, id, o2);
+            lemma_word_address(m, id, k as int);
         }
         let p: *mut usize = with_exposed_provenance(obj - HEAP_TAG, Tracked(object_exposure(self.mem.borrow(), id)));
         store_marked(Tracked(self.mem.borrow_mut()), Ghost(id), k, p.wrapping_add(k), w, Ghost(o2), obj, &self.remembered_set_bias);
@@ -1937,6 +2096,52 @@ impl Heap {
     /// initialized.
     pub closed spec fn card_byte(&self, a: usize) -> Option<u8> {
         if card_ok(self.mem@.cards, a) && self.mem@.cards.bytes[a].is_init() { Some(self.mem@.cards.bytes[a].value()) } else { None }
+    }
+
+    /// The layout words of object `id` as the heap holds them (`str_ok`,
+    /// `ba_ok`): the length half word of a string (its length, or
+    /// `STRING_SENTINEL` for an external string), and the length word of a
+    /// byte array (`BYTE_ARRAY_LENGTH_WORD`; `-1 - length` for an external
+    /// one). The model has neither (`HeapObj` has the content, whose length
+    /// they encode); the collector's layout of a string or byte array (its
+    /// size) is computed from them. Every store of this module keeps them
+    /// (the stores into strings and byte arrays, `set_field`,
+    /// `set_element`, `array_copy`, `set_word`: their ensures).
+    pub closed spec fn blob_layout(&self, id: int) -> (usize, usize) {
+        (self.mem@.halves[(id, STRING_INTERNAL_LENGTH_BYTE as int)].value() as usize,
+         bword(self.mem@, id, BYTE_ARRAY_LENGTH_WORD as int))
+    }
+
+    /// THE FRAME OF THE HEAP VIEW (`held_map`; verified/gc/REFINE.md 8.9):
+    /// every word the heap holds (the modelled words: headers, fields,
+    /// array lengths and elements, value words), per key (object id, word
+    /// index), as its address and value.
+    pub closed spec fn held_words(&self) -> Map<(int, int), (int, usize)> {
+        held_map(self.mem@.words)
+    }
+
+    /// ... the header words of the strings and byte arrays it holds
+    /// (external length and address, byte array length, tag and address) ...
+    pub closed spec fn held_bwords(&self) -> Map<(int, int), (int, usize)> {
+        held_map(self.mem@.bwords)
+    }
+
+    /// ... the half words of the strings (length, hash code; key: object
+    /// id and byte offset) ...
+    pub closed spec fn held_halves(&self) -> Map<(int, int), (int, HalfWord)> {
+        held_map(self.mem@.halves)
+    }
+
+    /// ... the content bytes of the strings and byte arrays (inline or
+    /// external; key: object id and index) ...
+    pub closed spec fn held_bytes(&self) -> Map<(int, int), (int, u8)> {
+        held_map(self.mem@.bytes)
+    }
+
+    /// ... and the card bytes (key: address). These five are all the
+    /// memory the heap view holds (`HeapMem`'s permissions).
+    pub closed spec fn held_cards(&self) -> Map<usize, (int, u8)> {
+        held_card_map(self.mem@.cards)
     }
 
     /// THE LINK FROM A MARK TO THE CARD BYTE (GENERATIONAL.md section 3.3,
@@ -2013,8 +2218,9 @@ impl Heap {
         self.read_word(obj, INSTANCE_FIELDS_WORD + f, Ghost(id))
     }
 
-    /// Stores the encoding `w` of `v` into field `f` of the instance `id`
-    /// (with the write barrier): the model's field becomes `v`.
+    /// Stores the encoding `w` of the encodable value `v` into field `f` of
+    /// the instance `id` (with the write barrier): the model's field
+    /// becomes `v`.
     #[inline(always)]
     pub fn set_field(&mut self, obj: usize, f: usize, w: usize, Ghost(id): Ghost<int>, Ghost(v): Ghost<Value>)
         requires
@@ -2025,6 +2231,7 @@ impl Heap {
             f < old(self).objs()[id].body->Instance_0.len(),
             !old(self).objs()[id].ro,
             w == crate::abs::enc(old(self).addrs(), v),
+            crate::abs::encodable(old(self).addrs(), v),
         ensures
             final(self).acct() == old(self).acct(),
             final(self).card_marked(obj),
@@ -2038,6 +2245,18 @@ impl Heap {
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            // The layout words of every string and byte array stay (`blob_layout`).
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            // THE FRAME (REFINE.md 8.9): the memory the heap holds changes in
+            // the field's word and the card byte of `obj` only.
+            final(self).bias() == old(self).bias(),
+            final(self).held_words() == old(self).held_words().insert((id, (INSTANCE_FIELDS_WORD + f) as int),
+                (word_address(obj, (INSTANCE_FIELDS_WORD + f) as int), w)),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes() == old(self).held_bytes(),
+            final(self).held_cards() == old(self).held_cards().insert(card_address(obj, old(self).bias()),
+                (card_address(obj, old(self).bias()) as int, NEW_SPACE_POINTERS)),
     {
         proof {
             use_type_invariant(&*self);
@@ -2088,8 +2307,9 @@ impl Heap {
         self.read_word(obj, ARRAY_ELEMENTS_WORD + i, Ghost(id))
     }
 
-    /// Stores the encoding `w` of `v` into element `i` of the array `id`
-    /// (with the write barrier): the model's element becomes `v`.
+    /// Stores the encoding `w` of the encodable value `v` into element `i`
+    /// of the array `id` (with the write barrier): the model's element
+    /// becomes `v`.
     #[inline(always)]
     pub fn set_element(&mut self, obj: usize, i: usize, w: usize, Ghost(id): Ghost<int>, Ghost(v): Ghost<Value>)
         requires
@@ -2100,6 +2320,7 @@ impl Heap {
             i < old(self).objs()[id].body->Array_0.len(),
             !old(self).objs()[id].ro,
             w == crate::abs::enc(old(self).addrs(), v),
+            crate::abs::encodable(old(self).addrs(), v),
         ensures
             final(self).acct() == old(self).acct(),
             final(self).card_marked(obj),
@@ -2113,6 +2334,18 @@ impl Heap {
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            // The layout words of every string and byte array stay (`blob_layout`).
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            // THE FRAME (REFINE.md 8.9): the memory the heap holds changes in
+            // the element's word and the card byte of `obj` only.
+            final(self).bias() == old(self).bias(),
+            final(self).held_words() == old(self).held_words().insert((id, (ARRAY_ELEMENTS_WORD + i) as int),
+                (word_address(obj, (ARRAY_ELEMENTS_WORD + i) as int), w)),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes() == old(self).held_bytes(),
+            final(self).held_cards() == old(self).held_cards().insert(card_address(obj, old(self).bias()),
+                (card_address(obj, old(self).bias()) as int, NEW_SPACE_POINTERS)),
     {
         proof {
             use_type_invariant(&*self);
@@ -2426,11 +2659,22 @@ impl Heap {
             // card byte the heap holds stay).
             final(self).bias() == old(self).bias(),
             forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
+            // The layout words of every string and byte array stay (`blob_layout`).
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            // THE FRAME (REFINE.md 8.9): the memory the heap holds changes in
+            // content byte `i` of `id` only.
+            final(self).held_words() == old(self).held_words(),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes() == old(self).held_bytes().insert((id, i as int),
+                (old(self).cptrs()[id]@.addr + i, b)),
+            final(self).held_cards() == old(self).held_cards(),
     {
         proof {
             use_type_invariant(&*self);
             let m = self.mem@;
             lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.mem@.cards, self.remembered_set_bias, id);
+            lemma_byte_address(m, id, i as int);
         }
         let (p, n) = self.bytes_ptr(obj, Ghost(id));
         write_content_byte(Tracked(self.mem.borrow_mut()), Ghost(id), Ghost(i as int), p.wrapping_add(i), b);
@@ -2466,11 +2710,16 @@ impl Heap {
 
     /// Stores into word `k` of an object of the process heap, with the
     /// write barrier: the object at `obj` (a writable instance or array of
-    /// the model, `k` one of its field or element words, `v` the word of a
-    /// value of the model) keeps its class, flag and other modelled words,
-    /// word `k` holds `v`; the other objects, the addresses and the
-    /// remembered-set bookkeeping stay; the card of `obj` is marked and no
-    /// mark is lost (its body stores the word and the card byte). These
+    /// the model, `k` one of its field or element words, `v` the word of an
+    /// encodable value of the model) keeps its class, flag and other
+    /// modelled words, word `k` holds `v` (the model's value there is
+    /// encodable, so a well-formed object of the model stays one); the
+    /// other objects, the addresses, the remembered-set bookkeeping and
+    /// the layout words of the strings and byte arrays (`blob_layout`)
+    /// stay; the card of `obj` is marked and no mark is lost (its body
+    /// stores the word and the card byte); of the memory the heap holds
+    /// (`held_words` and its siblings) exactly that word (its permission's
+    /// address is `word_address(obj, k)`) and that card byte change. These
     /// ensures imply `Heap::inv`'s remembered-set clause
     /// (`view::lemma_set_word_rs`); the rest of `Heap::inv` after the call
     /// is, as for every external_body `&mut self` function, the body's own
@@ -2478,8 +2727,8 @@ impl Heap {
     /// not checked by Verus): its four stores check the object's kind, the
     /// word's bounds and that the object is writable at run time; that `obj`
     /// and `v` are values of the model is the checked loop's own, unverified
-    /// operand-stack integrity (TRUSTED.md section 4 and "AWAITING THE
-    /// OWNER").
+    /// operand-stack integrity (TRUSTED.md section 4 and "The
+    /// remembered-set invariant in the heap view").
     #[verifier::external_body]
     #[inline(always)]
     pub fn set_word(&mut self, obj: usize, k: usize, v: usize)
@@ -2490,7 +2739,7 @@ impl Heap {
                 && (old(self).objs()[id].body is Instance || old(self).objs()[id].body is Array)
                 && is_word(old(self).objs()[id], k as int) && k >= 1
                 && !(old(self).objs()[id].body is Array && k == ARRAY_LENGTH_WORD),
-            exists|val: Value| crate::abs::enc(old(self).addrs(), val) == v,
+            exists|val: Value| crate::abs::encodable(old(self).addrs(), val) && crate::abs::enc(old(self).addrs(), val) == v,
         ensures
             final(self).acct() == old(self).acct(),
             final(self).addrs() == old(self).addrs(),
@@ -2511,10 +2760,20 @@ impl Heap {
                 &&& forall|j: int, x: usize| j != k && is_word(old(self).objs()[i], j) ==>
                         #[trigger] word_val(final(self).objs()[i], old(self).class_bits(), old(self).addrs(), j, x)
                             == word_val(old(self).objs()[i], old(self).class_bits(), old(self).addrs(), j, x)
+                &&& crate::abs::obj_model_ok(old(self).objs()[i], old(self).class_bits(), old(self).addrs()) ==>
+                        crate::abs::obj_model_ok(final(self).objs()[i], old(self).class_bits(), old(self).addrs())
             },
             final(self).card_marked(obj),
             forall|other: usize| #[trigger] final(self).card_marked(other) ==
                 (old(self).card_marked(other) || card_index(obj) == card_index(other)),
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            exists|i: int| 0 <= i < old(self).objs().len() && #[trigger] old(self).addrs()[i] == obj
+                && final(self).held_words() == old(self).held_words().insert((i, k as int), (word_address(obj, k as int), v)),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes() == old(self).held_bytes(),
+            final(self).held_cards() == old(self).held_cards().insert(card_address(obj, old(self).bias()),
+                (card_address(obj, old(self).bias()) as int, NEW_SPACE_POINTERS)),
     {
         unsafe {
             *((obj - HEAP_TAG) as *mut usize).add(k) = v;
@@ -2537,9 +2796,59 @@ impl Heap {
         }
     }
 
+    /// Stores `v` into the byte at `byte_target(obj, address, offset)`
+    /// (`address + offset` for external bytes, `address` the byte array's
+    /// address word; offset `offset` of the object at `obj` when `address`
+    /// is 0): content byte `i` (that address minus the content pointer) of
+    /// the writable byte array `id` at `obj`. The model's byte `i` becomes
+    /// `v`, as for `set_byte_at`; of the memory the heap holds exactly that
+    /// byte changes (no card byte: no reference is stored). Its body stores
+    /// that one byte. Only the checked loop calls it (plain Rust, not checked
+    /// by Verus): `Machine::bytes_at` checks the kind, that the byte array is
+    /// writable and the index against its length at run time and computes
+    /// `address` and `offset` from the byte array's own words (the index is
+    /// the one `bytes_at` gets: `n`, or `from + n` through a
+    /// `ByteArraySlice_`); that `obj` is a value of the model, and that its
+    /// run-time `!is_ro` is the model's `!ro` (`abs::heap_model_ok`), are
+    /// the checked loop's own unverified integrity, as for `set_word`
+    /// (TRUSTED.md section 0's "checked loop" row, section 4). PENDING
+    /// REVIEW: proposed in core-store-frame-2/TEXT-CHANGE.md section 3.
     #[verifier::external_body]
     #[inline(always)]
-    pub fn set_byte(&mut self, obj: usize, address: usize, offset: usize, v: u8) {
+    pub fn set_byte(&mut self, obj: usize, address: usize, offset: usize, v: u8)
+        requires
+            exists|id: int| #[trigger] old(self).addrs()[id] == obj && {
+                let i = byte_target(obj, address, offset) - old(self).cptrs()[id]@.addr;
+                &&& 0 <= id < old(self).objs().len()
+                &&& old(self).objs()[id].body is Bytes && !old(self).objs()[id].ro
+                &&& 0 <= i < old(self).objs()[id].body->Bytes_0.len()
+            },
+        ensures
+            final(self).acct() == old(self).acct(),
+            final(self).addrs() == old(self).addrs(),
+            final(self).class_bits() == old(self).class_bits(),
+            final(self).cptrs() == old(self).cptrs(),
+            final(self).young_base() == old(self).young_base(),
+            final(self).running() == old(self).running(),
+            final(self).bias() == old(self).bias(),
+            exists|id: int| #[trigger] old(self).addrs()[id] == obj && {
+                let i = byte_target(obj, address, offset) - old(self).cptrs()[id]@.addr;
+                &&& 0 <= id < old(self).objs().len()
+                &&& old(self).objs()[id].body is Bytes && !old(self).objs()[id].ro
+                &&& 0 <= i < old(self).objs()[id].body->Bytes_0.len()
+                &&& final(self).objs() == old(self).objs().update(id, HeapObj {
+                        body: Body::Bytes(old(self).objs()[id].body->Bytes_0.update(i, v)),
+                        ..old(self).objs()[id]
+                    })
+                &&& final(self).held_bytes() == old(self).held_bytes().insert((id, i), (byte_target(obj, address, offset), v))
+            },
+            forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            final(self).held_words() == old(self).held_words(),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_cards() == old(self).held_cards(),
+    {
         unsafe {
             if address != 0 {
                 *(address as *mut u8).add(offset) = v;
@@ -2669,12 +2978,142 @@ pub open spec fn appended(old: &Heap, new: &Heap, r: usize, ro_start: usize, ro_
     &&& new.cptrs().subrange(0, n as int) == old.cptrs()
 }
 
+/// The contract of inline allocation (`Heap::register_inline`, whose
+/// ensures this is): `new` is `old` with the object `o` appended at the
+/// tagged address `tagged` (`appended`, outside the program heap
+/// `ro_start..ro_start+ro_size`), the counters, the young boundary and the
+/// running stack stay, and no mark is lost. Public, so that statements
+/// about the core's stores outside this crate use the contract itself
+/// (verified/gc/src/crefine.rs).
+pub open spec fn inline_registered(old: &Heap, new: &Heap, tagged: usize, ro_start: usize, ro_size: usize, o: HeapObj) -> bool {
+    &&& new.acct() == old.acct()
+    &&& appended(old, new, tagged, ro_start, ro_size)
+    &&& new.objs() == old.objs().push(o)
+    &&& forall|a: usize| old.card_marked(a) ==> #[trigger] new.card_marked(a)
+    &&& new.young_base() == old.young_base() && new.running() == old.running()
+    &&& inline_held(old, new, tagged, o)
+}
+
+/// The frame of inline allocation (REFINE.md 8.9): the heap gains the
+/// words of the new object (id `old.objs().len()`, its `obj_words(o)` words
+/// from the address `tagged - HEAP_TAG` on) and possibly the card byte of
+/// its address; nothing it held before changes (no other key, no other
+/// view, the bias).
+pub open spec fn inline_held(old: &Heap, new: &Heap, tagged: usize, o: HeapObj) -> bool {
+    let n = old.objs().len() as int;
+    &&& forall|key: (int, int)| #[trigger] new.held_words().contains_key(key) <==>
+            (old.held_words().contains_key(key) || (key.0 == n && 0 <= key.1 < obj_words(o)))
+    &&& forall|key: (int, int)| old.held_words().contains_key(key) && !(key.0 == n && 0 <= key.1 < obj_words(o)) ==>
+            #[trigger] new.held_words()[key] == old.held_words()[key]
+    &&& forall|k: int| 0 <= k < obj_words(o) ==> (#[trigger] new.held_words()[(n, k)]).0 == word_address(tagged, k)
+    &&& new.held_bwords() == old.held_bwords()
+    &&& new.held_halves() == old.held_halves()
+    &&& new.held_bytes() == old.held_bytes()
+    &&& forall|a: usize| #[trigger] old.held_cards().contains_key(a) ==> new.held_cards().contains_key(a)
+    &&& forall|a: usize| #[trigger] new.held_cards().contains_key(a) && a != card_address(tagged, old.bias()) ==>
+            old.held_cards().contains_key(a) && new.held_cards()[a] == old.held_cards()[a]
+    // No card byte held at the same address before and after changes (the
+    // new object's card permission, if it is taken over, is no write).
+    &&& forall|a: usize| #[trigger] new.held_cards().contains_key(a) && old.held_cards().contains_key(a)
+            && new.held_cards()[a].0 == old.held_cards()[a].0 ==> new.held_cards()[a] == old.held_cards()[a]
+    &&& new.bias() == old.bias()
+    &&& forall|j: int| #[trigger] new.blob_layout(j) == old.blob_layout(j)
+}
+
+/// No permission the heap holds meets the word at the address `a`
+/// (`[a, a + WORD_SIZE)`): a word written there is outside the memory the
+/// heap view holds (`held_words` and its siblings).
+pub open spec fn unheld(h: &Heap, a: int) -> bool {
+    &&& forall|key: (int, int)| #[trigger] h.held_words().contains_key(key) ==>
+            h.held_words()[key].0 + WORD_SIZE <= a || a + WORD_SIZE <= h.held_words()[key].0
+    &&& forall|key: (int, int)| #[trigger] h.held_bwords().contains_key(key) ==>
+            h.held_bwords()[key].0 + WORD_SIZE <= a || a + WORD_SIZE <= h.held_bwords()[key].0
+    &&& forall|key: (int, int)| #[trigger] h.held_halves().contains_key(key) ==>
+            h.held_halves()[key].0 + WORD_SIZE / 2 <= a || a + WORD_SIZE <= h.held_halves()[key].0
+    &&& forall|key: (int, int)| #[trigger] h.held_bytes().contains_key(key) ==>
+            h.held_bytes()[key].0 + 1 <= a || a + WORD_SIZE <= h.held_bytes()[key].0
+    &&& forall|c: usize| #[trigger] h.held_cards().contains_key(c) ==>
+            h.held_cards()[c].0 + 1 <= a || a + WORD_SIZE <= h.held_cards()[c].0
+}
+
+/// THE CONTRACT OF INLINE ALLOCATION WITH ITS WINDOW (`ffi::Runtime::bump`
+/// on success, and `alloc::bump_instance`, `alloc::bump_double`;
+/// verified/gc/REFINE.md 8.11): register_inline's contract
+/// (`inline_registered`: the object `o` appended at `tagged`, its words
+/// held, nothing else the heap held changed) and the one word the
+/// allocation writes outside the held memory: the chunk-end sentinel at
+/// `word_address(tagged, obj_words(o))`, just past the new object
+/// (`ffi::reserve_new_space` writes it through the allocation window's
+/// permission), which no permission the heap holds meets. The window's
+/// other writes are the new object's words (held afterwards) and the
+/// allocation top (the C++ `SemiSpace::top_`, outside the heap's pages).
+pub open spec fn inline_allocated(old: &Heap, new: &Heap, tagged: usize, ro_start: usize, ro_size: usize, o: HeapObj) -> bool {
+    &&& inline_registered(old, new, tagged, ro_start, ro_size, o)
+    &&& (o.body is Instance || o.body is Double)
+    &&& unheld(new, word_address(tagged, obj_words(o)))
+}
+
+/// THE FRAME OF AN ALLOCATION BY C++ (`ffi::Allocator`; TRUSTED: the
+/// ensures of its five functions on success; PENDING REVIEW, proposed for
+/// verified/core/TRUSTED.md in core-store-frame-2/TEXT-CHANGE.md section
+/// 5): one object appended at the tagged address `r` (`appended`); the
+/// young boundary, the running stack and the bias stay; every word,
+/// header word, half word and content byte the heap held stays held with
+/// its address and value, and every one it holds afterwards that it did
+/// not hold before is the new object's (key `old.objs().len()`); every card
+/// byte it held stays held at its address, with its value or marked
+/// (`NEW_SPACE_POINTERS`: an allocation straight into the old space marks
+/// the new object's card), but the entry under the new object's card
+/// address, which may be taken over by the new object's card permission;
+/// a card byte it holds afterwards that it did not hold before is the new
+/// object's card; the layout words of the old strings and byte arrays stay.
+pub open spec fn cxx_allocated(old: &Heap, new: &Heap, r: usize, ro_start: usize, ro_size: usize) -> bool {
+    let n = old.objs().len() as int;
+    &&& appended(old, new, r, ro_start, ro_size)
+    &&& new.young_base() == old.young_base() && new.running() == old.running() && new.bias() == old.bias()
+    &&& forall|key: (int, int)| #[trigger] old.held_words().contains_key(key) ==>
+            new.held_words().contains_key(key) && new.held_words()[key] == old.held_words()[key]
+    &&& forall|key: (int, int)| #[trigger] new.held_words().contains_key(key) && !old.held_words().contains_key(key) ==> key.0 == n
+    &&& forall|key: (int, int)| #[trigger] old.held_bwords().contains_key(key) ==>
+            new.held_bwords().contains_key(key) && new.held_bwords()[key] == old.held_bwords()[key]
+    &&& forall|key: (int, int)| #[trigger] new.held_bwords().contains_key(key) && !old.held_bwords().contains_key(key) ==> key.0 == n
+    &&& forall|key: (int, int)| #[trigger] old.held_halves().contains_key(key) ==>
+            new.held_halves().contains_key(key) && new.held_halves()[key] == old.held_halves()[key]
+    &&& forall|key: (int, int)| #[trigger] new.held_halves().contains_key(key) && !old.held_halves().contains_key(key) ==> key.0 == n
+    &&& forall|key: (int, int)| #[trigger] old.held_bytes().contains_key(key) ==>
+            new.held_bytes().contains_key(key) && new.held_bytes()[key] == old.held_bytes()[key]
+    &&& forall|key: (int, int)| #[trigger] new.held_bytes().contains_key(key) && !old.held_bytes().contains_key(key) ==> key.0 == n
+    &&& forall|a: usize| #[trigger] old.held_cards().contains_key(a) ==> new.held_cards().contains_key(a)
+    &&& forall|a: usize| #[trigger] old.held_cards().contains_key(a) && a != card_address(r, old.bias()) ==>
+            new.held_cards()[a].0 == old.held_cards()[a].0
+            && (new.held_cards()[a].1 == old.held_cards()[a].1 || new.held_cards()[a].1 == NEW_SPACE_POINTERS)
+    &&& forall|a: usize| #[trigger] new.held_cards().contains_key(a) && !old.held_cards().contains_key(a) ==>
+            a == card_address(r, old.bias())
+    &&& forall|j: int| 0 <= j < n ==> #[trigger] new.blob_layout(j) == old.blob_layout(j)
+}
+
 /// The facts behind a content view of object `id`: its bytes.
 pub proof fn lemma_blob_bytes(m: HeapMem, id: int)
     requires heap_ok(m), 0 <= id < m.objs.len(), is_blob(m.objs[id]),
     ensures bytes_ok(m, id),
 {
     if m.objs[id].body is Str { assert(str_ok(m, id)); } else { assert(ba_ok(m, id)); }
+}
+
+/// The permission of content byte `i` of the blob `id` (`byte_ok`) is at
+/// its content pointer plus `i` (exact: the content lies in the address
+/// space).
+proof fn lemma_byte_address(m: HeapMem, id: int, i: int)
+    requires heap_ok(m), 0 <= id < m.objs.len(), is_blob(m.objs[id]), 0 <= i < content(m.objs[id]).len(),
+    ensures at_index(m.cptrs[id], i)@.addr as int == m.cptrs[id]@.addr + i,
+{
+    lemma_blob_bytes(m, id);
+    let len = content(m.objs[id]).len() as int;
+    assert(size_of::<u8>() == 1);
+    assert(len * size_of::<u8>() == len);
+    assert(array_fits(m.cptrs[id], len));
+    lemma_at_index_exact(m.cptrs[id], i, len);
+    assert(i * size_of::<u8>() == i) by (nonlinear_arith) requires size_of::<u8>() == 1;
 }
 
 /// Moves heap words or blob bytes, preserving the original source values
@@ -2815,6 +3254,13 @@ fn copy_content(Tracked(m): Tracked<&mut HeapMem>, pd: *mut u8, ps: *mut u8, n: 
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
         final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
+        final(m).halves == old(m).halves, final(m).bwords == old(m).bwords,
+        final(m).words == old(m).words,
+        held_map(final(m).bytes).dom() == held_map(old(m).bytes).dom(),
+        forall|key: (int, int)| held_map(old(m).bytes).contains_key(key) && !(key.0 == d && to <= key.1 < to + n) ==>
+            #[trigger] held_map(final(m).bytes)[key] == held_map(old(m).bytes)[key],
+        forall|k: int| to <= k < to + n ==> #[trigger] held_map(final(m).bytes)[(d, k)]
+            == (old(m).cptrs[d]@.addr + k, held_map(old(m).bytes)[(s, k - to + from)].1),
     no_unwind
 {
     let ghost m0 = *m;
@@ -2842,6 +3288,14 @@ fn copy_content(Tracked(m): Tracked<&mut HeapMem>, pd: *mut u8, ps: *mut u8, n: 
         }
         assert(content(m.objs[d]) == c1);
         lemma_bytes_written(m0, *m, d, to, to + n);
+        assert(held_map(m.bytes).dom() =~= held_map(m0.bytes).dom());
+        assert forall|k: int| to <= k < to + n implies #[trigger] held_map(m.bytes)[(d, k)]
+            == (m0.cptrs[d]@.addr + k, held_map(m0.bytes)[(s, k - to + from)].1) by {
+            assert(byte_ok(m0, d, k));
+            assert(byte_ok(m0, s, from + (k - to)));
+            lemma_byte_address(m0, d, k);
+            assert(m.bytes[(d, to + (k - to))].value() == m0.bytes[(s, from + (k - to))].value());
+        }
     }
 }
 
@@ -2865,6 +3319,12 @@ fn fill_content(Tracked(m): Tracked<&mut HeapMem>, pd: *mut u8, v: u8, n: usize,
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
         final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
+        final(m).halves == old(m).halves, final(m).bwords == old(m).bwords,
+        final(m).words == old(m).words,
+        held_map(final(m).bytes).dom() == held_map(old(m).bytes).dom(),
+        forall|key: (int, int)| held_map(old(m).bytes).contains_key(key) && !(key.0 == d && to <= key.1 < to + n) ==>
+            #[trigger] held_map(final(m).bytes)[key] == held_map(old(m).bytes)[key],
+        forall|k: int| to <= k < to + n ==> #[trigger] held_map(final(m).bytes)[(d, k)] == (old(m).cptrs[d]@.addr + k, v),
     no_unwind
 {
     let ghost m0 = *m;
@@ -2892,6 +3352,11 @@ fn fill_content(Tracked(m): Tracked<&mut HeapMem>, pd: *mut u8, v: u8, n: usize,
         }
         assert(content(m.objs[d]) == c1);
         lemma_bytes_written(m0, *m, d, to, to + n);
+        assert(held_map(m.bytes).dom() =~= held_map(m0.bytes).dom());
+        assert forall|k: int| to <= k < to + n implies #[trigger] held_map(m.bytes)[(d, k)] == (m0.cptrs[d]@.addr + k, v) by {
+            assert(byte_ok(m0, d, k));
+            lemma_byte_address(m0, d, k);
+        }
     }
 }
 
@@ -2912,12 +3377,18 @@ fn write_hash(Tracked(m): Tracked<&mut HeapMem>, Ghost(id): Ghost<int>, p: *mut 
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
         final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
+        final(m).bwords == old(m).bwords,
+        forall|j: int| #[trigger] final(m).halves[(j, STRING_INTERNAL_LENGTH_BYTE as int)]
+            == old(m).halves[(j, STRING_INTERNAL_LENGTH_BYTE as int)],
+        final(m).words == old(m).words, final(m).bytes == old(m).bytes,
+        held_map(final(m).halves) == held_map(old(m).halves).insert((id, STRING_HASH_CODE_BYTE as int), (p@.addr as int, v)),
     no_unwind
 {
     let ghost m0 = *m;
     proof { assert(str_ok(m0, id)); }
     ptr_mut_write(p, Tracked(m.halves.tracked_borrow_mut((id, STRING_HASH_CODE_BYTE as int))), v);
     proof {
+        assert(held_map(m.halves) =~= held_map(m0.halves).insert((id, STRING_HASH_CODE_BYTE as int), (p@.addr as int, v)));
         assert forall|j: int| 0 <= j < m.objs.len() implies #[trigger] obj_fits(*m, j) by {
             assert(obj_fits(m0, j));
         }
@@ -3028,6 +3499,16 @@ impl Heap {
             // card byte the heap holds stay).
             final(self).bias() == old(self).bias(),
             forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
+            // The layout words of every string and byte array stay (`blob_layout`).
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            // THE FRAME (REFINE.md 8.9): the memory the heap holds changes in
+            // the hash-code half word of `id` only.
+            final(self).held_words() == old(self).held_words(),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves().insert((id, STRING_HASH_CODE_BYTE as int),
+                (obj - HEAP_TAG + STRING_HASH_CODE_BYTE, v as HalfWord)),
+            final(self).held_bytes() == old(self).held_bytes(),
+            final(self).held_cards() == old(self).held_cards(),
     {
         proof {
             use_type_invariant(&*self);
@@ -3068,11 +3549,21 @@ impl Heap {
             // card byte the heap holds stay).
             final(self).bias() == old(self).bias(),
             forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
+            // The layout words of every string and byte array stay (`blob_layout`).
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            // THE FRAME (REFINE.md 8.9): the memory the heap holds changes in
+            // content byte `i` of `c.id()` only.
+            final(self).held_words() == old(self).held_words(),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes() == old(self).held_bytes().insert((c.id(), i as int), (c.cptr()@.addr + i, v)),
+            final(self).held_cards() == old(self).held_cards(),
     {
         proof {
             use_type_invariant(&*self);
             let m = self.mem@;
             lemma_rs_content(m.objs, m.addrs, m.young_base, m.running, self.mem@.cards, self.remembered_set_bias, c.id());
+            lemma_byte_address(m, c.id(), i as int);
         }
         write_content_byte(Tracked(self.mem.borrow_mut()), Ghost(c.id()), Ghost(i as int), c.ptr.wrapping_add(i), v);
     }
@@ -3098,6 +3589,20 @@ impl Heap {
             // card byte the heap holds stay).
             final(self).bias() == old(self).bias(),
             forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
+            // The layout words of every string and byte array stay (`blob_layout`).
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            // THE FRAME (REFINE.md 8.9): the memory the heap holds changes in
+            // the content bytes `to..to+n` of `dst.id()` only, which get the
+            // source's old bytes.
+            final(self).held_words() == old(self).held_words(),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes().dom() == old(self).held_bytes().dom(),
+            forall|key: (int, int)| old(self).held_bytes().contains_key(key) && !(key.0 == dst.id() && to <= key.1 < to + n)
+                ==> #[trigger] final(self).held_bytes()[key] == old(self).held_bytes()[key],
+            forall|k: int| to <= k < to + n ==> #[trigger] final(self).held_bytes()[(dst.id(), k)]
+                == (dst.cptr()@.addr + k, old(self).held_bytes()[(src.id(), k - to + from)].1),
+            final(self).held_cards() == old(self).held_cards(),
     {
         proof {
             use_type_invariant(&*self);
@@ -3125,6 +3630,18 @@ impl Heap {
             // card byte the heap holds stay).
             final(self).bias() == old(self).bias(),
             forall|a: usize| #[trigger] final(self).card_byte(a) == old(self).card_byte(a),
+            // The layout words of every string and byte array stay (`blob_layout`).
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            // THE FRAME (REFINE.md 8.9): the memory the heap holds changes in
+            // the content bytes `to..to+n` of `dst.id()` only, which get `v`.
+            final(self).held_words() == old(self).held_words(),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes().dom() == old(self).held_bytes().dom(),
+            forall|key: (int, int)| old(self).held_bytes().contains_key(key) && !(key.0 == dst.id() && to <= key.1 < to + n)
+                ==> #[trigger] final(self).held_bytes()[key] == old(self).held_bytes()[key],
+            forall|k: int| to <= k < to + n ==> #[trigger] final(self).held_bytes()[(dst.id(), k)] == (dst.cptr()@.addr + k, v),
+            final(self).held_cards() == old(self).held_cards(),
     {
         proof {
             use_type_invariant(&*self);
@@ -3165,6 +3682,25 @@ impl Heap {
             final(self).class_bits() == old(self).class_bits(),
             final(self).cptrs() == old(self).cptrs(),
             final(self).young_base() == old(self).young_base(), final(self).running() == old(self).running(),
+            // The layout words of every string and byte array stay (`blob_layout`).
+            forall|j: int| #[trigger] final(self).blob_layout(j) == old(self).blob_layout(j),
+            // THE FRAME (REFINE.md 8.9): the memory the heap holds changes in
+            // the element words `to..to+n` of `dst`, which get the source's
+            // old words, and, if `n != 0`, the card byte of `dst` only.
+            final(self).bias() == old(self).bias(),
+            final(self).held_words().dom() == old(self).held_words().dom(),
+            forall|key: (int, int)| old(self).held_words().contains_key(key)
+                && !(key.0 == d && ARRAY_ELEMENTS_WORD + to <= key.1 < ARRAY_ELEMENTS_WORD + to + n)
+                ==> #[trigger] final(self).held_words()[key] == old(self).held_words()[key],
+            forall|k: int| 0 <= k < n ==> #[trigger] final(self).held_words()[(d, ARRAY_ELEMENTS_WORD + to + k)]
+                == (word_address(dst, ARRAY_ELEMENTS_WORD + to + k), old(self).held_words()[(s, ARRAY_ELEMENTS_WORD + from + k)].1),
+            final(self).held_bwords() == old(self).held_bwords(),
+            final(self).held_halves() == old(self).held_halves(),
+            final(self).held_bytes() == old(self).held_bytes(),
+            final(self).held_cards() == (if n != 0 {
+                old(self).held_cards().insert(card_address(dst, old(self).bias()),
+                    (card_address(dst, old(self).bias()) as int, NEW_SPACE_POINTERS))
+            } else { old(self).held_cards() }),
     {
         proof {
             use_type_invariant(&*self);
@@ -3225,9 +3761,14 @@ fn store_marked(Tracked(m): Tracked<&mut HeapMem>, Ghost(id): Ghost<int>, k: usi
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
         final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        final(m).halves == old(m).halves, final(m).bwords == old(m).bwords,
         forall|a: usize| card_ok(old(m).cards, a) ==> #[trigger] card_ok(final(m).cards, a),
         forall|o: usize| #[trigger] marked(final(m).cards, o, *bias)
             == (marked(old(m).cards, o, *bias) || card_index(obj) == card_index(o)),
+        final(m).bytes == old(m).bytes,
+        held_map(final(m).words) == held_map(old(m).words).insert((id, k as int), (p@.addr as int, w)),
+        held_card_map(final(m).cards) == held_card_map(old(m).cards).insert(card_address(obj, *bias),
+            (card_address(obj, *bias) as int, NEW_SPACE_POINTERS)),
     no_unwind
 {
     write_heap_word(Tracked(&mut *m), Ghost(id), k, p, w, Ghost(o2));
@@ -3267,9 +3808,21 @@ fn copy_marked(Tracked(m): Tracked<&mut HeapMem>, pd: *mut usize, ps: *mut usize
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
         final(m).young_base == old(m).young_base, final(m).running == old(m).running,
+        final(m).halves == old(m).halves, final(m).bwords == old(m).bwords,
         forall|a: usize| card_ok(old(m).cards, a) ==> #[trigger] card_ok(final(m).cards, a),
         forall|o: usize| #[trigger] marked(final(m).cards, o, *bias)
             == (marked(old(m).cards, o, *bias) || (n != 0 && card_index(dst) == card_index(o))),
+        final(m).bytes == old(m).bytes,
+        held_map(final(m).words).dom() == held_map(old(m).words).dom(),
+        forall|key: (int, int)| held_map(old(m).words).contains_key(key)
+            && !(key.0 == d && ARRAY_ELEMENTS_WORD + to <= key.1 < ARRAY_ELEMENTS_WORD + to + n) ==>
+            #[trigger] held_map(final(m).words)[key] == held_map(old(m).words)[key],
+        forall|k: int| 0 <= k < n ==> #[trigger] held_map(final(m).words)[(d, ARRAY_ELEMENTS_WORD + to + k)]
+            == (word_address(old(m).addrs[d], ARRAY_ELEMENTS_WORD + to + k),
+                held_map(old(m).words)[(s, ARRAY_ELEMENTS_WORD + from + k)].1),
+        held_card_map(final(m).cards) == (if n != 0 {
+            held_card_map(old(m).cards).insert(card_address(dst, *bias), (card_address(dst, *bias) as int, NEW_SPACE_POINTERS))
+        } else { held_card_map(old(m).cards) }),
     no_unwind
 {
     copy_elements(Tracked(&mut *m), pd, ps, n, to, from, Ghost(d), Ghost(s));
@@ -3309,6 +3862,15 @@ fn copy_elements(Tracked(m): Tracked<&mut HeapMem>, pd: *mut usize, ps: *mut usi
         final(m).word_exposures == old(m).word_exposures, final(m).exposed == old(m).exposed,
         final(m).cptrs == old(m).cptrs,
         final(m).young_base == old(m).young_base, final(m).running == old(m).running, final(m).cards == old(m).cards,
+        final(m).halves == old(m).halves, final(m).bwords == old(m).bwords,
+        final(m).bytes == old(m).bytes,
+        held_map(final(m).words).dom() == held_map(old(m).words).dom(),
+        forall|key: (int, int)| held_map(old(m).words).contains_key(key)
+            && !(key.0 == d && ARRAY_ELEMENTS_WORD + to <= key.1 < ARRAY_ELEMENTS_WORD + to + n) ==>
+            #[trigger] held_map(final(m).words)[key] == held_map(old(m).words)[key],
+        forall|k: int| 0 <= k < n ==> #[trigger] held_map(final(m).words)[(d, ARRAY_ELEMENTS_WORD + to + k)]
+            == (word_address(old(m).addrs[d], ARRAY_ELEMENTS_WORD + to + k),
+                held_map(old(m).words)[(s, ARRAY_ELEMENTS_WORD + from + k)].1),
     no_unwind
 {
     let ghost m0 = *m;
@@ -3325,6 +3887,7 @@ fn copy_elements(Tracked(m): Tracked<&mut HeapMem>, pd: *mut usize, ps: *mut usi
             assert(word_ok(m0, s, sk + k));
             lemma_at_index_move(obj_ptr(m0, s), sk, k);
         }
+        assert(m.words == m0.words);
     }
     perm_memmove(Tracked(&mut m.words), pd, ps, n, to > from, Ghost(d), Ghost(dk), Ghost(s), Ghost(sk));
     proof {
@@ -3362,6 +3925,16 @@ fn copy_elements(Tracked(m): Tracked<&mut HeapMem>, pd: *mut usize, ps: *mut usi
             }
         }
         lemma_blob_frame(m0, *m, d);
+        assert(held_map(m.words).dom() =~= held_map(m0.words).dom());
+        assert forall|k: int| 0 <= k < n implies #[trigger] held_map(m.words)[(d, ARRAY_ELEMENTS_WORD + to + k)]
+            == (word_address(m0.addrs[d], ARRAY_ELEMENTS_WORD + to + k),
+                held_map(m0.words)[(s, ARRAY_ELEMENTS_WORD + from + k)].1) by {
+            assert(word_ok(m0, d, dk + k));
+            assert(word_ok(m0, s, sk + k));
+            assert(obj_fits(m0, d));
+            lemma_word_address(m0, d, dk + k);
+            assert(m.words[(d, dk + k)].value() == m0.words[(s, sk + k)].value());
+        }
     }
 }
 
@@ -3568,6 +4141,33 @@ impl Heap {
     /// space and accessed by nothing else while the core runs: the
     /// permissions of those words and the distinct GC card bytes covering
     /// writable objects, under the published bias for this execution interval.
+    /// Every permission of the heap view (the words above; the header words,
+    /// the length and hash half words and the content bytes, inline or
+    /// external, of the strings and byte arrays: V2, V5, `str_ok`, `ba_ok`;
+    /// the card bytes) is initialized and is the memory at its address: the
+    /// value it carries is the one the address holds (`held_words`,
+    /// `held_bwords`, `held_halves`, `held_bytes`, `held_cards`: address and
+    /// value of each). One exception to "initialized": the content bytes of
+    /// a new string (one an `ffi::Allocator::string` call has just made) are
+    /// neither chosen nor written by that call; each holds a definite value,
+    /// whatever the memory held before (it may be what a previous owner of the
+    /// memory, also another process, left there), and keeps it, up to the next
+    /// derivation point, until the core writes it. Definite rests on
+    /// the memory the VM takes and returns: heap pages
+    /// by `mprotect` (Linux and macOS: no `madvise`, no `munmap` of a held
+    /// range), by `VirtualAlloc`/`VirtualFree` (Windows), by
+    /// `heap_caps_aligned_alloc`/`heap_caps_free` (ESP32) and
+    /// `aligned_alloc`/`free` (EC618); the content of a long (external)
+    /// string by the platform's `malloc` (`AllocationManager::alloc`),
+    /// assumed to hand out no memory whose content may still change by
+    /// itself (such as memory under `MADV_FREE`); unchanged rests on the
+    /// last clause of this paragraph.
+    /// The same holds for the heap view that each call that
+    /// may GC and each `ffi::Allocator` call hands out, and while the core
+    /// runs (from `Heap::new` in `toit_v2_run` until the run loop returns)
+    /// nothing but the core writes that memory between two such derivation
+    /// points. PENDING REVIEW: proposed in core-store-frame-2/TEXT-CHANGE.md
+    /// section 4.
     ///
     /// No formal content (not part of the trusted text above): the heap
     /// model's ghost fields `young_base` and `running` are what

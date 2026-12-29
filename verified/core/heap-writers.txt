@@ -1,0 +1,198 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The items of the verified core that could change the heap view
+# (`view::Heap`) or write memory outside Verus' permission discipline,
+# each with its kind and the reason. Checked by
+# verified/tools/heap_writers_check.sh (section `heap-writers` of
+# verified/check.sh; `heap_writers_check.sh --help` says exactly what is
+# found and what is enforced). The list must be EXACT: an item the check
+# finds that is not listed fails, a listed one it does not find fails.
+#
+# What it gives (verified/gc/REFINE.md 8.11): `Heap`'s fields are private
+# to view.rs, so every function of another module changes a heap view only
+# by calling view.rs's functions; the items of view.rs that could change
+# it (anything with `mut`, `unsafe`, a by-value `Heap`, a `Heap { .. }`
+# expression, an item-position macro) are listed below with FILE view.rs;
+# the places of the whole crate where memory may change outside Verus'
+# permissions (or a permission is made from nothing) are listed with their
+# file. So a run of the core between two derivation points changes the
+# heap view's memory only through the `store`, `alloc`, `helper`, `window`
+# and `cxx-alloc` items (the steps of crefine's `core_mstep`), and the
+# running stack's only through the `stack` items. The KIND is reviewed,
+# not checked.
+#
+# On this line (since integration round 5) neither verified/gc/REFINE.md nor
+# the refinement modules (crefine, gstart, grefine) exist: the kinds keep
+# their names and the references stay as written on branch
+# core/store-frame-3 (d03a4e9d6), where REFINE.md 8.9 to 8.12 gives the
+# account. Nothing here claims a refinement theorem on this line.
+#
+# Format: KIND FILE PATH  # reason (non-empty)
+#   FILE: relative to verified/core/src. PATH: the item as
+#   verified/tools/rust_items.awk names it (TYPE::NAME for a method,
+#   NAME for a function or a type, `-` for a file's top level).
+#   KIND:
+#     store       a store of the heap view: one step of crefine's
+#                 `core_mstep` (`cstore`)
+#     alloc       the core's inline allocation (`calloc`)
+#     helper      a helper of view.rs holding the heap view's permissions
+#                 mutably, called only by `store`/`alloc` items
+#     window      writes through the allocation window (the young page
+#                 beyond the held words: the new object and the chunk-end
+#                 sentinel; `awrites` of crefine)
+#     cxx-alloc   an allocation by C++ without a collection (`cxxalloc`)
+#     derivation  makes a heap view (the start of a run) or calls C++ that
+#                 may collect (ends a run: crefine's theorems are not
+#                 claimed across it)
+#     stack       writes the running stack's memory (`StackMem`;
+#                 crefine's `stack_writes`)
+#     read        reads memory, writes none (`mut` only in a raw pointer
+#                 type, a read log, or an `unsafe` load)
+#     other       writes memory outside the heap view and the running
+#                 stack (globals, the preemption word, C++ state), or is
+#                 trusted without writing memory; the reason says which
+#     local       `mut` only on its own local data or ghost state that is
+#                 no permission of the heap view
+#     type        a type declaration (raw pointer fields, atomics); its
+#                 functions are listed separately
+#     decl        declarations of C functions (an `extern` block); every
+#                 call of one is in an `unsafe` listed item
+
+# The stores (each one step of crefine's core_mstep; verified/gc/src/crefine.rs).
+store   view.rs Heap::set_field               # a field of an instance, with the barrier
+store   view.rs Heap::set_element             # an element of an array, with the barrier
+store   view.rs Heap::array_copy              # elements of an array, with the barrier
+store   view.rs Heap::set_word                # TRUSTED external_body: the checked loop's store, with the barrier
+store   view.rs Heap::set_byte                # TRUSTED external_body: the checked loop's byte store
+store   view.rs Heap::set_byte_at             # a byte of a byte array
+store   view.rs Heap::content_set             # a content byte of a string or byte array
+store   view.rs Heap::content_copy            # content bytes (memmove)
+store   view.rs Heap::content_fill            # content bytes (memset)
+store   view.rs Heap::set_string_hash_field   # a string's hash half word
+store   view.rs Heap::write_word_marked       # private: set_field's and set_element's word store and card mark
+
+# The core's inline allocation (crefine's calloc; ffi.rs Runtime::bump).
+alloc   view.rs Heap::register_inline         # the new object's word and card permissions join the view (ghost); its words are written through the window before
+window  ffi.rs reserve_new_space              # the window's top slot (C++ SemiSpace::top_) and the chunk-end sentinel at the new top (awrites (c))
+window  ffi.rs allocate_new_space             # the new object's words [top, end) through the window's slots (awrites (a))
+derivation ffi.rs Runtime::allocation_window  # TRUSTED external_body: the window's permissions (assume_new) at a derivation point: the young page's words from the C++ top to its end
+
+# The helpers that hold the heap view's permissions mutably.
+helper  view.rs write_heap_word               # one word of an instance or array
+helper  view.rs write_content_byte            # one content byte of a blob
+helper  view.rs mark_card                     # one card byte (NEW_SPACE_POINTERS)
+helper  view.rs install_inline_card           # proof: the card permission of an inline allocation
+helper  view.rs install_inline_words          # proof: the word permissions of an inline allocation
+helper  view.rs copy_content                  # blob content bytes (memmove)
+helper  view.rs fill_content                  # blob content bytes (memset)
+helper  view.rs write_hash                    # a string's hash half word
+helper  view.rs store_marked                  # one element word and its card
+helper  view.rs copy_marked                   # element words and their card
+helper  view.rs copy_elements                 # element words (within one array)
+helper  view.rs perm_memmove                  # the byte loop of copy_content (permissions passed in)
+helper  view.rs perm_memset                   # the byte loop of fill_content (permissions passed in)
+helper  view.rs Heap::prove_fresh_header      # proof only: borrows the window's header permission (&mut for the borrow); writes nothing
+helper  view.rs Heap::prove_unheld            # proof only: borrows the sentinel's permission (&mut for the borrow); writes nothing
+
+# Allocations by C++ without a collection (crefine's cxxalloc).
+cxx-alloc ffi.rs Allocator::large_integer    # TRUSTED external_body: toit_v2_try_allocate_large_integer (interpreter_v2.cc); frame view::cxx_allocated
+cxx-alloc ffi.rs Allocator::double           # TRUSTED external_body: toit_v2_try_allocate_double; frame view::cxx_allocated
+cxx-alloc ffi.rs Allocator::array            # TRUSTED external_body: toit_v2_try_allocate_array; frame view::cxx_allocated
+cxx-alloc ffi.rs Allocator::string           # TRUSTED external_body: toit_v2_try_allocate_string; frame view::cxx_allocated
+cxx-alloc ffi.rs Allocator::byte_array       # TRUSTED external_body: toit_v2_try_allocate_byte_array; frame view::cxx_allocated
+type    ffi.rs Allocator                     # TRUSTED external_body type: the C++ process pointer the allocations use
+
+# Derivation points: a new heap view; calls into C++ that may collect (they end a run).
+derivation view.rs Heap::new                  # TRUSTED: the heap view at the core's entry (assume_new; TRUSTED.md "Loader")
+derivation ffi.rs toit_v2_run                 # the core's entry from C++: Heap::new, Runtime, Globals, StackMem, Preemption from the context
+derivation machine.rs run                     # the run loop's start: the spec state's ghost (Ghost::assume_new, TRUSTED.md "Loader"); takes the heap view by value from toit_v2_run
+derivation alloc.rs gc_allocate_instance      # TRUSTED external_body: an allocation that may collect (a new heap view)
+derivation alloc.rs gc_allocate_double        # TRUSTED external_body: an allocation that may collect
+derivation alloc.rs gc_collect                # TRUSTED external_body: one step of the primitive GC-and-retry protocol (toit_v2_collect): steps 1, 2 collect (a new heap view); steps 0, 3 call leave_primitive (3 reports the failure) and keep every object and address (its ensures)
+derivation raise.rs gc_allocate_exception     # TRUSTED external_body: an allocation that may collect
+derivation step.rs gc_grow_stack              # TRUSTED external_body: a stack growth that may collect
+derivation primitive.rs gc_call_primitive     # TRUSTED external_body: a primitive call that may collect
+derivation ffi.rs Runtime::allocate_instance  # TRUSTED external_body: the C++ allocation behind gc_allocate_instance (may collect)
+derivation ffi.rs Runtime::allocate_double    # TRUSTED external_body: the C++ allocation behind gc_allocate_double (may collect)
+derivation ffi.rs Runtime::collect            # TRUSTED external_body: the C++ call behind gc_collect (toit_v2_collect; steps 1, 2 may collect)
+derivation ffi.rs Runtime::allocate_exception # TRUSTED external_body: the C++ allocation behind gc_allocate_exception (may collect)
+derivation ffi.rs Runtime::grow_stack         # TRUSTED external_body: the C++ stack growth behind gc_grow_stack (may collect)
+derivation ffi.rs Runtime::call_primitive     # TRUSTED external_body: the C++ primitive call behind gc_call_primitive (may collect)
+
+# The running stack (crefine's stack_writes).
+stack   view.rs StackMem                      # type: the running stack's array and header (raw pointer fields)
+stack   view.rs StackMem::write               # one stack slot
+stack   view.rs StackMem::copy_within         # stack slots (memmove within the stack)
+stack   view.rs StackMem::set_header          # a header word of the Stack object (not its length word)
+stack   view.rs copy_words                    # the word loop of StackMem::copy_within (permissions passed in)
+stack   view.rs write_elem                    # one element through a permission map (StackMem::write, Globals::set)
+stack   view.rs write_hdr                     # one header word through a permission map (StackMem::set_header)
+stack   view.rs Cursor::write                 # one stack slot through StackMem (a cursor into the stack)
+derivation view.rs StackMem::from_stack       # TRUSTED: the running stack's permissions at the entry or after a C++ call (assume_new)
+derivation ffi.rs Runtime::stack              # TRUSTED external_body: the running stack after a C++ call (a new StackMem)
+
+# Reads (no memory written).
+read    view.rs Heap::word                    # TRUSTED external_body: an unsafe load of a word
+read    view.rs Heap::word64                  # TRUSTED external_body: an unsafe load of a 64-bit payload
+read    view.rs Heap::byte                    # TRUSTED external_body: an unsafe load of a byte
+read    view.rs Heap::header                  # TRUSTED external_body: an unsafe load of a header word
+read    view.rs Heap::half_word_at            # TRUSTED external_body: an unsafe load of a half word
+read    view.rs Heap::read_word               # a word through a held permission (*mut in the pointer type)
+read    view.rs Heap::read_bword              # a blob header word through a held permission (*mut in the pointer type)
+read    view.rs Heap::read_header             # a header word through a held permission (*mut in the pointer type)
+read    view.rs Heap::string_half             # a half word through a held permission (*mut in the pointer type)
+read    view.rs Heap::string_hash_field       # a string's hash half word (*mut in the pointer type)
+read    view.rs Heap::bytes_ptr               # a blob's content pointer (*mut in the result type)
+read    view.rs Heap::string_ptr              # a string's content pointer (*mut in the result type)
+read    view.rs Table::u16_at_even            # TRUSTED external_body: an unsafe load from a read-only table
+read    view.rs Preemption::word              # TRUSTED external_body: an atomic load of the preemption word
+read    view.rs Preemption::requested         # the preemption word, logged in the ghost read log (&mut ReadLog)
+read    view.rs Preemption::word_read         # the preemption word, logged in the ghost read log (&mut ReadLog)
+read    view.rs <*mut_T>::wrapping_add        # TRUSTED assume_specification: pointer arithmetic, no access
+read    view.rs <*mut_T>::wrapping_offset     # TRUSTED assume_specification: pointer arithmetic, no access
+
+# Memory outside the heap view and the running stack, or trusted without a write.
+other   view.rs Globals                       # type: the globals array (raw pointer field)
+other   view.rs Globals::set                  # one global (the globals array: no heap view word)
+other   view.rs Globals::from_raw             # TRUSTED: the globals' permissions at the entry (assume_new)
+other   view.rs Preemption                    # TRUSTED external_body type: the preemption word (an AtomicUsize of C++)
+other   view.rs Preemption::from_raw          # TRUSTED: the preemption word's pointer at the entry
+other   view.rs Preemption::request           # TRUSTED external_body: an atomic store to the preemption word (C++ state)
+other   view.rs Preemption::store_clear       # TRUSTED external_body: an atomic store to the preemption word (C++ state)
+other   view.rs Preemption::clear             # the preemption word cleared through store_clear, logged (&mut ReadLog)
+other   view.rs proven_unreachable            # TRUSTED external_body: unreachable_unchecked behind a false precondition
+other   view.rs inline_page_metadata          # TRUSTED external_body proof: a card permission and a count bound for an inline allocation (no memory written)
+other   view.rs Table::from_raw               # TRUSTED: a read-only table's permissions (assume_new)
+other   view.rs Table::from_slice             # TRUSTED external_body: a read-only table's permissions (assume_new)
+other   view.rs Table::from_slice_even        # TRUSTED external_body: a read-only table's permissions (assume_new)
+other   ffi.rs Runtime::allocator             # TRUSTED external_body: the Allocator handle (no memory written)
+other   ffi.rs Runtime::report                # TRUSTED external_body: a C++ report call (tracing, profiling; C++ state only)
+other   ffi.rs Runtime::tracing               # TRUSTED external_body: reads the C++ tracing flag
+other   ffi.rs toit_v2_prepare                # the loader's entry from C++: writes the load record (C++ memory), no heap view
+other   ffi.rs toit_vcore_layout_count        # a layout table count for C++ (no memory written)
+other   ffi.rs toit_vcore_layout_entry        # a layout table entry, written to C++'s out-parameters
+other   ffi.rs toit_vcore_opcode_length       # an opcode length for C++ (no memory written)
+other   ffi.rs toit_vcore_prim_count          # a primitive table count for C++ (no memory written)
+other   ffi.rs toit_vcore_prim_entry          # a primitive table entry, written to C++'s out-parameters
+other   loader.rs Recorded::untrusted         # TRUSTED external_body: the loader's record of an untrusted image (no heap view)
+other   loader.rs Recorded::trusted_program   # TRUSTED external_body: the loader's record of a trusted image (no heap view)
+other   step.rs trusted_field_accesses        # TRUSTED external_body proof: unchecked field accesses of trusted programs (no memory written)
+other   prims/fp.rs binop                     # TRUSTED external_body: native floating-point arithmetic (no memory)
+other   prims/fp.rs libm_unop                 # TRUSTED external_body: a libm call (no memory)
+other   prims/fp.rs native_narrow_nan         # TRUSTED external_body: an f32 NaN conversion (no memory)
+other   prims/fp.rs native_widen_nan          # TRUSTED external_body: an f64 NaN conversion (no memory)
+
+# Local mutable data only.
+local   view.rs lemma_at_index_exact          # proof: *mut in pointer arithmetic lemmas (no state)
+local   view.rs lemma_at_index_move           # proof: *mut in pointer arithmetic lemmas (no state)
+local   view.rs lemma_content_range           # proof: *mut in pointer arithmetic lemmas (no state)
+local   view.rs lemma_cursor_diff             # proof: *mut in pointer arithmetic lemmas (no state)
+
+# Types and declarations.
+type    view.rs -                             # top level: `use` of AtomicUsize (the preemption word's type)
+type    view.rs HeapMem                       # the heap view's permissions (raw pointer types in its maps); private to view.rs
+type    view.rs Table                         # a read-only table (raw pointer fields)
+type    view.rs Cursor                        # a cursor into the stack (raw pointer fields)
+type    view.rs Content                       # a blob's content pointer (raw pointer field)
+decl    ffi.rs extern                         # the C functions the core calls (each call in an unsafe listed item)
+decl    prims/fp.rs libm::extern              # libm's functions (called by libm_unop)

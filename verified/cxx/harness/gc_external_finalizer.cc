@@ -89,8 +89,9 @@ int main() {
     if (kind == MAPPED) b->_set_external_tag(MappedFileTag);
   }
   // Model successful native registration. Allocation failure has its own proof.
-  bool registered = heap->add_vm_finalizer(key);
-  CXXV_ASSUME(registered);
+  auto registration = _new VmFinalizerNode(nullptr, heap);
+  CXXV_ASSUME(registration != nullptr);
+  heap->add_vm_finalizer(key, registration);
   bool transferred = kind == RAW && nondet_bool();
   if (transferred) {
     CXXV_ASSERT(ByteArray::cast(key)->neuter(&owner) == payload, "transfer returns the original owned buffer");

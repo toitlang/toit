@@ -1,0 +1,58 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# Clauses of the Verus contracts that verified/CONTRACTS.toml (an in-force
+# text: it changes only after the independent review) does not list yet,
+# each waiting for a proposed wording to be reviewed and applied. Checked by
+# verified/tools/contract_check.toit (section `contracts` of
+# verified/check.sh): a pending clause is compared with the Verus source
+# like a table clause, at its place (after the table clause `after` of the
+# same side; "" for the first); an entry whose text the table already has
+# is stale and fails (remove it in the change that applies the wording).
+#
+# Fields: contract, side, name, after, verus, note, reference (the proposal
+# that clears it; non-empty).
+
+[[pending]]
+contract = "allocator_large_integer"
+side = "ensures"
+name = "frame"
+after = "accounting"
+verus = "r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size)"
+note = "The held-view frame of an allocation by C++ (view::cxx_allocated; TRUSTED, since branch core/store-frame-2). Not in the VeriFast contract (the model has no held views)."
+reference = "opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 9 (CONTRACTS.toml: the clause `frame` of the five allocator contracts)"
+
+[[pending]]
+contract = "allocator_double"
+side = "ensures"
+name = "frame"
+after = "accounting"
+verus = "r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size)"
+note = "The held-view frame of an allocation by C++ (view::cxx_allocated; TRUSTED, since branch core/store-frame-2). Not in the VeriFast contract (the model has no held views)."
+reference = "opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 9 (CONTRACTS.toml: the clause `frame` of the five allocator contracts)"
+
+[[pending]]
+contract = "allocator_array"
+side = "ensures"
+name = "frame"
+after = "accounting"
+verus = "r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size)"
+note = "The held-view frame of an allocation by C++ (view::cxx_allocated; TRUSTED, since branch core/store-frame-2). Not in the VeriFast contract (the model has no held views)."
+reference = "opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 9 (CONTRACTS.toml: the clause `frame` of the five allocator contracts)"
+
+[[pending]]
+contract = "allocator_string"
+side = "ensures"
+name = "frame"
+after = "accounting"
+verus = "r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size)"
+note = "The held-view frame of an allocation by C++ (view::cxx_allocated; TRUSTED, since branch core/store-frame-2). Not in the VeriFast contract (the model has no held views)."
+reference = "opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 9 (CONTRACTS.toml: the clause `frame` of the five allocator contracts)"
+
+[[pending]]
+contract = "allocator_byte_array"
+side = "ensures"
+name = "frame"
+after = "accounting"
+verus = "r != 0 ==> cxx_allocated(old(heap), final(heap), r, p.ro_start, p.ro_size)"
+note = "The held-view frame of an allocation by C++ (view::cxx_allocated; TRUSTED, since branch core/store-frame-2). Not in the VeriFast contract (the model has no held views)."
+reference = "opentoit-sandbox-artifacts/core-store-frame-2/TEXT-CHANGE.md section 9 (CONTRACTS.toml: the clause `frame` of the five allocator contracts)"

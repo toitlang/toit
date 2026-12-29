@@ -210,6 +210,8 @@ pub fn bump_instance(m: &mut Machine, env: &Env, c: usize, Ghost(r): Ghost<crate
         w != 0 ==> *final(m) == (Machine { heap: final(m).heap, ..*old(m) })
             && (Machine { g: Ghost(sp::alloc2(g, new_instance(env.p.ap@, c as int))), ..*final(m) }).with(r).refines(&env.p)
             && w == enc(final(m).addr(), sp::new_ref2(g)),
+        w != 0 ==> crate::view::inline_allocated(&old(m).heap, &final(m).heap, w, env.p.ro_start, env.p.ro_size,
+            new_instance(env.p.ap@, c as int)),
 {
     env.rt.bump(m, &env.p, crate::ffi::InlineRequest::Instance(c), Ghost(r))
 }
@@ -228,6 +230,8 @@ pub fn bump_double(m: &mut Machine, env: &Env, bits: u64, Ghost(r): Ghost<crate:
         w != 0 ==> *final(m) == (Machine { heap: final(m).heap, ..*old(m) })
             && (Machine { g: Ghost(sp::alloc2(g, new_double(as1(g), p1(env.p.ap@), bits))), ..*final(m) }).with(r).refines(&env.p)
             && w == enc(final(m).addr(), sp::new_ref2(g)),
+        w != 0 ==> crate::view::inline_allocated(&old(m).heap, &final(m).heap, w, env.p.ro_start, env.p.ro_size,
+            new_double(as1(g), p1(env.p.ap@), bits)),
 {
     env.rt.bump(m, &env.p, crate::ffi::InlineRequest::Double(bits), Ghost(r))
 }

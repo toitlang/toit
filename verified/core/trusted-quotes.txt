@@ -1,0 +1,19 @@
+# Copyright (C) 2026 Toit contributors.
+#
+# The functions whose contract verified/core/TRUSTED.md MUST quote (a fenced
+# block that is not labelled "Old:"), checked by
+# verified/tools/trusted_quotes_check.sh (section `trusted-quotes` of
+# verified/check.sh): the trusted `external_body` functions whose Verus
+# contract the guarantee relies on. Every quoted block that names a function
+# is compared with the code, listed here or not; a function listed here
+# without a quoted block is a difference ("missing").
+#
+# Format: require TYPE::NAME  # comment
+
+require Heap::set_word   # the checked loop's word store and its barrier (TRUSTED.md "The remembered-set invariant in the heap view", 1.)
+require Heap::set_byte   # the checked loop's byte store (its contract: branch core/store-frame)
+require Allocator::large_integer  # a C++ allocation without collection: its held-view frame (view::cxx_allocated, since core/store-frame-2)
+require Allocator::double         # as large_integer
+require Allocator::array          # as large_integer
+require Allocator::string         # as large_integer
+require Allocator::byte_array     # as large_integer

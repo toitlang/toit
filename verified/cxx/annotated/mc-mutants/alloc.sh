@@ -126,8 +126,28 @@ for alloc_abi in LP64:64 ILP32:32 ILP32-4k:32; do
   # result (the primitive then throws instead of collecting and retrying).
   spawn cpp_violation external-blob-allocation-oom-unrecorded "$alloc_a" "$alloc_b" external_blob_allocation heap.cc \
     "record finalizer allocation failure" \
-    $'    if (!add_vm_finalizer(result)) {\n      set_last_allocation_result(ALLOCATION_OUT_OF_MEMORY);\n      return null;  // Allocation failure.\n    }\n  }\n  return result;\n}\n\nString* ObjectHeap::allocate_external_string' \
-    $'    if (!add_vm_finalizer(result)) {\n      return null;  // Allocation failure.\n    }\n  }\n  return result;\n}\n\nString* ObjectHeap::allocate_external_string' \
+    $'    node = _new VmFinalizerNode(null, this);\n    if (node == null) {\n      set_last_allocation_result(ALLOCATION_OUT_OF_MEMORY);\n      return null;  // Allocation failure.\n    }\n  }\n  ByteArray* result' \
+    $'    node = _new VmFinalizerNode(null, this);\n    if (node == null) {\n      return null;  // Allocation failure.\n    }\n  }\n  ByteArray* result' \
+    "${alloc_x[@]}"
+  # The former order (src/heap.cc before core-store-frame-2's B2): the
+  # string's header reserved before its finalizer node, so a refused node
+  # returns null with a new object already in the heap.
+  spawn cpp_violation external-blob-allocation-header-before-node "$alloc_a" "$alloc_b" external_blob_allocation heap.cc \
+    "a failed allocation leaves no object in the heap" \
+    $'  VmFinalizerNode* node = null;\n  if (dispose) {\n    node = _new VmFinalizerNode(null, this);\n    if (node == null) {\n      set_last_allocation_result(ALLOCATION_OUT_OF_MEMORY);\n      return null;  // Allocation failure.\n    }\n  }\n  String* result = unvoid_cast<String*>(allocate_raw(String::external_allocation_size()));\n  if (result == null) {\n    delete node;\n    return null;  // Allocation failure.\n  }\n' \
+    $'  String* result = unvoid_cast<String*>(allocate_raw(String::external_allocation_size()));\n  if (result == null) return null;\n  VmFinalizerNode* node = null;\n  if (dispose) {\n    node = _new VmFinalizerNode(null, this);\n    if (node == null) {\n      set_last_allocation_result(ALLOCATION_OUT_OF_MEMORY);\n      return null;  // Allocation failure.\n    }\n  }\n' \
+    "${alloc_x[@]}"
+  # The node of a refused reservation not deleted, in either function: every
+  # allocation that fails for lack of heap space leaks one node.
+  spawn cpp_violation external-blob-allocation-string-node-leaked "$alloc_a" "$alloc_b" external_blob_allocation heap.cc \
+    "free the requested node exactly when the reservation is refused" \
+    $'allocate_raw(String::external_allocation_size()));\n  if (result == null) {\n    delete node;\n' \
+    $'allocate_raw(String::external_allocation_size()));\n  if (result == null) {\n' \
+    "${alloc_x[@]}"
+  spawn cpp_violation external-blob-allocation-bytes-node-leaked "$alloc_a" "$alloc_b" external_blob_allocation heap.cc \
+    "free the requested node exactly when the reservation is refused" \
+    $'allocate_raw(ByteArray::external_allocation_size()));\n  if (result == null) {\n    delete node;\n' \
+    $'allocate_raw(ByteArray::external_allocation_size()));\n  if (result == null) {\n' \
     "${alloc_x[@]}"
   # An external string whose hash field is left as the reservation had it.
   spawn cpp_violation external-blob-allocation-string-hash "$alloc_a" "$alloc_b" external_blob_allocation heap.cc \

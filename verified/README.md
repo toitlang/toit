@@ -70,7 +70,17 @@ It fails (non-zero exit) unless:
    independent check, every location `verus --no-cheating` rejects must be
    one the scanner flagged. The audit is `tools/trust_audit.toit`; it needs
    a `toit` executable (the build's SDK, else one on the `PATH`).
-3. With `--tests`: the audit's regression test
+   Section `heap-writers` (`tools/heap_writers_check.sh`): the functions
+   that may write the heap view's memory are exactly those
+   `core/heap-writers.txt` lists, and `Heap`'s memory is private to
+   `view.rs` (`gc/REFINE.md` 8.9). Section `trusted-quotes`
+   (`tools/trusted_quotes_check.sh`): every contract `core/TRUSTED.md`
+   quotes is the code's, whitespace-normalised, and the functions of
+   `core/trusted-quotes.txt` are quoted; a difference passes only while
+   `core/TRUSTED-PENDING.txt` lists it with the proposal that clears it
+   (`--extract TYPE::NAME --with-doc` prints the text to quote).
+3. With `--tests`: the self-tests of `heap-writers` and `trusted-quotes`
+   (each violation planted in a copy), the audit's regression test
    (`tools/tests/trust_audit_test.sh`), the layout check (`verified_core_layout`),
    `spec/tests/run_tests.sh` and `ctest -R '^tests/sandbox/'` in
    `build/host` (or `--build DIR`); skipped when there is no build.

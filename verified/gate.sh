@@ -27,6 +27,8 @@
 #     hot-flash-self-test,
 #     firmware-config-self-test,
 #     ieee, no-python, no-python-self-test,
+#     heap-writers, heap-writers-self-test,
+#     trusted-quotes, trusted-quotes-self-test,
 #     counter-access, counter-access-self-test,
 #     size-writers, size-writers-self-test,
 #     mc-verdict-self-test, spawner-self-test, pool-self-test,
@@ -177,12 +179,17 @@ declare -A DEPS=(
   [prim-arity]="host-sdk"
   [prim-arity-self-test]="host-sdk"
   [no-python]=""
+  # Shell and awk over the core's sources and TRUSTED.md; no build.
+  [heap-writers]=""
+  [trusted-quotes]=""
   # clang-query over the VM's units (host and esp32 flags); no build.
   [counter-access]=""
   [epoch]=""
   [ieee]=""
   [audit-test]="host-sdk"
   [no-python-self-test]=""
+  [heap-writers-self-test]=""
+  [trusted-quotes-self-test]=""
   [counter-access-self-test]=""
   # As counter-access: clang-query over the VM's units; no build.
   [size-writers]=""
