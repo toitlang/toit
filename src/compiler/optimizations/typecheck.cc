@@ -36,6 +36,7 @@ Expression* optimize_typecheck(Typecheck* node, Class* holder, Method* method, L
   Class* checked_class = null;
 
   if (checked_type.is_any()) goto success;
+  if (expression->is_LiteralNull() && checked_type.is_nullable()) goto success;
   if (expression_type.is_nullable() && !checked_type.is_nullable()) return node;
 
   expression_class = expression_type.klass();
