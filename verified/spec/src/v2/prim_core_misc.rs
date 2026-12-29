@@ -24,7 +24,7 @@ use crate::types::*;
 use crate::v2::types::*;
 use crate::v2::prim::*;
 use crate::v2::prim_core::*;
-use crate::v2::prim_core_blob::{string_result, byte_array_result};
+use crate::v2::prim_core_blob::*;
 
 verus! {
 
