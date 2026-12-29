@@ -100,7 +100,11 @@ class InstallCommand extends PkgProjectCommand:
 
       description := registries.search package-name
           --if-absent=: ui.abort "Package '$package-name' not found."
-          --if-ambiguous=: ui.abort "Multiple packages found for '$package-name'"
+          --if-ambiguous=: | urls/List |
+            ui.abort """
+                Multiple packages found for '$package-name':
+                  $(urls.sort.join "\n  ")
+                Use the URL to select one of them."""
 
       if version-constraint:
         if not version-constraint.satisfies description.version:

@@ -15,10 +15,6 @@
 
 #include "../top.h"
 
-#ifdef TOIT_ESP32
-#include <esp_wifi.h>
-#endif
-
 #if defined(TOIT_FREERTOS) && defined(CONFIG_TOIT_ENABLE_IP) || defined(TOIT_USE_LWIP)
 #include <lwip/ip_addr.h>
 

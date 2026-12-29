@@ -107,6 +107,11 @@ test-peripheral:
       DataBlock.name "Test",
     ]
     null
+  advertise.call [
+      DataBlock.flags --limited-discovery,
+      DataBlock.name "Test",
+    ]
+    null
 
   done = true
 
@@ -222,16 +227,20 @@ test-central:
   characteristic.write #[central-test-counter++]
 
   // Test limited scanning.
-  saw-device := false
+  // The device advertises itself as generally discoverable.
   central.scan --duration=(Duration --s=1) --limited-only: | device/RemoteScannedDevice |
-    if device.identifier == identifier:
-      // Currently reachable due to https://github.com/espressif/esp-nimble/issues/80.
-      // This block should be unreachable.
-      saw-device = true
-  expect saw-device  // Until the issue is fixed, we expect to see the device.
+    expect-not-equals identifier device.identifier
   // But we should find the device with general scanning.
   while true:  // Use a loop to be able to break out of the block.
     central.scan --duration=(Duration --s=3): | device/RemoteScannedDevice |
+      if device.identifier == identifier: break
+    unreachable
+
+  characteristic.write #[central-test-counter++]
+
+  // Now the device advertises itself as limited discoverable.
+  while true:  // Use a loop to be able to break out of the block.
+    central.scan --duration=(Duration --s=3) --limited-only: | device/RemoteScannedDevice |
       if device.identifier == identifier: break
     unreachable
 
