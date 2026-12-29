@@ -1099,6 +1099,10 @@ class Builtin : public Node {
     STORE_GLOBAL,
     LOAD_GLOBAL,
     INVOKE_INITIALIZER,
+    // Makes the surrounding method need at least the given number of stack
+    // slots on top of what is on its stack at the point of the call. It must
+    // be a literal and generates no code. See `ByteGen::visit_CallBuiltin`.
+    RESERVE_STACK,
     GLOBAL_ID,
     IDENTICAL,
   };
@@ -1125,6 +1129,8 @@ class Builtin : public Node {
       return zone_new<Builtin>(LOAD_GLOBAL);
     } else if (id == Symbols::__invoke_initializer__) {
       return zone_new<Builtin>(INVOKE_INITIALIZER);
+    } else if (id == Symbols::__reserve_stack__) {
+      return zone_new<Builtin>(RESERVE_STACK);
     }
     // The identical builtin is recognized by the static call resolver
     // and the global-id builtin isn't accessible from userspace.
@@ -1145,6 +1151,7 @@ class Builtin : public Node {
       case EXIT:
       case INVOKE_INITIALIZER:
       case LOAD_GLOBAL:
+      case RESERVE_STACK:
       case GLOBAL_ID:
         return 1;
 
