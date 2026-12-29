@@ -61,37 +61,54 @@ create-with-finalizer_ object/any finalizer/Lambda [create] -> any:
 
 pending-finalizers_ ::= FinalizationStack_
 
+/**
+The task that runs the finalizers, if there is one.
+
+Finalizers often run when there is little memory, so this task must be able to run
+  out of memory at any point without ending the program, even before its
+  first line. In that case the task ends (see $Task_.evaluate_), and the remaining
+  finalizers stay in $pending-finalizers_. The next finalizer that is added starts
+  a new task for all of them.
+*/
+finalization-task_/Task_? := null
+
 monitor FinalizationStack_:
   static IDLE-TIME-MS ::= 50
   lambdas_ ::= []
-  task_ := null
 
   add lambda/Lambda -> none:
     lambdas_.add lambda
     ensure-finalization-task_
 
-  wait-for-next -> Lambda?:
+  wait-for-next -> none:
     deadline := Time.monotonic-us + IDLE-TIME-MS * 1_000
     try-await --deadline=deadline: not lambdas_.is-empty
-    // If we got a lambda, we must return it and deal with even if we timed out.
-    return lambdas_.is-empty ? null : lambdas_.remove-last
 
   ensure-finalization-task_ -> none:
-    if task_ or lambdas_.is-empty: return
+    if lambdas_.is-empty: return
+    if finalization-task_ and finalization-task_.state_ != Task_.STATE-TERMINATED: return
     // The task code runs outside the monitor, so the monitor
     // is unlocked when the finalizers are being processed but
     // locked when the finalizers are being added and removed.
-    task_ = task --name="Finalization task" --background::
-      self ::= Task.current
-      try:
-        while not self.is-canceled:
-          next/Lambda? := null
-          if lambdas_.is-empty:
-            next = wait-for-next
-            if not next: break
-          else:
-            next = lambdas_.remove-last
-          catch --trace: next.call
-      finally:
-        task_ = null
-        ensure-finalization-task_
+    finalization-task_ = (task --name="Finalization task" --background:: run-finalizers_) as Task_
+
+  run-finalizers_ -> none:
+    self ::= Task.current
+    while not self.is-canceled:
+      if lambdas_.is-empty:
+        // Waiting only avoids creating a new task for the next finalizer, so it
+        // doesn't matter if there isn't enough memory for it.
+        catch: wait-for-next
+        // If we got a lambda, we must deal with it even if we timed out.
+        if lambdas_.is-empty: break
+      next/Lambda? := null
+      catch --trace:
+        // Removes the lambda as late as possible, so it isn't lost if there isn't
+        // enough memory to get here.
+        next = lambdas_.remove-last
+        next.call
+      if not next: throw "OUT_OF_MEMORY"
+    // We didn't run out of memory, so finalizers that are added from now
+    // on need a new task right away.
+    finalization-task_ = null
+    ensure-finalization-task_
