@@ -91,6 +91,9 @@ class UncompressedDeflateBackend_ implements Backend_:
       return length
     else:
       // Construct a new buffer that can hold the whole write.
+      // A block can't have more than 65535 bytes. Larger writes are split.
+      room := 0xffff - (buffer-fullness_ - BLOCK-HEADER-SIZE_ - position-of-block-header_)
+      to = min to (from + room)
       new-buffer := ByteArray buffer-fullness_ + (to - from)
       new-buffer.replace 0 buffer_ 0 buffer-fullness_
       data.write-to-byte-array new-buffer --at=buffer-fullness_ from to
@@ -224,7 +227,7 @@ class RunLengthDeflateBackend_ implements Backend_:
     result := rle-add_ rle_ buffer_ buffer-fullness_ data from to
     written := result >> 15
     read := result & 0x7fff
-    assert: read != 0  // Not enough slack in the buffer.
+    assert: read != 0 or from == to  // Not enough slack in the buffer.
     buffer-fullness_ += written
     summer_.add data from from + read
     return read
@@ -273,18 +276,29 @@ interface Backend_:
   close -> none
 
 class ZlibBackend_ implements Backend_:
-  zlib_ ::= ?
+  zlib_ := ?  // When this is null, the native resource has been freed.
 
   constructor .zlib_:
 
   read -> ByteArray?:
-    return zlib-read_ zlib_
+    if not zlib_: return null
+    result := zlib-read_ zlib_
+    // The stream was closed, and everything has been read.
+    if not result: uninit
+    return result
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
+    if not zlib_: throw "ALREADY_CLOSED"
     return zlib-write_ zlib_ (data.byte-slice from to)
 
   close -> none:
-    zlib-close_ zlib_
+    if zlib_: zlib-close_ zlib_
+
+  /** Frees the native resource. */
+  uninit -> none:
+    zlib := zlib_
+    zlib_ = null
+    if zlib: zlib-uninit_ zlib
 
 // An Encoder or Decoder.
 abstract class Coder_:
@@ -343,6 +357,11 @@ abstract class Coder_:
     while result and result.size == 0:
       wait-for-more-data_
       result = backend_.read
+    if not result:
+      // Everything after the end of the stream is ignored. Wake up the writer, in
+      // case it is waiting for room.
+      state_ |= STATE-READY-TO-WRITE_
+      signal_.raise
     return result
 
   /**
@@ -414,6 +433,7 @@ abstract class Coder_:
 
   close-writer_:
     backend_.close
+    if in.is-closed: uninit_
     state_ |= STATE-READY-TO-READ_
     signal_.raise
 
@@ -424,6 +444,7 @@ abstract class Coder_:
   uninit_ -> none:
     remove-finalizer this
     backend_.close
+    if backend_ is ZlibBackend_: (backend_ as ZlibBackend_).uninit
 
 /**
 A Zlib compressor/deflater.
@@ -458,6 +479,11 @@ A Gzip decompressor/inflater.
 class GzipDecoder extends Coder_:
   /**
   Creates a new decompressor.
+
+  The $window-size is the maximum size that will be buffered. The default needs
+    up to 32 KB of memory, which is a lot for a small device. If you control the
+    compression, use a smaller window there and here. If the window is too small
+    for the data, then reading throws "Corrupt data".
   */
   constructor --window-size/int=32768:
     history := BufferingHistory_
@@ -486,7 +512,7 @@ This implementation holds on to the buffers that are delivered with the read
 */
 class BufferingHistory_ implements InflateHistory:
   // Previous byte arrays that have been returned.
-  previous_/List? := []
+  previous_/Deque ::= Deque
   // Number of bytes we have buffered.
   buffered_ := 0
   window-size/int := 32768
@@ -501,9 +527,8 @@ class BufferingHistory_ implements InflateHistory:
     else:
       previous_.add result
     buffered_ += result-size
-    while buffered_ > window-size and buffered_ - previous_[0].size > window-size:
-      buffered_ -= previous_[0].size
-      previous_ = previous_.copy 1
+    while buffered_ > window-size and buffered_ - previous_.first.size > window-size:
+      buffered_ -= previous_.remove-first.size
 
   look-back distance/int [block]:
     if distance > buffered_:
@@ -548,6 +573,10 @@ class BufferingInflater extends Coder_:
     maximum size that will be buffered.  The zlib header may specify an even
     smaller window size, but will be ignored if it specifies a larger window
     size.
+
+  The default needs up to 32 KB of memory, which is a lot for a small device. If
+    you control the compression, use a smaller window there and here. If the
+    window is too small for the data, then reading throws "Corrupt data".
   */
   constructor --window-size/int=32768 --zlib-header/bool=true:
     history := BufferingHistory_
@@ -567,6 +596,10 @@ class CopyingInflater extends Coder_:
     maximum size that will be buffered.  The zlib header may specify an even
     smaller window size, but will be ignored if it specifies a larger window
     size.
+
+  The default needs up to 32 KB of memory, which is a lot for a small device. If
+    you control the compression, use a smaller window there and here. If the
+    window is too small for the data, then reading throws "Corrupt data".
   */
   constructor --window-size/int=32768 --zlib-header/bool=true:
     history := CopyingHistory_
@@ -587,6 +620,10 @@ class Inflater extends Coder_:
     maximum size that will be buffered.  The zlib header may specify an even
     smaller window size, but will be ignored if it specifies a larger window
     size.
+
+  The default needs up to 32 KB of memory, which is a lot for a small device. If
+    you control the compression, use a smaller window there and here. If the
+    window is too small for the data, then reading throws "Corrupt data".
   */
   constructor history/InflateHistory --window-size/int=32768 --zlib-header/bool=true:
     history.window-size = window-size
@@ -635,6 +672,8 @@ class InflaterBackend implements Backend_:
   copy-length_ := 0  // Number of bytes to copy.
   copy-distance_ := 0  // Distance to copy from.
   flags_/int := 0 // Gzip flags.
+  is-closed_/bool := false  // Whether there won't be any more input.
+  is-finished_/bool := false  // Whether we reached the end of the stream.
 
   static FIXED-SYMBOL-AND-LENGTH_ ::= create-fixed-symbol-and-length_
   static FIXED-DISTANCE_ ::= create-fixed-distance_
@@ -647,7 +686,8 @@ class InflaterBackend implements Backend_:
   static GZIP-HEADER-NAME_      ::= -6 // Reading gzip filename.
   static GZIP-HEADER-COMMENT_   ::= -7 // Reading gzip comment.
   static GZIP-HEADER-CRC16_     ::= -8 // Reading gzip header CRC16.
-  static GZIP-FOOTER_           ::= -9 // Reading gzip footer (CRC32 and ISIZE).
+  static GZIP-FOOTER_           ::= -9 // Reading the CRC32 of the gzip footer.
+  static GZIP-FOOTER-SIZE_      ::= -10 // Reading the ISIZE of the gzip footer.
 
   static INITIAL_             ::= 0  // Reading initial 3 bits of block.
   static NO-COMPRESSION_      ::= 2  // Reading 4 bytes of LEN and NLEN.
@@ -671,7 +711,16 @@ class InflaterBackend implements Backend_:
   // Returns the next data.
   // Returns an empty byte array if we need more input.
   // Returns null if there is no more data.
+  // Throws if we need more input, but were closed.
   read -> ByteArray?:
+    result := read_
+    if not result:
+      is-finished_ = true
+    else if result.is-empty and is-closed_:
+      throw io.Reader.UNEXPECTED-END-OF-READER
+    return result
+
+  read_ -> ByteArray?:
     get-pending-bits :=:
       if pending-bits_ > 0:
         bits := n-bits_ pending-bits_
@@ -749,11 +798,9 @@ class InflaterBackend implements Backend_:
 
       else if state_ == GZIP-HEADER-EXTRA-LEN_:
         assert: counter_ == 0
-        len-lo := n-bits_ 8
-        if len-lo < 0: return NEED-MORE-DATA_
-        len-hi := n-bits_ 8
-        if len-hi < 0: return NEED-MORE-DATA_
-        counter_ = len-lo | (len-hi << 8)
+        length := n-bits_ 16
+        if length < 0: return NEED-MORE-DATA_
+        counter_ = length
         state_ = GZIP-HEADER-EXTRA_
 
       else if state_ == GZIP-HEADER-EXTRA_:
@@ -794,33 +841,26 @@ class InflaterBackend implements Backend_:
 
       else if state_ == GZIP-HEADER-CRC16_:
         // Skip CRC16 (2 bytes).
-        byte-lo := n-bits_ 8
-        if byte-lo < 0: return NEED-MORE-DATA_
-        byte-hi := n-bits_ 8
-        if byte-hi < 0: return NEED-MORE-DATA_
+        crc16 := n-bits_ 16
+        if crc16 < 0: return NEED-MORE-DATA_
         state_ = INITIAL_
 
       else if state_ == GZIP-FOOTER_:
         n-bits_ (valid-bits_ & 7)  // Discard rest of byte.
         // CRC32 (4 bytes).
-        crc32-lo := n-bits_ 16
-        if crc32-lo < 0: return NEED-MORE-DATA_
-        crc32-hi := n-bits_ 16
-        if crc32-hi < 0: return NEED-MORE-DATA_
-        crc32 := crc32-lo | (crc32-hi << 16)
+        crc32 := n-bits_ 32
+        if crc32 < 0: return NEED-MORE-DATA_
+        calculated := checksum_.get
+        if (LITTLE-ENDIAN.uint32 calculated 0) != crc32: throw "Checksum mismatch"
+        counter_ = LITTLE-ENDIAN.uint32 calculated 4
+        checksum_ = null  // Only read the checksum once.
+        state_ = GZIP-FOOTER-SIZE_
 
+      else if state_ == GZIP-FOOTER-SIZE_:
         // ISIZE (4 bytes).
-        isize-lo := n-bits_ 16
-        if isize-lo < 0: return NEED-MORE-DATA_
-        isize-hi := n-bits_ 16
-        if isize-hi < 0: return NEED-MORE-DATA_
-        isize := isize-lo | (isize-hi << 16)
-
-        expected := checksum_.get
-        if (LITTLE-ENDIAN.uint32 expected 0) != crc32: throw "Checksum mismatch"
-        if (LITTLE-ENDIAN.uint32 expected 4) != isize: throw "Size mismatch"
-
-        checksum_ = null
+        isize := n-bits_ 32
+        if isize < 0: return NEED-MORE-DATA_
+        if counter_ != isize: throw "Size mismatch"
         state_ = INITIAL_
         return null
 
@@ -987,7 +1027,7 @@ class InflaterBackend implements Backend_:
                   available
                   output-buffer_.size - pos
               if pos == 0 and copyable > 32:
-                copy-length_ -= available
+                copy-length_ -= copyable
                 result := byte-array[offset..offset + copyable]
                 output-buffer-position_ = pos
                 return record_ result
@@ -1060,12 +1100,19 @@ class InflaterBackend implements Backend_:
 
   /**
   Writes a new byte array to the decompressor.
+
+  Ignores the data if the end of the stream was already reached.
   */
-  write buffer/ByteArray from/int=0 to/int=buffer.size -> int:
+  write data/io.Data from/int=0 to/int=data.byte-size -> int:
+    if is-finished_: return to - from
     if buffer-pos_ != buffer_.size:
       return 0
-    buffer_ = buffer[..to]
-    buffer-pos_ = from
+    if data is ByteArray:
+      buffer_ = (data as ByteArray)[..to]
+      buffer-pos_ = from
+    else:
+      buffer_ = ByteArray.from data from to
+      buffer-pos_ = 0
     return to - from
 
   /**
@@ -1077,7 +1124,11 @@ class InflaterBackend implements Backend_:
       return #[data_] + buffer_[buffer-pos_..]
     return buffer_[buffer-pos_..]
 
-  close:
+  /**
+  Signals that there won't be any more input.
+  */
+  close -> none:
+    is-closed_ = true
 
   // Gets next symbol or -1 if we need more data.
   next_ tables/HuffmanTables_ -> int:

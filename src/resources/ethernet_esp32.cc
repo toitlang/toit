@@ -15,9 +15,18 @@
 
 #include "../top.h"
 
-#if defined(TOIT_ESP32) && defined(CONFIG_TOIT_ENABLE_ETHERNET) && defined(CONFIG_ETH_USE_SPI_ETHERNET)
+#if defined(TOIT_ESP32) && defined(CONFIG_TOIT_ENABLE_ETHERNET) && (defined(CONFIG_ETH_USE_SPI_ETHERNET) || defined(CONFIG_ETH_USE_ESP32_EMAC) || defined(CONFIG_ETH_USE_OPENETH))
 
 #include <esp_eth.h>
+#if CONFIG_IDF_TARGET_ESP32 && (defined(CONFIG_ETH_USE_ESP32_EMAC) || defined(CONFIG_ETH_USE_OPENETH))
+#include <esp_eth_phy_ip101.h>
+#include <esp_eth_phy_lan87xx.h>
+#include <esp_eth_phy_dp83848.h>
+#endif
+#ifdef CONFIG_ETH_USE_SPI_ETHERNET
+#include <esp_eth_mac_w5500.h>
+#include <esp_eth_phy_w5500.h>
+#endif
 #include <esp_mac.h>
 #include <esp_netif.h>
 #include <rom/ets_sys.h>
@@ -40,6 +49,7 @@ enum {
   ETHERNET_CONNECTED    = 1 << 0,
   ETHERNET_DHCP_SUCCESS = 1 << 1,
   ETHERNET_DISCONNECTED = 1 << 2,
+  ETHERNET_IP_LOST      = 1 << 3,
 };
 
 enum {
@@ -81,7 +91,13 @@ class EthernetResourceGroup : public ResourceGroup {
       , phy_(phy)
       , netif_(netif)
       , eth_handle_(eth_handle)
-      , netif_glue_(netif_glue) {}
+      , netif_glue_(netif_glue)
+      , ip_address_(0) {}
+
+  // Returns 0 if there is no address.
+  // Callers must hold event_source()->mutex().
+  uint32 ip_address() const { return ip_address_; }
+  void set_ip_address(uint32 address) { ip_address_ = address; }
 
   void connect() {
     ESP_ERROR_CHECK(esp_eth_start(eth_handle_));
@@ -98,7 +114,7 @@ class EthernetResourceGroup : public ResourceGroup {
     owned_pins_.release();
   }
 
-  uint32_t on_event(Resource* resource, word data, uint32_t state);
+  uint32_t on_event(Resource* resource, word data, uint32_t state) override;
 
   esp_err_t set_hostname(const char* hostname) {
     return esp_netif_set_hostname(netif_, hostname);
@@ -113,51 +129,56 @@ class EthernetResourceGroup : public ResourceGroup {
   esp_netif_t* netif_;
   esp_eth_handle_t eth_handle_;
   esp_eth_netif_glue_handle_t netif_glue_;
+  uint32 ip_address_;
   GpioPins owned_pins_;
- };
+};
 
 class EthernetEvents : public SystemResource {
  public:
   TAG(EthernetEvents);
   explicit EthernetEvents(EthernetResourceGroup* group)
-      : SystemResource(group, ETH_EVENT) {}
+      : SystemResource(group, ETH_EVENT)
+      , connected_(false) {}
 
   ~EthernetEvents() {}
 
+  bool connected() const { return connected_; }
+  void set_connected(bool connected) { connected_ = connected; }
+
  private:
   friend class EthernetResourceGroup;
+  bool connected_;
 };
 
 class EthernetIpEvents : public SystemResource {
  public:
   TAG(EthernetIpEvents);
   explicit EthernetIpEvents(EthernetResourceGroup* group)
-      : SystemResource(group, IP_EVENT, IP_EVENT_ETH_GOT_IP) {
-    ip_address_ = 0;
-  }
-
-  uint32 ip_address() {
-    return ip_address_;
-  }
-
-  void update_ip_address(uint32 addr) {
-    ip_address_ = addr;
-  }
+      : SystemResource(group, IP_EVENT) {}
 
  private:
   friend class EthernetResourceGroup;
-  uint32 ip_address_;
 };
 
 uint32_t EthernetResourceGroup::on_event(Resource* resource, word data, uint32_t state) {
   SystemEvent* system_event = reinterpret_cast<SystemEvent*>(data);
   if (system_event->base == ETH_EVENT) {
+    if (system_event->event_data == null ||
+        *reinterpret_cast<esp_eth_handle_t*>(system_event->event_data) != eth_handle_) {
+      return state;
+    }
+    EthernetEvents* events = static_cast<EthernetEvents*>(resource);
     switch (system_event->id) {
       case ETHERNET_EVENT_CONNECTED:
+        events->set_connected(true);
         state |= ETHERNET_CONNECTED;
         break;
 
       case ETHERNET_EVENT_DISCONNECTED:
+        // Ignore stale or initial disconnected events before a link has been
+        // established.
+        if (!events->connected()) break;
+        state |= ETHERNET_DISCONNECTED;
         break;
 
       case ETHERNET_EVENT_START:
@@ -173,13 +194,26 @@ uint32_t EthernetResourceGroup::on_event(Resource* resource, word data, uint32_t
     switch (system_event->id) {
       case IP_EVENT_ETH_GOT_IP: {
         ip_event_got_ip_t* event = reinterpret_cast<ip_event_got_ip_t*>(system_event->event_data);
-        static_cast<EthernetIpEvents*>(resource)->update_ip_address(event->ip_info.ip.addr);
+        if (event == null || event->esp_netif != netif_) break;
+        set_ip_address(event->ip_info.ip.addr);
         state |= ETHERNET_DHCP_SUCCESS;
         break;
       }
 
+      case IP_EVENT_ETH_LOST_IP: {
+        ip_event_got_ip_t* event = reinterpret_cast<ip_event_got_ip_t*>(system_event->event_data);
+        if (event == null || event->esp_netif != netif_) break;
+        // The timer behind this event can be from before the connection was
+        // closed and opened again. Nothing is lost before there is an address.
+        if (ip_address() == 0) break;
+        set_ip_address(0);
+        state |= ETHERNET_IP_LOST;
+        break;
+      }
+
       default:
-        ets_printf("unhandled Ethernet event: %d\n", system_event->id);
+        // The events of the other network interfaces.
+        break;
     }
   } else {
     FATAL("unhandled event: %d\n", system_event->base);
@@ -193,7 +227,7 @@ MODULE_IMPLEMENTATION(ethernet, MODULE_ETHERNET)
 PRIMITIVE(init) {
   ARGS(int, mac_chip, int, phy_chip, int, phy_addr, int, phy_reset_num, int, mdc_num, int, mdio_num)
 
-#if (!CONFIG_IDF_TARGET_ESP32)
+#if (!CONFIG_IDF_TARGET_ESP32) || (!defined(CONFIG_ETH_USE_ESP32_EMAC) && !defined(CONFIG_ETH_USE_OPENETH))
   return Primitive::os_error(ESP_FAIL, process);
 #else
   ByteArray* proxy = process->object_heap()->allocate_proxy();
@@ -226,14 +260,16 @@ PRIMITIVE(init) {
   phy_config.reset_gpio_num = phy_reset;
   phy_config.autonego_timeout_ms = kNegotiationTimeoutMs;
 
-  esp_eth_mac_t* mac;
+  esp_eth_mac_t* mac = null;
   if (mac_chip == MAC_CHIP_ESP32) {
+#ifdef CONFIG_ETH_USE_ESP32_EMAC
     eth_esp32_emac_config_t emac_config = ETH_ESP32_EMAC_DEFAULT_CONFIG();
     emac_config.smi_gpio.mdc_num = mdc;
     emac_config.smi_gpio.mdio_num = mdio;
     mac = esp_eth_mac_new_esp32(&emac_config, &mac_config);
-#ifdef CONFIG_ETH_USE_OPENETH
+#endif
   } else if (mac_chip == MAC_CHIP_OPENETH) {
+#ifdef CONFIG_ETH_USE_OPENETH
     // Openeth is the network driver that is used with QEMU.
     mac = esp_eth_mac_new_openeth(&mac_config);
 #endif
@@ -314,12 +350,10 @@ PRIMITIVE(init) {
 
 PRIMITIVE(init_spi) {
   ARGS(int, mac_chip, SpiResourceGroup, spi, int, frequency, int, cs, int, int_num)
+#ifndef CONFIG_ETH_USE_SPI_ETHERNET
+  FAIL(UNIMPLEMENTED);
+#else
 
-#ifndef CONFIG_ETH_SPI_ETHERNET_W5500
-  if (mac_chip == MAC_CHIP_W5500) {
-    return Primitive::os_error(ESP_ERR_NOT_SUPPORTED, process);
-  }
-#endif
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
@@ -369,15 +403,13 @@ PRIMITIVE(init_spi) {
   esp_eth_mac_t* mac = null;
   esp_eth_phy_t* phy = null;
   switch (mac_chip) {
-#ifdef CONFIG_ETH_SPI_ETHERNET_W5500
     case MAC_CHIP_W5500: {
       eth_w5500_config_t w5500_config = ETH_W5500_DEFAULT_CONFIG(spi_host, &spi_config);
-      w5500_config.int_gpio_num = interrupt_num;
+      w5500_config.base.int_gpio_num = interrupt_num;
       mac = esp_eth_mac_new_w5500(&w5500_config, &mac_config);
       phy = esp_eth_phy_new_w5500(&phy_config);
       break;
     }
-#endif
   }
   if (!phy || !mac) {
     ethernet_pool.put(id);
@@ -432,6 +464,7 @@ PRIMITIVE(init_spi) {
 
   proxy->set_external_address(resource_group);
   return proxy;
+#endif
 }
 
 PRIMITIVE(close) {
@@ -477,14 +510,19 @@ PRIMITIVE(disconnect) {
   ARGS(EthernetResourceGroup, group, EthernetEvents, ethernet);
 
   group->unregister_resource(ethernet);
+  ethernet_proxy->clear_external_address();
 
   return process->null_object();
 }
 
 PRIMITIVE(get_ip) {
-  ARGS(EthernetIpEvents, ip);
+  ARGS(EthernetResourceGroup, group);
 
-  uint32 address = ip->ip_address();
+  uint32 address;
+  {
+    Locker locker(group->event_source()->mutex());
+    address = group->ip_address();
+  }
   if (address == 0) return process->null_object();
 
   ByteArray* result = process->object_heap()->allocate_internal_byte_array(4);
@@ -507,4 +545,4 @@ PRIMITIVE(set_hostname) {
 
 } // namespace toit
 
-#endif // defined(TOIT_ESP32) && defined(CONFIG_TOIT_ENABLE_ETHERNET) && defined(CONFIG_ETH_USE_SPI_ETHERNET)
+#endif // defined(TOIT_ESP32) && defined(CONFIG_TOIT_ENABLE_ETHERNET) && (defined(CONFIG_ETH_USE_SPI_ETHERNET) || defined(CONFIG_ETH_USE_ESP32_EMAC) || defined(CONFIG_ETH_USE_OPENETH))
