@@ -455,24 +455,85 @@ class SandboxPrintServiceProvider extends ServiceProvider implements PrintServic
       return print-sandboxed_ arguments --gid=gid
     unreachable
 
-  static sanitize-console_ message/string --gid/int -> string:
-    has-ctrl := false
-    for i := 0; i < message.size; i++:
+  /**
+  Writes $message for the sandboxed group $gid, line by line: every line
+    starts with "[sandbox $gid] " (also the lines after an embedded
+    newline), and every control character but tab (C0, DEL, and C1 in its
+    UTF-8 encoding) and every byte that isn't part of a valid UTF-8
+    sequence is replaced by '?'. So a sandbox can neither make a line that
+    looks like the system's or another container's nor move the cursor or
+    change the terminal.
+
+  The output is charged to the group's console budget as it is written,
+    prefixes included, before anything is written: a message is written
+    whole or not at all. Only one line is built at a time, so the memory
+    the system process needs is bounded by $MAX-MESSAGE-SIZE, however many
+    lines the message has.
+  */
+  static write-console_ message/string --gid/int --manager/SystemServiceManager? -> none:
+    prefix := "[sandbox $gid] "
+    size := message.size
+    lines := 1
+    for i := 0; i < size; i++:
+      if (message.at --raw i) == '\n': lines++
+    // The sanitized lines are at most as long as the raw ones.
+    if manager and not (manager.admit-sandbox-output gid (size + lines * (prefix.size + 1))): return
+    start := 0
+    while start <= size:
+      end := start
+      while end < size and (message.at --raw end) != '\n': end++
+      write-on-stdout_ (console-line_ message start end --prefix=prefix) true
+      start = end + 1
+
+  /** The bytes $from..$to of $message as a console line after $prefix. */
+  static console-line_ message/string from/int to/int --prefix/string -> string:
+    line := ByteArray prefix.size + (to - from)
+    line.replace 0 prefix
+    n := prefix.size
+    i := from
+    while i < to:
       b := message.at --raw i
-      if b == '\r' or b == 0x1b:
-        has-ctrl = true
-        break
-    if has-ctrl:
-      cleaned := ByteArray message.size
-      for i := 0; i < message.size; i++:
-        b := message.at --raw i
-        cleaned[i] = (b == '\r' or b == 0x1b) ? '?' : b
-      message = cleaned.to-string
-    // Prevent sandboxes from spoofing VM/system bracketed diagnostics
-    // (such as "[wifi]", "[system]", or drop notices) at column 0.
-    if not message.is-empty and (message.at --raw 0) == '[':
-      message = "[sandbox $gid] $message"
-    return message
+      length := utf-8-length_ message i to
+      if length == 0:
+        // A control character, or a byte that isn't valid UTF-8.
+        line[n++] = '?'
+        i += (b == 0xc2 and i + 1 < to and (message.at --raw i + 1) & 0xe0 == 0x80) ? 2 : 1
+      else:
+        length.repeat: line[n++] = message.at --raw i + it
+        i += length
+    return line[..n].to-string
+
+  /**
+  The length of the valid UTF-8 sequence at $i (before $to) in $message, or
+    0 if it isn't one or it encodes a control character other than tab.
+  */
+  static utf-8-length_ message/string i/int to/int -> int:
+    b := message.at --raw i
+    if b < 0x80:
+      return (b < 0x20 and b != '\t') or b == 0x7f ? 0 : 1
+    length := 0
+    low := 0x80
+    high := 0xbf
+    if 0xc2 <= b <= 0xdf:
+      length = 2
+      // C1: U+0080..U+009F.
+      if b == 0xc2: low = 0xa0
+    else if 0xe0 <= b <= 0xef:
+      length = 3
+      if b == 0xe0: low = 0xa0  // Overlong.
+      if b == 0xed: high = 0x9f  // Surrogates.
+    else if 0xf0 <= b <= 0xf4:
+      length = 4
+      if b == 0xf0: low = 0x90  // Overlong.
+      if b == 0xf4: high = 0x8f  // Above U+10FFFF.
+    else:
+      return 0
+    if i + length > to: return 0
+    second := message.at --raw i + 1
+    if not (low <= second <= high): return 0
+    for j := 2; j < length; j++:
+      if (message.at --raw i + j) & 0xc0 != 0x80: return 0
+    return length
 
   print-sandboxed_ message/string --gid/int -> none:
     if message.size > MAX-MESSAGE-SIZE:
@@ -481,9 +542,7 @@ class SandboxPrintServiceProvider extends ServiceProvider implements PrintServic
       end := MAX-MESSAGE-SIZE
       while end > 0 and (message.at --raw end) & 0xc0 == 0x80: end--
       message = message[..end] + "..."
-    message = sanitize-console_ message --gid=gid
-    if not (manager_.admit-sandbox-output gid (message.size + 1)): return
-    write-on-stdout_ message true
+    write-console_ message --gid=gid --manager=manager_
 
   print message/string -> none:
     print-sandboxed_ message --gid=0

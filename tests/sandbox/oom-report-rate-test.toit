@@ -48,7 +48,7 @@ main args:
     result := run-process [toit-run, source] --timeout-ms=60_000
     print result.output
     expect-equals 0 result.exit-code
-    lines := result.output.split "\n"
+    lines := result.lines
     failures := lines.filter: it.starts-with "failures: "
     expect-equals ["failures: 50", "failures: 30"] failures
     reports := lines.filter: it.starts-with "Out of memory process "

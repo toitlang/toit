@@ -1666,8 +1666,21 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
 - Untrusted console output (`SandboxPrintServiceProvider.print` and
   `SYSTEM-TRACE_`) is now rate-limited per container group by
   `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill, dropped-message
-  summary) and sanitized/prefixed with `[sandbox <gid>] ` when lines start
-  with `[` (`tests/sandbox/console-rate-limit-test.toit`). A general
+  summary; the budget counts the bytes written, prefixes included) and
+  attributed: every line of a sandbox's print starts with
+  `[sandbox <gid>] ` (an embedded newline starts a new, prefixed line), and
+  every control character but tab (C0, DEL, C1 in its UTF-8 encoding
+  U+0080..U+009F and as a raw byte) and every byte of invalid UTF-8 is
+  written as `?` (since 2026-12-29, review of the 2026-12-26 commits;
+  before, only `\r` and ESC were replaced and only a print starting with
+  `[` was prefixed, so `print "ok\n[system] forged"` wrote an unattributed
+  line). The system process copies each line into one buffer of the
+  line's length plus the prefix; a print is at most 4096 bytes. Trusted
+  containers' output is unchanged. Not attributed: on the host,
+  `toit.run` decodes a sandbox's traces (stack traces, including the
+  exception text the sandbox chose) and prints them without the prefix;
+  on devices traces are printed base64-encoded
+  (`tests/sandbox/console-rate-limit-test.toit`). A general
   per-client budget for arbitrary service calls remains planned
   (docs/sandbox-service-limits.md).
 - Native allocations made on behalf of a process are bounded but most are
@@ -1784,6 +1797,6 @@ and must be updated when the gap is closed.
 | Use a service that accepts sandboxes but isn't on the container's service list: by discovery, by sending to the provider's pid directly, by opening a provider in the system process directly | not discovered; `PERMISSION_DENIED` from the VM (no grant) or from the system process | `service-allow-list`, `net/socket-echo`, `net/http-limits` | holds (new mechanism) | |
 | Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes`, `net/tls-policy` (on a classic ESP32 too) | holds (experimental provider) | |
 | Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
-| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and CR/ESC sanitization with `[sandbox <gid>] ` prefixing on leading-`[` lines | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
+| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and every line prefixed `[sandbox <gid>] `, control characters but tab and invalid UTF-8 written as `?` (2026-12-29); host-decoded traces not prefixed | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
 | Capability-scoped storage, GPIO, and I2C providers | per-gid isolation, quotas, exclusive pin/address grants, cleanup on exit | `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | holds | |
 | Timing and counting side channels | | | accepted: `Time.monotonic-us` shows the load of the machine; the own pid tells how many processes were created since boot | |

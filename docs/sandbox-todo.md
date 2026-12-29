@@ -128,6 +128,13 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     `tests/sandbox/watch-pid-probe-test.toit`.
   - **Verified:** 64-bit and 32-bit `console-rate-limit-test`,
     `watch-pid-probe-test`, and full `tests/sandbox/` suite **PASSED**.
+  - **Corrected (2026-12-29, branch fix/hardening-dec26):** the sanitizer
+    missed embedded newlines (`print "ok\n[system] forged"` wrote an
+    unattributed line) and C1 controls; every line is now prefixed and every
+    control character but tab and invalid UTF-8 written as `?`, and the test
+    now fails without the sanitizer or the rate limit. The delayed-discovery
+    grant still catches a failed grant; the client is woken and its own
+    discovery reports the error (`discovery-wait-grant-full-test`).
 
 - [x] **T1.5 — Reclaim dead PIDs when `grant_send` hits `max_send_grants`**
   - **Problem:** `ProcessGroup::grant_send_to` never evicted dead provider PIDs,

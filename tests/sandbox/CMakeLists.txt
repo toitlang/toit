@@ -28,6 +28,7 @@ set(TOOL_TESTS
   "tests/sandbox/loop-forms-opt-test.toit"
   "tests/sandbox/untrusted-compile-test.toit"
   "tests/sandbox/stdlib-iot-test.toit"
+  "tests/sandbox/console-rate-limit-test.toit"
 )
 # Tool tests that need more than the 120 s of the others, with their cap.
 # verify-reject-test: 1500 single-byte mutations of a program, each verified
