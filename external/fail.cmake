@@ -16,7 +16,9 @@
 list(APPEND TOIT_SKIP_TESTS
   # Requires a setup step.
   toit-protobuf/tests/all_types_test.toit
+  toit-protobuf/tests/writer_test.toit
   health-external/downloads/toit-protobuf/tests/all_types_test.toit
+  health-external/downloads/toit-protobuf/tests/writer_test.toit
   # Requires a tool to be built.
   toit-png-tools/tests/suite_unzip_test.toit
 )
