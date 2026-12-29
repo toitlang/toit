@@ -1036,6 +1036,7 @@ class FieldStore : public Expression {
 
   void replace_receiver(Expression* new_receiver) { receiver_ = new_receiver; }
   void replace_value(Expression* new_value) { value_ = new_value; }
+  void replace_field(Field* new_field) { field_ = new_field; }
 
   bool is_box_store() const { return is_box_store_; }
   void mark_box_store() { is_box_store_ = true; }
@@ -1057,6 +1058,7 @@ class FieldLoad : public Expression {
   Field* field() const { return field_; }
 
   void replace_receiver(Expression* new_receiver) { receiver_ = new_receiver; }
+  void replace_field(Field* new_field) { field_ = new_field; }
 
   bool is_box_load() const { return is_box_load_; }
   void mark_box_load() { is_box_load_ = true; }
@@ -1157,23 +1159,42 @@ class Builtin : public Node {
   BuiltinKind kind_;
 };
 
+/// A `try`/`finally`, or a `defer` statement together with the code it protects.
 class TryFinally : public Expression {
  public:
-  TryFinally(Code* body, List<ir::Local*> handler_parameters, Expression* handler, Source::Range range)
+  enum Kind {
+    /// The value of the node is `null`.
+    TRY,
+    /// The value of the node is the value of its body. The body consists of the
+    ///   statements that follow the `defer` statement, and a `defer` must
+    ///   not change the value of the sequence it is in.
+    DEFER,
+  };
+
+  TryFinally(Kind kind,
+             Code* body,
+             List<ir::Local*> handler_parameters,
+             Expression* handler,
+             Source::Range range)
       : Expression(range)
+      , kind_(kind)
       , body_(body)
       , handler_parameters_(handler_parameters)
       , handler_(handler) {}
   IMPLEMENTS(TryFinally)
+
+  bool is_defer() const { return kind_ == DEFER; }
 
   Code* body() const { return body_; }
   List<ir::Local*> handler_parameters() const { return handler_parameters_; }
   Expression* handler() const { return handler_; }
 
   void replace_body(Code* new_body) { body_ = new_body; }
+  void replace_handler_parameters(List<ir::Local*> new_parameters) { handler_parameters_ = new_parameters; }
   void replace_handler(Expression* new_handler) { handler_ = new_handler; }
 
  private:
+  Kind kind_;
   Code* body_;
   List<Local*> handler_parameters_;
   Expression* handler_;
@@ -1231,6 +1252,7 @@ class While : public Expression {
   void replace_condition(Expression* new_condition) { condition_ = new_condition; }
   void replace_body(Expression* new_body) { body_ = new_body; }
   void replace_update(Expression* new_update) { update_ = new_update; }
+  void replace_loop_variable(Local* new_loop_variable) { loop_variable_ = new_loop_variable; }
 
  private:
   Expression* condition_;
@@ -1597,12 +1619,19 @@ class ReferenceLocal : public Reference {
   IMPLEMENTS(ReferenceLocal)
 
   Local* target() const { return target_; }
+  void replace_target(Local* new_target) { target_ = new_target; }
   int block_depth() const { return block_depth_; }
   bool is_block() const { return target()->is_block(); }
+
+  /// Whether the local can't be null here, even if its type is nullable.
+  /// Computed by [mark_non_null_references].
+  bool is_non_null() const { return is_non_null_; }
+  void set_is_non_null(bool value) { is_non_null_ = value; }
 
  private:
   Local* target_;
   int block_depth_;
+  bool is_non_null_ = false;
 };
 
 class ReferenceBlock : public ReferenceLocal {
@@ -1650,6 +1679,7 @@ class Call : public Expression {
 
   virtual Node* target() const = 0;
   List<Expression*> arguments() const { return arguments_; }
+  void replace_arguments(List<Expression*> new_arguments) { arguments_ = new_arguments; }
   CallShape shape() const { return shape_; }
 
   void mark_tail_call() { is_tail_call_ = true; }
@@ -1703,6 +1733,7 @@ class Lambda : public CallStatic {
   void set_captured_args(ir::Expression* new_captured) { arguments()[1] = new_captured; }
 
   Map<Local*, int> captured_depths() const { return captured_depths_; }
+  void replace_captured_depths(const Map<Local*, int>& new_depths) { captured_depths_ = new_depths; }
 
  private:
   Map<Local*, int> captured_depths_;
@@ -1931,6 +1962,7 @@ class Assignment : public Expression {
   Node* left() const { return left_; }
   Expression* right() const { return right_; }
 
+  void replace_left(Node* new_left) { left_ = new_left; }
   void replace_right(Expression* new_right) { right_ = new_right; }
 
   bool is_block() const { return right_->is_block(); }
