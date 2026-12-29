@@ -173,6 +173,19 @@ main args:
     expect (result.output.contains "exit: 0")
     check-block-retained "$dir/device.registry" (result.output.split "id: ")[1].trim[..36]
 
+    // A client's flags are masked to the installer's (bits 0 to 2) where
+    // they enter the containers service: bits 3 to 7 of the header are the
+    // system's (the verdict log, bit 4, was taken from the installer by a
+    // firmware of d5a355134..4ba75b7be). The image has no assets, so bit 7
+    // (assets) would also misplace its certificate block.
+    raw-env := {"TOIT_FLASH_REGISTRY_FILE": "$dir/raw.registry"}
+    result = run-process ["setarch", "-R", run, installer, "install-raw", "$(0xf8 | 4)", image] --environment=raw-env --timeout-ms=120_000
+    print result.output
+    raw-flags := int.parse (result.output.split "flags: ")[1].trim
+    // Untrusted, verified with its certificate (bits 5 and 6), with its log
+    // (bit 4, set by the VM after the erased check); not bit 3 or 7.
+    expect-equals (4 | (1 << 4) | (1 << 5) | (1 << 6)) raw-flags
+
     // A certificate of another program: rejected on the host (no fallback to
     // the inference) and on the device.
     other := build-image toit compiler dir "other" OTHER-PROGRAM bits

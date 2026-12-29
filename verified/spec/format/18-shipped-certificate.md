@@ -340,8 +340,11 @@ rollback, which ESP-IDF does by itself when a new app fails):
 Not covered by the invariant, and accepted (owner decision D4, review of
 2026-12-29): an image committed by a firmware of d5a355134..4ba75b7be
 whose installer passed flag bit 4 (those firmwares neither cleared it nor
-checked the log). From 2026-12-29 on, the VM clears bit 4 in
-`install_verdict` and sets it only after the erased check.
+checked the log). From 2026-12-29 on, the system process masks a
+client's flags to the installer's bits 0-2 where they enter
+(system/containers.toit; bit 3 is the system process's, bits 4-7 the
+VM's), and the VM clears bit 4 in `install_verdict` and sets it only
+after the erased check.
 
 Images flagged untrusted carry the install-time verdict (taken if it is of
 the running firmware's verification epoch, verified/verification-epoch.cmake),

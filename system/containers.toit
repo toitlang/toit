@@ -326,6 +326,17 @@ class ContainerImageFlash extends ContainerImage:
 
 abstract class ContainerServiceProvider extends ServiceProvider
     implements ContainerService ServiceHandler:
+  /**
+  The flags an installer gives an image (bits 0 to 2 of the first metadata
+    byte of its flash header, lib/system/api/containers.toit). A client's
+    flags are masked to them where they enter: the other bits are set only
+    by the system: bit 3 by the system process's image writer, bits 4 to 7
+    by the VM (src/flash_allocation.h; bit 4 is the verdict log, which a
+    firmware of d5a355134..4ba75b7be took from the installer unchecked).
+  */
+  static INSTALLER-FLAGS_ ::= ContainerService.FLAG-RUN-BOOT
+      | ContainerService.FLAG-RUN-CRITICAL
+      | ContainerService.FLAG-UNTRUSTED
 
   constructor:
     super "system/containers" --major=0 --minor=2
@@ -353,7 +364,8 @@ abstract class ContainerServiceProvider extends ServiceProvider
       return image-writer-write writer arguments[1]
     if index == ContainerService.IMAGE-WRITER-COMMIT-INDEX:
       writer ::= (resource client arguments[0]) as ContainerImageWriter
-      return (image-writer-commit writer arguments[1] arguments[2]).to-byte-array
+      flags := arguments[1] & INSTALLER-FLAGS_
+      return (image-writer-commit writer flags arguments[2]).to-byte-array
     if index == ContainerService.NOTIFY-BACKGROUND-STATE-CHANGED-INDEX:
       return send-container-event --gid=gid
           system-containers.Container.EVENT-BACKGROUND-STATE-CHANGE
