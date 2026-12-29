@@ -9,8 +9,6 @@
 //   install-trusted IMAGE...: the same, without the untrusted flag.
 //   install-digest IMAGE...: as install, and prints the writer's content
 //     digest first.
-//   install-digest IMAGE...: as install, and prints the writer's content
-//     digest first.
 //   install-flagged IMAGE...: as install-trusted, through the container
 //     service directly, with the flags 1 << 3 (the system's "content id
 //     checked" header flag, which no installer may set).
@@ -61,17 +59,6 @@ main args:
       writer.write bytes
       exception := catch:
         id := writer.commit --untrusted=(command == "install")
-        print "installed $path: $id"
-      if exception: print "install failed $path: $exception"
-  else if command == "install-digest":
-    // As install, printing the writer's content digest before the commit.
-    args[1..].do: | path/string |
-      bytes := file.read-contents path
-      writer := containers.ContainerImageWriter bytes.size
-      writer.write bytes
-      print "digest $path: $(hex writer.content-digest)"
-      exception := catch:
-        id := writer.commit --untrusted
         print "installed $path: $id"
       if exception: print "install failed $path: $exception"
   else if command == "install-digest":
