@@ -916,8 +916,10 @@ PRIMITIVE(fir) {
   }
   word tap_count = coefficients.length() / 4;
   if (state.length() != 4 + tap_count * channels * 4) FAIL(INVALID_ARGUMENT);
-  word write_index = read_uint32_le(state.address());
-  if (write_index >= tap_count) FAIL(INVALID_ARGUMENT);
+  // Compare before the conversion to a word, which might only have 32 bits.
+  uint32 stored_write_index = read_uint32_le(state.address());
+  if (stored_write_index >= static_cast<uword>(tap_count)) FAIL(INVALID_ARGUMENT);
+  word write_index = stored_write_index;
   word count = Utils::min(source.length(), destination.length()) / sample_bytes;
   count -= count % channels;
   word frames = count / channels;

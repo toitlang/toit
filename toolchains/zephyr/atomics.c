@@ -1,7 +1,11 @@
 // Copyright (C) 2026 Toit contributors.
 // Use of this source code is governed by the LGPL-2.1 license in LICENSE.
 #include <zephyr/kernel.h>
+#include <zephyr/init.h>
 #include <zephyr/sys/barrier.h>
+
+extern int toit_zephyr_init_mbedtls_threading(void);
+SYS_INIT(toit_zephyr_init_mbedtls_threading, POST_KERNEL, 0);
 
 BUILD_ASSERT(!IS_ENABLED(CONFIG_SMP), "64-bit atomic helpers require a single core");
 #include <stdint.h>

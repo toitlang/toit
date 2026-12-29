@@ -101,6 +101,38 @@ class MallocedBuffer : public Buffer {
   word pos_;
 };
 
+/// A buffer for memory that somebody else owns.
+/// Counts all bytes, but only stores the ones that fit.
+class UnownedBuffer : public Buffer {
+ public:
+  UnownedBuffer(uint8* buffer, word length) : UnownedBuffer(buffer, length, length) {}
+  /// The buffer overflows if the size is greater than max.
+  UnownedBuffer(uint8* buffer, word length, word max)
+      : buffer_(buffer), length_(length), max_(max), pos_(0) {
+    ASSERT(length >= 0);
+    ASSERT(max >= length);
+    ASSERT(length == 0 || buffer != null);
+  }
+
+  virtual void put_byte(uint8 c) {
+    if (pos_ < length_) buffer_[pos_] = c;
+    if (pos_ <= max_) pos_++;
+  }
+
+  virtual bool has_overflow() { return pos_ > max_; }
+
+  /// Whether all bytes were stored.
+  bool is_complete() const { return pos_ <= length_; }
+
+  word size() const { return pos_; }
+
+ private:
+  uint8* buffer_;
+  word length_;
+  word max_;
+  word pos_;
+};
+
 class Encoder {
  public:
   Encoder(Buffer* buffer) : buffer_(buffer) {}
@@ -132,6 +164,18 @@ class ProgramOrientedEncoder : public Encoder {
 
   bool encode_error(Object* type, Object* message, Stack* stack);
   bool encode_error(Object* type, const char* message, Stack* stack);
+
+  /// Errors that need more bytes are not encoded.
+#ifdef TOIT_EMBEDDED
+  static const word MAX_ERROR_SIZE = 2 * KB;
+#else
+  static const word MAX_ERROR_SIZE = 16 * KB;
+#endif
+  /// The size of the buffer on the native stack that is used to encode errors.
+  /// Walking the stack takes most of the time of a throw. Errors that fit into the
+  /// buffer are encoded only once. On the ESP32 those are nearly all errors, as the
+  /// number of stack frames is limited.
+  static const word SHORT_ERROR_SIZE = 768;
 
   bool encode_profile(Profiler* profile, String* title, int cutoff);
 
