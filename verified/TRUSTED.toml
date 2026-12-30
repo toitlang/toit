@@ -643,7 +643,7 @@ file = "src/prims/fp.rs"
 item = "binop"
 kind = "external_body"
 count = 1
-justification = "IEEE-754 add/sub/mul/div/fmod on bit patterns (Rust std, same as the C++ operators and fmod); no contract, compared bit for bit by verified/core/tests/prim_diff.sh."
+justification = "ASSUMED (ensures r == prim_core_misc::float_arith_bits(op, x, y), float_arith_bits uninterpreted): the result is a function of (op, x, y) only; the proofs use nothing else. Meant, and checked by test only: the IEEE-754 binary64 result of op 0 add, 1 sub, 2 mul, 3 div (round to nearest, ties to even) or 4 fmod (exact) on the doubles with bits x and y (Rust f64 operations: SSE2 on x86-64 and i686, soft-float on riscv32, xtensa and thumbv7m; no code changes the rounding mode); for NaN operands a NaN whose payload depends on target and compiler (two NaN operands to add or mul on i686: the C++ keeps the receiver's payload, this function the argument's). Compared bit for bit with the C++ on the hosts by verified/core/tests/prim_diff.sh and tests/sandbox/prim-reference-diff-test.toit (64-bit identical; 32-bit identical up to two-NaN payloads); not measured on the devices."
 
 [[trusted]]
 crate = "core"
@@ -1372,6 +1372,14 @@ item = "double_sub"
 kind = "uninterp"
 count = 1
 justification = "Floating point left uninterpreted in the spec; no assumption beyond being a function."
+
+[[trusted]]
+crate = "spec"
+file = "src/v2/prim_core_misc.rs"
+item = "float_arith_bits"
+kind = "uninterp"
+count = 1
+justification = "The float primitives' operation (op 0..4: float_add .. float_mod), left uninterpreted in the spec; no assumption beyond being a function. Its meaning is the trusted ensures of fp::binop (crate core, src/prims/fp.rs, see that entry); deliberately not identified with double_add etc."
 
 [[trusted]]
 crate = "spec"

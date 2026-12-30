@@ -155,27 +155,41 @@ directly and therefore throw `PERMISSION_DENIED`. Uncaught exceptions are
 reported to the system process with a trace message, as for every
 container.
 
-### Where sandboxed results differ from trusted ones
+### Where format-2 results differ from format 1
 
 Format-2 processes, sandboxed or not, run the verified core's Rust ports of
 117 core primitives instead of the C++ primitives (format 1, and the
-checked loop with `TOIT_TRUSTED_CHECKED_LOOP=1`, call the C++). The ports
-give the same results with two known exceptions, both kept on purpose
-because they keep the proofs simple:
+checked loop with `TOIT_TRUSTED_CHECKED_LOOP=1`, call the C++). On the
+hosts the ports give the same results as the C++ on every input the
+differential tests try, with two known exceptions, both kept on purpose:
 
-- Floating point: after arithmetic on two NaNs the result is a NaN in both,
-  but on 32-bit targets its payload (`float.bits`) can differ: the C++ keeps
-  the receiver's payload, the port the argument's
+- Floating point: after `+` or `*` on two NaNs the result is a NaN in both,
+  but its payload (`float.bits`) can differ: on 32-bit hosts (i686) the C++
+  keeps the receiver's payload, the port the argument's
   (verified/core/tests/prim_diff.sh, tests/sandbox/prim-reference-diff-test).
+  On the devices the NaN payloads of the two were not compared.
 - `list_add` on a list whose backing is neither an `Array_` nor a
   `LargeArray_` (only a program that sets the list's backing field itself
-  makes one, for example to a byte array, a byte-array slice, a mutable
-  copy-on-write byte array or another list): the C++ primitive stores the
-  element into that backing, the port fails with `INVALID_ARGUMENT` and
-  leaves the list unchanged. `List.add` then takes its failure path, which
-  grows the list and stores through the backing's own `[]=`, so through
-  `List.add` the result is the same; only a direct call of the primitive
-  sees the difference (tests/sandbox/list-add-byte-array-backing-test).
+  makes one, for example to a byte array, a byte-array slice, a
+  copy-on-write byte array whose mutability flag is not `false`, or another
+  list): where the C++ primitive stores the element (for bytes its low
+  byte) into that backing, which it does for an index below the backing's
+  size and, for bytes, a small integer and a writable byte array, the port
+  fails with `INVALID_ARGUMENT` and leaves the list unchanged. `List.add`
+  then takes its failure path, which grows the list and stores through the
+  backing's own `[]=`, so through `List.add` the result is the same; only a
+  direct call of the primitive sees the difference
+  (tests/sandbox/list-add-byte-array-backing-test).
+
+One difference does not come from the ports but from the format-1
+interpreter: `size` of a resource proxy (an external byte array whose tag is
+neither the raw-bytes nor the mapped-file tag, such as the timer resource
+group and a timer, which sandboxed programs obtain from the timer
+primitives) is 0 in format 1, whose interpreter answers it from a fast path
+that ignores the tag (`Interpreter::fast_size` answers the proxy's stored
+length, 0), and throws `WRONG_OBJECT_TYPE` in format 2,
+where `ByteArray_.size` calls `byte_array_length` (the C++ primitive and
+its port alike).
 
 ## Messaging and capability grants
 

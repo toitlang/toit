@@ -15,7 +15,7 @@ primitive inventory, the per-primitive tables, the mutant lists, the
 solver-time notes) describe the state before that commit and are not
 maintained; what is proved of those primitives now is
 verified/core/TRUSTED.md and docs/sandbox-guarantee.md section 2.4
-("Primitives") [after core/prim-contracts].
+("Primitives").
 
 The C++ inside the sandbox's security boundary that is not ported to
 Rust/Verus (the interpreter glue to the allocator and GC, the message
