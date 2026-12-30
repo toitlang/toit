@@ -114,3 +114,15 @@ rebuild-hash-index-free-slot	src/prims/array.rs	prims::array	if heap.element(nw,
 # 2026-12-30, its mutants rv-blob-or-empty-nonblob and rv-crc-table-error-kind).
 rv-blob-or-empty-nonblob	src/prims/blob.rs	prims::blob	        BlobArg::Fail(_) | BlobArg::NotPorted => Err(fail(c.p, heap, err)),	        BlobArg::Fail(_) => Ok(None),\n        BlobArg::NotPorted => Err(fail(c.p, heap, err)),
 rv-crc-table-error-kind	src/prims/blob.rs	prims::blob	            BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),	            BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),
+
+# The review's further mutants (review-core-prim-contracts/mutants); rv-retry-three-calls-v2 and
+# rv-string-hash-code-half are expected to SURVIVE (retry count reviewed and tested, not proved;
+# the cached hash is outside the heap model).
+rv-retry-three-calls	src/rarrays.rs	rarrays	                if step == 3 {	                if step == 2 {
+rv-retry-three-calls-v2	src/rarrays.rs	rarrays	                if step == 3 {	                if step >= 2 {
+rv-retry-count	src/rarrays.rs	rarrays	while step <= 3	while step <= 2
+rv-format-digit-threshold	src/prims/blob.rs	prims::blob	let ch: u8 = if digit < 10 {	let ch: u8 = if digit < 11 {
+rv-string-slice-to-len	src/prims/blob.rs	prims::blob	if from < 0 || to < 0 || to as usize > len || from > to { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }	if from < 0 || to < 0 || to as usize >= len || from > to { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
+rv-read-sign-width2	src/prims/blob.rs	prims::blob	value = if x >= 0x80 { (x as u64) | 0xffff_ffff_ffff_ff00u64 } else { x as u64 };	value = if x >= 0x80 && w != 2 { (x as u64) | 0xffff_ffff_ffff_ff00u64 } else { x as u64 };
+rv-utf16-to-8-pair	src/prims/blob.rs	prims::blob	(p2 & 0x3ffu32);\n                        step = 2;\n                    }\n                }\n                cp = decoded;\n            }\n            let ghost cb	(p2 & 0x1ffu32);\n                        step = 2;\n                    }\n                }\n                cp = decoded;\n            }\n            let ghost cb
+rv-string-hash-code-half	src/prims/blob.rs	prims::blob	        hash\n    };\n    let (rw, rv) = smi_res(heap, hash as i64);	        hash\n    };\n    let (rw, rv) = smi_res(heap, (hash / 2) as i64);
