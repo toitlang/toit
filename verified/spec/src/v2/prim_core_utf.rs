@@ -274,36 +274,21 @@ pub open spec fn utf16le_bytes(u: Seq<u16>) -> Seq<u8> {
     Seq::new((2 * u.len()) as nat, |k: int| if k % 2 == 0 { (u[k / 2] % 256) as u8 } else { (u[k / 2] / 256) as u8 })
 }
 
-/// Every code point is at most U+10FFFF (true when the bytes are a slice
-/// of well-formed UTF-8).
-pub open spec fn cps_in_unicode(cps: Seq<int>) -> bool
-    decreases cps.len(),
-{
-    cps.len() == 0 || (cps[0] <= 0x10ffff && cps_in_unicode(cps.drop_first()))
-}
-
-/// A new byte array of `n` bytes (any content), or an out-of-memory result
-/// with the heap unchanged.
-pub open spec fn byte_array_of_length(p: Program2, h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet, n: int) -> bool {
-    exists|b: Seq<u8>| b.len() == n && #[trigger] byte_array_result(p, h, h2, r, b)
-}
-
 /// `string_to_utf_16(utf_8)`: a string or string slice (else
 /// WRONG_OBJECT_TYPE), at most 0xfff_ffff bytes (else OUT_OF_BOUNDS); a
 /// new byte array with the UTF-16LE encoding of the code points
-/// `utf8_decode_from(s, 0)`, every byte, when they are all at most
-/// U+10FFFF; else (bytes that are no slice of well-formed UTF-8) a new
-/// byte array of that encoding's length.
+/// `utf8_decode_from(s, 0)`, every byte. For bytes that are no slice of
+/// well-formed UTF-8 (string slices that cut sequences, concatenated) a
+/// code point may exceed U+10FFFF (at most 0x1fffff); its units are
+/// `Utils::utf_8_to_16`'s, `utf16_units` unmasked (a high unit in
+/// 0xdc00..0xdfbf).
 pub open spec fn string_to_utf_16_contract(p: Program2, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
     args.len() == 1 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_ONLY) {
         None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
         Some(s) => if s.len() > 0x0fff_ffff { fails(p, h, h2, r, R_OUT_OF_BOUNDS) } else {
-            let cps = utf8_decode_from(s, 0);
-            let u = utf16_encode(cps);
-            if cps_in_unicode(cps) { byte_array_result(p, h, h2, r, utf16le_bytes(u)) }
-            else { byte_array_of_length(p, h, h2, r, 2 * u.len() as int) }
+            byte_array_result(p, h, h2, r, utf16le_bytes(utf16_encode(utf8_decode_from(s, 0))))
         },
     }
 }

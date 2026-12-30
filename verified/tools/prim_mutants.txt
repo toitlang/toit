@@ -29,6 +29,18 @@ blob-slice-length	src/prims/blob.rs	prims::blob	len = (t - f) as usize;	len = (t
 # (prim_core_misc::misc_contract; the deleted word-size-*, string-from-rune-*).
 word-size-value	src/prims/ints.rs	prims::ints	smi_res(heap, WORD_SIZE as i64)	smi_res(heap, 4)
 float-binop-second-error	src/prims/float.rs	prims::float	        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),\n    };\n    double_res(heap, c, fp::binop(op, x, y))	        None => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),\n    };\n    double_res(heap, c, fp::binop(op, x, y))
+# The operation (float_arith_bits(op, receiver, arg), the trusted ensures of
+# fp::binop): the review's rv-float-binop-swap (operands swapped), add and
+# subtract swapped inside float_binop and in the dispatch table.
+rv-float-binop-swap	src/prims/float.rs	prims::float	double_res(heap, c, fp::binop(op, x, y))	double_res(heap, c, fp::binop(op, y, x))
+float-binop-add-sub-swap	src/prims/float.rs	prims::float	double_res(heap, c, fp::binop(op, x, y))	double_res(heap, c, fp::binop(if op <= 1 { 1 - op } else { op }, x, y))
+float-dispatch-add-as-sub	src/prims/float.rs	prims::float	ix::FLOAT_ADD if n == 2 => float_binop(0, a, heap, c),	ix::FLOAT_ADD if n == 2 => float_binop(1, a, heap, c),
+# float_sqrt (misc_contract's float_sqrt_contract): decoding and a boxed
+# double only. The review's rv-float-sqrt-identity SURVIVES by design (the
+# value is not stated; prim_mutants.sh reports it as not killed).
+# float-sqrt-not-double: float_sqrt answers float_to_raw's integer.
+float-sqrt-not-double	src/prims/float.rs	prims::float	ix::FLOAT_SQRT if n == 1 => float_unop(1, a, heap, c),	ix::FLOAT_SQRT if n == 1 => float_query(3, a, heap, c),
+rv-float-sqrt-identity	src/prims/float.rs	prims::float	else if op == 1 { fp::libm_unop(op, x) }	else if op == 1 { x }
 byte-array-new-filler	src/prims/blob.rs	prims::blob	    if filler != 0 {	    if filler == 0 {
 string-from-rune-continuation	src/prims/blob.rs	prims::blob	let byte: u8 = if k > 0 { (0x80 | (bits & 0x3f)) as u8 }	let byte: u8 = if k > 0 { (0xc0 | (bits & 0x3f)) as u8 }
 string-from-rune-surrogate	src/prims/blob.rs	prims::blob	(0xd800 <= rune && rune <= 0xdfff)	(0xd800 <= rune && rune < 0xdfff)
@@ -63,6 +75,9 @@ mutable-blob-unshare-flag	src/prims/blob.rs	prims::blob	heap.set_field(cur, 1, t
 # crc and the UTF-8/UTF-16 primitives (prim_core_utf::utf_family_contract;
 # the deleted crc-table-length, crc-shift-count, blob-validation-convert-utf8,
 # utf16-capacity, utf16-to-8-byte-order, ...).
+# utf16-high-unit-masked: the port's high unit before review round 2 (masked
+# with 0x3ff; differs from the C++ above U+10FFFF, string_to_utf_16_contract
+# now states the C++ units for every input).
 crc-table-length	src/prims/blob.rs	prims::blob	if tb.len != 256 {	if tb.len < 256 {
 crc-step-shift	src/prims/blob.rs	prims::blob	checksum >> 8u64 }	checksum >> 4u64 }
 crc-width-bound	src/prims/blob.rs	prims::blob	|| width > 64 {	|| width > 63 {
@@ -71,6 +86,7 @@ convert-to-string-unchecked	src/prims/blob.rs	prims::blob	if !is_valid_utf8_blob
 utf16-capacity	src/prims/blob.rs	prims::blob	u16_len += 2;	u16_len += 1;
 utf16-byte-order	src/prims/blob.rs	prims::blob	heap.content_set(&dst, pos, lo);	heap.content_set(&dst, pos, hi);
 utf16-short-write	src/prims/blob.rs	prims::blob	while k2 < 4	while k2 < 2
+utf16-high-unit-masked	src/prims/blob.rs	prims::blob	let u0: u32 = 0xd800u32 + (adj >> 10u32);	let u0: u32 = 0xd800u32 + ((adj >> 10u32) & 0x3ffu32);
 utf16-to-8-byte-order	src/prims/blob.rs	prims::blob	let lo = blob_at(heap, &b, i * 2) as u32;	let lo = blob_at(heap, &b, i * 2 + 1) as u32;
 utf16-to-8-lead-byte	src/prims/blob.rs	prims::blob	(0xf0u32 | (cp >> 18u32)) as u8,	(0xe0u32 | (cp >> 18u32)) as u8,
 # Readers and lists (prim_core_read::read_family_contract): byte_array_length/
