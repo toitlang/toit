@@ -19,6 +19,8 @@
 
 #include "constant_propagation.h"
 #include "dead_code.h"
+#include "inline.h"
+#include "non_null.h"
 #include "virtual_call.h"
 #include "return_peephole.h"
 #include "simplify_sequence.h"
@@ -79,20 +81,26 @@ class KillerVisitor : public TraversingVisitor {
 class OptimizationVisitor : public ReplacingVisitor {
  public:
   OptimizationVisitor(TypeOracle* oracle,
+                      int optimization_level,
                       List<ir::Type> literal_types,
                       UnorderedMap<Class*, QueryableClass> queryables,
-                      UnorderedSet<Symbol> field_names)
+                      UnorderedSet<Symbol> field_names,
+                      UnorderedSet<Symbol> null_selectors)
       : oracle_(oracle)
       , holder_(null)
       , method_(null)
       , literal_types_(literal_types)
       , queryables_(std::move(queryables))
-      , field_names_(std::move(field_names)) {}
+      , field_names_(std::move(field_names))
+      , null_selectors_(std::move(null_selectors))
+      // Keep the stack traces complete, unless we should optimize as much as possible.
+      , inliner_(optimization_level >= 2, [this](CallVirtual* call) { return optimize_call(call); }) {}
 
   Node* visit_Method(Method* node) {
     if (node->is_dead()) return node;
     method_ = node;
     eliminate_dead_code(node, oracle_);
+    mark_non_null_references(node, holder_, literal_types_, null_selectors_);
     Node* result = ReplacingVisitor::visit_Method(node);
     eliminate_dead_code(node, oracle_);
     method_ = null;
@@ -103,7 +111,12 @@ class OptimizationVisitor : public ReplacingVisitor {
   /// Transforms virtual getters/setters into field accesses (when possible).
   Node* visit_CallVirtual(CallVirtual* node) {
     node = ReplacingVisitor::visit_CallVirtual(node)->as_CallVirtual();
-    return optimize_virtual_call(node, holder_, method_, literal_types_, field_names_, queryables_);
+    return optimize_call(node);
+  }
+
+  Node* visit_CallStatic(CallStatic* node) {
+    node = ReplacingVisitor::visit_CallStatic(node)->as_CallStatic();
+    return inliner_.inline_static(node);
   }
 
   /// Pushes `return`s into `if`s.
@@ -138,9 +151,17 @@ class OptimizationVisitor : public ReplacingVisitor {
   List<ir::Type> literal_types_;
   UnorderedMap<Class*, QueryableClass> queryables_;
   UnorderedSet<Symbol> field_names_;
+  UnorderedSet<Symbol> null_selectors_;
+  CallInliner inliner_;
+
+  Expression* optimize_call(CallVirtual* node) {
+    auto result = optimize_virtual_call(node, holder_, method_, literal_types_, field_names_, queryables_);
+    if (!result->is_CallStatic()) return result;
+    return inliner_.inline_static(result->as_CallStatic());
+  }
 };
 
-void optimize(Program* program, TypeOracle* oracle) {
+void optimize(Program* program, TypeOracle* oracle, int optimization_level) {
   // The constant propagation runs independently, as it builds up its own
   // dependency graph.
   propagate_constants(program);
@@ -177,10 +198,20 @@ void optimize(Program* program, TypeOracle* oracle) {
     }
   }
 
+  UnorderedSet<Symbol> null_selectors;
+  for (auto type : program->literal_types()) {
+    if (type.klass()->name() != Symbols::Null_) continue;
+    for (auto klass = type.klass(); klass != null; klass = klass->super()) {
+      for (auto method : klass->methods()) null_selectors.insert(method->name());
+    }
+  }
+
   OptimizationVisitor visitor(oracle,
+                              optimization_level,
                               program->literal_types(),
                               std::move(direct_queryables),
-                              std::move(field_names));
+                              std::move(field_names),
+                              std::move(null_selectors));
 
   for (auto klass : classes) {
     visitor.set_class(klass);

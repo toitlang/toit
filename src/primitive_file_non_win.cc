@@ -19,6 +19,7 @@
 #include "top.h"
 
 #include "primitive_file.h"
+#include "entropy_mixer.h"
 #include "primitive.h"
 #include "process.h"
 #include "objects_inline.h"
@@ -75,7 +76,7 @@ Object* return_open_error(Process* process, int err) {
   if (err == EPERM || err == EACCES || err == EROFS) FAIL(PERMISSION_DENIED);
   if (err == EDQUOT || err == EMFILE || err == ENFILE || err == ENOSPC) FAIL(QUOTA_EXCEEDED);
   if (err == EEXIST) FAIL(ALREADY_EXISTS);
-  if (err == EINVAL || err == EISDIR || err == ENAMETOOLONG) FAIL(INVALID_ARGUMENT);
+  if (err == EINVAL || err == EISDIR || err == ENAMETOOLONG || err == ENXIO) FAIL(INVALID_ARGUMENT);
   if (err == ENODEV || err == ENOENT || err == ENOTDIR) FAIL(FILE_NOT_FOUND);
   if (err == ENOMEM) FAIL(MALLOC_FAILED);
   FAIL(ERROR);
@@ -150,6 +151,11 @@ PRIMITIVE(open) {
   if ((flags & FILE_APPEND) != 0) os_flags |= O_APPEND;
   if ((flags & FILE_CREAT) != 0) os_flags |= O_CREAT;
   if ((flags & FILE_TRUNC) != 0) os_flags |= O_TRUNC;
+#ifdef TOIT_POSIX
+  // Opening a FIFO or a device can block until there is another end.  We only
+  // reject these after opening them.  The flag has no effect on regular files.
+  os_flags |= O_NONBLOCK;
+#endif
   bool is_dev_null = strcmp(pathname, "/dev/null") == 0;
   int fd = FILE_OPEN_(current_dir(process), pathname, os_flags, mode);
   AutoCloser closer(fd);
@@ -552,6 +558,44 @@ PRIMITIVE(mkdir) {
 }
 
 PRIMITIVE(mkdtemp) {
+#ifdef TOIT_EMBEDDED
+  ARGS(cstring, prefix);
+
+  const int X_COUNT = 6;
+  const int MAX_ATTEMPTS = 16;
+
+  word prefix_len = strlen(prefix);
+  word total_len = prefix_len + X_COUNT;
+  Object* result = process->allocate_byte_array(total_len);
+  if (result == null) FAIL(ALLOCATION_FAILED);
+
+  if (!process->should_allow_external_allocation(total_len + 1)) FAIL(ALLOCATION_FAILED);
+  char* mutable_buffer = unvoid_cast<char*>(malloc(total_len + 1));
+  if (mutable_buffer == null) FAIL(MALLOC_FAILED);
+  AllocationManager allocation(process, mutable_buffer, total_len + 1);
+
+  memcpy(mutable_buffer, prefix, prefix_len);
+  mutable_buffer[total_len] = '\0';
+
+  static const char kAlphabet[] = "0123456789abcdefghijklmnopqrstuv";
+  for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    uint8 random_bytes[X_COUNT];
+    if (!EntropyMixer::instance()->get_entropy(random_bytes, sizeof(random_bytes))) {
+      FAIL(ERROR);
+    }
+    for (int i = 0; i < X_COUNT; i++) {
+      mutable_buffer[prefix_len + i] = kAlphabet[random_bytes[i] & 0x1f];
+    }
+    if (FILE_MKDIR_(current_dir(process), mutable_buffer, 0700) == 0) {
+      memcpy(ByteArray::Bytes(ByteArray::cast(result)).address(), mutable_buffer, total_len);
+      return result;
+    }
+    if (errno != EEXIST) {
+      return return_open_error(process, errno);
+    }
+  }
+  return return_open_error(process, EEXIST);
+#else
   ARGS(cstring, prefix);
 
   const int X_COUNT = 6;
@@ -577,6 +621,7 @@ PRIMITIVE(mkdtemp) {
   ASSERT(ok == mutable_buffer);
   memcpy(ByteArray::Bytes(ByteArray::cast(result)).address(), mutable_buffer, total_len);
   return result;
+#endif
 }
 
 PRIMITIVE(is_open_file) {

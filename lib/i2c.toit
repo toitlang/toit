@@ -80,7 +80,7 @@ class Target:
   static REQUEST-STATE_ ::= 1 << 1
   static OVERFLOW-STATE_ ::= 1 << 2
 
-  resource_ := ?
+  resource_ := null
   state_ := null
   write-mutex_/Mutex ::= Mutex
   serving-read-requests_/bool := false
@@ -129,32 +129,25 @@ class Target:
     if response.size == 0 or response.size > MAX-DEFAULT-RESPONSE-SIZE:
       throw "INVALID_ARGUMENT"
 
-    resource := i2c-target-create_
-        target-resource-group_
-        sda
-        scl
-        address-bit-size
-        address
-        send-buffer-size
-        receive-buffer-size
-        pull-up
-        false
-        broadcast
-        response
-    resource_ = resource
-    state/ResourceState_? := null
-    initialized := false
+    // First, so that somebody closes the target if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    resource_ = create-with-finalizer_ this (:: close):
+      i2c-target-create_
+          target-resource-group_
+          sda
+          scl
+          address-bit-size
+          address
+          send-buffer-size
+          receive-buffer-size
+          pull-up
+          false
+          broadcast
+          response
     try:
-      state = ResourceState_ target-resource-group_ resource
-      state_ = state
-      add-finalizer this:: close
-      initialized = true
+      state_ = ResourceState_ target-resource-group_ resource_
     finally:
-      if not initialized:
-        critical-do --no-respect-deadline:
-          if state: state.dispose
-          i2c-target-close_ target-resource-group_ resource
-          resource_ = null
+      if not state_: close
 
   /**
   Returns the next complete controller write transaction, or null if none is
@@ -292,7 +285,7 @@ class Target:
   close -> none:
     if not resource_: return
     critical-do --no-respect-deadline:
-      state_.dispose
+      if state_: state_.dispose
       i2c-target-close_ target-resource-group_ resource_
       resource_ = null
       remove-finalizer this
@@ -324,7 +317,7 @@ Register targets require an I2C peripheral with address-match clock stretching
   and are not supported on the original ESP32.
 */
 class RegisterTarget:
-  resource_ := ?
+  resource_ := null
   size/int ::= ?
 
   /**
@@ -358,28 +351,20 @@ class RegisterTarget:
     if receive-buffer-size < register-address-byte-size: throw "INVALID_ARGUMENT"
 
     size = register-count
-    resource := i2c-register-target-create_
-        resource-group_
-        sda
-        scl
-        address-bit-size
-        address
-        register-count
-        register-address-byte-size
-        receive-buffer-size
-        pull-up
-        false
-        broadcast
-    resource_ = resource
-    initialized := false
-    try:
-      add-finalizer this:: close
-      initialized = true
-    finally:
-      if not initialized:
-        critical-do --no-respect-deadline:
-          i2c-register-target-close_ resource-group_ resource
-          resource_ = null
+    // First, so that somebody closes the target if there isn't enough memory for it.
+    resource_ = create-with-finalizer_ this (:: close):
+      i2c-register-target-create_
+          resource-group_
+          sda
+          scl
+          address-bit-size
+          address
+          register-count
+          register-address-byte-size
+          receive-buffer-size
+          pull-up
+          false
+          broadcast
 
   /** Returns the byte stored at $index. */
   operator [] index/int -> int:
@@ -423,11 +408,12 @@ Controller operations from multiple tasks are serialized on this bus.
 class Bus:
   static CONTROLLER-DONE-STATE_ ::= 1 << 0
 
-  resource_ := ?
+  resource_ := null
   state_ := null
   mutex_/Mutex ::= Mutex
   devices_ := {:}
   frequency_/int
+  closing_/bool := false
 
   /**
   Deprecated. Use $(constructor --sda --scl --pull-up) instead.
@@ -493,31 +479,26 @@ class Bus:
       --frequency/int=DEFAULT-FREQUENCY
       --pull-up/bool=false:
     frequency_ = frequency
-    resource := i2c-bus-create_ resource-group_ (gpio.to-pin-num_ sda) (gpio.to-pin-num_ scl) pull-up
-    resource_ = resource
-    state/ResourceState_? := null
-    initialized := false
+    // First, so that somebody closes the bus if there isn't enough memory for the
+    // steps after its creation. The 'finally' below often fails then, too.
+    resource_ = create-with-finalizer_ this (:: close):
+      i2c-bus-create_ resource-group_ (gpio.to-pin-num_ sda) (gpio.to-pin-num_ scl) pull-up
     try:
-      state = ResourceState_ resource-group_ resource
-      state_ = state
-      add-finalizer this:: close
-      initialized = true
+      state_ = ResourceState_ resource-group_ resource_
     finally:
-      if not initialized:
-        critical-do --no-respect-deadline:
-          if state: state.dispose
-          i2c-bus-close_ resource
-          resource_ = null
+      if not state_: close
 
   perform-controller-operation_ [start] [finish]:
     return mutex_.do:
-      if not resource_: throw "CLOSED"
+      if not resource_ or closing_: throw "CLOSED"
       result := null
       finished := false
       try:
         state_.clear-state CONTROLLER-DONE-STATE_
         start.call
         state_.wait-for-state CONTROLLER-DONE-STATE_
+        // When the bus is closed, the wait ends without a result.
+        if closing_: throw "CLOSED"
         result = finish.call
         finished = true
       finally:
@@ -580,10 +561,19 @@ class Bus:
   Closes this I2C bus.
 
   Releases the resources associated with this bus.
+
+  Aborts an operation that is running in another task. It then throws "CLOSED".
   */
   close -> none:
-    // Taking the mutex would throw in a canceled task.
-    critical-do: close-locked_
+    if not resource_: return
+    // An operation on a bus that is stuck never ends. Wake the task that waits for it.
+    // It aborts the operation and releases the mutex.
+    closing_ = true
+    critical-do --no-respect-deadline:
+      if state_: state_.dispose
+    // Taking the mutex would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-close-do_: close-locked_
 
   close-locked_ -> none:
     mutex_.do:
@@ -592,7 +582,7 @@ class Bus:
         devices := devices_.values
         devices.do: it.close-native_
         devices_.clear
-        state_.dispose
+        if state_: state_.dispose
         i2c-bus-close_ resource_
         resource_ = null
         remove-finalizer this
@@ -629,11 +619,17 @@ class Bus:
     limit := (1 << address-bit-size) - 1
     if not 0 <= i2c-address <= limit: throw "INVALID_ARGUMENT"
     return mutex_.do:
-      if not resource_: throw "CLOSED"
+      if not resource_ or closing_: throw "CLOSED"
       key := device-key_ i2c-address address-bit-size
       if devices_.contains key: throw "Device already connected"
       device := Device.init_ this i2c-address address-bit-size frequency (timeout-us or 0) disable-ack-check key
-      devices_[key] = device
+      registered := false
+      try:
+        devices_[key] = device
+        registered = true
+      finally:
+        if not registered:
+          critical-do --no-respect-deadline: device.close-native_
       return device
 
 
@@ -671,7 +667,7 @@ class Device implements serial.Device:
   address-bit-size/int ::= ?
 
   bus_/Bus? := ?
-  resource_ := ?
+  resource_ := null
   registers_/Registers? := null
   key_/int ::= ?
 
@@ -683,18 +679,9 @@ class Device implements serial.Device:
       timeout-us/int
       disable-ack-check/bool
       .key_:
-    resource := i2c-device-create_ bus_.resource_ address-bit-size address frequency timeout-us disable-ack-check
-    resource_ = resource
-    initialized := false
-    try:
-      add-finalizer this:: close
-      initialized = true
-    finally:
-      if not initialized:
-        critical-do --no-respect-deadline:
-          i2c-device-close_ resource
-          resource_ = null
-          bus_ = null
+    // First, so that somebody closes the device if there isn't enough memory for it.
+    resource_ = create-with-finalizer_ this (:: close):
+      i2c-device-create_ bus_.resource_ address-bit-size address frequency timeout-us disable-ack-check
 
   check-controller-result_ result/int -> none:
     if result == CONTROLLER-RESULT-OK_: return
@@ -929,18 +916,24 @@ class Device implements serial.Device:
 
   /** Closes this device and releases the I2C address. */
   close -> none:
+    // Without a resource the constructor failed. Then the finalizer calls this method,
+    // and must not wait for the bus.
+    if not resource_: return
     bus := bus_
     if not bus: return
-    // Taking the mutex would throw in a canceled task.
-    critical-do:
+    // Taking the mutex would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-close-do_:
       bus.mutex_.do:
         critical-do --no-respect-deadline: close-native_
 
   close-native_ -> none:
     if not resource_: return
+    // First, so that a second call can still do it if there isn't enough memory now.
+    // If there wasn't enough memory for the entry, then a newer device might have it.
+    if (bus_.devices_.get key_) == this: bus_.devices_.remove key_
     i2c-device-close_ resource_
     resource_ = null
-    bus_.devices_.remove key_
     bus_ = null
     remove-finalizer this
 
