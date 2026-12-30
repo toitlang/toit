@@ -2429,6 +2429,13 @@ for abi in LP64:64 ILP32:32 ILP32-4k:32 ILP32-esp32:32; do
     "a page the copying space takes is added to it" \
     "  semi_space_.chunk_list_.append(chunk);" "" \
     "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
+  # The finding of branch fix/copying-used-double-count, put back: a refused
+  # page keeps the current page's used bytes that were added to the closed
+  # pages' bytes before the request (the statistics count the page twice).
+  spawn heap_quota_mutant heap-quota-rust-refused-used "$a" "$b" heap_quota_rust sandbox_gc.cc \
+    "a refused allocation leaves the used bytes as they were" \
+    "    if (!semi_space_.chunk_list_.is_empty()) copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();" "" \
+    "${cfg[@]}" -DCXXV_HEAP_OPS=1 --unwind 3
   spawn heap_quota_mutant heap-quota-rust-failed-external-charge "$a" "$b" heap_quota_rust process.h \
     "a failed allocation leaves the counters as they were" \
     "process_->unregister_external_allocation(size_);" "process_->unregister_external_allocation(0);" \

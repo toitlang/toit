@@ -42,7 +42,9 @@
 //   (RECEIVE, heap_quota_step's 16, runs in the default build only: its code
 //      has no branch on the copying mode and reaches no allocation.)
 // Also: a failed allocation (GROW, EXTERNAL) leaves the counters as they
-// were (the out-of-memory clause of verified/core's ffi::Allocator).
+// were (the out-of-memory clause of verified/core's ffi::Allocator), and a
+// refused GROW leaves the used bytes (TwoSpaceHeap::new_space_used, which
+// the statistics read) as they were.
 // With generations (CMake TOIT_SANDBOX_RUST_GC_GEN, T1's E6 and T2, in force since 2026-12-19,
 // verified/gc/GENERATIONAL.md 15.6 and 16.2; the jobs heap-quota-rust-gen-*, GROW
 // only) also, from any generational state under H-GEN-FRESH (below): when
@@ -438,6 +440,9 @@ int main() {
 #endif
 
   const uword before_new = new_bytes, before_external = heap->external_memory_.load();
+  // The used bytes as the statistics read them (TwoSpaceHeap::new_space_used:
+  // the closed pages' bytes and the current page up to the top).
+  const word used_bytes_before = space_heap.new_space_used();
   int operation = nondet_int();
   CXXV_ASSUME(0 <= operation && operation < 4 && ((CXXV_HEAP_OPS >> operation) & 1) != 0);
   if (false) {
@@ -451,6 +456,13 @@ int main() {
     // a failed allocation leaves the heap view, its counters included).
     CXXV_ASSERT(result != null || (new_bytes == before_new && heap->external_memory_.load() == before_external),
                 "a failed allocation leaves the counters as they were");
+    // The same for the used bytes: a refused allocation (a page refused, the
+    // current page still the one allocated in, included) leaves the closed
+    // pages' bytes plus the current page's as they were, so the statistics
+    // (ObjectHeap::bytes_allocated, total_bytes_allocated) count each page's
+    // used bytes once.
+    CXXV_ASSERT(result != null || space_heap.new_space_used() == used_bytes_before,
+                "a refused allocation leaves the used bytes as they were");
 #ifdef TOIT_SANDBOX_RUST_GC_GEN
     // T2 with E6 (the young space starts on a fresh page; where it can't be
     // had the last old page's tail is reopened): a fresh page refused (the
