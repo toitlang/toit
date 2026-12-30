@@ -1595,9 +1595,16 @@ battery_log_skips() {
 # The red team's crafted heaps and assembled methods (round 3), on the
 # normal build against each second build present: ASan/UBSan (build/asan)
 # and Debug with assertions (build/dbg/host, `make BUILD=build/dbg
-# BUILD_TYPE=Debug sdk`). Every case must be rejected or run safely, with
-# the recorded verdict (review/red-team/round3/repro). Optional: skipped
-# when there is no second build.
+# BUILD_TYPE=Debug sdk`). Every case must be rejected or run with the
+# recorded verdict (review/red-team/round3/repro) and no sanitizer report,
+# assertion or crash message in its output. Optional: skipped when there is
+# no second build. As of 834754e48 the batteries of rounds 3 and 6, round
+# 4's A and D and round 5's T judge a run by its output only: they record
+# no exit status (the `x{...}` fields of their results are grep's), so a
+# crash without such a message is noticed only where the expected output
+# differs, and a run that a timeout ends only where the case expects output
+# after it (branch fix/redteam-exit-codes). Round 4's A-cert, B, C, E and
+# F record exit statuses.
 redteam3() {
   local battery="$1"
   section "Red-team battery $battery (review/red-team/round3/battery-$battery.sh)"
@@ -1628,7 +1635,9 @@ sec_redteam3_asm() { redteam3 asm; }
 # Red-team round 4 (review/red-team/round4): trusted/untrusted confusion (A),
 # install lifecycle (B), 32/64 differential (C), crafted collections (D),
 # service layer (E), free hunting (F). Each battery self-checks (named
-# verifier rule, certificate rejection, loader bound, 64==32, or ASan clean)
+# verifier rule, certificate rejection, loader bound, 64==32, or no
+# sanitizer or crash message in the ASan run's output; see round 3 for what
+# A and D cannot notice)
 # and exits non-zero on a finding. A needs build/asan; C needs build/host32;
 # D, E and F are skipped without build/asan (E and F would otherwise run
 # on the normal build only).
@@ -1669,7 +1678,10 @@ sec_redteam4_F() { redteam4 F; }
 # step 3 (T: forged, copied, overwritten and misplaced token words, jumps
 # into and out of finally code), untrusted (every ill-typed case rejected,
 # the well-typed ones with their output) and trusted on the checked loop (no
-# crash), on the normal and the ASan build. Skipped without build/asan.
+# sanitizer report, assertion or crash message; what those runs print is
+# recorded, not compared, and a run its timeout ends passes; the untrusted
+# runs have no timeout), on the normal and the ASan build. Skipped without
+# build/asan.
 sec_redteam5_T() {
   section "Red-team round-5 battery T (review/red-team/round5/battery-T.sh)"
   local rt5="$REPO/review/red-team/round5"

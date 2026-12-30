@@ -1135,10 +1135,21 @@ without the verified core):
   with `SANDBOX_NOT_SUPPORTED` (`PrimitivePolicy::from_description`),
   before the heap-floor check and before anything is allocated;
 - an install of an image flagged untrusted (`ContainerImageWriter.commit
-  --untrusted`, the flash registry's program installs) fails with
-  `SANDBOX_NOT_SUPPORTED` (`V2Verifier::install_verdict`) before the image
-  is verified or its header written: no image is left behind, and the
-  certificate block is not kept (no flash cost);
+  --untrusted`, the flash registry's program installs) that reaches the
+  VM fails with `SANDBOX_NOT_SUPPORTED` (`V2Verifier::install_verdict`)
+  before the image is verified or its header written: the pages written
+  while it streamed in hold no image without the header, the reservation
+  is freed, and the certificate block is not kept (no flash cost). Two
+  commits through `ContainerImageWriter.commit` do not reach the VM: an
+  image whose id is not its content id fails before, with
+  `INVALID_IMAGE_ID` (`system/flash/image_writer.toit`), and an image
+  identical to an untrusted one that is already installed (by an earlier
+  firmware with sandbox support), committed with the same flags and data,
+  is not written again: the commit returns the installed image's id
+  (`ContainerServiceProvider.image-writer-commit`, system/containers.toit)
+  instead of refusing it. Nothing is written, and that image's containers
+  cannot start (the item above). The flash registry's program installs
+  make neither check and always reach the VM;
 - the verifier is not linked, nor the untrusted policy, its primitive
   tables and its verifier arity table; `PrimitivePolicy::is_untrusted()`
   (and `restricts_messaging()`, `may_halt_device()`) is a constant false,
@@ -2057,10 +2068,28 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   neither break the line nor start an embedding, so the prefix stays the
   first text of the line (a mark only sets the direction of neutral
   characters around it, which in a left-to-right line does not move the
-  prefix). Not attributed: on the host,
-  `toit.run` decodes a sandbox's traces (stack traces, including the
-  exception text the sandbox chose) and prints them without the prefix;
-  on devices traces are printed base64-encoded
+  prefix). Not attributed: a sandbox's traces (`SYSTEM-TRACE_`: the
+  trace of an uncaught exception, or any byte array a sandbox sends with
+  that type), which the system process prints without the prefix; the
+  first trace of a container is not charged to the budget, a later one
+  is charged an estimate from its size (a third more, plus 32 bytes), not
+  the bytes written. On devices a trace is printed as four fixed lines and
+  one line of `jag decode ` followed by the base64 encoding of the trace
+  (`trace-using-print`, system/containers.toit): the sandbox chooses no
+  byte of these lines but the base64 text (letters, digits, `+`, `/`,
+  `=`) and its length, so it cannot start a line, or a row of a wrapped
+  line, with a prefix or a control character; what it chose (the
+  exception text) appears only when the line is decoded off the device
+  (`jag decode`, or a serial monitor that decodes such lines itself),
+  unsanitized. On the host `toit.run` decodes the trace
+  itself (`ContainerImageFromSnapshot.trace`,
+  system/extensions/host/toit.run.toit) and writes it to stderr without
+  the prefix and without replacing anything: an exception text with
+  newlines, `\r` and escape sequences starts stderr lines with whatever
+  the sandbox chose (`throw "x\n[system] forged"` under `toit run
+  --untrusted`; opentoit-sandbox-artifacts/review-hardening-dec26/logs/
+  p5-host-trace-forge.*; the device's path, which the host takes for a
+  trace without an origin id: p5-host-trace-raw.*)
   (`tests/sandbox/console-rate-limit-test.toit`). A general
   per-client budget for arbitrary service calls remains planned
   (docs/sandbox-service-limits.md).
@@ -2189,7 +2218,7 @@ and must be updated when the gap is closed.
 | Use a service that accepts sandboxes but isn't on the container's service list: by discovery, by sending to the provider's pid directly, by opening a provider in the system process directly | not discovered; `PERMISSION_DENIED` from the VM (no grant) or from the system process | `service-allow-list`, `net/socket-echo`, `net/http-limits` | holds (new mechanism) | |
 | Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes`, `net/tls-policy` (on a classic ESP32 too) | holds (experimental provider) | |
 | Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
-| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and every line prefixed `[sandbox <gid>] `, control characters but tab, U+2028/U+2029, the bidirectional embeddings, overrides and isolates, and invalid UTF-8 written as `?` (2026-12-29/30); host-decoded traces not prefixed; accepted: a line wider than the terminal wraps unprefixed, invisible format characters pass | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
+| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and every line prefixed `[sandbox <gid>] `, control characters but tab, U+2028/U+2029, the bidirectional embeddings, overrides and isolates, and invalid UTF-8 written as `?` (2026-12-29/30); traces not prefixed (on devices fixed text and base64 only; on the host decoded and written to stderr unsanitized, the sandbox's exception text included); accepted: a line wider than the terminal wraps unprefixed, invisible format characters pass | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
 | Read, overwrite or clear another container's stored data; take its pins, bus addresses or network policy (after a reboot with another set or order of containers, by a group id that named another container before) | data and grants go to the installed image they belong to | `sandbox-storage-identity`, `sandbox-grant-identity`, `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | fixed (branch fix/service-identity): the providers keyed namespaces and grants by group id (a per-boot counter in load order); a container started first after a reboot read the data of the one that had its group id before. Now keyed by image id, with the install stamp for stored data | see the next row for the image id itself |
 | Fill or wear out the flash partition behind the sandbox storage provider; grow the provider's memory | bounded for all namespaces together; deleted with the image | `sandbox-storage-limits`, `sandbox-storage-identity` | fixed (branch fix/service-identity): only a per-namespace quota; 128 KB stored in 8 namespaces, 78 MB written in a loop, every namespace cached, a failed write still served. Now 24 KB and 16 namespaces in all, 64 KB of writes per hour (32 KB per namespace), 4 KB cache, namespaces of uninstalled images deleted | 6 KB more per boot (the budgets start with a burst); one image may hold 16 of the 24 KB (4 KB on small devices) and half the write budget; the providers have no heap quota when started at boot |
 | Take the grants or stored data of another application by writing its image id into an image's header (claim a configured id before the application is installed, or between the uninstall of a version and the install of its update; then block the application's install with `ALREADY_INSTALLED`); same program with other assets under the victim's id | the id of an untrusted image is its content id; the stamp covers the assets | `sandbox-identity-claim` | fixed (branch fix/service-identity, after the reviews): the id was 16 bytes the author wrote, unchecked, and the stamp left out the assets; then an image installed trusted with the victim's id and run sandboxed got the victim's pin. Now the image writer refuses an untrusted image whose id is not the SHA-256 of its bytes (`INVALID_IMAGE_ID`) and marks the image checked; a sandbox from an unchecked image (installed trusted, or by an earlier firmware) gets no grants and no storage; the stamp covers the assets | a collision of the 128-bit id (about 2^64 SHA-256 computations) unless the installer compares `content-digest`; run trusted, an image is served by whatever id its installer wrote |

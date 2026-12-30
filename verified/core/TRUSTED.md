@@ -1888,8 +1888,14 @@ token is decoded and what it names is checked (the frame exists, the
 slot, height and bci are in range where they are used), so the step is a
 different, memory-safe one (a forged normal-completion token continues
 after UNWIND, a copied exception token rethrows; red-team round 5,
-battery T). That this is true is tested (sandbox tests, the untrusted
-suite, review/red-team/round5), not proven. The verified loop
+battery T). That this is true is neither proven nor checked by a test
+of its own: no sandbox test forges a token, and review/red-team/round5
+(battery T) runs the forged and copied tokens on the trusted checked
+loop, where it records what each run printed without comparing it with
+an expected outcome and fails only on a sanitizer report, an assertion
+or a crash message in the output (as of 834754e48 the battery records no
+exit status, and a run that its timeout ends passes; branch
+fix/redteam-exit-codes). The verified loop
 uses none of them: its only plain-Rust callees are the `*_raw` FFI
 trampolines of the leaf contracts and the `cold!` trampoline. Without the
 Cargo feature `checked-loop` (devices) the checked loop is not compiled:
