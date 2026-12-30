@@ -1151,13 +1151,13 @@ Byte arrays can be created using the $ByteArray constructors, or by using the
 ```
 bytes := #[1, 2, 3]
 bytes[0] = 22
-print bytes  // => [22, 2, 3]
+print bytes  // >> #[0x16, 0x02, 0x03]
 
 bytes += #[4, 5]
-print bytes  // => [22, 2, 3, 4, 5]
+print bytes  // >> #[0x16, 0x02, 0x03, 0x04, 0x05]
 
-bytes := ByteArray 4: it
-print bytes  // => [0, 1, 2, 3]
+bytes = ByteArray 4: it
+print bytes  // >> #[0x00, 0x01, 0x02, 0x03]
 ```
 */
 interface ByteArray extends io.Data:
