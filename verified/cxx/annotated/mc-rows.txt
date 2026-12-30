@@ -1103,6 +1103,9 @@ mailbox-delivery-relock/LP64 mutant
 mailbox-delivery-restricted-uncharged/ILP32 mutant
 mailbox-delivery-restricted-uncharged/ILP32-esp32 mutant
 mailbox-delivery-restricted-uncharged/LP64 mutant
+mailbox-delivery-share-every-message/ILP32 mutant
+mailbox-delivery-share-every-message/ILP32-esp32 mutant
+mailbox-delivery-share-every-message/LP64 mutant
 mailbox-delivery-share-oom-admitted/ILP32 mutant
 mailbox-delivery-share-oom-admitted/ILP32-esp32 mutant
 mailbox-delivery-share-oom-admitted/LP64 mutant
@@ -1225,6 +1228,8 @@ mailbox-room-quota-strict/ILP32 mutant
 mailbox-room-quota-strict/LP64 mutant
 mailbox-room/ILP32 job
 mailbox-room/LP64 job
+mailbox-sender-budget-again-kept-share/ILP32 mutant
+mailbox-sender-budget-again-kept-share/LP64 mutant
 mailbox-sender-budget-again/ILP32 job
 mailbox-sender-budget-again/LP64 job
 mailbox-sender-budget-leak/ILP32 mutant

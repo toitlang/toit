@@ -353,6 +353,25 @@ qm_sender_budget mailbox-sender-budget-leak process.cc \
   "          *link = share->next;
           delete share;" \
   "          *link = share->next;"
+# A sender group's share kept after its last message here was removed (not
+# unlinked, not freed): the group's next message is charged to the kept
+# share, not to a new one (mailbox-sender-budget-again: the after-free
+# step's claim). The drain's claim, "refund and free the shares as queued
+# messages drain", and the step's other claim, "free the new share with its
+# message", can come first and are rechecked away (mc-verdict.sh): the base
+# job sees the kept share too. The drain's claim checks every counter and
+# list that outlives the drain (the FIFOs, the shares, the restricted
+# totals; the mailbox counters do not change an admission at the harness's
+# receivers without quotas): a mutant that only the after-free step catches
+# would need state it leaves out, and none was found.
+spawn cpp_violation mailbox-sender-budget-again-kept-share LP64 64 mailbox_sender_budget process.cc \
+  "admit a sender group again with a new share after its last one was freed" \
+  "        if (share->count == 0) {" "        if (false) {" \
+  -DCXXV_SEND_AFTER_FREE --unwind 4 --memory-leak-check
+spawn cpp_violation mailbox-sender-budget-again-kept-share ILP32 32 mailbox_sender_budget process.cc \
+  "admit a sender group again with a new share after its last one was freed" \
+  "        if (share->count == 0) {" "        if (false) {" \
+  -DCXXV_SEND_AFTER_FREE --unwind 4 --memory-leak-check
 # The share looked up without its group: every sender group uses the last
 # share of a mailbox, so one group's messages take another's room (the
 # lockout of one count over all restricted senders).
@@ -400,6 +419,15 @@ qm_delivery mailbox-delivery-aggregate-bytes process.cc \
 qm_run mailbox-quota-run-aggregate-unrefunded process.cc \
   "the counters are the charges of the queued messages" \
   "      restricted_count_--;" ""
+# A share allocated for every restricted message, not only for its group's
+# first one here: the existing share is replaced by a new, empty one (its
+# charges lost). Judged per claim (--multi-property): a failed allocation
+# of the needless share also refuses the message, which "admit exactly
+# when ..." reports.
+qm_delivery mailbox-delivery-share-every-message process.cc \
+  "allocate a share only for a sender group's first message that the quotas and the floor admit" \
+  "  if (link != null && *link == null) {" "  if (link != null) {" \
+  --multi-property
 # A failed share allocation admits the message (dead code to every job
 # before the delivery harness made the nothrow allocation fail).
 qm_delivery mailbox-delivery-share-oom-admitted process.cc \
