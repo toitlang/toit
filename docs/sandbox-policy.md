@@ -155,6 +155,28 @@ directly and therefore throw `PERMISSION_DENIED`. Uncaught exceptions are
 reported to the system process with a trace message, as for every
 container.
 
+### Where sandboxed results differ from trusted ones
+
+Format-2 processes, sandboxed or not, run the verified core's Rust ports of
+117 core primitives instead of the C++ primitives (format 1, and the
+checked loop with `TOIT_TRUSTED_CHECKED_LOOP=1`, call the C++). The ports
+give the same results with two known exceptions, both kept on purpose
+because they keep the proofs simple:
+
+- Floating point: after arithmetic on two NaNs the result is a NaN in both,
+  but on 32-bit targets its payload (`float.bits`) can differ: the C++ keeps
+  the receiver's payload, the port the argument's
+  (verified/core/tests/prim_diff.sh, tests/sandbox/prim-reference-diff-test).
+- `list_add` on a list whose backing is neither an `Array_` nor a
+  `LargeArray_` (only a program that sets the list's backing field itself
+  makes one, for example to a byte array, a byte-array slice, a mutable
+  copy-on-write byte array or another list): the C++ primitive stores the
+  element into that backing, the port fails with `INVALID_ARGUMENT` and
+  leaves the list unchanged. `List.add` then takes its failure path, which
+  grows the list and stores through the backing's own `[]=`, so through
+  `List.add` the result is the same; only a direct call of the primitive
+  sees the difference (tests/sandbox/list-add-byte-array-backing-test).
+
 ## Messaging and capability grants
 
 An untrusted process may send messages only to:
