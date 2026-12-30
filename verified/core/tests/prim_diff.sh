@@ -34,10 +34,14 @@
 # all in `prims::never_falls_back`: their C++ never runs for an untrusted
 # program). Without gdb the script fails unless MARKER=0 skips the check.
 #
-# Usage: [BUILD=DIR] [MARKER=0|1] [MARKER_CALLS=N]
+# Usage: [BUILD=DIR] [MARKER=0|1] [MARKER_CALLS=N] [NAN2=ignore]
 #        prim_diff.sh [SEEDS [ITERATIONS [JOBS [FIRST-SEED]]]]
 #   defaults: 10 seeds, 1,000,000 calls each, 8 jobs, first seed 1;
 #   MARKER=1, MARKER_CALLS=2000.
+# NAN2=ignore: a NaN result of float_add, float_subtract, float_multiply,
+#   float_divide or float_mod with two NaN operands counts as the canonical
+#   NaN, whatever its payload (the driver's --ignore-two-nan-payloads): the
+#   ports choose another payload than the C++ on i686 (and xtensa, riscv32).
 
 set -u
 
@@ -51,6 +55,8 @@ JOBS="${3:-8}"
 FIRST="${4:-1}"
 MARKER="${MARKER:-1}"
 MARKER_CALLS="${MARKER_CALLS:-2000}"
+FLAGS=""
+if [ "${NAN2:-}" = ignore ]; then FLAGS="--ignore-two-nan-payloads"; fi
 WRAP=""  # A command (gdb) that runs toit.run.
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/prim-diff.XXXXXX")"
 trap 'rm -rf "$OUT"' EXIT
@@ -59,10 +65,10 @@ run() {  # seed rust iterations [trace-from trace-to]
   local seed="$1" rust="$2"; shift 2
   if [ "$rust" = 1 ]; then
     (cd "$REPO" && env -u TOIT_BYTECODE_FORMAT -u TOIT_VERIFY -u TOIT_TRUSTED_CHECKED_LOOP \
-        $WRAP "$RUN" --untrusted "$DRIVER" "$seed" "$@")
+        $WRAP "$RUN" --untrusted "$DRIVER" $FLAGS "$seed" "$@")
   else
     (cd "$REPO" && env -u TOIT_VERIFY TOIT_BYTECODE_FORMAT=2 TOIT_TRUSTED_CHECKED_LOOP=1 \
-        $WRAP "$RUN" "$DRIVER" "$seed" "$@")
+        $WRAP "$RUN" "$DRIVER" $FLAGS "$seed" "$@")
   fi
 }
 
@@ -133,6 +139,16 @@ marker() {
 
 marker || exit 1
 
+# Prints the iteration of the first "trace <iteration> <checksum>" line in
+# which the two files differ, or nothing.
+first_trace_diff() {  # file1 file2
+  paste -d'|' "$1" "$2" | awk -F'|' '$1 != $2 { split($1 != "" ? $1 : $2, f, " "); print f[2]; exit }'
+}
+
+traces() {  # seed rust from to stride
+  run "$1" "$2" "$4" "$3" "$4" "$5" 2>&1 | grep -a '^trace '
+}
+
 one() {  # seed
   local seed="$1"
   run "$seed" 0 "$ITERATIONS" > "$OUT/$seed.cxx" 2>&1; local rc1=$?
@@ -141,19 +157,38 @@ one() {  # seed
     echo "seed $seed: identical ($ITERATIONS calls)"
     return
   fi
-  # The last common checkpoint starts the window to trace.
-  local window
+  echo "seed $seed: DIFFERENT (exit $rc1 vs $rc2)"
+  # The last common checkpoint starts the window of 10,000 calls to narrow
+  # down: the running checksum every 100 calls of the window, then every
+  # call of the first differing block, then the first differing call in
+  # full (the untrusted console budget does not allow more output).
+  local window block call
   window=$(paste -d'|' "$OUT/$seed.cxx" "$OUT/$seed.rust" \
     | awk -F'|' '$1 != $2 { exit } $1 ~ /^checksum / { split($1, a, " "); w = a[2] } END { print w + 0 }')
-  run "$seed" 0 "$ITERATIONS" "$window" "$((window + 10000))" 2>&1 | grep -av '^checksum' > "$OUT/$seed.cxx.trace"
-  run "$seed" 1 "$ITERATIONS" "$window" "$((window + 10000))" 2>&1 | grep -av '^checksum' > "$OUT/$seed.rust.trace"
-  echo "seed $seed: DIFFERENT (exit $rc1 vs $rc2)"
-  diff "$OUT/$seed.cxx.trace" "$OUT/$seed.rust.trace" | head -4 | cut -c1-400
+  traces "$seed" 0 "$window" "$((window + 10000))" 100 > "$OUT/$seed.cxx.t100"
+  traces "$seed" 1 "$window" "$((window + 10000))" 100 > "$OUT/$seed.rust.t100"
+  block=$(first_trace_diff "$OUT/$seed.cxx.t100" "$OUT/$seed.rust.t100")
+  if [ -z "$block" ]; then
+    echo "  no differing call in calls $window..$((window + 9999)); the outputs end:"
+    tail -n 2 "$OUT/$seed.cxx" | sed 's/^/  < /' | cut -c1-400
+    tail -n 2 "$OUT/$seed.rust" | sed 's/^/  > /' | cut -c1-400
+    return
+  fi
+  block=$((block - 99 < window ? window : block - 99))
+  traces "$seed" 0 "$block" "$((block + 100))" 1 > "$OUT/$seed.cxx.t1"
+  traces "$seed" 1 "$block" "$((block + 100))" 1 > "$OUT/$seed.rust.t1"
+  call=$(first_trace_diff "$OUT/$seed.cxx.t1" "$OUT/$seed.rust.t1")
+  call="${call:-$block}"
+  echo "  first differing call: $call (< C++, > Rust)"
+  run "$seed" 0 "$((call + 1))" "$call" "$((call + 1))" 2>&1 | grep -a "^$call: " | sed 's/^/  < /' | cut -c1-400
+  run "$seed" 1 "$((call + 1))" "$call" "$((call + 1))" 2>&1 | grep -a "^$call: " | sed 's/^/  > /' | cut -c1-400
 }
 
-export -f run one
-export REPO RUN DRIVER ITERATIONS OUT WRAP
-seq "$FIRST" "$((FIRST + SEEDS - 1))" | xargs -P "$JOBS" -I{} bash -c 'one {}' > "$OUT/summary"
+export -f run one traces first_trace_diff
+export REPO RUN DRIVER ITERATIONS OUT WRAP FLAGS
+# Each seed's report in its own file: the parallel reports do not interleave.
+seq "$FIRST" "$((FIRST + SEEDS - 1))" | xargs -P "$JOBS" -I{} bash -c 'one {} > "$OUT/report.{}"'
+for seed in $(seq "$FIRST" "$((FIRST + SEEDS - 1))"); do cat "$OUT/report.$seed"; done > "$OUT/summary"
 cat "$OUT/summary"
 failures=$(grep -c ': DIFFERENT' "$OUT/summary")
 echo "$((SEEDS - failures))/$SEEDS seeds identical, $((SEEDS * ITERATIONS)) calls per run"
