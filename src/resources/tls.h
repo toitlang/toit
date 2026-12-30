@@ -55,6 +55,10 @@ class BaseMbedTlsSocket : public TlsSocket {
 
   mbedtls_ssl_context ssl;
 
+  // An MbedTLS error code if the configuration could not be initialized.
+  // Such a socket can only be deleted.
+  int conf_status() const { return conf_status_; }
+
   virtual bool init() = 0;
   void apply_certs(Process* process);
   void disable_certificate_validation();
@@ -83,6 +87,7 @@ class BaseMbedTlsSocket : public TlsSocket {
     mbedtls_pk_context key;
     OwnedCert* next = null;
   };
+  int conf_status_;
   mbedtls_x509_crt* root_certs_;
   OwnedCert* owned_certs_;
   uint32_t error_flags_;
@@ -153,7 +158,8 @@ class MbedTlsResourceGroup : public ResourceGroup {
   Object* tls_handshake(Process* process, TlsSocket* socket);
 
  private:
-  void init_conf(mbedtls_ssl_config* conf);
+  // Returns 0, or an error code if there is not enough memory.
+  int init_conf(mbedtls_ssl_config* conf);
   Mode mode_;
 
   friend class BaseMbedTlsSocket;
