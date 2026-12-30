@@ -4038,9 +4038,9 @@ mutant sender-block-length sender/external_send.render src/messaging.cc "Cannot 
 # The data freed on a failure without free_on_failure: the caller still
 # owns it (a double free when it frees it).
 mutant sender-free-callers-data sender/external_send.render src/messaging.cc "block|No matching|Cannot prove" "$SEND_OPTS" \
-  "ExternalSystemMessageHandler::send_(int pid, int type, void* data, word length, bool free_on_failure)@@    if (free_on_failure) free(data);" \
-  "    free(data);" \
-  "SIDECAR::    if (free_on_failure) /*@ { open block(length)(data); msg_block_open(data); } @*/ free(data);" "    /*@ { open block(length)(data); msg_block_open(data); } @*/ free(data);"
+  "ExternalSystemMessageHandler::send_(int pid, int type, void* data, word length, bool free_on_failure)@@    if (free_on_failure && data != null) free(data);" \
+  "    if (data != null) free(data);" \
+  "SIDECAR::    if (free_on_failure && data != null) /*@ { open ext_data(length, data);" "    if (data != null) /*@ { open ext_data(length, data);"
 # A failed send without free_on_failure deletes the message with its
 # buffer: the deletion frees the data the caller still owns.
 mutant sender-delete-with-buffer sender/external_send.render src/messaging.cc "sys_msg|No matching|Cannot prove" "$SEND_OPTS" \
@@ -4061,6 +4061,24 @@ mutant sender-block-tag sender/external_send.render src/messaging.cc "Cannot pro
   "MessageEncoder::encode_bytes_external(void* data, word length, bool free_on_failure)@@  write_block(TAG_BYTE_ARRAY, data, length);" "  write_block(TAG_STRING, data, length);"
 mutant sender-block-table-index sender/external_send.render src/messaging.cc "Cannot prove|No matching|bounds" "$SEND_OPTS" \
   "if (index < table_size_) {" "if (index <= table_size_) {"
+# An empty message (length 0: include/toit/toit.h allows null data) has no
+# block: entered as one, the data would have to be a block of the message
+# (null is not), and nobody would free a non-null one.
+mutant sender-empty-as-block sender/external_send.render src/messaging.cc "Cannot prove|No matching" "$SEND_OPTS" \
+  "  if (length != 0) return encode_bytes_external(data, length, free_on_failure);" \
+  "  if (length >= 0) return encode_bytes_external(data, length, free_on_failure);"
+# The refusal of null data with a non-zero length removed (send_, reply_rpc):
+# the message would carry a block at null, which the receiver makes into an
+# unusable byte array, counting length bytes that are never freed.
+mutant sender-null-data-accepted sender/external_send.render src/messaging.cc "No matching|Cannot prove" "$SEND_OPTS" \
+  "  if (data == null && length > 0) return MESSAGE_INVALID_DATA;" "  if (false) return MESSAGE_INVALID_DATA;"
+mutant sender-reply-null-data-accepted sender/external_send.render src/messaging.cc "No matching|Cannot prove" "$SEND_OPTS" \
+  "  if (!is_exception && data == null && length > 0) return MESSAGE_INVALID_DATA;" "  if (false) return MESSAGE_INVALID_DATA;"
+# The empty message's data freed although the send failed without
+# free_on_failure: the caller still owns it (a double free when it frees it).
+mutant sender-empty-freed-on-failure sender/external_send.render src/messaging.cc "No matching|Cannot prove" "$SEND_OPTS" \
+  "  if (length == 0 && data != null && (result == MESSAGE_OK || free_on_failure)) free(data);" "  if (length == 0 && data != null) free(data);" \
+  "SIDECAR::  if (length == 0 && data != null && (result == MESSAGE_OK || free_on_failure)) /*@" "  if (length == 0 && data != null) /*@"
 
 entry blob-args             pass "" prims/blob_args.gen.c
 # Its mutant (mutation-check.sh): the empty blob with a length of one.

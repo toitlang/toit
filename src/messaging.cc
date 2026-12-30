@@ -474,6 +474,14 @@ bool MessageEncoder::encode_bytes_external(void* data, word length, bool free_on
   return true;
 }
 
+bool MessageEncoder::encode_external_data(void* data, word length, bool free_on_failure) {
+  if (length != 0) return encode_bytes_external(data, length, free_on_failure);
+  if (encoding_tison()) return false;
+  write_uint8(TAG_BYTE_ARRAY_INLINE);
+  write_uint8(0);  // The length: the cardinal 0 is one byte.
+  return true;
+}
+
 bool MessageEncoder::encode_rpc_reply_external(int id,
                                                bool is_exception, const char* exception,
                                                void* data, word length, bool free_on_failure) {
@@ -509,7 +517,7 @@ bool MessageEncoder::encode_rpc_reply_external(int id,
     write_uint8(TAG_FALSE);  // Not an exception.
 
     // Slot 3:
-    return encode_bytes_external(data, length, free_on_failure);
+    return encode_external_data(data, length, free_on_failure);
   }
 }
 
@@ -1099,28 +1107,39 @@ bool ExternalSystemMessageHandler::set_priority(uint8 priority) {
 }
 
 message_err_t ExternalSystemMessageHandler::send_(int pid, int type, void* data, word length, bool free_on_failure) {
+  // Data of a non-zero length is a block from malloc (include/toit/toit.h):
+  // null is refused before anything is encoded, sent or counted (it would
+  // make an unusable byte array). Nothing to free.
+  if (data == null && length > 0) return MESSAGE_INVALID_DATA;
   word buffer_size = 0;
+  unsigned externals = 0;
   { MessageEncoder encoder(null);
-    encoder.encode_bytes_external(data, length);
+    encoder.encode_external_data(data, length);
     buffer_size = encoder.buffer_size();
+    externals = encoder.externals_count();
   }
 
   uint8* buffer = unvoid_cast<uint8*>(malloc(buffer_size));
   if (buffer == null) {
-    if (free_on_failure) free(data);
+    if (free_on_failure && data != null) free(data);
     return MESSAGE_OOM;
   }
-  MessageEncoder encoder(null, buffer, buffer_size, 1);  // Takes over buffer.
-  // Takes ownership of the data.
-  if (!encoder.encode_bytes_external(data, length, free_on_failure) || !encoder.finish()) {
+  MessageEncoder encoder(null, buffer, buffer_size, externals);  // Takes over buffer.
+  // Takes ownership of the data (but for length 0: no block, see below).
+  if (!encoder.encode_external_data(data, length, free_on_failure) || !encoder.finish()) {
     // Data the format can't hold (a length at the size limit or above; an
     // exception too long to inline): the destructor frees the buffer, and
     // the data if free_on_failure. (Both passes encode the same.)
+    if (length == 0 && free_on_failure && data != null) free(data);
     return MESSAGE_OOM;
   }
 
   // Takes over the buffer and neuters the message encoder.
-  return send_(pid, type, &encoder, free_on_failure);
+  message_err_t result = send_(pid, type, &encoder, free_on_failure);
+  // An empty message has no block (its data may be null, malloc(0)): the
+  // data is freed where a block would have been handed over or freed.
+  if (length == 0 && data != null && (result == MESSAGE_OK || free_on_failure)) free(data);
+  return result;
 }
 
 message_err_t ExternalSystemMessageHandler::reply_rpc(int pid,
@@ -1130,6 +1149,8 @@ message_err_t ExternalSystemMessageHandler::reply_rpc(int pid,
                                                       void* data,
                                                       word length,
                                                       bool free_on_failure) {
+  // As in send_: null data of a non-zero length is refused.
+  if (!is_exception && data == null && length > 0) return MESSAGE_INVALID_DATA;
   word buffer_size = 0;
   unsigned externals = 0;
   { MessageEncoder encoder(null);
@@ -1140,23 +1161,28 @@ message_err_t ExternalSystemMessageHandler::reply_rpc(int pid,
 
   uint8* buffer = unvoid_cast<uint8*>(malloc(buffer_size));
   if (buffer == null) {
-    if (free_on_failure && !is_exception) free(data);
+    if (free_on_failure && !is_exception && data != null) free(data);
     return MESSAGE_OOM;
   }
   MessageEncoder encoder(null, buffer, buffer_size, externals);  // Takes over buffer.
-  // Takes ownership of the data.
+  // Takes ownership of the data (but for length 0: no block, see below).
   if (!encoder.encode_rpc_reply_external(id, is_exception, exception, data, length, free_on_failure) ||
       !encoder.finish()) {
     // Data the format can't hold (a length at the size limit or above; an
     // exception too long to inline): the destructor frees the buffer, and
     // the data if free_on_failure. (Both passes encode the same.)
+    if (!is_exception && length == 0 && free_on_failure && data != null) free(data);
     return MESSAGE_OOM;
   }
 
   int type = SYSTEM_RPC_REPLY;
 
   // Takes over the buffer and neuters the message encoder.
-  return send_(pid, type, &encoder, free_on_failure);
+  message_err_t result = send_(pid, type, &encoder, free_on_failure);
+  // An empty reply has no block (its data may be null, malloc(0)): the data
+  // is freed where a block would have been handed over or freed.
+  if (!is_exception && length == 0 && data != null && (result == MESSAGE_OK || free_on_failure)) free(data);
+  return result;
 }
 
 message_err_t ExternalSystemMessageHandler::send_(int pid, int type, MessageEncoder* encoder, bool free_on_failure) {
@@ -1409,6 +1435,7 @@ static toit_err_t message_err_to_toit_err(toit::message_err_t err) {
     case toit::MESSAGE_NO_SUCH_RECEIVER: return TOIT_ERR_NO_SUCH_RECEIVER;
     case toit::MESSAGE_PERMISSION_DENIED: return TOIT_ERR_NO_SUCH_RECEIVER;
     case toit::MESSAGE_QUOTA_EXCEEDED: return TOIT_ERR_OOM;
+    case toit::MESSAGE_INVALID_DATA: return TOIT_ERR_ERROR;
   }
   UNREACHABLE();
 }
