@@ -80,9 +80,13 @@ if [ $LIST = 1 ]; then
   : > "$LIST_OUT"
   : > "$ACXX_WORK/selected.txt"
 fi
-# The slow tier renders nothing and writes only its own jobs' files, so it
-# has its own lock: the fast tier can run in this checkout meanwhile. (A
-# listing holds its lock above; what it calls takes none, as under acxx_lock.)
+# The slow tier renders nothing, so it has its own lock: the fast tier can
+# run in this checkout meanwhile. (Not quite apart: the families whose
+# wrappers prepare their inputs before mc_select selects by tier, such as
+# heap_quota and the ec618_* ones, are prepared anew by both tiers, in
+# place, while the other tier's jobs may read them; the gate runs cxx-slow
+# after cxx, verified/gate.sh.) (A listing holds its lock above; what it
+# calls takes none, as under acxx_lock.)
 if [ $LIST = 1 ]; then export ACXX_LOCKED=1; elif [ "$TIER" != fast ]; then acxx_lock slow; else acxx_lock; fi
 cd "$ANNOTATED_DIR"
 
