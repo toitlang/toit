@@ -332,8 +332,10 @@ class EndianBuffer extends EndianWriter:
   Writes the given signed int16 $value to this buffer at the given index $at.
   */
   put-int16 --at/int value/int:
-    byte-order_.put-int16 cached-byte-array_ 0 value
-    buffer_.put --at=at cached-byte-array_ 0 2
+    cache := take-cache_
+    byte-order_.put-int16 cache 0 value
+    buffer_.put --at=at cache 0 2
+    cached-byte-array_ = cache
 
   /**
   Writes the given unsigned uint16 $value to this buffer at the given index $at.
@@ -347,8 +349,10 @@ class EndianBuffer extends EndianWriter:
   Writes the given signed int24 $value to this buffer at the given index $at.
   */
   put-int24 --at/int value/int:
-    byte-order_.put-int24 cached-byte-array_ 0 value
-    buffer_.put --at=at cached-byte-array_ 0 3
+    cache := take-cache_
+    byte-order_.put-int24 cache 0 value
+    buffer_.put --at=at cache 0 3
+    cached-byte-array_ = cache
 
   /**
   Writes the given unsigned uint24 $value to this buffer at the given index $at.
@@ -361,8 +365,10 @@ class EndianBuffer extends EndianWriter:
   /**
   Writes the given signed int32 $value to this buffer at the given index $at. */
   put-int32 --at/int value/int:
-    byte-order_.put-int32 cached-byte-array_ 0 value
-    buffer_.put --at=at cached-byte-array_ 0 4
+    cache := take-cache_
+    byte-order_.put-int32 cache 0 value
+    buffer_.put --at=at cache 0 4
+    cached-byte-array_ = cache
 
   /**
   Writes the given unsigned uint32 $value to this buffer at the given index $at.
@@ -374,18 +380,24 @@ class EndianBuffer extends EndianWriter:
 
   /** Writes the given int64 $value to this buffer at the given index $at. */
   put-int64 --at/int value/int:
-    byte-order_.put-int64 cached-byte-array_ 0 value
-    buffer_.put --at=at cached-byte-array_ 0 8
+    cache := take-cache_
+    byte-order_.put-int64 cache 0 value
+    buffer_.put --at=at cache 0 8
+    cached-byte-array_ = cache
 
   /** Writes the given float32 $value to this buffer at the given index $at. */
   put-float32 --at/int value/float:
-    byte-order_.put-float32 cached-byte-array_ 0 value
-    buffer_.put --at=at cached-byte-array_ 0 4
+    cache := take-cache_
+    byte-order_.put-float32 cache 0 value
+    buffer_.put --at=at cache 0 4
+    cached-byte-array_ = cache
 
   /** Writes the given float64 $value to this buffer at the given index $at. */
   put-float64 --at/int value/float:
-    byte-order_.put-float64 cached-byte-array_ 0 value
-    buffer_.put --at=at cached-byte-array_ 0 8
+    cache := take-cache_
+    byte-order_.put-float64 cache 0 value
+    buffer_.put --at=at cache 0 8
+    cached-byte-array_ = cache
 
   /**
   Returns the signed 8-bit value at the given position $at.

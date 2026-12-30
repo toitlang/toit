@@ -88,6 +88,28 @@ use-after-break:
     break
   print x
 
+break-in-returned-value -> int:
+  while true:
+    return if foo: break
+    else: 1
+
+use-after-break-in-returned-value:
+  x := ?
+  while true:
+    if foo:
+      x = 1
+      break
+    return if foo: break
+    else: 1
+  return x
+
+final-after-defer:
+  x ::= ?
+  defer: if foo: x = 1
+  if foo:
+    x = 2
+    return
+
 main:
   A
   B
@@ -99,3 +121,6 @@ main:
   partial-body
   partial-handler
   use-after-break
+  break-in-returned-value
+  use-after-break-in-returned-value
+  final-after-defer

@@ -666,6 +666,12 @@ class ByteArray : public HeapObject {
     _set_external_address(null);
   }
 
+  // The memory (which the array doesn't own) is gone: the array is empty.
+  void clear_unowned_external_memory() {
+    _set_external_address(null);
+    _set_external_length(0);
+  }
+
   // Whether the external memory belongs to this process and is freed by the
   // VM finalizer. Only such byte arrays may be neutered. Others point at
   // memory owned by someone else, like RTC memory or flash.
