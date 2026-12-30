@@ -118,7 +118,10 @@ pub fn float_binop(op: u8, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutco
     ensures
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
+        toit_spec::v2::prim_core_misc::misc_contract(c.p.ap@, ix::FLOAT_ADD as int + op as int, a.vs@,
+            old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@)),
 {
+    proof { reveal(toit_spec::v2::prim_core_misc::misc_contract); }
     let x = match double_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(x) => x,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),
@@ -138,8 +141,12 @@ pub fn float_unop(op: u8, a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcom
         prim_post(c.p, old(heap), final(heap), r.0, r.1@),
         completes_in_rust(r.0),
         op == 0 ==> contract(c.p, ix::FLOAT_UNARY_MINUS as int, a, old(heap), final(heap), r.0, r.1@),
+        op == 1 ==> toit_spec::v2::prim_core_misc::misc_contract(c.p.ap@, ix::FLOAT_SQRT as int, a.vs@,
+            old(heap).objs(), final(heap).objs(), ret_of(c.p, r.0, r.1@)),
         2 <= op <= 4 ==> contract(c.p, ix::FLOAT_CEIL as int + op as int - 2, a, old(heap), final(heap), r.0, r.1@),
 {
+    // float_sqrt (op 1): decoding and the boxed double; its value is not stated.
+    proof { reveal(toit_spec::v2::prim_core_misc::misc_contract); }
     let x = match double_arg(heap, a.w[0], Ghost(a.vs@[0])) {
         Some(x) => x,
         None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),

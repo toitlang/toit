@@ -20,6 +20,13 @@ pub mod types;
 pub mod spec;
 pub mod prim;
 pub mod prim_core;
+pub mod prim_core_blob;
+pub mod prim_core_format;
+pub mod prim_core_read;
+pub mod prim_core_misc;
+pub mod prim_core_string;
+pub mod prim_core_bytes;
+pub mod prim_core_utf;
 #[cfg(any(feature = "std", verus_keep_ghost))]
 pub mod exec;
 pub mod verifier;

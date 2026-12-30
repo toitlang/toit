@@ -775,15 +775,19 @@ pub open spec fn byte_array_at_put_contract(p: Program2, args: Seq<Value>,
     }
 }
 
-/// `string_length` of a string: its byte count (in the smi range).
+/// `string_length` (`ARGS(StringOrSlice)`) of a string or a string slice:
+/// its byte count; OUT_OF_RANGE for one longer than the largest smi (the
+/// heap model does not bound string lengths); anything else
+/// WRONG_OBJECT_TYPE.
 pub open spec fn string_length_contract(p: Program2, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
-    args.len() == 1 ==> match args[0] {
-        Value::Obj(id) => ((id as int) < h.len() && h[id as int].body is Str
-            && bytes_of(h[id as int]).len() <= i64::MAX && smi_in(bytes_of(h[id as int]).len() as i64)) ==>
-            h2 == h && r == PrimRet::Success(Value::Smi(bytes_of(h[id as int]).len() as i64)),
-        _ => true,
+    args.len() == 1 ==> match crate::v2::prim_core_blob::blob_bytes(p, h, args[0],
+            crate::v2::prim_core_blob::BLOB_STRINGS_ONLY) {
+        Some(s) => if s.len() <= i64::MAX && smi_in(s.len() as i64) {
+            h2 == h && r == PrimRet::Success(Value::Smi(s.len() as i64))
+        } else { fails(p, h, h2, r, R_OUT_OF_RANGE) },
+        None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
     }
 }
 
@@ -864,6 +868,12 @@ pub open spec fn core_contract(p: Program2, index: int, args: Seq<Value>,
     else if index == I_BYTE_ARRAY_AT { byte_array_at_contract(p, args, h, h2, r) }
     else if index == I_BYTE_ARRAY_AT_PUT { byte_array_at_put_contract(p, args, h, h2, r) }
     else if index == I_STRING_LENGTH { string_length_contract(p, args, h, h2, r) }
+    else if crate::v2::prim_core_format::is_format_index(index) { crate::v2::prim_core_format::format_family_contract(p, index, args, h, h2, r) }
+    else if crate::v2::prim_core_read::is_read_index(index) { crate::v2::prim_core_read::read_family_contract(p, index, args, h, h2, r) }
+    else if crate::v2::prim_core_misc::is_misc_index(index) { crate::v2::prim_core_misc::misc_contract(p, index, args, h, h2, r) }
+    else if crate::v2::prim_core_string::is_string_index(index) { crate::v2::prim_core_string::string_family_contract(p, index, args, h, h2, r) }
+    else if crate::v2::prim_core_bytes::is_bytes_index(index) { crate::v2::prim_core_bytes::bytes_family_contract(p, index, args, h, h2, r) }
+    else if crate::v2::prim_core_utf::is_utf_index(index) { crate::v2::prim_core_utf::utf_family_contract(p, index, args, h, h2, r) }
     else { true }
 }
 

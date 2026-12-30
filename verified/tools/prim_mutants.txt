@@ -1,0 +1,131 @@
+# Proof mutants of the primitive contracts (verified/tools/prim_mutants.sh).
+# NAME<TAB>FILE<TAB>MODULE<TAB>OLD<TAB>NEW; OLD occurs exactly once; \n is a newline.
+# Integer formatting (prim_core_format::format_contract; the deleted VeriFast
+# mutants format-integer-letter, -sign, -unsigned, -radix, -quotient; the
+# review's two Verus mutants of 2026-12-29).
+format-integer-letter	src/prims/blob.rs	prims::blob	(b'a' as u64 + (digit - 10))	(b'b' as u64 + (digit - 10))
+format-integer-copy-short	src/prims/blob.rs	prims::blob	    while k < n\n        invariant\n            heap_post(c.p, &h0, heap), content_ok(heap, &dst), dst.writable(), dst.slen() == n,\n            k <= n, start + n == 66	    while k + 1 < n\n        invariant\n            heap_post(c.p, &h0, heap), content_ok(heap, &dst), dst.writable(), dst.slen() == n,\n            k <= n, start + n == 66
+format-integer-sign	src/prims/blob.rs	prims::blob	if start < 66 { buf[start] = b'-'; }	if start < 66 { buf[start] = b'+'; }
+format-integer-unsigned	src/prims/blob.rs	prims::blob	if negative { complement + 1 } else { u64::MAX - complement }	if negative { complement + 1 } else { complement + 1 }
+format-integer-quotient	src/prims/blob.rs	prims::blob	remaining.checked_div(base)	remaining.checked_div(base + 1)
+format-integer-radix-error	src/prims/blob.rs	prims::blob	if base < 2 || base > 36 { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if base < 2 || base > 36 { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+printf-style-radix-set	src/prims/blob.rs	prims::blob	if base != 2 && base != 8 && base != 16	if base != 2 && base != 8 && base != 10
+uint64-to-string-signed	src/prims/blob.rs	prims::blob	format_integer_impl(heap, c, value, 10, true)	format_integer_impl(heap, c, value, 10, false)
+# int_parse (prim_core_format::int_parse_contract; the deleted int-parse-digit,
+# -separator, -length, -boxed-value).
+int-parse-digit	src/prims/blob.rs	prims::blob	magnitude = magnitude * 10 + (ch - b'0') as i64;	magnitude = magnitude * 8 + (ch - b'0') as i64;
+int-parse-separator	src/prims/blob.rs	prims::blob	if idx == first || idx == slice_len - 1 {	if idx == first {
+int-parse-length	src/prims/blob.rs	prims::blob	if slice_len > 18 {	if slice_len > 19 {
+int-parse-sign	src/prims/blob.rs	prims::blob	let value: i64 = if negative { -magnitude } else { magnitude };	let value: i64 = if negative { magnitude } else { magnitude };
+int-parse-range	src/prims/blob.rs	prims::blob	if from < 0 || from >= to || to as usize > len {	if from < 0 || from > to || to as usize > len {
+# string_length (prim_core::string_length_contract: strings and string slices,
+# WRONG_OBJECT_TYPE for anything else).
+string-length-long-error	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+string-length-nonstring-root	src/prims/blob.rs	prims::blob	ROOT_WRONG_OBJECT_TYPE) {\n        Ok(b) => b,\n        Err(r) => return r,\n    };\n    if b.len > MAX_SMI as usize	ROOT_WRONG_BYTES_TYPE) {\n        Ok(b) => b,\n        Err(r) => return r,\n    };\n    if b.len > MAX_SMI as usize
+string-length-slice-off-by-one	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }\n    let (rw, rv) = smi_res(heap, b.len as i64);	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }\n    let (rw, rv) = smi_res(heap, if b.start > 0 { b.len as i64 - 1 } else { b.len as i64 });
+# Blob arguments (prim_core_blob::blob_bytes, through int_parse).
+blob-slice-length	src/prims/blob.rs	prims::blob	len = (t - f) as usize;	len = (t - f) as usize / 2;
+# word_size, float_add..float_mod, byte_array_new, string_from_rune
+# (prim_core_misc::misc_contract; the deleted word-size-*, string-from-rune-*).
+word-size-value	src/prims/ints.rs	prims::ints	smi_res(heap, WORD_SIZE as i64)	smi_res(heap, 4)
+float-binop-second-error	src/prims/float.rs	prims::float	        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),\n    };\n    double_res(heap, c, fp::binop(op, x, y))	        None => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),\n    };\n    double_res(heap, c, fp::binop(op, x, y))
+# The operation (float_arith_bits(op, receiver, arg), the trusted ensures of
+# fp::binop): the review's rv-float-binop-swap (operands swapped), add and
+# subtract swapped inside float_binop and in the dispatch table.
+rv-float-binop-swap	src/prims/float.rs	prims::float	double_res(heap, c, fp::binop(op, x, y))	double_res(heap, c, fp::binop(op, y, x))
+float-binop-add-sub-swap	src/prims/float.rs	prims::float	double_res(heap, c, fp::binop(op, x, y))	double_res(heap, c, fp::binop(if op <= 1 { 1 - op } else { op }, x, y))
+float-dispatch-add-as-sub	src/prims/float.rs	prims::float	ix::FLOAT_ADD if n == 2 => float_binop(0, a, heap, c),	ix::FLOAT_ADD if n == 2 => float_binop(1, a, heap, c),
+# float_sqrt (misc_contract's float_sqrt_contract): decoding and a boxed
+# double only. The review's rv-float-sqrt-identity SURVIVES by design (the
+# value is not stated; prim_mutants.sh reports it as not killed).
+# float-sqrt-not-double: float_sqrt answers float_to_raw's integer.
+float-sqrt-not-double	src/prims/float.rs	prims::float	ix::FLOAT_SQRT if n == 1 => float_unop(1, a, heap, c),	ix::FLOAT_SQRT if n == 1 => float_query(3, a, heap, c),
+rv-float-sqrt-identity	src/prims/float.rs	prims::float	else if op == 1 { fp::libm_unop(op, x) }	else if op == 1 { x }
+byte-array-new-filler	src/prims/blob.rs	prims::blob	    if filler != 0 {	    if filler == 0 {
+string-from-rune-continuation	src/prims/blob.rs	prims::blob	let byte: u8 = if k > 0 { (0x80 | (bits & 0x3f)) as u8 }	let byte: u8 = if k > 0 { (0xc0 | (bits & 0x3f)) as u8 }
+string-from-rune-surrogate	src/prims/blob.rs	prims::blob	(0xd800 <= rune && rune <= 0xdfff)	(0xd800 <= rune && rune < 0xdfff)
+# string_add, string_slice, concat_strings, string_at, string_raw_at,
+# blob_hash_code (prim_core_string::string_family_contract; the deleted
+# string-add-bound, concat-strings-bound, string-slice-copy-long, ...).
+string-add-content	src/prims/blob.rs	prims::blob	copy_into(heap, c, &dst, x.len, &y, 0, y.len, Ghost(h0));	copy_into(heap, c, &dst, 0, &y, 0, y.len, Ghost(h0));
+string-add-bound	src/prims/blob.rs	prims::blob	y.len > (MAX_SMI as usize) - x.len {	y.len > (MAX_SMI as usize) - x.len + 1 {
+concat-strings-content	src/prims/blob.rs	prims::blob	copy_into(heap, c, &dst, pos, &b, 0, b.len, Ghost(h0));	copy_into(heap, c, &dst, 0, &b, 0, b.len, Ghost(h0));
+concat-strings-bound-error	src/prims/blob.rs	prims::blob	            return fail(p, heap, ROOT_OUT_OF_RANGE);	            return fail(p, heap, ROOT_OUT_OF_BOUNDS);
+concat-strings-check-first	src/prims/blob.rs	prims::blob	    let mut j: usize = 0;\n    while j < n\n	    let mut j: usize = 0;\n    while j < 0\n
+string-slice-copy-start	src/prims/blob.rs	prims::blob	copy_into(heap, c, &dst, 0, &s, f, t - f, Ghost(h0));	copy_into(heap, c, &dst, 0, &s, 0, t - f, Ghost(h0));
+string-slice-utf8-end	src/prims/blob.rs	prims::blob	if t != f && t != len && blob_at(heap, &s, t) & 0xc0 == 0x80	if t != f && t != len && blob_at(heap, &s, t) & 0xc0 == 0xc0
+string-at-payload	src/prims/blob.rs	prims::blob	let mask: u8 = if n == 2 { 0x1f }	let mask: u8 = if n == 2 { 0x3f }
+string-at-continuation	src/prims/blob.rs	prims::blob	    if x < 0xc0 {	    if x < 0xbf {
+string-raw-at-byte	src/prims/blob.rs	prims::blob	if raw || x <= 0x7f {	if x <= 0x7f {
+blob-hash-no-hash-code	src/prims/blob.rs	prims::blob	if hash != STRING_NO_HASH_CODE { hash } else { 0 }	if hash != STRING_NO_HASH_CODE { hash } else { 1 }
+blob-hash-initial	src/prims/blob.rs	prims::blob	let mut hash: u16 = (n & 0xffff) as u16;	let mut hash: u16 = (n & 0xff) as u16;
+# Endian reads and puts, byte_array_replace, string_write_to_byte_array,
+# mutable blob destinations (prim_core_bytes::bytes_family_contract; the
+# deleted read-int-little-sign, put-uint-width-overflow, ...).
+read-endian-order	src/prims/blob.rs	prims::blob	let i = if big { k } else { w - 1 - k };	let i = if big { k } else { k };
+read-endian-sign	src/prims/blob.rs	prims::blob	value = if x >= 0x80 {	value = if x > 0x80 {
+put-bytes-shift	src/prims/blob.rs	prims::blob	v = v >> 8u64;	v = v >> 7u64;
+put-endian-order	src/prims/blob.rs	prims::blob	put_bytes(heap, c, &dst, o, w, value, big, Ghost(h0));	put_bytes(heap, c, &dst, o, w, value, !big, Ghost(h0));
+put-uint-width-overflow	src/prims/blob.rs	prims::blob	if w > 8 || w > dst_len - o {	if w > 7 || w > dst_len - o {
+put-float-byte-order	src/prims/blob.rs	prims::blob	bits as i64, false, Ghost(h0));	bits as i64, true, Ghost(h0));
+byte-array-replace-source	src/prims/blob.rs	prims::blob	heap.content_copy(&dst.c, dst.start + index as usize, &src.c, src.start + from as usize, n);	heap.content_copy(&dst.c, dst.start + index as usize, &src.c, src.start, n);
+string-write-source	src/prims/blob.rs	prims::blob	heap.content_copy(&dst.c, dst.start + di as usize, &src.c, src.start + from as usize, n);	heap.content_copy(&dst.c, dst.start + di as usize, &src.c, src.start, n);
+string-write-dest-first	src/prims/blob.rs	prims::blob	    if let Err(r) = blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {\n        return r;\n    }\n    let ghost h0 = *heap;	    let ghost h0 = *heap;
+mutable-blob-unshare-flag	src/prims/blob.rs	prims::blob	heap.set_field(cur, 1, true_w, Ghost(id), Ghost(true_v));	heap.set_field(cur, 1, new_ba, Ghost(id), Ghost(new_val));
+# crc and the UTF-8/UTF-16 primitives (prim_core_utf::utf_family_contract;
+# the deleted crc-table-length, crc-shift-count, blob-validation-convert-utf8,
+# utf16-capacity, utf16-to-8-byte-order, ...).
+# utf16-high-unit-masked: the port's high unit before review round 2 (masked
+# with 0x3ff; differs from the C++ above U+10FFFF, string_to_utf_16_contract
+# now states the C++ units for every input). The plain form is caught by an
+# overflow obligation first; -v2 asserts the masked bound, so only the
+# content (the contract) can reject it.
+crc-table-length	src/prims/blob.rs	prims::blob	if tb.len != 256 {	if tb.len < 256 {
+crc-step-shift	src/prims/blob.rs	prims::blob	checksum >> 8u64 }	checksum >> 4u64 }
+crc-width-bound	src/prims/blob.rs	prims::blob	|| width > 64 {	|| width > 63 {
+utf8-valid-surrogates	src/prims/blob.rs	prims::blob	if b1 < 0x80 || b1 > 0x9f	if b1 < 0x80 || b1 > 0xbf
+convert-to-string-unchecked	src/prims/blob.rs	prims::blob	if !is_valid_utf8_blob(heap, b, start as usize, n)	if false && !is_valid_utf8_blob(heap, b, start as usize, n)
+utf16-capacity	src/prims/blob.rs	prims::blob	u16_len += 2;	u16_len += 1;
+utf16-byte-order	src/prims/blob.rs	prims::blob	heap.content_set(&dst, pos, lo);	heap.content_set(&dst, pos, hi);
+utf16-short-write	src/prims/blob.rs	prims::blob	while k2 < 4	while k2 < 2
+utf16-high-unit-masked	src/prims/blob.rs	prims::blob	let u0: u32 = 0xd800u32 + (adj >> 10u32);	let u0: u32 = 0xd800u32 + ((adj >> 10u32) & 0x3ffu32);
+utf16-high-unit-masked-v2	src/prims/blob.rs	prims::blob	            let u0: u32 = 0xd800u32 + (adj >> 10u32);	            proof { assert(((adj >> 10u32) & 0x3ffu32) <= 0x3ffu32) by (bit_vector); }\n            let u0: u32 = 0xd800u32 + ((adj >> 10u32) & 0x3ffu32);
+utf16-to-8-byte-order	src/prims/blob.rs	prims::blob	let lo = blob_at(heap, &b, i * 2) as u32;	let lo = blob_at(heap, &b, i * 2 + 1) as u32;
+utf16-to-8-lead-byte	src/prims/blob.rs	prims::blob	(0xf0u32 | (cp >> 18u32)) as u8,	(0xe0u32 | (cp >> 18u32)) as u8,
+# Readers and lists (prim_core_read::read_family_contract): byte_array_length/
+# is_raw_bytes, blob_equals, string_compare, blob_index_of, string_rune_count,
+# string_hash_code, int_vector_equals, the JSON helpers (the deleted
+# blob-hash-json-past-quote), list_add, rebuild_hash_index.
+byte-array-length-count	src/prims/blob.rs	prims::blob	    let n = ct.len();\n    // Not reached	    let n = ct.len() / 2;\n    // Not reached
+blob-equals-empty	src/prims/blob.rs	prims::blob	(Some(x), None) => ok_bool(c.p, heap, x.len == 0),	(Some(x), None) => ok_bool(c.p, heap, x.len <= 1),
+string-compare-same	src/prims/blob.rs	prims::blob	        let (rw, rv) = smi_res(heap, 0);	        let (rw, rv) = smi_res(heap, 1);
+blob-index-of-match	src/prims/blob.rs	prims::blob	if blob_at(heap, &b, i) == needle {	if blob_at(heap, &b, i) >= needle {
+string-rune-count-continuation	src/prims/blob.rs	prims::blob	if blob_at(heap, &b, i) & 0xc0 != 0x80 { n += 1; }	if blob_at(heap, &b, i) & 0xc0 != 0xc0 { n += 1; }
+string-hash-code-cached	src/prims/blob.rs	prims::blob	let hash = if cached != STRING_NO_HASH_CODE {	let hash = if true {
+int-vector-equals-byte	src/prims/blob.rs	prims::blob	if z & 0xff == 0 { bits = bits | (1u64 << i); }	if z & 0x7f == 0 { bits = bits | (1u64 << i); }
+size-of-json-number-float	src/prims/blob.rs	prims::blob	if (0x4020u32 >> bit) & 1 != 0 { is_float = true; }	if (0x4021u32 >> bit) & 1 != 0 { is_float = true; }
+compare-simple-json-string-quote	src/prims/blob.rs	prims::blob	if i != o + s.len { return ok_bool(c.p, heap, false); }	if i > o + s.len { return ok_bool(c.p, heap, false); }
+json-skip-whitespace-cr	src/prims/blob.rs	prims::blob	if x != 0x20 && x != 0x0a && x != 0x09 && x != 0x0d { break; }	if x != 0x20 && x != 0x0a && x != 0x09 { break; }
+blob-hash-json-past-quote	src/prims/blob.rs	prims::blob	let hash = hash_of(heap, &b, start, i - start);	let hash = hash_of(heap, &b, start, i - start + 1);
+list-add-slot	src/prims/array.rs	prims::array	heap.set_element(backing, size as usize, a.w[1], aid, Ghost(v));	heap.set_element(backing, 0, a.w[1], aid, Ghost(v));
+rebuild-hash-index-sign	src/prims/array.rs	prims::array	let hp = if x & (MAX_SMI + 1) != 0 { low | MIN_SMI } else { low };	let hp = if x & (MAX_SMI + 1) != 0 { low } else { low };
+byte-array-is-raw-bytes	src/prims/blob.rs	prims::blob	        return ok_bool(c.p, heap, true);	        return ok_bool(c.p, heap, false);
+blob-compare-greater	src/prims/blob.rs	prims::blob	if x > y { return 1; }	if x > y { return 0; }
+list-add-large-size	src/prims/array.rs	prims::array	    let (nw, nv) = smi_res(heap, size + 1);\n    heap.set_field(w, 1, nw, Ghost(lid), nv);\n    proof {\n        lemma_post_set_field(p, &h1, heap, lid, 1, nv@);	    let (nw, nv) = smi_res(heap, size);\n    heap.set_field(w, 1, nw, Ghost(lid), nv);\n    proof {\n        lemma_post_set_field(p, &h1, heap, lid, 1, nv@);
+rebuild-hash-index-free-slot	src/prims/array.rs	prims::array	if heap.element(nw, slot, nid) == 0 { break; }	if heap.element(nw, slot, nid) == 2 { break; }
+# Non-blob arguments (prim_core_blob::blob_maybe_opaque; the review of
+# 2026-12-30, its mutants rv-blob-or-empty-nonblob and rv-crc-table-error-kind).
+rv-blob-or-empty-nonblob	src/prims/blob.rs	prims::blob	        BlobArg::Fail(_) | BlobArg::NotPorted => Err(fail(c.p, heap, err)),	        BlobArg::Fail(_) => Ok(None),\n        BlobArg::NotPorted => Err(fail(c.p, heap, err)),
+rv-crc-table-error-kind	src/prims/blob.rs	prims::blob	            BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),	            BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),
+
+# The review's further mutants (review-core-prim-contracts/mutants); rv-retry-three-calls-v2 and
+# rv-string-hash-code-half are expected to SURVIVE (retry count reviewed and tested, not proved;
+# the cached hash is outside the heap model).
+rv-retry-three-calls	src/rarrays.rs	rarrays	                if step == 3 {	                if step == 2 {
+rv-retry-three-calls-v2	src/rarrays.rs	rarrays	                if step == 3 {	                if step >= 2 {
+rv-retry-count	src/rarrays.rs	rarrays	while step <= 3	while step <= 2
+rv-format-digit-threshold	src/prims/blob.rs	prims::blob	let ch: u8 = if digit < 10 {	let ch: u8 = if digit < 11 {
+rv-string-slice-to-len	src/prims/blob.rs	prims::blob	if from < 0 || to < 0 || to as usize > len || from > to { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }	if from < 0 || to < 0 || to as usize >= len || from > to { return fail(c.p, heap, ROOT_OUT_OF_BOUNDS); }
+rv-read-sign-width2	src/prims/blob.rs	prims::blob	value = if x >= 0x80 { (x as u64) | 0xffff_ffff_ffff_ff00u64 } else { x as u64 };	value = if x >= 0x80 && w != 2 { (x as u64) | 0xffff_ffff_ffff_ff00u64 } else { x as u64 };
+rv-utf16-to-8-pair	src/prims/blob.rs	prims::blob	(p2 & 0x3ffu32);\n                        step = 2;\n                    }\n                }\n                cp = decoded;\n            }\n            let ghost cb	(p2 & 0x1ffu32);\n                        step = 2;\n                    }\n                }\n                cp = decoded;\n            }\n            let ghost cb
+rv-string-hash-code-half	src/prims/blob.rs	prims::blob	        hash\n    };\n    let (rw, rv) = smi_res(heap, hash as i64);	        hash\n    };\n    let (rw, rv) = smi_res(heap, (hash / 2) as i64);

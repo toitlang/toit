@@ -31,6 +31,7 @@ set(TOOL_TESTS
   "tests/sandbox/console-rate-limit-test.toit"
   "tests/sandbox/sandbox-identity-claim-test.toit"
   "tests/sandbox/sandbox-storage-identity-test.toit"
+  "tests/sandbox/prim-reference-diff-test.toit"
 )
 # Tool tests that need more than the 120 s of the others, with their cap.
 # verify-reject-test: 1500 single-byte mutations of a program, each verified
@@ -376,6 +377,20 @@ add_test(
       -P ${CMAKE_CURRENT_SOURCE_DIR}/run-cut-slice.cmake
   )
 set_tests_properties(tests/sandbox/cli/invalid-strings-snapshot PROPERTIES TIMEOUT 60)
+
+# Strings made the same way that decode to a code point above U+10FFFF:
+# string_to_utf_16 writes the C++ primitive's units (the high one not
+# masked; the Rust port masked it until it was changed to match).
+add_test(
+  NAME tests/sandbox/cli/utf-16-above-unicode-snapshot
+  COMMAND ${CMAKE_COMMAND}
+      -DTOIT_RUN=$<TARGET_FILE:toit.run>
+      -DPROGRAM=${CMAKE_CURRENT_SOURCE_DIR}/cli/utf-16-above-unicode-main.toit
+      "-DEXPECTED_OUTPUT=110000 add: f4 90 80 80 -> 00 dc 00 dc.*110000 concat: f4 90 80 80 -> 00 dc 00 dc.*13ffff add: f4 bf bf bf -> bf dc ff df.*10ffff: ff db ff df.*done"
+      -DTMP=${CMAKE_CURRENT_BINARY_DIR}/cli-utf-16-above-unicode
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/run-cut-slice.cmake
+  )
+set_tests_properties(tests/sandbox/cli/utf-16-above-unicode-snapshot PROPERTIES TIMEOUT 60)
 
 # A list backed by a deep chain of large arrays, made by the program's own
 # (patched) core library: list_add used to crash the VM in the C++
