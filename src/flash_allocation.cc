@@ -86,6 +86,12 @@ FlashAllocation::Header::Header(const void* memory,
   checksum_ = compute_checksum(memory);
 }
 
+uint32 FlashAllocation::verdict_checksum() const {
+  if (header_.has_verdict_bit()) return header_.checksum_;
+  return Utils::crc32(Header::FORMAT_MARKER, reinterpret_cast<const uint8*>(this),
+                      static_cast<size_t>(size_no_assets()));
+}
+
 word FlashAllocation::size() const {
   word size = size_no_assets();
   if (is_program()) {
@@ -151,7 +157,7 @@ bool FlashAllocation::find_certificate_block(const void* block, const void* limi
   if (words[0] != CERTIFICATE_BLOCK_MARKER) return false;
   uword certificate_length = words[1];
   if (certificate_length > end - start - 2 * sizeof(uint32)) return false;
-  *certificate = reinterpret_cast<const uint8*>(start + 2 * sizeof(uint32));
+  *certificate = static_cast<const uint8*>(block) + 2 * sizeof(uint32);
   *length = static_cast<word>(certificate_length);
   return true;
 }
@@ -192,12 +198,15 @@ int FlashAllocation::program_certificate_size(const uint8** certificate, word* l
   if (certificate != null) *certificate = null;
   if (length != null) *length = 0;
   if (!is_program() || !program_has_certificate()) return 0;
-  uword allocation_address = reinterpret_cast<uword>(this);
-  uword block_address = allocation_address + size_no_assets() + program_assets_size(null, null);
+  // Addresses are computed as pointers into the allocation and compared as
+  // integers (the model checker follows a pointer made by arithmetic on
+  // one, verified/cxx/harness/verdict_log.cc).
+  const uint8* block = reinterpret_cast<const uint8*>(this) + size_no_assets() + program_assets_size(null, null);
+  uword block_address = reinterpret_cast<uword>(block);
   uword limit = FlashRegistry::region_limit(this);
   if (limit != 0 && block_address >= limit) return 0;
   if (limit == 0) {
-    const uint32* words = reinterpret_cast<const uint32*>(block_address);
+    const uint32* words = reinterpret_cast<const uint32*>(block);
     if (words[0] != CERTIFICATE_BLOCK_MARKER) return 0;
     uword cert_len = words[1];
     if (cert_len > static_cast<uword>(0x3fffffff)) return 0;
@@ -205,16 +214,146 @@ int FlashAllocation::program_certificate_size(const uint8** certificate, word* l
   }
   const uint8* cert = null;
   word cert_len = 0;
-  if (!find_certificate_block(reinterpret_cast<const void*>(block_address),
-                              reinterpret_cast<const void*>(limit),
-                              &cert, &cert_len)) {
+  if (!find_certificate_block(block, block + (limit - block_address), &cert, &cert_len)) {
     return 0;
   }
-  uword padded = Utils::round_up(static_cast<uword>(cert_len) + 2 * sizeof(uint32), FLASH_PAGE_SIZE);
+  uword padded = static_cast<uword>(certificate_block_size(cert_len));
   if (limit < block_address || padded > limit - block_address) return 0;
   if (certificate != null) *certificate = cert;
   if (length != null) *length = cert_len;
   return static_cast<int>(padded);
+}
+
+word FlashAllocation::certificate_block_size(word length) {
+  return Utils::round_up(2 * static_cast<word>(sizeof(uint32)) + length, FLASH_PAGE_SIZE);
+}
+
+// The first slot of the verdict log of the certificate block at [block]
+// whose certificate has [length] bytes.
+static const uint8* verdict_log_start(const uint8* block, word length) {
+  return block + Utils::round_up(2 * static_cast<word>(sizeof(uint32)) + length,
+                                 FlashAllocation::VERDICT_RECORD_SIZE);
+}
+
+word FlashAllocation::kept_certificate_block_size(const uint8* block, word length, const void* limit,
+                                                  uint8* metadata) {
+  metadata[0] &= ~Header::FLAGS_PROGRAM_VERDICT_LOG_MASK;
+  // The log never makes the block larger: it lies in the pages every
+  // firmware since d5a355134 counts for the block (8 + length bytes rounded
+  // up to a page), so a rollback to one of them never gives its bytes to
+  // another image (the invariant: format note 18, "The verdict log").
+  word size = certificate_block_size(length);
+  uword start = reinterpret_cast<uword>(block);
+  uword end = reinterpret_cast<uword>(limit);
+  if (end < start || static_cast<uword>(size) > end - start) return size;
+  const uint8* log_start = verdict_log_start(block, length);
+  const uint8* log_end = block + size;
+  // At least one slot.
+  if (log_start + VERDICT_RECORD_SIZE > log_end) return size;
+  // Every byte of the log must be erased: then every record in it is
+  // written by a VM, after the commit (FlashAllocation::VERDICT_RECORD_SIZE).
+  for (const uint8* p = log_start; p < log_end; p++) {
+    if (*p != 0xff) return size;
+  }
+  metadata[0] |= Header::FLAGS_PROGRAM_VERDICT_LOG_MASK;
+  return size;
+}
+
+static bool is_free_record(const uint32* words) {
+  return words[0] == 0xffffffffu && words[1] == 0xffffffffu &&
+         words[2] == 0xffffffffu && words[3] == 0xffffffffu;
+}
+
+static bool is_record_of(const uint32* words, uint32 epoch, uint32 checksum) {
+  return words[0] == epoch && words[1] == ~epoch && words[2] == checksum && words[3] == ~checksum;
+}
+
+bool FlashAllocation::program_reverified() const {
+  if (!is_program() || !program_has_verdict_bit() || !program_has_verdict_log()) return false;
+  if (FlashRegistry::region_limit(this) == 0) return false;
+  const uint8* certificate = null;
+  word length = 0;
+  word size = program_certificate_size(&certificate, &length);
+  if (size == 0) return false;
+  const uint8* block = certificate - 2 * sizeof(uint32);
+  const uint8* end = block + size;
+  uint32 epoch = verification_epoch();
+  for (const uint8* slot = verdict_log_start(block, length); slot + VERDICT_RECORD_SIZE <= end; slot += VERDICT_RECORD_SIZE) {
+    const uint32* words = reinterpret_cast<const uint32*>(slot);
+    // Records are written in order: none follows a free slot.
+    if (is_free_record(words)) return false;
+    if (is_record_of(words, epoch, header_.checksum_)) return true;
+  }
+  return false;
+}
+
+bool FlashAllocation::record_reverification(const char** reason, bool* wrote) const {
+  *reason = null;
+  *wrote = false;
+  if (!is_program() || !program_has_verdict_bit() || !program_has_verdict_log() ||
+      FlashRegistry::region_limit(this) == 0) {
+    *reason = "the image has no verdict log";
+    return false;
+  }
+  const uint8* certificate = null;
+  word length = 0;
+  word size = program_certificate_size(&certificate, &length);
+  if (size == 0) {
+    *reason = "the image has no verdict log";
+    return false;
+  }
+  const uint8* block = certificate - 2 * sizeof(uint32);
+  const uint8* end = block + size;
+  uint32 epoch = verification_epoch();
+  uint32 checksum = header_.checksum_;
+  for (const uint8* slot = verdict_log_start(block, length); slot + VERDICT_RECORD_SIZE <= end; slot += VERDICT_RECORD_SIZE) {
+    const uint32* words = reinterpret_cast<const uint32*>(slot);
+    if (is_record_of(words, epoch, checksum)) return true;
+    // A slot whose write was cut short (or a record of another epoch).
+    if (!is_free_record(words)) continue;
+    const uint32 record[4] = { epoch, ~epoch, checksum, ~checksum };
+    *wrote = true;
+    bool written = FlashRegistry::write_chunk(record, FlashRegistry::offset(words), sizeof(record));
+    FlashRegistry::flush();
+    if (written && is_record_of(words, epoch, checksum)) return true;
+    *reason = "the flash write failed";
+    return false;
+  }
+  *reason = "the verdict log is full";
+  return false;
+}
+
+FlashAllocation::Reverification FlashAllocation::reverification() const {
+  if (!is_program() || !program_untrusted() || program_verified() ||
+      !program_has_verdict_bit() || !program_has_certificate()) {
+    return REVERIFICATION_NOT_APPLICABLE;
+  }
+  if (FlashRegistry::is_verified(this) || program_reverified()) return REVERIFICATION_ACCEPTED;
+  if (FlashRegistry::is_rejected(this)) return REVERIFICATION_REJECTED;
+  return REVERIFICATION_NEEDED;
+}
+
+bool FlashAllocation::reject_reverification(uword generation) const {
+  return FlashRegistry::set_rejected(this, generation);
+}
+
+FlashAllocation::ReverificationKept FlashAllocation::keep_reverification(uword generation,
+                                                                         const char** reason) const {
+  *reason = null;
+  // The registry's flash was written while the program was verified: the
+  // verdict may be of other bytes. Keep it nowhere (the verdict cache's
+  // rule, FlashRegistry::set_verified).
+  if (FlashRegistry::verified_generation() != generation) {
+    *reason = "the flash was written while the program was verified";
+    return KEPT_NOT;
+  }
+  bool wrote = false;
+  if (record_reverification(reason, &wrote)) return KEPT_IN_LOG;
+  // The record's own write cleared the verdict cache once
+  // (FlashRegistry::write_chunk, clear_verified): a generation one higher is
+  // that write's; any other write since makes the cache record nothing.
+  uword expected = generation + (wrote ? 1 : 0);
+  return FlashRegistry::set_verified(this, expected) ? KEPT_FOR_BOOT : KEPT_NOT;
 }
 
 }  // namespace toit

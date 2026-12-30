@@ -173,6 +173,21 @@ main args:
     expect (result.output.contains "exit: 0")
     check-block-retained "$dir/device.registry" (result.output.split "id: ")[1].trim[..36]
 
+    // A client's flags are masked to the installer's (bits 0 to 2) where
+    // they enter the containers service: bits 3 to 7 of the header are the
+    // system's (the verdict log, bit 4, was taken from the installer by a
+    // firmware of d5a355134..4ba75b7be). The image has no assets, so bit 7
+    // (assets) would also misplace its certificate block.
+    raw-env := {"TOIT_FLASH_REGISTRY_FILE": "$dir/raw.registry"}
+    result = run-process ["setarch", "-R", run, installer, "install-raw", "$(0xf8 | 4)", image] --environment=raw-env --timeout-ms=120_000
+    print result.output
+    raw-flags := int.parse (result.output.split "flags: ")[1].trim
+    // Untrusted, verified with its certificate (bits 5 and 6), with its log
+    // (bit 4, set by the VM after the erased check), its content id checked
+    // (bit 3, set by the system's image writer after the check, never the
+    // client's: fix/service-identity); not bit 7.
+    expect-equals (4 | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6)) raw-flags
+
     // A certificate of another program: rejected on the host (no fallback to
     // the inference) and on the device.
     other := build-image toit compiler dir "other" OTHER-PROGRAM bits
@@ -246,7 +261,9 @@ check-progress output/string -> none:
 /**
 Checks that the allocation of the untrusted image $id in the flash registry
   file $path retains its trailing TCB1 certificate block right after the
-  program pages, with FLAGS_PROGRAM_HAS_CERTIFICATE_MASK (1 << 5) set.
+  program pages, with FLAGS_PROGRAM_HAS_CERTIFICATE_MASK (1 << 5) set, and
+  that the block ends in an erased verdict log of at least one slot inside
+  the block's pages, with FLAGS_PROGRAM_VERDICT_LOG_MASK (1 << 4) set.
 */
 check-block-retained path/string id/string -> none:
   bytes := file.read-contents path
@@ -258,8 +275,15 @@ check-block-retained path/string id/string -> none:
     found = true
     flags := bytes[offset + 24]
     expect-not-equals 0 (flags & (1 << 5))
+    expect-not-equals 0 (flags & (1 << 4))
     end := offset + (LITTLE-ENDIAN.uint16 bytes offset + 30) * PAGE-SIZE
     expect-equals CERTIFICATE-MARKER bytes[end..end + 4]
+    length := LITTLE-ENDIAN.uint32 bytes end + 4
+    log := end + ((8 + length + 15) & -16)
+    // The log lies in the block's pages (it never adds one).
+    log-end := end + ((8 + length + PAGE-SIZE - 1) & -PAGE-SIZE)
+    expect log + 16 <= log-end
+    expect (bytes[log..log-end].every: it == 0xff)
   expect found
 
 /**

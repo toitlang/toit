@@ -105,8 +105,14 @@ collector line's stage D (the remembered-set invariant in the core's
 heap view, `view.rs`, ghost only, and `Heap::set_word`'s contract): new
 verification epoch 1a26eb71 (e9d0cdb2 before). The default device code
 is otherwise unchanged (the epoch word only), but after a firmware update
-from an earlier build every installed untrusted container must be
-reinstalled.
+from an earlier build every installed untrusted container had to be
+reinstalled. (Since d5a355134, 2026-12-26, a firmware keeps the
+certificate of an untrusted image it installs, and a later firmware with
+another epoch verifies the image again with it at its first start instead;
+since 2026-12-29 it records that verdict in the certificate block's
+verdict log when the image has one, and otherwise verifies the image again
+at the first start of every boot, verified/spec/format/18-shipped-certificate.md,
+step 5.)
 The commit of 2026-12-26 (ce4e03ced, "Proved GC redesign", on the line
 of 4ba75b7be) replaced the minor and the sweeping collections, removed the
 evacuating one, aging, split promotion, the tails and bound-rule knobs,
@@ -135,9 +141,15 @@ Contents:
 
 Let *P* be a program in bytecode format 2, installed or launched as an
 untrusted container, so that the format-2 verifier ran on it under the
-untrusted rules and accepted it with its certificate (at install time on
-a device, with the verdict recorded under the current verification
-epoch; at launch on a host). The SDK's switch for such programs is
+untrusted rules and accepted it with its certificate (on a device at
+install time, with the verdict recorded under the current verification
+epoch, or, after a firmware update that changed the epoch, at the
+program's first start with the certificate kept from its install, with
+that verdict recorded under the new epoch in the certificate block's
+verdict log, or kept in RAM for the boot when the image has no log, its
+log is full or the record cannot be written, and kept nowhere when the
+registry's flash was written during that verification; at launch on a
+host). The SDK's switch for such programs is
 `toit compile --untrusted`: it emits checked code only, at any
 optimization level (`toit run --untrusted` likewise), and writes the
 snapshot with its certificate only if the verifier of the same build
@@ -1811,7 +1823,20 @@ What is enforced by code but **not** part of the theorem:
   delivery authorization) are model-checked with bounds
   (`mailbox_room`, `mailbox_delivery`, `scheduler_delivery`,
   `process_send` in `verified/cxx/annotated/run.sh`); the policy as a
-  whole is not a theorem.
+  whole is not a theorem. The capability services (`services/`: storage,
+  GPIO, I2C, network) are trusted Toit code: they key stored data and
+  grants by the identity of the caller's image, which the system process
+  derives from the VM-reported group id (`containers.identity-of`,
+  `system/containers.toit`). The id of an image installed untrusted is
+  its content id (the SHA-256 of its bytes, checked by the image writer,
+  `system/flash/image_writer.toit`), so its author can't choose it;
+  images installed trusted keep their installer's id, and the providers
+  serve a sandbox by its image id only if the system checked that id at
+  the install (a header flag set at an untrusted commit). The id has 128
+  bits: two images an author built for it can share one (about 2^64
+  SHA-256 computations) unless the installer compares the whole digest.
+  Enforced and tested (docs/sandbox-policy.md, "Capability services"),
+  not part of the theorem.
 * **Resource bounds.** Heap quota, mailbox and message quotas, timers,
   one process per group, 2 s of uninterrupted run time, the sandbox heap
   floor on the ESP32 (docs/sandbox-policy.md). Enforced and tested; not
@@ -2205,9 +2230,29 @@ What they amount to (verified/core/TRUSTED.md section 0 and 6):
   (`loader::Recorded::untrusted`): the bytes after the allocation header
   are the bytes `image::verify_image` accepted, under this epoch, with
   the policy table the context passes (binding: the verdict bit and its
-  epoch in the header, the checksum over the bytes, flash written only by
-  the install path, the install size equal to the header's size; hosts
-  verify at launch); for trusted programs `Recorded::trusted_program`
+  epoch in the header, or, after a firmware update, a record of this
+  epoch and of the header's checksum in the kept certificate block's
+  verdict log, written by `PRIMITIVE(spawn)` only after this firmware
+  verified the program again and only if the registry's flash was not
+  written during that verification, or the RAM verdict cache's entry for
+  the boot (the same rule, a failed write of the record allowed for),
+  bound to the image's bytes and cleared by every flash write that
+  overlaps the allocation; the decision code (`FlashAllocation::
+  kept_certificate_block_size`, `program_reverified`,
+  `record_reverification`, `reverification`, `keep_reverification`) is
+  model-checked for logs of up to three slots, two for keeping a verdict
+  (verified/cxx/harness/verdict_log.cc: a log is granted
+  only if it is erased and inside the block, records go only into it, a
+  start without verification takes only a whole record of this epoch
+  and image or the cache's entry, a record cut short matches nothing
+  else) under three stated conditions: every firmware that can run the
+  registry counts the log's pages in the image's allocation (C1), no
+  installer sets the log's flag bit (C3; images installed by firmware of
+  d5a355134..4ba75b7be are excepted, D4), and the registry's flash is not
+  encrypted (D2); the checksum over the bytes (the log is outside them),
+  the program's bytes written only by the install path, the install
+  size equal to the header's size; hosts verify at launch); for trusted
+  programs `Recorded::trusted_program`
   (the compiler); (2) the derivation of the image memory: one byte slice
   per side (`vmverify::ffi::image`, `core::ffi::image_slice`), the typed
   views `image::cast_*` (an aligned in-bounds part of the slice is the
@@ -2824,7 +2869,10 @@ the effort. Sizes: small (hours to a day), days, weeks.
 * Whether to accept the new verification epoch of item 4 (branch
   prims/trust-round changes the spec crate and `view.rs`, both epoch
   inputs; item 3 took one on 2026-11-26, approved; every installed
-  untrusted container must be reinstalled).
+  untrusted container then had to be reinstalled; since 2026-12-26/29 one
+  whose certificate block was kept at install (installed by a firmware
+  from d5a355134 on) is verified again at its first start and the verdict
+  recorded, verified/spec/format/18-shipped-certificate.md step 5).
 * Whether to make the verified core the device default (item 2; the
   format-1 untrusted path of item 1 is removed), and whether a host build
   that finds no cargo should fail instead of building without the core

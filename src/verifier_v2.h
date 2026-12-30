@@ -124,7 +124,7 @@ class V2Verifier {
   // install-time verdict of the current verification epoch
   // (FlashAllocation::program_verified), as accepted with the untrusted
   // rules (the verdict, its epoch and the bytes are bound by the
-  // allocation's checksum). Also for the host's verdict cache
+  // allocation's checksum). Also for the verdict cache
   // (FlashRegistry::is_verified).
   static void accept_recorded(const V2MethodTable* table);
 

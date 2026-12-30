@@ -112,8 +112,10 @@ fn x_fnv_word(h: u32, x: u64) -> (r: u32) {
 /// The identity of a primitive table (the verifier's `prim_arity`, a
 /// policy's allowed primitives): 32-bit FNV-1a over `(module, index, arity)`
 /// for every allowed primitive (`arity < X_PRIM_ABSENT`). Denied and absent
-/// entries are omitted so adding or reorganizing privileged/denied VM
-/// primitives never invalidates shipped untrusted certificates. Recorded in
+/// entries are left out: changing them keeps the id as long as no allowed
+/// primitive moves (a module or a primitive inserted before an allowed one
+/// changes it; verified/spec/format/18-shipped-certificate.md says what the
+/// id binds and what it does not). Recorded in
 /// the header of the certificates made for the table; the checker rejects a
 /// certificate made for another policy's allowed set up front
 /// (`HEADER_POLICY`). Not part of the soundness argument: the table the

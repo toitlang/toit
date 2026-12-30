@@ -71,13 +71,55 @@ class FlashRegistry {
   }
 
   // Verdict cache for untrusted launches (images without the untrusted flag
-  // started untrusted, or untrusted images lazily re-verified against their
-  // retained TCB1 certificate after a firmware epoch update): whether the
-  // structural verifier accepted the program of [allocation] with the
-  // untrusted rules since its memory was last written or erased. Active on
-  // all platforms (write_chunk and erase_chunk clear overlapping entries).
+  // started untrusted, and untrusted images verified again with their kept
+  // certificate after a firmware update changed the verification epoch):
+  // whether the verifier accepted the program of [allocation] with the
+  // untrusted rules since its memory was last written or erased. In RAM, so
+  // for this boot only; on every platform.
+  //
+  // An entry is the allocation's range (offset, size()) and the checksum
+  // of the bytes the verdict is about (FlashAllocation::verdict_checksum:
+  // header and program). Every path that writes or erases the registry's
+  // flash clears the entries that overlap what it writes: write_chunk and erase_chunk
+  // (install, uninstall, the registry's region primitives), erase_flash_registry,
+  // and the ESP32's partition-region primitives, which write any partition by
+  // its flash address (clear_verified_flash_range). The checksum is defense in
+  // depth: another header or program at the same place (another image)
+  // misses the entry even if a write went past the clearing (up to CRC32
+  // collisions, which the writer of the bytes could choose: the clearing is
+  // the protection).
+  //
+  // A verdict is computed on the flash bytes while another process may write
+  // them (the partition-region primitives run in the client's process): take
+  // [generation] (verified_generation()) before verifying and pass it to
+  // set_verified, which records nothing if a write or erase cleared entries
+  // since.
   static bool is_verified(const FlashAllocation* allocation);
-  static void set_verified(const FlashAllocation* allocation);
+  static uword verified_generation();
+  // Returns whether the entry was recorded.
+  static bool set_verified(const FlashAllocation* allocation, uword generation);
+
+  // The cache's rejecting entries: a re-verification after a firmware
+  // update (FlashAllocation::keep_reverification) that the verifier
+  // rejected, so that later start attempts in this boot do not verify the
+  // program again. Cleared like the accepting entries; an allocation has
+  // one entry at most.
+  static bool is_rejected(const FlashAllocation* allocation);
+  static bool set_rejected(const FlashAllocation* allocation, uword generation);
+
+#ifdef TOIT_POSIX
+  // Tests only: the next [count] calls of write_chunk clear the verdict
+  // cache's entries as always, then fail without writing (as a flash error
+  // does on a device).
+  static void fail_writes_for_testing(int count);
+#endif
+
+  // Clears the verdict cache's entries that overlap [address, address + size)
+  // in the flash chip's address space, for writes that do not go through
+  // write_chunk or erase_chunk (the ESP32's partition-region primitives).
+  // Call it before and after such a write. Does nothing where no such path
+  // exists.
+  static void clear_verified_flash_range(uword address, uword size);
 
  private:
   static void clear_verified(word offset, word size);

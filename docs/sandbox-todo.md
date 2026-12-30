@@ -280,6 +280,101 @@ verification-epoch bump or slow-tier ESBMC re-runs.
   - **Verified:** `check.sh --only verus,verus32,epoch,epoch-self-test` and
     64-bit/32-bit `install-verdict-test.toit`, `verdict-epoch-test.toit`,
     `verdict-epoch-test.cc`, and `verification-epoch-gate` all **PASSED**.
+  - **Correction (2026-12-29, branch `fix/epoch-raw-bytes`, after the
+    independent review `review-2026-12-26-commits/ota`, finding 4):** item 2
+    was unsound and is reverted. The regular expressions are not a lexer:
+    13 pairs of edits that mean different things (code after a `"//"`
+    string literal, code between string literals that contain `/*` and
+    `*/`, a `//` comment ending in a backslash, newlines that end a
+    `#define` or `#endif`, whitespace inside string and character literals,
+    `#` inside TOML strings) got the same epoch, so a change of the
+    verified sources could ship under an unchanged epoch. The epoch hashes
+    the raw bytes of every input again (as at b94da5f3e; the input list is
+    unchanged), so any edit, also of a comment, gives a new epoch; the 13
+    pairs and the review's three controls are permanent cases of
+    `verified/tools/verification-epoch-self-test.cmake`. A new epoch no
+    longer costs a reinstall for images that kept their certificate
+    (item 3). The recorded epoch went from 7655c51e to 1ce4adbe.
+  - **Correction (2026-12-29, same branch, review finding 5):** the verdict
+    cache of item 3 was keyed by `(offset, size)`, not `(offset, image_crc)`
+    (no `image_crc` exists). Its soundness rests on every flash write
+    clearing the entries it overlaps; the ESP32's partition-region
+    primitives (`region_write`/`region_erase` on a partition found by
+    `partition_find`, which may be the registry's own) wrote with
+    `esp_flash_write` and did not. Now they clear the overlapping entries
+    before and after the write (`FlashRegistry::clear_verified_flash_range`),
+    an entry is also bound to the allocation's header checksum, and a
+    verdict computed while the flash was written is not recorded
+    (`FlashRegistry::verified_generation`);
+    `tests/ctest/verdict-cache-test.cc` swaps an image at the same offset
+    and size past the write paths (the old key accepted it).
+  - **Correction (2026-12-29, same branch, review finding 5):** "permanently
+    bricking" overstated the old state (those containers were refused until
+    they were reinstalled), and item 3 did not record the new verdict: after
+    a firmware update every boot verified every untrusted container again,
+    forever (4.0-5.0 s per 55-63 KB image on a classic ESP32,
+    docs/format2-migration.md "Install time"). Now the verdict is written
+    back: the kept certificate block ends in a verdict log (the toolchain
+    pads the block with erased bytes, at least 64 bytes from the first
+    16-byte boundary after the certificate; the VM gives an image the log,
+    `FLAGS_PROGRAM_VERDICT_LOG_MASK`, only if it finds it erased at commit),
+    and the first start after the update writes one 16-byte record
+    (`epoch ~epoch checksum ~checksum`) into it; later starts and boots
+    take the record (`FlashAllocation::program_reverified`,
+    `record_reverification`). A record cut short is never a record, so a
+    torn write costs one more verification. Images installed from
+    d5a355134 up to this change have no log and are still verified at
+    every boot. Tests: `tests/ctest/verdict-log-test.cc`,
+    `tests/sandbox/verdict-epoch-test.toit`, `install-verdict-test.toit`.
+  - **Correction (2026-12-29, same branch, review question 2):** item 1's
+    "adding denied primitives preserves `policy_id`" holds only where no
+    allowed primitive moves: a module or primitive inserted before an
+    allowed one (also a denied one) changes the id, and so does any new
+    allowed primitive (also one that a module allowed as a whole, such as
+    `math`, gets later). The id is not a soundness binding (the checker
+    always uses the running firmware's table); a changed id makes the kept
+    certificates fail `HEADER_POLICY` at re-verification, so those
+    containers need a reinstall. Neither the id nor the epoch sees changes
+    of an allowed primitive's behaviour or of limits outside
+    `src/primitive_policy.*` and `src/primitive.h`.
+    `verified/spec/format/18-shipped-certificate.md` now says exactly what
+    the id binds; code unchanged.
+  - **Correction (2026-12-29, same branch, round 2 after the review
+    `review-epoch-raw-bytes`):** the corrections above were incomplete in
+    these points.
+    - The log's place: "at least 64 bytes" let the log lie in a page that
+      older firmware does not count, and the block one page longer than
+      firmware since d5a355134 keeps it; a rollback could give those bytes
+      to another image (review C1). Now the log lies inside `8 + length`
+      bytes rounded up to a page (what every firmware since d5a355134
+      counts) and needs one free 16-byte slot; the invariant and where it
+      is enforced, also for firmware before d5a355134: format note 18,
+      "The verdict log's bytes". Tests: `verdict-log-test.cc`,
+      `verdict-log-attack-test.cc`.
+    - "The VM gives an image the log only if it finds it erased" needed a
+      second condition: the firmware of d5a355134..4ba75b7be stored a
+      client's flags unmasked, so an installer could set the log's flag
+      bit (review C3). The system process now masks a client's flags to
+      bits 0-2 where they enter (`system/containers.toit`); images
+      installed by those firmwares are the accepted residual D4.
+    - The write-back: a verdict computed while the registry's flash was
+      written is kept nowhere (the record included); when the record's
+      write fails, the RAM cache keeps the verdict for the boot, allowing
+      for that write (review C4, C5); a failed re-verification is
+      remembered for the boot, so later start attempts are refused without
+      verifying again (D5).
+    - The verdict cache's checksum is the image's bytes', not the header
+      checksum (which covers only the header for an image without the
+      verdict bit; c22ffb8a1); the clearing on every write stays the
+      protection.
+    - The commit paths and the start (`src/resources/image.cc`,
+      `src/primitive_flash_registry.cc`, `src/primitive_programs_registry.cc`)
+      are inputs of the verification epoch (review C7).
+    - The decision code is model-checked (review C2: ESBMC,
+      `verified/cxx/harness/verdict_log.cc`, families `verdict-log-*`)
+      under the stated conditions C1, C3 and an unencrypted registry (D2:
+      flash encryption is off in the shipped sdkconfig; with it on the log
+      would not work, format note 18).
 
 - [x] **T2.4 — Sender-attributed outbound mailbox quotas**
   - **Problem:** `restricted_count_` and `restricted_bytes_` (`src/process.cc`)

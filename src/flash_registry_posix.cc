@@ -142,8 +142,18 @@ int FlashRegistry::erase_chunk(word offset, word size) {
   return size;
 }
 
+static int write_failures_for_testing = 0;
+
+void FlashRegistry::fail_writes_for_testing(int count) {
+  write_failures_for_testing = count;
+}
+
 bool FlashRegistry::write_chunk(const void* chunk, word offset, word size) {
   clear_verified(offset, size);
+  if (write_failures_for_testing > 0) {
+    write_failures_for_testing--;
+    return false;
+  }
   uint8* destination = region(offset, size);
   const uint8* source = static_cast<const uint8*>(chunk);
   for (word i = 0; i < size; i++) destination[i] &= source[i];

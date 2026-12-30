@@ -71,16 +71,18 @@ build-command -> cli.Command:
 
         A format-2 snapshot's shipped certificate (verified/spec/format/
         18-shipped-certificate.md) is appended after the program and the
-        assets as a trailing block that is not part of the installed
-        allocation (the installer verifies the program with it and may then
-        drop it); --no-certificate leaves it out.
+        assets as a trailing block (the installer verifies the program with
+        it, and keeps it for an untrusted program, so that a firmware update
+        can verify the program again); --no-certificate leaves it out. The
+        block is padded to its page end with erased bytes (0xff): its
+        verdict log.
 
         An image with a certificate (from a snapshot compiled with
         `toit compile --untrusted`), or any image with --untrusted, is built
         to be installed untrusted: its ID is its content ID, the first 16
         bytes of the SHA-256 of the image (the relocatable bytes, with the
-        assets and the certificate) with the 16 bytes of the ID zeroed.
-        The system refuses to install an
+        assets and the certificate block, its erased padding included) with
+        the 16 bytes of the ID zeroed. The system refuses to install an
         untrusted image whose ID is not its content ID, so an untrusted
         image's ID names its bytes. The ID differs between word sizes, so
         each image in the UBJSON output has its own 'id'.
@@ -217,14 +219,31 @@ The marker of the trailing certificate block of an image ("TCB1"): larger
 CERTIFICATE-BLOCK-MARKER ::= 0x3142_4354
 
 /**
+The size of a record of the verdict log (src/flash_allocation.h,
+  VERDICT_RECORD_SIZE).
+*/
+VERDICT-RECORD-SIZE ::= 16
+
+/**
 The trailing certificate block: the marker, the length, the certificate,
-  padded to full flash pages.
+  padded to full flash pages with erased bytes (0xff).
+
+The padding is the block's verdict log (src/flash_allocation.h,
+  FLAGS_PROGRAM_VERDICT_LOG_MASK): its $VERDICT-RECORD-SIZE-byte slots from
+  the first such boundary after the certificate to the end of the last
+  page, where a device records that a later firmware verified the program
+  again. The log never adds a page (a firmware that counts fewer pages could
+  give them to another image): a certificate that ends in the last 15 bytes
+  of a page leaves no slot, and the image gets no log. The device takes the
+  log only if every byte of it is erased when the image is installed.
 */
 certificate-block certificate/ByteArray -> ByteArray:
-  header := ByteArray 8
-  LITTLE-ENDIAN.put-uint32 header 0 CERTIFICATE-BLOCK-MARKER
-  LITTLE-ENDIAN.put-uint32 header 4 certificate.size
-  return pad (header + certificate) 4096
+  size := (8 + certificate.size + 4095) & -4096
+  block := ByteArray size --initial=0xff
+  LITTLE-ENDIAN.put-uint32 block 0 CERTIFICATE-BLOCK-MARKER
+  LITTLE-ENDIAN.put-uint32 block 4 certificate.size
+  block.replace 8 certificate
+  return block
 
 /** Writes  in the relocatable image format without relocations. */
 write-unrelocated buffer/io.Buffer bytes/ByteArray --word-size/int -> none:

@@ -21,14 +21,23 @@
 # computed it, and a VM takes a verdict only if its own epoch is the same
 # (FlashAllocation::program_verified). After a firmware update to a build
 # with another epoch, an installed untrusted image is treated as one without
-# a verdict: it is refused (VERIFICATION_FAILED) until it is reinstalled.
+# a verdict of this firmware. If it was installed with its certificate by a
+# firmware that keeps the certificate in flash (FLAGS_PROGRAM_HAS_CERTIFICATE_MASK),
+# the new firmware verifies it again, with its own checks, when it is next
+# started (PRIMITIVE(spawn), src/primitive_programs_registry.cc), and records
+# that verdict with its epoch in the certificate block's verdict log
+# (FlashAllocation::record_reverification); otherwise it is refused
+# (VERIFICATION_FAILED) until it is reinstalled.
 #
 # The epoch is computed from the sources, so it cannot be forgotten: it is
 # the first 32 bits of SHA-256 over the manual component below and the
-# semantic SHA-256 of every input file (comments and whitespace-only diffs
-# stripped, by path). Any semantic change of an input file gives a new epoch,
-# while comment and formatting edits preserve it. The inputs are the sources
-# that define:
+# SHA-256 of the raw bytes of every input file (by path). Any change of an
+# input file, even of a comment or of whitespace, gives a new epoch: the
+# hash does not try to tell which edits change the meaning (a comment and
+# whitespace stripper that is not a full lexer of C++, Rust and TOML misses
+# changes of meaning; see the pairs in
+# verified/tools/verification-epoch-self-test.cmake). The inputs are the
+# sources that define:
 #   - what the verifier accepts and what acceptance means: the spec crate
 #     (the format-2 opcodes, `accepts`, `loaded_ok`, the certificate format
 #     and its check, the image reader v2/image.rs) and the verifier glue
@@ -46,8 +55,13 @@
 #     builtin_classes_error, install_verdict; the method-table decoder) and
 #     the layouts and tables it reads (Program, objects and tags, the
 #     primitive arities, the opcode table), and the binding of the verdict
-#     to the image (src/flash_allocation.*: the checksum, the certificate
-#     block).
+#     to the image (TOIT_VERIFICATION_EPOCH_BINDING below: the checksum, the
+#     certificate block and its verdict log, src/flash_allocation.*; which
+#     bytes are verified and when the header is written, the commit paths
+#     src/resources/image.cc and src/primitive_flash_registry.cc; when a
+#     verdict or a record is taken or a program verified again,
+#     src/primitive_programs_registry.cc; the region's end that bounds the
+#     certificate block and the log, src/flash_registry.h).
 # What it does not cover: a bug in checks that did not change (the epoch says
 # which checks ran, not that they are right); a relevant change in a file
 # that is not an input (bump TOIT_VERIFICATION_EPOCH_MANUAL then, or add the
@@ -57,8 +71,9 @@
 # The gate (verified/check.sh section `epoch`, `cmake -DMODE=check -P
 # verified/verification-epoch.cmake`) fails when the epoch computed from the
 # sources differs from TOIT_VERIFICATION_EPOCH_RECORDED: a change of the
-# epoch, which makes every installed untrusted container need a reinstall
-# after the firmware update, is then visible in the change that causes it.
+# epoch (after the firmware update, every installed untrusted container is
+# verified again if its certificate was kept, else it needs a reinstall) is
+# then visible in the change that causes it.
 # `-DMODE=update` writes the new value; `-DMODE=print` prints the epoch and
 # the inputs.
 #
@@ -72,7 +87,7 @@ set(TOIT_VERIFICATION_EPOCH_MANUAL 1)
 
 # The digest of the inputs at the last review (MODE=update writes it); its
 # first 8 digits are the epoch.
-set(TOIT_VERIFICATION_EPOCH_RECORDED "7655c51e1222fc947ef8024e6e713afe24f75822975e1faf36dad58a042cd424")
+set(TOIT_VERIFICATION_EPOCH_RECORDED "fc3cbeb0fed460f61550f64806f189e227bad2adf7f1445c45547599704b8e34")
 
 # Paths relative to the repository root; a pattern with a '*' is a recursive
 # glob and must match a file, any other path must exist.
@@ -107,6 +122,28 @@ set(TOIT_VERIFICATION_EPOCH_INPUTS
   src/bytecodes.h
   src/flash_allocation.h
   src/flash_allocation.cc
+  src/resources/image.cc
+  src/primitive_flash_registry.cc
+  src/primitive_programs_registry.cc
+  src/flash_registry.h
+)
+
+# The files that bind a verdict to an image: what the install-time check
+# verifies (the program's bytes and size, the certificate), how the verdict
+# is recorded (the header's bit, epoch and checksum, the kept certificate
+# block and its verdict log) and when a firmware takes a verdict or a
+# record instead of verifying (the start of a program), and the end of the
+# registry's region that bounds the certificate block and the scan of its
+# verdict log (FlashRegistry::region_limit, flash_registry.h). Each must be
+# an input: the epoch self-test checks it.
+set(TOIT_VERIFICATION_EPOCH_BINDING
+  src/verifier_v2.cc
+  src/flash_allocation.h
+  src/flash_allocation.cc
+  src/resources/image.cc
+  src/primitive_flash_registry.cc
+  src/primitive_programs_registry.cc
+  src/flash_registry.h
 )
 
 # Inputs left out again (regular expressions on the relative path): the
@@ -128,7 +165,10 @@ set(TOIT_VERIFICATION_EPOCH_EXCLUDES
 #     accessors the decoder and the context code read, tags.h, bytecodes.h,
 #     top.h: the word size, page size and integer types every layout fact is
 #     stated in, entry_points.h: the entry-point table tables_ok checks),
-#     and the verdict's binding to the image (flash_allocation.*).
+#     and the verdict's binding to the image (TOIT_VERIFICATION_EPOCH_BINDING:
+#     flash_allocation.*, the commit paths resources/image.cc and
+#     primitive_flash_registry.cc, the start, primitive_programs_registry.cc,
+#     and the region's end, flash_registry.h).
 #   - the core's other modules (step.rs with run_post, the handlers,
 #     primitive ports, process.rs, readonly.rs): proved against the inputs; they are the
 #     implementation, not what a verdict means, so a change that keeps the
@@ -197,11 +237,10 @@ set(TOIT_VERIFICATION_EPOCH_REVIEWED
   src/interpreter.h
   src/method_entries.h
   src/verifier.h
-  # Image storage: the registry that finds an allocation (the verdict's
-  # binding to the image is flash_allocation.*), the VM's program memory and
-  # the host-side snapshot reader (installed images are not snapshots; their
-  # program heap is checked by image_layout_error and x_loaded_ok).
-  src/flash_registry.h
+  # Image storage: the VM's program memory and the host-side snapshot reader
+  # (installed images are not snapshots; their program heap is checked by
+  # image_layout_error and x_loaded_ok). The registry's header, which bounds
+  # the certificate block, is an input (TOIT_VERIFICATION_EPOCH_BINDING).
   src/program_heap.h
   src/program_memory.h
   src/snapshot.h
@@ -212,6 +251,20 @@ set(TOIT_VERIFICATION_EPOCH_REVIEWED
 # include closure of the C++ inputs); sets [out_problems] to a list of
 # problems: a header that is neither an input nor reviewed, a reviewed one
 # that is no longer in the closure (stale), a reviewed one that is an input.
+# The binding check: sets [out_problems] to the files of
+# TOIT_VERIFICATION_EPOCH_BINDING that are not among [inputs] (the input
+# files, relative paths).
+function(toit_verification_epoch_binding inputs out_problems)
+  set(problems)
+  foreach(path ${TOIT_VERIFICATION_EPOCH_BINDING})
+    list(FIND inputs "${path}" found)
+    if (found EQUAL -1)
+      list(APPEND problems "not an input: ${path}")
+    endif()
+  endforeach()
+  set(${out_problems} "${problems}" PARENT_SCOPE)
+endfunction()
+
 function(toit_verification_epoch_coverage closure inputs out_problems)
   set(problems)
   foreach(path ${closure})
@@ -265,15 +318,7 @@ function(toit_verification_epoch root out_epoch out_digest out_files)
   list(SORT files)
   set(text "toit verification epoch\nmanual ${TOIT_VERIFICATION_EPOCH_MANUAL}\n")
   foreach(file ${files})
-    file(READ "${root}/${file}" content)
-    if (file MATCHES "\\.toml$")
-      string(REGEX REPLACE "#[^\r\n]*" " " normalized "${content}")
-    else()
-      string(REGEX REPLACE "(/\\*([^*]|\\*+[^*/])*\\*+/|//[^\r\n]*)" " " normalized "${content}")
-    endif()
-    string(REGEX REPLACE "[ \t\r\n]+" " " normalized "${normalized}")
-    string(STRIP "${normalized}" normalized)
-    string(SHA256 hash "${normalized}")
+    file(SHA256 "${root}/${file}" hash)
     string(APPEND text "${hash}  ${file}\n")
   endforeach()
   string(SHA256 digest "${text}")
@@ -303,8 +348,9 @@ if (CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
       string(SUBSTRING "${TOIT_VERIFICATION_EPOCH_RECORDED}" 0 8 recorded)
       message("verification epoch: ${recorded} recorded, ${epoch} computed: an input of the "
               "install-time checks changed (verified/verification-epoch.cmake lists them). Untrusted "
-              "containers installed by a firmware with the old epoch are refused after an update to "
-              "this one until they are reinstalled. If that is intended, record the new epoch with "
+              "containers installed by a firmware with the old epoch are verified again after an update "
+              "to this one (if their certificate was kept) or refused until they are reinstalled. If that "
+              "is intended, record the new epoch with "
               "'cmake -DMODE=update -P verified/verification-epoch.cmake', and bump "
               "TOIT_VERIFICATION_EPOCH_MANUAL if a change outside the inputs needs it.")
       message(FATAL_ERROR "verification epoch changed")
