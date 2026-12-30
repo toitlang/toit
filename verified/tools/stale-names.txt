@@ -554,3 +554,7 @@ heap-quota-rust-trusted-limit
 # Removed by gc/scavenger-fixes (248e6cfd8): the Kconfig string that nothing
 # read since 2026-12-26 (its CONFIG_ form is listed above).
 TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV
+# Removed by fix/mailbox-step-split (e2fa3eb0d, round 5): the one inductive-
+# step job, now mailbox-quota-step-append, -notify and -remove. Listed with
+# `=`: the name is the start of the three live names.
+=mailbox-quota-step
