@@ -250,7 +250,7 @@ class SnapshotBundle:
     program-snapshot.parse
 
   decode -> Program:
-    if not source-map: throw "No source map"
+    if not source-map: throw "The snapshot has no source map. It was compiled with '--strip'."
     if not program-snapshot: return Program.from-source-map source-map
     return Program this
 
