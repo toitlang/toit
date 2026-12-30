@@ -17,6 +17,7 @@
 
 #ifdef TOIT_ESP32
 
+#include <driver/gpio.h>
 #include <driver/ledc.h>
 #include <esp_clk_tree.h>
 
@@ -87,19 +88,25 @@ class PwmResource : public Resource {
   // Whether this channel reserved its pin and must release it.
   bool owns_pin() const { return owns_pin_; }
 
+  // Whether the PWM is stopped, with a high output. See 'hold_high'.
+  bool is_held_high() const { return is_held_high_; }
+  void set_held_high(bool value) { is_held_high_ = value; }
+
  private:
   ledc_channel_t channel_;
   gpio_num_t num_;
   bool owns_pin_;
+  bool is_held_high_ = false;
 };
 
 class PwmResourceGroup : public ResourceGroup {
  public:
   TAG(PwmResourceGroup);
-  PwmResourceGroup(Process* process, ledc_timer_t timer, uint32 max_value)
+  PwmResourceGroup(Process* process, ledc_timer_t timer, uint32 max_value, int max_frequency)
      : ResourceGroup(process)
      , timer_(timer)
-     , max_value_(max_value) {}
+     , max_value_(max_value)
+     , max_frequency_(max_frequency) {}
 
   ~PwmResourceGroup() {
     ledc_timer_rst(SPEED_MODE, timer_);
@@ -107,7 +114,9 @@ class PwmResourceGroup : public ResourceGroup {
   }
 
   ledc_timer_t timer() { return timer_; }
+  // The duty value for a duty factor of 1.
   uint32 max_value() { return max_value_; }
+  int max_frequency() { return max_frequency_; }
 
  protected:
   virtual void on_unregister_resource(Resource* r) {
@@ -117,13 +126,12 @@ class PwmResourceGroup : public ResourceGroup {
       // Reset the pin and return it to the shared pool.
       gpio_pool_put(pwm->num());
     } else {
-      gpio_config_t cfg = {
-          .pin_bit_mask = BIT64(pwm->num()),
-          .mode = GPIO_MODE_DISABLE,
-          .pull_up_en = GPIO_PULLUP_DISABLE,
-          .pull_down_en = GPIO_PULLDOWN_DISABLE,
-          .intr_type = GPIO_INTR_DISABLE,
-      };
+      gpio_config_t cfg = {};
+      cfg.pin_bit_mask = BIT64(pwm->num());
+      cfg.mode = GPIO_MODE_DISABLE;
+      cfg.pull_up_en = GPIO_PULLUP_DISABLE;
+      cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+      cfg.intr_type = GPIO_INTR_DISABLE;
       gpio_config(&cfg);
     }
     ledc_channels.put(pwm->channel());
@@ -132,6 +140,7 @@ class PwmResourceGroup : public ResourceGroup {
  private:
   ledc_timer_t timer_;
   uint32 max_value_;
+  int max_frequency_;
 };
 
 MODULE_IMPLEMENTATION(pwm, MODULE_PWM)
@@ -183,7 +192,10 @@ PRIMITIVE(init) {
     return Primitive::os_error(err, process);
   }
 
-  PwmResourceGroup* gpio = _new PwmResourceGroup(process, timer, (1 << resolution_bits) - 1);
+  // A period has 2^bits steps, and the output is constantly high if all of them
+  // are. See 'must_hold_high' for the exception.
+  uint32 max_value = 1 << resolution_bits;
+  PwmResourceGroup* gpio = _new PwmResourceGroup(process, timer, max_value, max_frequency);
   if (!gpio) {
     ledc_timer_rst(SPEED_MODE, timer);
     ledc_timers.put(timer);
@@ -209,6 +221,18 @@ static uint32 compute_duty_factor(PwmResourceGroup* pwm, double factor) {
   return uint32(factor * pwm->max_value());
 }
 
+// With the maximum resolution, a duty value of 2^bits overflows the counter. This
+// affects frequencies up to 1068 Hz on most chips, and up to 76 Hz on the ESP32.
+// The PWM has to be stopped to get a constantly high output.
+static bool must_hold_high(uint32 duty) {
+  return duty >= (1 << SOC_LEDC_TIMER_BIT_WIDTH);
+}
+
+// The next update of the duty value starts the PWM again.
+static esp_err_t hold_high(ledc_channel_t channel) {
+  return ledc_stop(SPEED_MODE, channel, 1);
+}
+
 PRIMITIVE(start) {
   ARGS(PwmResourceGroup, resource_group, int, pin, double, factor);
 
@@ -226,20 +250,25 @@ PRIMITIVE(start) {
   ledc_channel_t channel = ledc_channels.any();
   if (channel == kInvalidLedcChannel) FAIL(ALREADY_IN_USE);
 
+  uint32 duty = compute_duty_factor(resource_group, factor);
+  bool is_held_high = must_hold_high(duty);
+
   ledc_channel_config_t config = {
     .gpio_num = pin_num,
     .speed_mode = SPEED_MODE,
     .channel = channel,
     .intr_type = LEDC_INTR_DISABLE,
     .timer_sel = resource_group->timer(),
-    .duty = compute_duty_factor(resource_group, factor),
+    .duty = is_held_high ? duty - 1 : duty,
     .hpoint = 0,
     .sleep_mode = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD,
     .flags = {
       .output_invert = false,
     },
+    .deconfigure = false,
   };
   esp_err_t err = ledc_channel_config(&config);
+  if (err == ESP_OK && is_held_high) err = hold_high(channel);
   if (err != ESP_OK) {
     ledc_channels.put(channel);
     return Primitive::os_error(err, process);
@@ -251,6 +280,8 @@ PRIMITIVE(start) {
     ledc_channels.put(channel);
     FAIL(MALLOC_FAILED);
   }
+
+  pwm->set_held_high(is_held_high);
 
   // The reservation now belongs to the resource (released in
   // on_unregister_resource).
@@ -266,6 +297,8 @@ PRIMITIVE(start) {
 PRIMITIVE(factor) {
   ARGS(PwmResourceGroup, resource_group, PwmResource, resource);
 
+  if (resource->is_held_high()) return Primitive::allocate_double(1.0, process);
+
   uint32 duty = ledc_get_duty(SPEED_MODE, resource->channel());
   if (duty == LEDC_ERR_DUTY) {
     return Primitive::os_error(LEDC_ERR_DUTY, process);
@@ -278,6 +311,13 @@ PRIMITIVE(set_factor) {
   ARGS(PwmResourceGroup, resource_group, PwmResource, resource, double, factor);
 
   uint32 duty = compute_duty_factor(resource_group, factor);
+  if (must_hold_high(duty)) {
+    esp_err_t err = hold_high(resource->channel());
+    if (err != ESP_OK) return Primitive::os_error(err, process);
+    resource->set_held_high(true);
+    return process->null_object();
+  }
+
   esp_err_t err = ledc_set_duty(SPEED_MODE, resource->channel(), duty);
   if (err != ESP_OK) {
     return Primitive::os_error(err, process);
@@ -287,6 +327,7 @@ PRIMITIVE(set_factor) {
   if (err != ESP_OK) {
     return Primitive::os_error(err, process);
   }
+  resource->set_held_high(false);
 
   return process->null_object();
 }
@@ -303,7 +344,7 @@ PRIMITIVE(frequency) {
 PRIMITIVE(set_frequency) {
   ARGS(PwmResourceGroup, resource_group, int, frequency);
 
-  if (frequency <= 0 || frequency > resource_group->max_value()) FAIL(OUT_OF_BOUNDS);
+  if (frequency <= 0 || frequency > resource_group->max_frequency()) FAIL(OUT_OF_BOUNDS);
 
   esp_err_t err = ledc_set_freq(SPEED_MODE, resource_group->timer(), static_cast<uint32>(frequency));
   if (err != ESP_OK) {

@@ -21,7 +21,7 @@
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
-#include "soc/uart_periph.h"
+#include "hal/uart_periph.h"
 #include "esp_log.h"
 #include "esp_rom_gpio.h"
 #include "esp_timer.h"
@@ -265,6 +265,24 @@ uint32 UartResourceGroup::on_event(Resource* r, word data, uint32 state) {
 
 MODULE_IMPLEMENTATION(uart, MODULE_UART)
 
+// Calls `uart_driver_install`, but reports a lack of memory as such.
+// The driver returns `ESP_FAIL` for failed allocations and for invalid arguments. Our
+// arguments are always valid.
+static esp_err_t install_driver(uart_port_t port,
+                                int rx_buffer_size,
+                                int tx_buffer_size,
+                                int queue_size,
+                                QueueHandle_t* queue,
+                                int interrupt_flags) {
+  esp_err_t err = uart_driver_install(port,
+                                      rx_buffer_size,
+                                      tx_buffer_size,
+                                      queue_size,
+                                      queue,
+                                      interrupt_flags);
+  return err == ESP_FAIL ? ESP_ERR_NO_MEM : err;
+}
+
 #ifdef CONFIG_ESP_CONSOLE_UART
 static int console_uart_users = 0;
 static QueueHandle_t console_uart_queue = null;
@@ -293,12 +311,12 @@ esp_err_t console_uart_acquire(int rx_buffer_size, int tx_buffer_size, QueueHand
     .result = ESP_FAIL,
   };
   SystemEventSource::instance()->run([&args]() -> void {
-    args.result = uart_driver_install(args.port,
-                                      args.rx_buffer_size,
-                                      args.tx_buffer_size,
-                                      UART_QUEUE_SIZE,
-                                      &console_uart_queue,
-                                      ESP_INTR_FLAG_SHARED | ESP_INTR_FLAG_LEVEL2 | ESP_INTR_FLAG_LEVEL1);
+    args.result = install_driver(args.port,
+                                 args.rx_buffer_size,
+                                 args.tx_buffer_size,
+                                 UART_QUEUE_SIZE,
+                                 &console_uart_queue,
+                                 ESP_INTR_FLAG_SHARED | ESP_INTR_FLAG_LEVEL2 | ESP_INTR_FLAG_LEVEL1);
   });
   if (args.result != ESP_OK) return args.result;
 
@@ -347,10 +365,10 @@ PRIMITIVE(init) {
 
 static uart_port_t determine_preferred_port(int tx, int rx, int rts, int cts) {
   for (int uart = UART_NUM_0; uart < SOC_UART_HP_NUM; uart++) {
-    if ((tx == -1 || tx == uart_periph_signal[uart].pins[SOC_UART_TX_PIN_IDX].default_gpio) &&
-        (rx == -1 || rx == uart_periph_signal[uart].pins[SOC_UART_RX_PIN_IDX].default_gpio) &&
-        (rts == -1 || rts == uart_periph_signal[uart].pins[SOC_UART_RTS_PIN_IDX].default_gpio) &&
-        (cts == -1 || cts == uart_periph_signal[uart].pins[SOC_UART_CTS_PIN_IDX].default_gpio)) {
+    if ((tx == -1 || tx == uart_periph_signal[uart].pins[SOC_UART_PERIPH_SIGNAL_TX].default_gpio) &&
+        (rx == -1 || rx == uart_periph_signal[uart].pins[SOC_UART_PERIPH_SIGNAL_RX].default_gpio) &&
+        (rts == -1 || rts == uart_periph_signal[uart].pins[SOC_UART_PERIPH_SIGNAL_RTS].default_gpio) &&
+        (cts == -1 || cts == uart_periph_signal[uart].pins[SOC_UART_PERIPH_SIGNAL_CTS].default_gpio)) {
       return static_cast<uart_port_t>(uart);
     }
   }
@@ -517,12 +535,12 @@ PRIMITIVE(create) {
   // Install the ISR on the SystemEventSource's main thread that runs on core 0,
   // to allocate the interrupts on core 0.
   SystemEventSource::instance()->run([&]() -> void {
-    err = uart_driver_install(args.port,
-                              args.rx_buffer_size,
-                              args.tx_buffer_size,
-                              args.queue_size,
-                              args.queue,
-                              args.interrupt_flags);
+    err = install_driver(args.port,
+                         args.rx_buffer_size,
+                         args.tx_buffer_size,
+                         args.queue_size,
+                         args.queue,
+                         args.interrupt_flags);
   });
   if (err != ESP_OK) return Primitive::os_error(err, process);
   Defer uninstall_driver { [&] { if (!handed_to_resource) uart_driver_delete(port); } };
@@ -552,6 +570,7 @@ PRIMITIVE(create) {
     .flow_ctrl = hw_flowcontrol,
     // Unused if flow_ctrl is disabled, but 122 seems to be a common default, otherwise.
     .rx_flow_ctrl_thresh = 122,
+    .rx_glitch_filt_thresh = 0,
     .source_clk = UART_SCLK_DEFAULT,
     .flags = {
       .allow_pd = 0,

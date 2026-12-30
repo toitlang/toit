@@ -46,6 +46,30 @@ A storage bucket is a key-value mapping that resides outside the
 Buckets are referred to via a schema and a path. The scheme
   indicates the volatility and storage medium of the bucket
   and the path allows separating buckets.
+
+# Full storage area on the ESP32
+On the ESP32, all flash buckets of all containers share the "nvs"
+  partition with ESP-IDF, which also keeps data there, for example the
+  keys of bonded Bluetooth devices. The partition has 64 KB by default.
+
+If there is no space for a new value, then storing it throws
+  `ESP_ERR_NVS_NOT_ENOUGH_SPACE`. Values that aren't needed anymore can
+  be removed with $remove.
+
+If the partition doesn't have a single free page left, then it can't be
+  opened anymore. Every access to a flash bucket, and also opening the
+  Wi-Fi, then throws `ESP_ERR_NVS_NO_FREE_PAGES`. This can happen if a
+  firmware with a different partition table was installed. The system never erases
+  the partition on its own, as that deletes the data of all containers. To
+  start over with an empty partition, erase it with a cable and esptool:
+```
+esptool erase-region 0x350000 0x10000
+```
+The numbers are the offset and the size of the "nvs" partition in the
+  partition table. The offset above is the default for the ESP32, ESP32-S2,
+  ESP32-S3 and ESP32-P4. It is 0x370000 for the ESP32-C3, and 0x3b0000 for the
+  ESP32-C6. If the firmware uses its own partition table, then the
+  offset is different, and this command would erase something else.
 */
 class Bucket extends ServiceResourceProxy:
   static SCHEME-FLASH ::= "flash"
@@ -183,6 +207,10 @@ class Region extends ServiceResourceProxy:
   // store the mask to speed up erase operations slightly.
   erase-granularity-mask_/int
 
+  static ERASE-STEP_ ::= 64 * 1024
+  // The position of the region relative to a multiple of the step size.
+  erase-start_/int
+
   constructor.internal_ client/StorageServiceClient reply/List --.scheme --.path:
     // Once we've gotten a reply from the storage service,
     // we should make sure to construct a proxy and close
@@ -192,6 +220,8 @@ class Region extends ServiceResourceProxy:
     size = reply[2]
     erase-granularity := 1 << reply[3]
     erase-granularity-mask_ = erase-granularity - 1
+    // On the host the offset of a partition isn't aligned.
+    erase-start_ = offset & (ERASE-STEP_ - erase-granularity)
     mode_ = reply[4]
     super client handle
     try:
@@ -405,7 +435,15 @@ class Region extends ServiceResourceProxy:
     if not resource_: throw "ALREADY_CLOSED"
     if from & erase-granularity-mask_ != 0: throw "Bad Argument"
     if to & erase-granularity-mask_ != 0: throw "Bad Argument"
-    flash-region-erase_ resource_ from (to - from)
+    if not 0 <= from < to <= size: throw "OUT_OF_BOUNDS"
+    // Erase in steps. Erasing a large region can take longer than the VM lets a
+    // single primitive run before it assumes a dead-lock and restarts. The steps
+    // end at multiples of the step size, so the flash can erase whole blocks.
+    while from < to:
+      step := ERASE-STEP_ - ((erase-start_ + from) & (ERASE-STEP_ - 1))
+      end := min to (from + step)
+      flash-region-erase_ resource_ from (end - from)
+      from = end
 
   close -> none:
     if resource_:

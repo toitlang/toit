@@ -26,6 +26,7 @@
 #include "../../src/primitive.h"
 #include "../../src/process.h"
 #include "../../src/process_group.h"
+#include "../../src/scheduler.h"
 #include "../../src/snapshot.h"
 #include "../../src/vm.h"
 
@@ -46,7 +47,11 @@ static void os_error_in_new_process(Program* program, ProcessGroup* group) {
   InitialMemoryManager manager;
   if (!manager.allocate()) FATAL("no memory");
   manager.global_variables = program->global_variables.copy();
-  Process* process = _new Process(program, group, null, &manager);
+  Process* process;
+  {
+    Locker locker(VM::current()->scheduler()->mutex());
+    process = _new Process(program, group, null, &manager);
+  }
   Object* result = Primitive::os_error(EINVAL, process, "test the message");
   EXPECT(Primitive::is_error(result));
   Object* value = Primitive::unmark_from_error(program, result);
@@ -54,7 +59,10 @@ static void os_error_in_new_process(Program* program, ProcessGroup* group) {
   if (is_string(value)) {
     EXPECT(strncmp(String::cast(value)->as_cstr(), "Failed to test the message: ", 28) == 0);
   }
-  group->remove(process);
+  {
+    Locker locker(VM::current()->scheduler()->mutex());
+    group->remove(process);
+  }
   delete process;
 }
 

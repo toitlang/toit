@@ -27,6 +27,7 @@
 #include "../../src/primitive.h"
 #include "../../src/process.h"
 #include "../../src/process_group.h"
+#include "../../src/scheduler.h"
 #include "../../src/snapshot.h"
 #include "../../src/vm.h"
 
@@ -114,6 +115,7 @@ static void test_external(Process* process) {
   // Takes over the memory.
   String* s = process->object_heap()->allocate_external_string(length, memory, true);
   if (s == null) FATAL("allocation failed");
+  process->register_external_allocation(length + 1);
   for (int lead : { 0xf0, 0xff }) {
     memory[length - 1] = lead;
     EXPECT(string_at(process, s, length - 1) == process->null_object());
@@ -125,12 +127,19 @@ static void run(Program* program) {
   InitialMemoryManager manager;
   if (!manager.allocate()) FATAL("no memory");
   manager.global_variables = program->global_variables.copy();
-  Process* process = _new Process(program, group, null, &manager);
+  Process* process;
+  {
+    Locker locker(VM::current()->scheduler()->mutex());
+    process = _new Process(program, group, null, &manager);
+  }
   test_valid(process);
   for (word length = 1; length <= 9; length++) test_truncated(process, length);
   test_truncated_inside(process);
   test_external(process);
-  group->remove(process);
+  {
+    Locker locker(VM::current()->scheduler()->mutex());
+    group->remove(process);
+  }
   delete process;
   delete group;
 }

@@ -1036,10 +1036,7 @@ PRIMITIVE(write) {
 
   int id = resource->uart_id();
 
-  // Raise the RS485 direction line before the first byte goes out; the
-  // TX-done callback drops it once the shift register drains.
   int de = uart_states[id].de_pad;
-  if (de >= 0) set_de_level(de, 1);
 
   int len = to - from;
   int written;
@@ -1053,6 +1050,12 @@ PRIMITIVE(write) {
     // staged into the SPARE buffer for the completion IRQ to chain
     // gaplessly; only with both buffers occupied does the writer wait
     // for the TX event.
+    //
+    // The RS485 direction line is raised only once the transmitter is known
+    // to be idle. As long as 'tx_busy' is set the line is still high, but the
+    // drain task may lower it at any time, together with clearing the flag.
+    // Raising the line before looking at the flag could thus start a transfer
+    // with the line low, and the data would never reach the bus.
     if (transfer->tx_busy) {
       IrqMaskGuard guard;
       if (transfer->tx_busy && !transfer->tx_waiting_for_empty &&
@@ -1074,6 +1077,7 @@ PRIMITIVE(write) {
       // load — a lost protocol ack stalls the whole test rig. SendPolling
       // is synchronous, drains the FIFO first, and is exercised constantly
       // by the print path; a single byte costs one frame time.
+      if (de >= 0) set_de_level(de, 1);
       int32_t status32 = kDrivers[id]->SendPolling(data.address() + from, 1);
       written = (status32 == ARM_DRIVER_OK) ? 1 : 0;
       // SendPolling drains the physical line before returning. There is no
@@ -1088,6 +1092,7 @@ PRIMITIVE(write) {
       // Wait for an empty FIFO for these transfers. Longer transfers retain
       // the early callback used to chain buffers without a wire gap.
       if (de < 0) tx_trigger_boost(id, chunk > 16);
+      if (de >= 0) set_de_level(de, 1);
       transfer->tx_busy = true;
       int32_t status32 = kDrivers[id]->Send(transfer->tx_bufs[transfer->tx_active], chunk);
       if (status32 != ARM_DRIVER_OK) {

@@ -25,6 +25,15 @@ tests/negative/try-finally-definite-test.toit:78:9: error: Local 'x' must be ini
 tests/negative/try-finally-definite-test.toit:89:9: error: Local 'x' must be initialized before first use
   print x
         ^
+tests/negative/try-finally-definite-test.toit:91:1: error: Method doesn't return a value on all paths
+break-in-returned-value -> int:
+^~~~~~~~~~~~~~~~~~~~~~~
+tests/negative/try-finally-definite-test.toit:104:10: error: Local 'x' must be initialized before first use
+  return x
+         ^
+tests/negative/try-finally-definite-test.toit:108:20: error: Can't assign to final local multiple times
+  defer: if foo: x = 1
+                   ^
 tests/negative/try-finally-definite-test.toit:9:3: error: Field 'x' not initialized on all paths in constructor
   constructor:
   ^~~~~~~~~~~

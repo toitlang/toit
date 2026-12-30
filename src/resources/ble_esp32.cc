@@ -17,6 +17,7 @@
 
 #if defined(TOIT_ESP32) && CONFIG_BT_ENABLED && CONFIG_BT_NIMBLE_ENABLED
 
+#include <atomic>
 #include <limits>
 
 #include "../resource.h"
@@ -269,6 +270,7 @@ class BleResourceGroup : public ResourceGroup {
 };
 
 static BleResource* resource_for_token(void* o);
+static int terminate_connection(uint16 handle);
 
 /// A scope for callbacks from the BLE thread.
 /// Automatically takes the BLE mutex and releases it when the scope is destroyed.
@@ -340,12 +342,16 @@ class BleCallbackResource : public BleResource {
   }
 
  protected:
-  void delete_token() {
-    Locker locker(group()->mutex());
+  void delete_token_locked() {
     if (token_ != kInvalidToken && token_ != kDeletedToken) {
       group()->token_resource_map.remove(token_);
     }
     token_ = kDeletedToken;
+  }
+
+  void delete_token() {
+    Locker locker(group()->mutex());
+    delete_token_locked();
   }
 
  private:
@@ -1099,7 +1105,14 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
     BleCallbackScope scope;
     // If the resource has been deleted ignore the callback.
     BleResource* resource = resource_for_token(arg);
-    if (resource == null) return BLE_ERR_OPERATION_CANCELLED;
+    if (resource == null) {
+      if (event->type == BLE_GAP_EVENT_CONNECT && event->connect.status == 0) {
+        // The device was closed while the connection was being established. Nobody
+        // else could end the connection, and the number of connections is limited.
+        terminate_connection(event->connect.conn_handle);
+      }
+      return BLE_ERR_OPERATION_CANCELLED;
+    }
     static_cast<BleRemoteDeviceResource*>(resource)->_on_event(scope, event);
     return BLE_ERR_SUCCESS;
   }
@@ -1134,7 +1147,7 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
 
   int disconnect() {
     // Just try to disconnect, independently of the state we are currently in.
-    int err = ble_gap_terminate(handle_, BLE_ERR_REM_USER_CONN_TERM);
+    int err = terminate_connection(handle_);
     if (err == BLE_HS_ENOTCONN || (err & 0xFF) == BLE_ERR_CMD_DISALLOWED) {
       // We weren't actually connected.
       switch_to_state(DISCONNECTED);
@@ -1153,8 +1166,20 @@ class BleRemoteDeviceResource : public ServiceContainer<BleRemoteDeviceResource>
   /// Relies on the fact that all children unregister themselves in their destructor.
   /// See 'delete_if_able'.
   void delete_or_mark_for_deletion() override {
-    delete_token();  // From now on, callbacks can't reach this instance.
-    state_ = DELETABLE;
+    {
+      Locker locker(group()->mutex());
+      delete_token_locked();  // From now on, callbacks can't reach this instance.
+      // Without callbacks the state doesn't change anymore. Don't leave a connection or
+      // an attempt to connect behind that nobody can end.
+      // Errors mean that NimBLE is already done with the connection, or that the
+      // callback for it is still coming. See 'on_event' for the latter.
+      if (state_ == CONNECTING) {
+        ble_gap_conn_cancel();
+      } else if (state_ == CONNECTED) {
+        terminate_connection(handle_);
+      }
+      state_ = DELETABLE;
+    }
     // Clears all services that haven't been given to the user yet.
     clear_pending_services();
     delete_if_able();
@@ -1220,6 +1245,8 @@ class BleAdapterResource : public BleResource, public Thread {
     // background thread that uses structures initialize by the init function.
     nimble_port_init();
 
+    for (uint16& entry : terminating_connections_) entry = BLE_HS_CONN_HANDLE_NONE;
+
     // The adapter creation is guaraded by the BLE pool (which only has one entry).
     // We can thus safely set the instance_ field.
     ASSERT(instance_ == null);
@@ -1232,9 +1259,13 @@ class BleAdapterResource : public BleResource, public Thread {
   /// have been deleted as well.
   ~BleAdapterResource() override {
     // This function is called without the BLE lock being taken.
+    // Thus, the NimBLE thread can still handle events while we wait.
+    wait_for_terminated_connections();
 
     ASSERT(central_manager_ == null && peripheral_manager_ == null);
     group()->token_resource_map.compact();
+
+    wait_until_synced();
 
     // The `nimble_port_stop` will potentially post an event on the
     // toit-thread. However, contrary to all other callbacks, it will
@@ -1380,8 +1411,34 @@ class BleAdapterResource : public BleResource, public Thread {
   /// to use a static instance_ variable to deliver the event.
   static void on_sync();
 
+  /// Marks the start of the NimBLE host as finished.
+  /// The adapter may be deleted as soon as this function has been called.
+  void set_synced() {
+    synced_ = true;
+  }
+
   static BleAdapterResource* instance() {
     return instance_;
+  }
+
+  /// Starts to end the given connection. Returns a NimBLE error code.
+  /// The BLE lock must be held.
+  int terminate_connection(uint16 handle) {
+    int err = ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+    if (err != BLE_ERR_SUCCESS) return err;
+    // There are at most as many connections as entries, so one of them is unused.
+    // Scan the whole array first to avoid inserting duplicate handles.
+    uint16* free_slot = null;
+    for (uint16& entry : terminating_connections_) {
+      if (entry == handle) return err;
+      if (!free_slot &&
+          (entry == BLE_HS_CONN_HANDLE_NONE ||
+           ble_gap_conn_find(entry, null) != BLE_ERR_SUCCESS)) {
+        free_slot = &entry;
+      }
+    }
+    if (free_slot) *free_slot = handle;
+    return err;
   }
 
  protected:
@@ -1409,8 +1466,58 @@ class BleAdapterResource : public BleResource, public Thread {
   int nimble_services_count_ = 0;
   /// Whether the peripheral (GATTS) has been started.
   bool started_ = false;
+  /// Whether the NimBLE host has finished its start.
+  /// Set by the NimBLE thread, and read without a lock.
+  std::atomic<bool> synced_{false};
+
+  /// Connections that we have started to end. They might be gone by now.
+  uint16 terminating_connections_[CONFIG_BT_NIMBLE_MAX_CONNECTIONS];
 
   static BleAdapterResource* instance_;
+
+  /// Waits until the NimBLE host has finished its start.
+  /// The host can't be stopped earlier. Before its thread has handled the start event,
+  /// `nimble_port_stop` fails. While the host still talks to the controller,
+  /// `nimble_port_stop` blocks for so long that the scheduler reports a deadlock: a
+  /// host that is stopping drops the answers of the controller.
+  void wait_until_synced() {
+    const int INTERVAL_MS = 10;
+    // Normally the start takes well below a second. After a timeout (2 seconds) of the
+    // controller the host tries again.
+    const int TIMEOUT_MS = 5000;
+    for (int waited_ms = 0; !synced_ && waited_ms < TIMEOUT_MS; waited_ms += INTERVAL_MS) {
+      vTaskDelay(pdMS_TO_TICKS(INTERVAL_MS));
+    }
+  }
+
+  /// Waits until the connections of `terminate_connection` are gone.
+  /// When NimBLE stops, it only waits for connections that it ends itself. For all others it
+  /// would switch off the controller, before that has sent the last writes of the program and
+  /// told the other device that the connection has ended.
+  void wait_for_terminated_connections() {
+    const int INTERVAL_MS = 10;
+    const int TIMEOUT_MS = 2000;  // The same as for the connections that NimBLE ends.
+    int waited_ms = 0;
+    while (waited_ms < TIMEOUT_MS) {
+      bool any_active = false;
+      {
+        Locker locker(group()->mutex());
+        for (uint16& handle : terminating_connections_) {
+          if (handle == BLE_HS_CONN_HANDLE_NONE) continue;
+          if (ble_gap_conn_find(handle, null) != BLE_ERR_SUCCESS) {
+            handle = BLE_HS_CONN_HANDLE_NONE;
+            continue;
+          }
+          // The handle might have been reused for a connection that isn't ending yet.
+          ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+          any_active = true;
+        }
+      }
+      if (!any_active) return;
+      vTaskDelay(pdMS_TO_TICKS(INTERVAL_MS));
+      waited_ms += INTERVAL_MS;
+    }
+  }
 
   void delete_if_able() {
     if (state_ == CLOSED && central_manager_ == null && peripheral_manager_ == null) {
@@ -1422,6 +1529,10 @@ class BleAdapterResource : public BleResource, public Thread {
 // There can be only one active BleAdapterResource. This reference will be
 // active when the adapter exists.
 BleAdapterResource* BleAdapterResource::instance_ = null;
+
+static int terminate_connection(uint16 handle) {
+  return BleAdapterResource::instance()->terminate_connection(handle);
+}
 
 static BleResource* resource_for_token(void* o) {
   auto instance = BleAdapterResource::instance();
@@ -2409,8 +2520,11 @@ void BleAdapterResource::on_sync() {
     FATAL("error setting address; rc=%d", rc)
   }
   if (instance_) {
-    BleCallbackScope scope;
-    instance_->on_sync(scope);
+    {
+      BleCallbackScope scope;
+      instance_->on_sync(scope);
+    }
+    instance_->set_synced();
   }
 }
 
@@ -2701,7 +2815,9 @@ PRIMITIVE(connect) {
 
   err = device->connect(own_addr_type, &addr);
   if (err != BLE_ERR_SUCCESS) {
-    delete device;
+    // Deleting the device takes the lock.
+    Unlocker unlocker(locker);
+    device->delete_or_mark_for_deletion();
     return nimble_stack_error(process, err);
   }
 
@@ -3429,9 +3545,11 @@ PRIMITIVE(notify_characteristics_value) {
     err = ble_gattc_indicate_custom(subscription->conn_handle(), characteristic->handle(), om);
   }
 
-  if (err == BLE_HS_ENOMEM) {
-    // Resource exhaustion.
-    // This typically happens when notifying/indicating too fast without flushing.
+  if (err == BLE_HS_ENOMEM || err == BLE_HS_EALREADY) {
+    // Resource exhaustion, or the client hasn't confirmed the previous indication yet.
+    // The former typically happens when notifying/indicating too fast without flushing.
+    // The latter is a limit of the protocol: there can only be one outstanding
+    // indication per connection, independent of the characteristic.
     // Use the quota-exceeded to signal that the notify should be retried.
     FAIL(QUOTA_EXCEEDED);
   }
