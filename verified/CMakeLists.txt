@@ -131,11 +131,12 @@ if (NOT ${TOIT_IS_EMBEDDED})
   option(TOIT_SANDBOX_RUST_GC_GEN "Link the proved minor collection (hosts; needs TOIT_SANDBOX_RUST_GC)" OFF)
 endif()
 # EXPERIMENTAL, devices only, default off (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT;
-# verified/gc/DEVICE-GEN.md): a measurement build that links the minor,
-# and sweeping collections next to TOIT_SANDBOX_RUST_GC; no device mode selects
-# them since the redesign of 2026-12-26 (Kconfig help).
+# verified/gc/DEVICE-GEN.md): a measurement build that links the minor and
+# sweeping collections next to TOIT_SANDBOX_RUST_GC. No device mode selects
+# them: src/sandbox_gc.cc reads no environment on devices and keeps the proved
+# compacting collection (Kconfig help).
 # Outside the in-force texts' scope: nothing is claimed for this build.
-option(TOIT_SANDBOX_RUST_GC_EXPERIMENT "Devices: link the proved minor, sweeping and evacuating collections (measurement only)" OFF)
+option(TOIT_SANDBOX_RUST_GC_EXPERIMENT "Devices: link the proved minor and sweeping collections, unused (measurement only)" OFF)
 set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED OFF CACHE INTERNAL "")
 

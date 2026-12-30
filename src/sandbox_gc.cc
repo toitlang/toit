@@ -97,7 +97,15 @@ static const char* gc_getenv(const char* name) {
 }
 
 static SandboxGcMode sandbox_gc_mode() {
-#if defined(TOIT_FREERTOS) && !defined(TOIT_SANDBOX_RUST_GC_EXPERIMENT)
+// FreeRTOS devices: the proved compacting collection, also with
+// TOIT_SANDBOX_RUST_GC_EXPERIMENT (which only links the minor and sweeping
+// collections: no device mode selects them; a device reads no environment,
+// so the branch below would give every heap the C++ generational collector).
+// A device mode for minor + sweep needs: a Kconfig-selected mode instead of
+// the environment, the spare-page reservation and the rust_gen_* tables
+// under the embedded RAM budget, device no-panic and size sign-off, and
+// hardware tests.
+#if defined(TOIT_FREERTOS)
 #ifdef CONFIG_TOIT_SANDBOX_RUST_GC_ALL
   return SANDBOX_GC_RUST_INPLACE_ALL;
 #else

@@ -518,15 +518,16 @@ menu "Toit"
             EXPERIMENTAL, for measurements only; never for products. Links
             the proved collector's minor (generational) and sweeping
             collections (verified/gc/GENERATIONAL.md, SWEEP.md); device
-            builds are outside the texts of both. Since the collector's
-            redesign (2026-12-26) nothing selects them on a device: the
-            collection mode is then read from the environment as on hosts
-            (src/sandbox_gc.cc, sandbox_gc_mode), a device reads none, and
-            every heap gets the C++ generational collector, the proved
-            in-place collector of TOIT_SANDBOX_RUST_GC included. Wiring a
-            device mode (a Kconfig choice for the mode and the young
-            space, the spare-page reservation against the sandbox heap
-            floor, measurements) is open. The stages measured before the
+            builds are outside the texts of both. Nothing selects them on a
+            device: the collection mode stays the proved compacting
+            collection of TOIT_SANDBOX_RUST_GC (for every process with
+            TOIT_SANDBOX_RUST_GC_ALL; src/sandbox_gc.cc, sandbox_gc_mode),
+            so this option only adds code. (Before 2026-12-30 it gave every
+            heap the C++ generational collector.) A device mode for the
+            minor and sweeping collections needs a Kconfig-selected mode
+            instead of the environment, the spare-page reservation and the
+            collector's tables under the embedded RAM budget, device
+            no-panic and size sign-off, and hardware tests. The stages measured before the
             redesign (verified/gc/DEVICE-GEN.md) used collections that no
             longer exist.
 

@@ -322,7 +322,8 @@ if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
 endif()
 # EXPERIMENTAL device measurement builds (verified/CMakeLists.txt,
 # TOIT_SANDBOX_RUST_GC_EXPERIMENT; verified/gc/DEVICE-GEN.md): links the minor
-# and sweeping collections; no device mode selects them (Kconfig help).
+# and sweeping collections; no device mode selects them (the compacting
+# collection stays; Kconfig help).
 if (TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED)
   target_compile_definitions(toit_vm PUBLIC TOIT_SANDBOX_RUST_GC_EXPERIMENT)
   # Functions of the collector's C++ glue for IRAM (Kconfig
