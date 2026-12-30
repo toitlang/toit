@@ -1,8 +1,10 @@
 # Trusted base of the verified core
 
-A sentence tagged `[after BRANCH]` (here `[after core/prim-contracts]` or
-`[after gc/scavenger-fixes]`) describes the code without that branch and
-changes when it is merged.
+A sentence tagged `[after core/prim-contracts]` describes the code without
+that branch and changes when it is merged. A sentence tagged
+`[after gc/scavenger-fixes]` was written before that branch was merged; it
+is true for the merged code and changes when the minor collection is proved
+to be a spec collection (docs/sandbox-guarantee.md section 2.8, U2).
 
 Everything the core relies on without proof. The machine-checked list of
 every escape hatch (external_body, uninterp, unsafe, plain-Rust items) is
@@ -72,8 +74,9 @@ so the proof that every verified mutator keeps `rs_held` holds for every
 value `0 <= young_base <= objs.len()`. Nothing pins `young_base` to the
 collector's young boundary: no derivation point of the collector mentions
 the core's ghost fields (`entry::derive_scavenge` in
-`verified/gc/src/entry.rs`, the minor collection's, hands over no heap
-model and no remembered-set clause), so `rs_held` supplies no fact to any
+`verified/gc/src/entry.rs`, the minor collection's, hands over a heap
+model and a remembered-set clause only as placeholders tied to no page
+word or card byte, `entry::scav_heap_model`), so `rs_held` supplies no fact to any
 proof about the minor collection (section 2 below) [after gc/scavenger-fixes]. Public:
 `view::rs_inv`, `Heap::rs_inv_holds` (no code), `Heap::{young_base,
 running, bias, card_byte}`, `Heap::lemma_card_byte` (the link of
@@ -246,8 +249,9 @@ claimed link ("the binding to the C++'s young boundary is T1's") did not
 exist: T1 (`entry::derive_minor` at the time, removed on 2026-12-26)
 stated E7 on the collector's own heap model at the minor collection and
 never mentioned the core's ghost fields; its successor
-`entry::derive_scavenge` states no remembered-set clause at all
-(verified/gc/TRUSTED.md section 11) [after gc/scavenger-fixes]. Making the link real would need a new trusted
+`entry::derive_scavenge` states a remembered-set clause only as a
+placeholder tied to no card byte (`entry::scav_cards_complete`,
+verified/gc/TRUSTED.md section 11) [after gc/scavenger-fixes]. Making the link real would need a new trusted
 claim pinning `young_base` at `Heap::new` and after every call that may GC
 to the C++'s young boundary (in an object order the core's model does not
 have), which nobody proposes. The sentence is now a doc comment of
@@ -263,15 +267,14 @@ the derivation point's trusted text is the old one, unchanged:
 > the distinct GC card bytes covering writable objects, under the
 > published bias for this execution interval.
 
-What the core's invariant contributes to T1's E7 is evidence, not a link:
-every verified store of a reference into an existing object marks the card
-of its header (the mutators keep `rs_inv` for every young boundary).
 What the core's invariant contributed to T1's E7 (until 2026-12-26) was
 evidence, not a link: every verified store of a reference into an existing
 object marks the card of its header (the mutators keep `rs_inv` for every
 young boundary). The minor collection of 2026-12-26 assumes no
-remembered-set invariant at all (verified/gc/TRUSTED.md section 11)
-[after gc/scavenger-fixes].
+remembered-set invariant of the real cards: its placeholder
+`entry::scav_cards_complete` holds for any card bytes
+(`entry::lemma_scav_placeholder_constrains_no_words_or_cards`;
+verified/gc/TRUSTED.md section 11) [after gc/scavenger-fixes].
 Stack copies for frame moves, tail calls, and exception unwinding use a verified word loop. Its contract covers overlapping ranges and preserves every stack word outside the destination.
 
 Every view owns permissions (`vstd::raw_ptr::PointsTo`) for the VM memory

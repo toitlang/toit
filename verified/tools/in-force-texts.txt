@@ -27,5 +27,5 @@ verified/check.sh
 # removed parts.
 verified/gc/README.md
 verified/CMakeLists.txt
-src/CMakeLists.txt pending gc/scavenger-fixes
-toolchains/idf/components/toit/Kconfig pending gc/scavenger-fixes
+src/CMakeLists.txt
+toolchains/idf/components/toit/Kconfig

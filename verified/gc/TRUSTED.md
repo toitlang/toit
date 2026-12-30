@@ -1,8 +1,9 @@
 # Trusted base of the proved collector (verified/gc)
 
-A sentence tagged `[after BRANCH]` (here `[after gc/scavenger-fixes]`)
-describes the code without that branch and
-changes when it is merged (docs/sandbox-guarantee.md section 2.8).
+A sentence tagged `[after gc/scavenger-fixes]` was written before that
+branch was merged; it is true for the merged code and changes when the
+minor collection is proved to be a spec collection (docs/sandbox-guarantee.md
+section 2.8, U2).
 
 Everything the collector's proof relies on without proving it. The
 machine-checked list of escape hatches is the crate's entries (`crate =
@@ -28,7 +29,7 @@ only shrink.
 | The finalizer pass (section 6) | the C++ acts on the verdicts; `weak_keys_maps`; the null object | the node array is what the C++ lists hold; the C++ unlinks, queues and frees as the verdicts say; weak-map keys are maps; `Ctx::null` is the program's null |
 | The tail bound and stack shrinking (section 7) | `tail::tiled` when `Ctx::tail`; `Ctx::smin`; `stack_copy_equiv` | the C++ gives each from-space page's used words and they are tiled by objects and one-word fillers; `smin` only decides how much a stack shrinks (any value is safe); the core reads a shrunk stack as the same state (the existing CONTRACTS.toml assumption) |
 | The VM's entry (section 10) | `entry::derive` (`external_body`, 18 `assume_new`): the crate's first derivation point, for both full collections; `toit_gc_collect_inplace` and, in the hosts' sweeping build, `toit_gc_collect_sweep` (plain Rust forwarders, outside `verus!` for `no_mangle`) | the C++ hands over a heap satisfying `entry::entry_ok`, which is `icollect::collect_ip`'s precondition; what the C++ must do before and after the call (`sandbox_gc_roots`, `sandbox_gc_verdicts`, verified/CONTRACTS.toml; `sandbox_gc_sweep_verdicts` after a sweep, section 12). The compacting collection and the sweep are proved to be spec collections (sections 10 and 12) |
-| The minor entry (section 11) | `entry::derive_scavenge` (`external_body`, 24 `assume_new`), `toit_gc_collect_minor`: the minor collection's derivation point, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts, default off) | the C++ hands over permissions satisfying `entry::entry_scav_ok` (S1-S5): no heap model; the minor collection is proved memory-safe only; what the C++ does with the results is `sandbox_gc_minor_verdicts` (verified/CONTRACTS.toml), known to be false after the fallback from `OutOfOldSpace` (D1, docs/sandbox-guarantee.md section 2.8) [after gc/scavenger-fixes] |
+| The minor entry (section 11) | `entry::derive_scavenge` (`external_body`, 24 `assume_new`), `toit_gc_collect_minor`: the minor collection's derivation point, linked only with CMake TOIT_SANDBOX_RUST_GC_GEN (hosts, default off) | the C++ hands over permissions satisfying `entry::entry_scav_ok` (S1-S5; S6 names placeholders of a heap model tied to no page word, section 11); the minor collection is proved memory-safe only [after gc/scavenger-fixes]; what the C++ does with the results is `sandbox_gc_minor_verdicts` (verified/CONTRACTS.toml): on its fallback (RUST_MINOR_FULL or 0) the heap is unchanged (proved, `entry::collect_minor_derived`), on RUST_MINOR_ABORT the VM stops |
 | Not verified | `nopanic/` (C entry points for size measurements: `unsafe` extern calls, `assume_new` for the ghost arguments), `tests/` | measurement and tests only; nothing in the VM |
 
 What is checked at run time instead of trusted: the from-space table (word
@@ -574,9 +575,9 @@ noted):
   its pages tiled up to their new tops (`freelist::rswept`), but E1 of the
   next collection is assumed again (no derivation point takes it from the
   previous result); that the heap is well formed after a minor collection
-  is not proved, since it is not proved to be a spec collection, and after
-  its fallback from `OutOfOldSpace` it is false (D1,
-  docs/sandbox-guarantee.md section 2.8) [after gc/scavenger-fixes]); `ctab` is `program->class_bits`, `sw` is
+  is not proved, since it is not proved to be a spec collection
+  [after gc/scavenger-fixes]; after its fallback (RUST_MINOR_FULL or 0) the
+  heap is the one handed over (proved, `entry::collect_minor_derived`)); `ctab` is `program->class_bits`, `sw` is
   `Stack::v2_array_word()`, `null` the program's null object, `smin` the
   C++ shrink room (the sweeping entry passes `usize::MAX`
   itself: no stack shrinks), `map_cid`, `list_cid`, `tomb_cid`, `large_cid` the
@@ -731,24 +732,52 @@ split rule and the combined modes with an evacuation) was removed on
 
 | Kind | Items | Statement |
 |---|---|---|
-| The minor entry | `entry::derive_scavenge` (`external_body`, 24 `assume_new`): the crate's second derivation point; `toit_gc_collect_minor` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | `entry::entry_scav_ok`, clauses S1-S5: permissions, table lengths and address bounds; no heap model |
-| After a minor | `sandbox_gc_minor_verdicts` (verified/CONTRACTS.toml) | what the C++ does with the results and on the fallback, and the policy obligation `rust_gen_full_next_`; known to be false after a fallback from `OutOfOldSpace` (D1) [after gc/scavenger-fixes] |
+| The minor entry | `entry::derive_scavenge` (`external_body`, 24 `assume_new`): the crate's second derivation point; `toit_gc_collect_minor` (a plain Rust forwarder, outside `verus!` for `no_mangle`) | `entry::entry_scav_ok`, clauses S1-S5: permissions, table lengths and address bounds; S6: placeholders of a heap model, tied to no page word (below) |
+| After a minor | `sandbox_gc_minor_verdicts` (verified/CONTRACTS.toml) | what the C++ does with the results and on the fallback, and the policy obligation `rust_gen_full_next_`; on its fallback (RUST_MINOR_FULL or 0) the heap is unchanged (proved, `entry::collect_minor_derived`), on RUST_MINOR_ABORT the VM stops |
 
 **What is proved.** `entry::collect_minor` (verified) checks the young
 pages (`space::check_ftab`; on a failure it returns 0 having written
 nothing) and the capacities (`ocap <= MAX_OLD_PAGES`, `nspares <=
 MAX_SPARES`, `no + nspares <= ocap`, `runs_cap <= MAX_FREE_RUNS`; otherwise
-`MINOR_RESULT_FULL` before anything is written), loads the tables, keeps
-of the FreeRuns only those with `page < no`, `len >= MIN_REUSE_WORDS` (8)
-and `off + len <=` the page's used words, dirties the running stack's card
-(`mark_old_card`) and calls `scav_run::scavenge_minor`. Verus proves that
-every read and write stays inside the permissions `derive_scavenge` hands
-over, that every loop terminates and that no arithmetic overflows; the
-nopanic check finds no panic path. `scavenge_minor`'s ensures are shapes
-only (`fp_init`, `op_init`, `old_cards_shape`, the lengths, `old_used <=
-pw - 1`, `runs_ok`, `src_inv`, and on `Done` every old card byte 0);
-`collect_minor` ensures `r == 0 || r == MINOR_RESULT_FULL || (1 <= r &&
-r - 1 <= ocap)` and writes the tables back only on `Done`. It is **not**
+`MINOR_RESULT_FULL` before anything is written), loads the tables and the FreeRuns that pass `entry::load_runs`'s checks:
+page `< no`, at least `MIN_REUSE_WORDS` (8) words, below the page's top, a
+FreeListRegion of exactly the run's length (words `[free_region_word,
+len * W, 0]`), disjoint from the runs loaded before. All of these are
+proved: `load_runs`' ensures state the bounds (`runs_ok`), the three words
+as read (`runs_regions`) and pairwise disjointness. It then calls
+`scav_run::scavenge_minor`. That function first checks the capacity
+(`minor_capacity_ok`: `nspares * pw > 2 * nf * (pw - 1)` and room in the
+page table) and returns `Refused` having changed nothing (proved) when it
+fails; after the check, the allocator cannot run out of room (proved). It
+then dirties the running stack's card, hides the young weak maps,
+scavenges, and returns either `Done` (proved: every old card byte 0; a
+successful drain has scanned the whole spare chain, `chain_done`) or
+`Abort` where it notices a malformed heap, possibly after writes. The
+`Abort` cases are: a decode failure or a bad free region; the copy budget
+or the drain's fuel used up with work left; a forwarded finalizer key
+whose copy is off the old pages; a finalizer key on neither the young nor
+the old pages or not a heap reference; an active VM-finalizer key that is
+not a byte array or string. A forwarded object other than a key is not
+checked. Verus proves that every read and write stays inside the
+permissions `derive_scavenge` hands over, that every loop terminates and
+that no arithmetic overflows; the nopanic check finds no panic path.
+`scavenge_minor`'s other ensures are shapes (`fp_init`, `op_init`,
+`old_cards_shape`, the lengths, `old_used <= pw - 1`, `runs_ok`,
+`src_inv`). `collect_minor` ensures `r == 0 || r == MINOR_RESULT_FULL ||
+r == MINOR_RESULT_ABORT || (1 <= r && r - 1 <= ocap)`. Over
+`derive_scavenge`'s permissions, `entry::collect_minor_derived`, whose
+result `collect_minor` returns whenever it calls it, ensures two more
+things. On 0 and `MINOR_RESULT_FULL` every young- and old-page word, card
+byte, root, node word, old-table entry, run-table word, the run count and
+the tail cursor are as handed over (`minor_unchanged`; the spare pages are
+not in it: on `Refused` `scavenge_minor` leaves its spare source
+unchanged). On `Done` with `n = r - 1` old pages, the first `n` entries of
+the three old tables are written (`n` at least the `no` handed over),
+every used-word entry is at most `pw - 1`, the permissions cover every word
+and card byte of the pages those entries name (`op_init`,
+`old_cards_shape`), every old card byte is 0 and the run count is at most
+the run capacity (`minor_done`); nothing relates the new tables to the old
+ones. It is **not**
 proved that every live young object survives with its contents, that every
 reference to it is updated, or that the weak-map and finalizer verdicts
 follow `fin::fate_gen` (proved, with `theorem_old_key_keep`, but used by no
@@ -789,6 +818,31 @@ docs/sandbox-guarantee.md section 2.8, U2) [after gc/scavenger-fixes].
   card bytes. Backed: `ObjectMemory::allocate_chunk` called `nspares` times
   before the call, after one admission of all of them against
   `TwoSpaceHeap::max_external_allocation`; reviewed.
+- **S6, placeholders of the functional proof's assumptions**
+  (`entry::scav_heap_model`): there exist an `OCtx` over the handed-over
+  old tables, a heap model `h` and old-object locations `ol` with
+  `scav_heap_wf` (`gen::mheap_ok`, the old pages `freelist::rtiled`),
+  `scav_cards_complete` (`gen::rs_ok` with one old object excepted),
+  `scav_runs_dead` (`freelist::runs_free`, `runs_regions` over the
+  handed-over runs) and `scav_roots_complete` (`statement::roots_in`,
+  `fin::node_in`). No clause ties `h` to the old pages' words or addresses
+  (no `gscan::old_ok`, `gscan::owords_ok`) or to the young pages, and no
+  proof uses them. They constrain the real heap only in this: the
+  handed-over runs are pairwise disjoint 3-word FreeListRegions of at
+  least `MIN_REUSE_WORDS` words below their page's top, the root and node
+  words that point into young pages point at distinct positions below the
+  sentinel, and the class table has a class that can serve as the null
+  object. `entry::lemma_scav_placeholder_constrains_no_words_or_cards`
+  (verified) proves that they hold for any old-page words and any card
+  bytes. Backed, for the runs: the sweep (`sweepst::lemma_sw_fl_old`),
+  the remap in `TwoSpaceHeap::rust_gen_after_full` (it keeps a run only
+  after the previous kept run and with its three words intact) and no
+  write into a run before the minor collection (reviewed; `collect_minor`
+  stops the VM if the current allocation top lies on an old page below
+  that page's recorded top; a window that started below the top and has
+  since passed it is not detected); for the roots and nodes, the glue's
+  root and node lists (reviewed). The first step of U2 stage S1 ties them
+  (docs/sandbox-guarantee.md section 2.8).
 
 **What `derive_scavenge` implies without stating it.** Every region above
 is a separate tracked permission, so Verus also gets that they are
@@ -797,19 +851,23 @@ nodes and tables. That is an assumption about the C++ (distinct chunks,
 distinct slices of the table buffer, the card table's bias); reviewed, not
 written in `entry_scav_ok`.
 
-**What `derive_scavenge` does not assume, and what is therefore
-UNPROVED** (each is needed for the minor collection to be correct; plan:
-docs/sandbox-guarantee.md section 2.8, U2 stage S1):
+**What `derive_scavenge` does not assume about the real heap, and what is
+therefore UNPROVED** (each is needed for the minor collection to be
+correct; S6 names each as a placeholder over a model tied to no page word;
+plan: docs/sandbox-guarantee.md section 2.8, U2 stage S1):
 
 - no `heap_ok`: nothing says the young and old pages hold well-formed
-  objects; the scavenger decodes defensively and skips what it cannot
-  decode (D2);
-- no tiling (`rtiled`) of the old pages;
+  objects; the scavenger decodes defensively and aborts where it notices a
+  malformed heap (`ScavOutcome::Abort`, the glue stops the VM; D2);
+- no tiling (`rtiled`) of the old pages' real words;
 - no remembered-set invariant (H-CARDS-U, H-CARDS-T: every old object with
   a reference to a young object has its header's card dirty); tested only,
   by `verify_minor_cards` before every minor collection in the verify mode
-  (D5);
-- nothing says the FreeRuns describe dead space (D4);
+  (D5); a violation the scavenger cannot see leaves a dangling old slot (no
+  abort);
+- nothing says the FreeRuns describe dead space (D4): `entry::load_runs`
+  checks their bounds, their three words and their disjointness, not their
+  interior;
 - nothing about root completeness.
 
 **Verify mode** (hosts, `TOIT_SANDBOX_GC_VERIFY=1`; a test aid, not a
@@ -819,7 +877,13 @@ young reference in a reference slot has a dirty header card;
 `verify_minor_cards`); after it, `verify_pages` over the old pages (tiling
 up to the used words; every root and every reference slot of an old
 object an object start on an old page). It does not check that every
-object reachable before the collection survived, nor its contents.
+object reachable before the collection survived, nor its contents. Since
+gc/scavenger-fixes the checks after a minor collection skip the old pages
+whose words, object starts and top are exactly unchanged since the last
+check (a copy compared with `memcmp`, no hash; src/sandbox_gc.cc,
+`RustVerifyCache`); every page is walked again when a page left or moved,
+or a changed page lost an object start, and the checks after a full
+collection walk every page.
 
 ## 12. The sweeping entry (TOIT_SANDBOX_RUST_GC_SWEEP)
 
