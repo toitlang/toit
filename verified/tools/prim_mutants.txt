@@ -90,3 +90,7 @@ byte-array-is-raw-bytes	src/prims/blob.rs	prims::blob	        return ok_bool(c.p
 blob-compare-greater	src/prims/blob.rs	prims::blob	if x > y { return 1; }	if x > y { return 0; }
 list-add-large-size	src/prims/array.rs	prims::array	    let (nw, nv) = smi_res(heap, size + 1);\n    heap.set_field(w, 1, nw, Ghost(lid), nv);\n    proof {\n        lemma_post_set_field(p, &h1, heap, lid, 1, nv@);	    let (nw, nv) = smi_res(heap, size);\n    heap.set_field(w, 1, nw, Ghost(lid), nv);\n    proof {\n        lemma_post_set_field(p, &h1, heap, lid, 1, nv@);
 rebuild-hash-index-free-slot	src/prims/array.rs	prims::array	if heap.element(nw, slot, nid) == 0 { break; }	if heap.element(nw, slot, nid) == 2 { break; }
+# Non-blob arguments (prim_core_blob::blob_maybe_opaque; the review of
+# 2026-12-30, its mutants rv-blob-or-empty-nonblob and rv-crc-table-error-kind).
+rv-blob-or-empty-nonblob	src/prims/blob.rs	prims::blob	        BlobArg::Fail(_) | BlobArg::NotPorted => Err(fail(c.p, heap, err)),	        BlobArg::Fail(_) => Ok(None),\n        BlobArg::NotPorted => Err(fail(c.p, heap, err)),
+rv-crc-table-error-kind	src/prims/blob.rs	prims::blob	            BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),	            BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),

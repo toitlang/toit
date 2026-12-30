@@ -209,32 +209,43 @@ pub open spec fn short_decimal(s: Seq<u8>) -> Option<int> {
     }
 }
 
-/// `int_parse(input, from, to, block)`: a blob (else WRONG_BYTES_TYPE), smi
-/// bounds (else WRONG_OBJECT_TYPE), an `int` block argument (unused);
-/// `0 <= from < to <= length` and at most 18 bytes (else OUT_OF_RANGE); the
-/// bytes `from..to` a short decimal (else INVALID_ARGUMENT); the integer
-/// they denote. For a blob argument outside the model (an opaque byte
-/// array, TRUSTED.md V5): some failure, the heap unchanged.
+/// `int_parse` once the input's bytes are `s`: smi bounds (else
+/// WRONG_OBJECT_TYPE), an `int` block argument (unused); `0 <= from < to <=
+/// length` and at most 18 bytes (else OUT_OF_RANGE); the bytes `from..to` a
+/// short decimal (else INVALID_ARGUMENT); the integer they denote.
+pub open spec fn int_parse_on(p: Program2, args: Seq<Value>,
+    h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet, s: Seq<u8>) -> bool
+{
+    match (smi_val(args[1]), smi_val(args[2])) {
+        (Some(from), Some(to)) => match int32_val(args[3]) {
+            None => fails(p, h, h2, r, int32_error(h, args[3])),
+            Some(_) => if !(0 <= from < to <= s.len()) || to - from > 18 {
+                fails(p, h, h2, r, R_OUT_OF_RANGE)
+            } else {
+                match short_decimal(s.subrange(from as int, to as int)) {
+                    None => fails(p, h, h2, r, R_INVALID_ARGUMENT),
+                    Some(n) => -1_000_000_000_000_000_000int < n < 1_000_000_000_000_000_000int
+                        && raw_integer_result(p, h, h2, r, n as i64),
+                }
+            },
+        },
+        _ => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
+    }
+}
+
+/// `int_parse(input, from, to, block)`: a blob (else WRONG_BYTES_TYPE),
+/// then `int_parse_on` of its bytes. An argument that may be a blob outside
+/// the model (an opaque byte array, TRUSTED.md V5, `blob_maybe_opaque`):
+/// that failure, or `int_parse_on` of no bytes (a failure too: an argument
+/// error or OUT_OF_RANGE, never a number).
 pub open spec fn int_parse_contract(p: Program2, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
     args.len() == 4 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
-        None => fails_some(h, h2, r),
-        Some(s) => match (smi_val(args[1]), smi_val(args[2])) {
-            (Some(from), Some(to)) => match int32_val(args[3]) {
-                None => fails(p, h, h2, r, int32_error(h, args[3])),
-                Some(_) => if !(0 <= from < to <= s.len()) || to - from > 18 {
-                    fails(p, h, h2, r, R_OUT_OF_RANGE)
-                } else {
-                    match short_decimal(s.subrange(from as int, to as int)) {
-                        None => fails(p, h, h2, r, R_INVALID_ARGUMENT),
-                        Some(n) => -1_000_000_000_000_000_000int < n < 1_000_000_000_000_000_000int
-                            && raw_integer_result(p, h, h2, r, n as i64),
-                    }
-                },
-            },
-            _ => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
-        },
+        Some(s) => int_parse_on(p, args, h, h2, r, s),
+        None => fails(p, h, h2, r, R_WRONG_BYTES_TYPE)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && int_parse_on(p, args, h, h2, r, Seq::empty())),
     }
 }
 

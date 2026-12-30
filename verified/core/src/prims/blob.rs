@@ -55,7 +55,7 @@ use toit_spec::v2::sound::good;
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::prim_core_format::{digits, digit_char, format_magnitude, format_text, decimal_digits, short_decimal};
 #[cfg(verus_keep_ghost)]
-use toit_spec::v2::prim_core_blob::{blob_bytes, blob_bytes_at};
+use toit_spec::v2::prim_core_blob::{blob_bytes, blob_bytes_at, blob_maybe_opaque};
 #[cfg(verus_keep_ghost)]
 use toit_spec::v2::prim_core_read as rd;
 #[cfg(verus_keep_ghost)]
@@ -349,16 +349,37 @@ fn apply_ranges(base: Content, froms: &[i64; 8], tos: &[i64; 8], has: &[bool; 8]
     Some(Blob { c: base, start, len })
 }
 
+/// The slice ranges `has/froms/tos[lo..d]` are all `0..0`.
+pub open spec fn ranges_empty(froms: Seq<i64>, tos: Seq<i64>, has: Seq<bool>, lo: int, d: int) -> bool {
+    forall|i: int| lo <= i < d && #[trigger] has[i] ==> froms[i] == 0 && tos[i] == 0
+}
+
+/// One more wrapper (range `d`): empty ranges `0..d+1` are empty ranges
+/// `0..d` before the step and an empty range `d`.
+pub proof fn lemma_opaque_step(f0: Seq<i64>, t0: Seq<i64>, h0: Seq<bool>, f1: Seq<i64>, t1: Seq<i64>, h1: Seq<bool>, d: int)
+    requires 0 <= d, forall|i: int| 0 <= i < d ==> f0[i] == f1[i] && t0[i] == t1[i] && h0[i] == h1[i],
+    ensures ranges_empty(f1, t1, h1, 0, d + 1) ==> ranges_empty(f0, t0, h0, 0, d) && (h1[d] ==> f1[d] == 0 && t1[d] == 0),
+{
+    if ranges_empty(f1, t1, h1, 0, d + 1) {
+        assert forall|i: int| 0 <= i < d && #[trigger] h0[i] implies f0[i] == 0 && t0[i] == 0 by {
+            assert(h1[i]);
+        }
+        if h1[d] { assert(0 <= d < d + 1 && h1[d]); }
+    }
+}
+
 /// The slice ranges `has/froms/tos[0..depth]` applied to an empty blob
 /// (`apply_ranges` of a base of length 0): each must be `0..0`.
 fn empty_ranges(froms: &[i64; 8], tos: &[i64; 8], has: &[bool; 8], depth: usize) -> (r: bool)
     requires depth <= MAX_BYTE_CONTENT_DEPTH,
+    ensures r == ranges_empty(froms@, tos@, has@, 0, depth as int),
 {
     let mut d = depth;
     while d > 0
         invariant
             d <= depth, depth <= MAX_BYTE_CONTENT_DEPTH,
             froms@.len() == 8, tos@.len() == 8, has@.len() == 8,
+            ranges_empty(froms@, tos@, has@, d as int, depth as int),
         decreases d,
     {
         d -= 1;
@@ -398,6 +419,7 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
             && r->Ok_0.len == content(h.objs()[v->Obj_0 as int]).len(),
         mode != MUTABLE ==> blob_bytes_at(p.ap@, h.objs(), v, mode, (MAX_BYTE_CONTENT_DEPTH - start_depth) as nat)
             == arg_bytes(h, &r),
+        r is Empty ==> blob_maybe_opaque(p.ap@, h.objs(), v, mode, (MAX_BYTE_CONTENT_DEPTH - start_depth) as nat),
 {
     let ghost ap = p.ap@;
     let ghost fuel0 = (MAX_BYTE_CONTENT_DEPTH - start_depth) as int;
@@ -451,6 +473,9 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
             h.class_bits() == ap.class_bits,
             mode != MUTABLE ==> blob_bytes_at(ap, h.objs(), v, mode, fuel0 as nat)
                 == wrap(blob_bytes_at(ap, h.objs(), cv, mode, (fuel0 - depth) as nat), froms@, tos@, has@, 0, depth as int),
+            mode != MUTABLE ==> (blob_maybe_opaque(ap, h.objs(), cv, mode, (fuel0 - depth) as nat)
+                && ranges_empty(froms@, tos@, has@, 0, depth as int)
+                ==> blob_maybe_opaque(ap, h.objs(), v, mode, fuel0 as nat)),
         decreases MAX_BYTE_CONTENT_DEPTH - start_depth + 1 - depth,
     {
         proof { lemma_word(h, cur, cv); }
@@ -492,6 +517,13 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
                 let (etag, elen) = h.opaque_tag_len(cur, Ghost(id));
                 if etag != RAW_BYTE_TAG || elen != 0 { return BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE); }
                 if mode == MUTABLE { return BlobArg::NotPorted; }
+                proof {
+                    // An opaque byte array: no string, no instance (the tag), no
+                    // byte array of the model.
+                    assert(tag_bits(h.class_bits(), h.objs()[id].class_id as int) == BYTE_ARRAY_TAG as int);
+                    assert(!(h.objs()[id].body is Str) && !(h.objs()[id].body is Instance));
+                    assert(blob_maybe_opaque(ap, h.objs(), cv, mode, fuel));
+                }
                 return if empty_ranges(&froms, &tos, &has, depth) { BlobArg::Empty } else { BlobArg::Fail(ROOT_WRONG_OBJECT_TYPE) };
             }
             let base = h.byte_array_content(cur, Ghost(id), mode == MUTABLE);
@@ -553,6 +585,10 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
                     assert(range_step(y, has@[depth as int], froms@[depth as int], tos@[depth as int]) == y);
                     lemma_wrap_frame(y, fr0, to0, has0, froms@, tos@, has@, 0, depth as int);
                     lemma_wrap_extend(y, froms@, tos@, has@, 0, depth as int);
+                    lemma_opaque_step(fr0, to0, has0, froms@, tos@, has@, depth as int);
+                    assert(h.objs()[id].body->Instance_0.len() >= 2);
+                    assert(blob_maybe_opaque(ap, h.objs(), f0, mode, (fuel - 1) as nat)
+                        ==> blob_maybe_opaque(ap, h.objs(), cv, mode, fuel));
                 }
                 cv = f0;
             }
@@ -599,6 +635,12 @@ pub fn blob_arg_at(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): G
                     lemma_wrap_frame(range_step(y, has@[depth as int], froms@[depth as int], tos@[depth as int]),
                         fr0, to0, has0, froms@, tos@, has@, 0, depth as int);
                     lemma_wrap_extend(y, froms@, tos@, has@, 0, depth as int);
+                    lemma_opaque_step(fr0, to0, has0, froms@, tos@, has@, depth as int);
+                    assert(fs.len() >= 3);
+                    assert(fs[1] == Value::Smi(froms@[depth as int]) && fs[2] == Value::Smi(tos@[depth as int]));
+                    assert(blob_maybe_opaque(ap, h.objs(), fs[0], mode, (fuel - 1) as nat)
+                        && froms@[depth as int] == 0 && tos@[depth as int] == 0
+                        ==> blob_maybe_opaque(ap, h.objs(), cv, mode, fuel));
                 }
                 cv = fs[0];
             }
@@ -635,6 +677,7 @@ pub fn blob_arg(h: &Heap, p: &Program, k: &BlobClasses, w: usize, Ghost(v): Ghos
             && r->Ok_0.c.id() == v->Obj_0 as int && r->Ok_0.start == 0
             && r->Ok_0.len == content(h.objs()[v->Obj_0 as int]).len(),
         mode != MUTABLE ==> blob_bytes(p.ap@, h.objs(), v, mode) == arg_bytes(h, &r),
+        r is Empty ==> blob_maybe_opaque(p.ap@, h.objs(), v, mode, toit_spec::v2::prim_core_blob::MAX_BYTE_CONTENT_DEPTH),
 {
     blob_arg_at(h, p, k, w, Ghost(v), mode, 0)
 }
@@ -1709,6 +1752,10 @@ pub fn blob_or_empty(heap: &Heap, c: &Ctx, k: &BlobClasses, w: usize, Ghost(v): 
         r is Ok && r->Ok_0 is Some ==> blob_bytes(c.p.ap@, heap.objs(), v, STRINGS_OR_BYTE_ARRAYS) == Some(blob_view(heap, &r->Ok_0->Some_0)),
         !(r is Ok && r->Ok_0 is Some) ==> blob_bytes(c.p.ap@, heap.objs(), v, STRINGS_OR_BYTE_ARRAYS) is None,
         r is Err ==> r->Err_0.1@ == c.p.ap@.roots[err as int],
+        // No bytes in the model and no failure: the argument may be an opaque
+        // byte array (every other non-blob fails with `err`).
+        r is Ok && r->Ok_0 is None ==> blob_maybe_opaque(c.p.ap@, heap.objs(), v, STRINGS_OR_BYTE_ARRAYS,
+            toit_spec::v2::prim_core_blob::MAX_BYTE_CONTENT_DEPTH),
 {
     match blob_arg(heap, c.p, k, w, Ghost(v), STRINGS_OR_BYTE_ARRAYS) {
         BlobArg::Ok(b) => Ok(Some(b)),

@@ -28,7 +28,9 @@
 //! (`blob_bytes` is `None`) is either no blob (the primitive fails with
 //! WRONG_BYTES_TYPE) or the empty blob of a byte array outside the model (a
 //! byte array a transferring send neutered): then the primitive answers as
-//! for no bytes. The contracts state exactly this disjunction.
+//! for no bytes. The contracts state exactly this disjunction; the second
+//! alternative only where the argument may be such a byte array
+//! (`blob_maybe_opaque`).
 
 use vstd::prelude::*;
 use crate::types::*;
@@ -138,7 +140,9 @@ pub open spec fn blob_equals_with(p: Program2, args: Seq<Value>, h: Seq<HeapObj>
 {
     match blob_bytes(p, h, args[1], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(y) => answers(h, h2, r, bool_val(p, x == y)),
-        None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE) || answers(h, h2, r, bool_val(p, x.len() == 0)),
+        None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE)
+            || (blob_maybe_opaque(p, h, args[1], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && answers(h, h2, r, bool_val(p, x.len() == 0))),
     }
 }
 
@@ -150,7 +154,9 @@ pub open spec fn blob_equals_contract(p: Program2, args: Seq<Value>,
 {
     args.len() == 2 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(x) => blob_equals_with(p, args, h, h2, r, x),
-        None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE) || blob_equals_with(p, args, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && blob_equals_with(p, args, h, h2, r, Seq::empty())),
     }
 }
 
@@ -216,7 +222,9 @@ pub open spec fn blob_index_of_contract(p: Program2, args: Seq<Value>,
 {
     args.len() == 4 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => blob_index_of_with(p, args, h, h2, r, s),
-        None => fails(p, h, h2, r, R_NOT_BLOB) || blob_index_of_with(p, args, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, R_NOT_BLOB)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && blob_index_of_with(p, args, h, h2, r, Seq::empty())),
     }
 }
 
@@ -240,7 +248,9 @@ pub open spec fn string_rune_count_contract(p: Program2, args: Seq<Value>,
 {
     args.len() == 1 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => answers_smi(p, h, h2, r, rune_count(s) as int),
-        None => fails(p, h, h2, r, R_NOT_BLOB) || answers(h, h2, r, Value::Smi(0)),
+        None => fails(p, h, h2, r, R_NOT_BLOB)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && answers(h, h2, r, Value::Smi(0))),
     }
 }
 
@@ -350,7 +360,9 @@ pub open spec fn size_of_json_number_contract(p: Program2, args: Seq<Value>,
 {
     args.len() == 2 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => size_of_json_number_with(p, args, h, h2, r, s),
-        None => fails(p, h, h2, r, R_NOT_BLOB) || size_of_json_number_with(p, args, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, R_NOT_BLOB)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && size_of_json_number_with(p, args, h, h2, r, Seq::empty())),
     }
 }
 
@@ -392,7 +404,9 @@ pub open spec fn compare_simple_json_string_contract(p: Program2, args: Seq<Valu
 {
     args.len() == 3 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(b) => compare_simple_json_string_with(p, args, h, h2, r, b),
-        None => fails(p, h, h2, r, R_NOT_BLOB) || compare_simple_json_string_with(p, args, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, R_NOT_BLOB)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && compare_simple_json_string_with(p, args, h, h2, r, Seq::empty())),
     }
 }
 
@@ -426,7 +440,9 @@ pub open spec fn json_skip_whitespace_contract(p: Program2, args: Seq<Value>,
 {
     args.len() == 2 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => json_skip_whitespace_with(p, args, h, h2, r, s),
-        None => fails(p, h, h2, r, R_NOT_BLOB) || json_skip_whitespace_with(p, args, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, R_NOT_BLOB)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && json_skip_whitespace_with(p, args, h, h2, r, Seq::empty())),
     }
 }
 
@@ -464,7 +480,9 @@ pub open spec fn hash_simple_json_string_contract(p: Program2, args: Seq<Value>,
 {
     args.len() == 2 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => hash_simple_json_string_with(p, args, h, h2, r, s),
-        None => fails(p, h, h2, r, R_NOT_BLOB) || hash_simple_json_string_with(p, args, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, R_NOT_BLOB)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && hash_simple_json_string_with(p, args, h, h2, r, Seq::empty())),
     }
 }
 
