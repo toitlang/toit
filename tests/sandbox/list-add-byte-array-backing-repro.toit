@@ -4,6 +4,13 @@
 
 import expect show *
 
+// REPRODUCER of an open divergence, deliberately not a ctest (no `-test`
+// suffix): it passes with TOIT_BYTECODE_FORMAT=1 and with
+// TOIT_TRUSTED_CHECKED_LOOP=1 (the C++ primitive) and fails on the port
+// (TOIT_BYTECODE_FORMAT=2, trusted or --untrusted). Run it with
+// `toit.run tests/sandbox/list-add-byte-array-backing-repro.toit`. Rename
+// it back to `-test.toit` when the port follows the C++.
+//
 // list_add (src/primitive_core.cc) of a `List_` whose backing is not an
 // array calls `Interpreter::fast_at` with a put, which also stores into a
 // byte array, a byte-array slice, a mutable copy-on-write byte array or
