@@ -156,8 +156,7 @@ test-local-default-zone:
 
 test-local-fixed-offset:
   // The zone names are not names of zoneinfo files, so that the C libraries
-  //   use the given offsets. The Windows C library only accepts zone names with
-  //   three letters.
+  //   use the given offsets.
   set-timezone "ABC5"  // UTC-5.
   check-local 3600 [1969, 12, 31, 20, 0, 0, 3, 364]
   check-local 0 [1969, 12, 31, 19, 0, 0, 3, 364]
@@ -185,23 +184,8 @@ test-local-daylight-saving:
   check-local -30_283_200 [1969, 1, 15, 7, 0, 0, 3, 14]
   [300_000_000, -14_182_980].do: | timestamp |
     local := time-info timestamp false
-    if system.platform == system.PLATFORM-WINDOWS:
-      // The Windows C library has its own TZ syntax and (in CI) reports
-      //   daylight saving in summer without moving the time. Only check that
-      //   one of the two offsets is used.
-      summer := time-info (timestamp - 4 * 3600) true
-      winter := time-info (timestamp - 5 * 3600) true
-      expect ((list-equals local[..8] summer[..8]) or (list-equals local[..8] winter[..8]))
-    else:
-      // Whether the rules apply depends on the C library (glibc doesn't
-      //   apply them before 1970). The fields must match the reported state.
-      utc := time-info (timestamp - (local[8] ? 4 : 5) * 3600) true
-      expect-equals utc[..8] local[..8]
-  // The POSIX C libraries apply the rules after 1970.
-  if system.platform != system.PLATFORM-WINDOWS:
-    check-local 300_000_000 [1979, 7, 5, 1, 20, 0, 4, 185] --is-dst
-
-list-equals a/List b/List -> bool:
-  if a.size != b.size: return false
-  a.size.repeat: if a[it] != b[it]: return false
-  return true
+    // Whether the rules apply depends on the C library (glibc doesn't
+    //   apply them before 1970). The fields must match the reported state.
+    utc := time-info (timestamp - (local[8] ? 4 : 5) * 3600) true
+    expect-equals utc[..8] local[..8]
+  check-local 300_000_000 [1979, 7, 5, 1, 20, 0, 4, 185] --is-dst
