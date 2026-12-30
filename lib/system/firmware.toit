@@ -132,7 +132,11 @@ Once the firmware has been built, the firmware must be
   start running it.
 
 It is common that newly installed firmware boots with
-  pending validation; see $is-validation-pending.
+  pending validation; see $is-validation-pending. On devices,
+  no other firmware can be written before the running one has
+  been validated (see $validate), as that would overwrite the
+  firmware the device rolls back to. The constructor then
+  throws "FIRMWARE_NOT_VALIDATED".
 */
 class FirmwareWriter extends ServiceResourceProxy:
   static BUFFER-SIZE_ ::= 4096
