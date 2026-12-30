@@ -1935,6 +1935,8 @@ uword TwoSpaceHeap::copying_allocate_slow(uword size) {
     rust_gen_full_next_ = true;
 #endif
     report_malloc_failed();
+    // The current page stays the one allocated in: its bytes are not closed.
+    if (!semi_space_.chunk_list_.is_empty()) copying_closed_used_ -= semi_space_.top_ - copying_current_chunk()->start();
     rust_gc_why_ = WHY_NOPAGE;
     return 0;
   }

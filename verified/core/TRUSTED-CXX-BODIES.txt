@@ -48,5 +48,5 @@ src/third_party/dartino/two_space_heap.cc	HeapObject* TwoSpaceHeap::new_space_al
 src/third_party/dartino/two_space_heap.cc	void TwoSpaceHeap::record_direct_old_allocation(uword address, uword size) {	5e6f660f6191083cd26b2e48d77d95f7dcd59239d56e5a14c228d9eed43068bd
 src/third_party/dartino/two_space_heap.h	  inline uword allocate_new_space(uword size) {	1374a337d626f7dcefd3a0ab36ba7b126737e21b9d5f84cde095271659336174
 src/third_party/dartino/two_space_heap.h	  HeapObject* copying_allocate(uword size) {	89aa416befd0fb6528da7cbbc81896590366b45b1d36d0f1732a757dc02b4121
-src/sandbox_gc.cc	uword TwoSpaceHeap::copying_allocate_slow(uword size) {	62e46a6251efa94c02fee65150fb7690f0c92cc578890b5147d4102413fcf0b9
+src/sandbox_gc.cc	uword TwoSpaceHeap::copying_allocate_slow(uword size) {	d02ffe34e2cc013dc3a4f0021d1fd45e3c6eca16e52a7ea6f2e76afc811bd54c
 src/third_party/dartino/object_memory_mark_sweep.cc	uword OldSpace::allocate(uword size) {	9dc735aaae2a2a177d686a1d5203f52fb978b59dfc69d21edd1d91faf1a00c1e
