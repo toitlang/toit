@@ -750,8 +750,15 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
           // Always print the first trace of a sandboxed container in full.
           container.traced_ = true
         else:
-          estimated-bytes := (arguments.size * 4) / 3 + 32
-          if not (service-manager_.admit-sandbox-output gid estimated-bytes): return
+          if not (service-manager_.admit-sandbox-output gid (trace-print-size arguments.size)): return
+        // A sandbox chooses every byte of its trace messages: they are
+        // printed as on a device (fixed text and base64), never decoded
+        // here. The decoder isn't bounded for hostile input (a typed UBJSON
+        // list of nulls with a huge count takes no input bytes per element),
+        // and the decoded text would reach the console as the sandbox wrote
+        // it.
+        trace-using-print arguments
+        return
       origin-id/uuid.Uuid? ::= trace-find-origin-id arguments
       origin/ContainerImage? ::= origin-id and lookup-image origin-id
       if not (origin and origin.trace arguments):
@@ -794,6 +801,14 @@ trace-using-print message/ByteArray --from=0 --to=message.size:
     base64-text := base64.encode message[i..(end ? to : i + BLOCK-SIZE)]
     postfix := end ? "\n" : ""
     write-on-stdout_ "$prefix$base64-text$postfix" false
+
+/**
+The number of bytes $trace-using-print writes for a message of $size bytes:
+  the four fixed lines (99 bytes), "jag decode " (11), the base64 text and
+  the final newline (1).
+*/
+trace-print-size size/int -> int:
+  return 111 + ((size + 2) / 3) * 4
 
 trace-find-origin-id trace/ByteArray -> uuid.Uuid?:
   // Short strings are encoded with a single unsigned byte length ('U').

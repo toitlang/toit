@@ -29,6 +29,7 @@ set(TOOL_TESTS
   "tests/sandbox/untrusted-compile-test.toit"
   "tests/sandbox/stdlib-iot-test.toit"
   "tests/sandbox/console-rate-limit-test.toit"
+  "tests/sandbox/trace-console-test.toit"
   "tests/sandbox/sandbox-identity-claim-test.toit"
   "tests/sandbox/sandbox-storage-identity-test.toit"
   "tests/sandbox/prim-reference-diff-test.toit"
@@ -267,7 +268,9 @@ set(UNTRUSTED_RUN_TESTS
   # Large byte arrays work (external backing store, charged to the heap); the
   # explicit external and off-heap constructors are denied.
   "large-byte-array|large-byte-array-main.toit|0|100: size=100 zero=true last=42 filled=7.*10000: size=10000 zero=true last=42 filled=7.*1000000: size=1000000 zero=true last=42 filled=7.*buffer: hello.*external: PERMISSION_DENIED.*off-heap: PERMISSION_DENIED"
-  "uncaught|uncaught-main.toit|1|PERMISSION_DENIED"
+  # The system prints a sandbox's stack trace as a device does, in base64
+  # (trace-console-test decodes this one and finds PERMISSION_DENIED).
+  "uncaught|uncaught-main.toit|1|jag decode [A-Za-z0-9+/]+"
   # Pending unwindings (format 3: the token slots of the finally code, no
   # heap objects) across calls, stack growth, GC and task switches.
   "finally-records|finally-records-main.toit|0|0: 2000 boom.*2: 2000 boom.*r=1 \\[inner\\].*loop=100000.*finally records done"
