@@ -32,6 +32,16 @@ class DnsException:
       return "DNS lookup exception $text"
 
 /**
+The error of a server that is not able to answer a query.
+
+A different server might know the answer. That's not the case for other errors,
+  like a domain that doesn't exist.
+*/
+class DnsServerFailure_ extends DnsException:
+  constructor text/string --name/string?=null:
+    super text --name=name
+
+/**
 Look up a domain name and return a single net.IpAddress.
 
 See $dns-lookup-multi.
@@ -236,8 +246,14 @@ class DnsQuery_:
 A DnsClient contains a list of DNS servers in the form of IP addresses in
   string form.
 The client starts by using the first DNS server in the list.
-If a DNS server fails to answer after 2.5 times the $DNS-RETRY-TIMEOUT, then
-  the client switches permanently to the next one on the list.
+If a DNS server can't be reached, or fails to answer in time (initially after
+  $DNS-RETRY-TIMEOUT), then the client switches permanently to the next one on
+  the list.
+If a DNS server responds that it can't answer the query (server failure, not
+  implemented, or refused), then the client asks the other servers for this
+  lookup. The error is only reported if none of them has an answer.
+All other responses are final. Specifically, the client doesn't ask another
+  server if a domain doesn't exist.
 */
 interface DnsClient:
   constructor servers/List:
@@ -321,9 +337,10 @@ abstract class DnsClientBase_ implements DnsClient:
 
     // We try servers one at a time, but if there was a good error
     // message from one server (eg. no such domain) we let that
-    // error unwind the stack and do not try the next server.
+    // error unwind the stack and do not try the next server. The same is
+    // true if all servers failed.
     unwind-block := : | exception |
-      not is-server-reachability-error_ exception
+      exception != DEADLINE-EXCEEDED-ERROR
 
     with-timeout timeout:  // Typically a 20s timeout.
       while true:
@@ -468,31 +485,47 @@ abstract class DnsClientBase_ implements DnsClient:
       name = alias.value
     return name
 
-  fetch-loop_ query/DnsQuery_ socket/udp.Socket --mdns/bool=false [--do-send] [--on-timeout] -> List:
+  /**
+  Sends the $query until there is an answer.
+
+  The $do-send block must send the query packets, and return the socket on which
+    the answer arrives.
+  The $on-failure block is called with the error if a server didn't answer in
+    time, if it isn't able to answer, or if the socket reported an error. If the
+    block returns, then the query is sent again.
+  */
+  fetch-loop_ query/DnsQuery_ --mdns/bool=false [--do-send] [--on-failure] -> List:
     retry-timeout := DNS-RETRY-TIMEOUT
     attempt-counter := 1
     while true:
-      // Send packets.
-      do-send.call
-
       last-attempt := attempt-counter > MAX-RETRY-ATTEMPTS_
-      e := catch --unwind=(: (not is-server-reachability-error_ it) or last-attempt):
+      is-decoding := false
+      unwind-block := : | exception |
+        is-decoding and exception is not DnsServerFailure_
+            or last-attempt and exception == DEADLINE-EXCEEDED-ERROR
+      e := catch --unwind=unwind-block:
+        // Send packets.
+        socket/udp.Socket := do-send.call
+
         with-timeout retry-timeout:
           while not query.unanswered-types.is-empty:
-            answer := socket.receive
+            answer/udp.Datagram? := socket.receive
+            if not answer: throw "NOT_CONNECTED"
+            is-decoding = true
             // mDNS responses might not match the query ID (e.g. unsolicited responses).
             // We pass the mdns flag to allow relaxed ID checking.
             result := decode-and-cache-response_ query answer.data --mdns=mdns
+            is-decoding = false
             if result and not result.is-empty: return result
 
           // The name doesn't have any record of the requested types.
           return []
 
-      assert: is-server-reachability-error_ e
-      on-timeout.call
+      on-failure.call e
 
-      retry-timeout = retry-timeout * 1.5
-      attempt-counter++
+      if e == DEADLINE-EXCEEDED-ERROR:
+        retry-timeout = retry-timeout * 1.5
+        attempt-counter++
     unreachable
 
 class DnsClient_ extends DnsClientBase_:
@@ -518,29 +551,64 @@ class DnsClient_ extends DnsClientBase_:
 
   fetch_ query/DnsQuery_ --network/udp.Interface -> List:
     socket/udp.Socket? := null
-    // Note that we continue to use the server that worked the last time
-    // since we store the index in a field.
-    server-addr := servers_[current-server-index_]
+    // Note that we start with the server that worked the last time since we
+    // store the index in a field.
+    server-index := current-server-index_
+    // The index of the server the socket is connected to.
+    connected-index/int? := null
+    // The number of servers in a row that couldn't be reached.
+    unreachable-count := 0
+    // The servers that aren't able to answer this query. They aren't asked again.
+    failed-servers := {}
+    server-failure/DnsServerFailure_? := null
+    // If we don't get any answer, then the failure of a server is a better
+    // explanation than a different server that is silent.
+    unwind-block := : | exception |
+      not server-failure or exception != DEADLINE-EXCEEDED-ERROR
     try:
-      socket = network.udp-open
-      error := catch: socket.connect server-addr
-      if error:
-        if is-server-reachability-error_ error:
-          // The current server didn't respond (or was unreachable). Move to the next.
-          current-server-index_ = (current-server-index_ + 1) % servers_.size
-        throw error
+      catch --unwind=unwind-block:
+        return fetch-loop_ query --no-mdns
+            --do-send=:
+              if not socket: socket = network.udp-open
+              if connected-index != server-index:
+                socket.connect servers_[server-index]
+                connected-index = server-index
+              query.query-packets.do: | type packet |
+                socket.write packet
+              socket
+            --on-failure=: | error |
+              if error != DEADLINE-EXCEEDED-ERROR:
+                // The socket can't be used after an error. If the server responded,
+                // then the socket might already have its next response, which must
+                // not be taken for one of the next server.
+                if socket: socket.close
+                socket = null
+                connected-index = null
 
-      return fetch-loop_ query socket --no-mdns
-          --do-send=:
-            query.query-packets.do: | type packet |
-              socket.write packet
-          --on-timeout=:
-            // The current server didn't respond after about 3 seconds. Move to the next.
-            current-server-index_ = (current-server-index_ + 1) % servers_.size
-            server-addr = servers_[current-server-index_]
-            // We reconnect the socket, as the server we are sending to has changed.
-            socket.connect server-addr
+              next-index := (server-index + 1) % servers_.size
+              if error is DnsServerFailure_:
+                // The server works, but has a problem with this query. Don't switch
+                // permanently. The next server might not know all the names.
+                server-failure = error
+                failed-servers.add server-index
+              else:
+                if error == DEADLINE-EXCEEDED-ERROR:
+                  unreachable-count = 0
+                else:
+                  // For example "Connection refused" or "Network is unreachable".
+                  unreachable-count++
+                // Move to the next server, unless a different lookup already did.
+                if server-index == current-server-index_:
+                  current-server-index_ = next-index
+                else if failed-servers.is-empty:
+                  next-index = current-server-index_
 
+              if unreachable-count >= servers_.size - failed-servers.size:
+                throw (server-failure or error)
+              while failed-servers.contains next-index:
+                next-index = (next-index + 1) % servers_.size
+              server-index = next-index
+      throw server-failure
     finally:
       if socket: socket.close
 
@@ -572,12 +640,14 @@ class MdnsDnsClient extends DnsClientBase_:
 
       address := net.SocketAddress address_ port_
 
-      return fetch-loop_ query socket --mdns
+      return fetch-loop_ query --mdns
           --do-send=:
             // Send block.
             query.query-packets.do: | type packet |
               socket.send (udp.Datagram packet address)
-          --on-timeout=:
+            socket
+          --on-failure=: | error |
+            if error != DEADLINE-EXCEEDED-ERROR: throw error
     finally:
       if socket: socket.close
 
@@ -616,9 +686,6 @@ select-random-ip_ name/string list/List -> net.IpAddress:
     return list[random list.size]  // Randomize which of the IP's we return.
   throw (DnsException "No name record found" --name=name)
 
-is-server-reachability-error_ error -> bool:
-  return error == DEADLINE-EXCEEDED-ERROR or error is string and error.starts-with "A socket operation was attempted to an unreachable network"
-
 /**
 Returns a list of results for the given name and type, or null if the
   cache does not contain a valid entry (or it has expired).
@@ -648,7 +715,10 @@ decode-packet packet/ByteArray --error-name/string?=null --mdns/bool=false -> De
   error := status-bits & 0xf
   if error != ERROR-NONE:
     detail := ERROR-NAMES.get error --if-absent=: "error code $error"
-    throw (DnsException "Server responded: $detail" --name=error-name)
+    text := "Server responded: $detail"
+    if error == ERROR-SERVER-FAILURE or error == ERROR-NOT-IMPLEMENTED or error == ERROR-REFUSED:
+      throw (DnsServerFailure_ text --name=error-name)
+    throw (DnsException text --name=error-name)
 
   if mdns:
     // RFC 6762 requires receivers to ignore these flag bits in mDNS packets.

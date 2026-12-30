@@ -29,6 +29,7 @@ import .flash.allocation
 import .flash.image-writer
 import .flash.registry
 import .flash.reservation
+import .sdk-version
 import .services
 
 class Container:
@@ -172,6 +173,8 @@ class ContainerImageFlash extends ContainerImage:
   spawn container/Container arguments/any:
     // The image may have been deleted or replaced after the container was loaded.
     if is-being-deleted_ or not allocation_: throw "No such container: $id"
+    // The firmware might have been updated since the container was installed.
+    check-sdk-version (container-sdk-version_ allocation_.offset)
     return container-spawn_ allocation_.offset container.id arguments
 
   is-running -> bool:
@@ -520,6 +523,9 @@ trace-find-origin-id trace/ByteArray -> uuid.Uuid?:
 
 container-spawn_ offset gid arguments -> int:
   #primitive.programs-registry.spawn
+
+container-sdk-version_ offset -> string?:
+  #primitive.programs-registry.sdk-version
 
 container-is-running_ offset -> bool:
   #primitive.programs-registry.is-running
