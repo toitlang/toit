@@ -719,41 +719,81 @@ every receiver, including the system process and trusted providers, from
 being flooded. They are counted per sender group and receiver: each
 mailbox keeps, for each sandboxed group with messages in it, that group's
 share (`SenderShare`, `Process::shares_`), and a message from the group is
-admitted only if the share stays within the group's quotas
-(`max_mailbox_messages`, `max_mailbox_bytes`) and, at a receiver that has
-mailbox quotas of its own (a sandbox, or a trusted container launched with
-quotas), within the receiver's quotas: one group takes at most a quarter
-of a bounded mailbox, which holds 4 x the receiver's quotas
-(`RECEIVER_FACTOR`). An untrusted sender gets `QUOTA_EXCEEDED`; for a
-trusted sender a message to a full sandboxed mailbox is dropped
-(`process_send` returns false), so a sandbox can't make the system
-process throw (an RPC reply is replaced by an error reply, see below).
-The sandbox heap floor bounds these messages further (see "Quotas").
+admitted only if
+
+- the share stays within the group's quotas (`max_mailbox_messages`,
+  `max_mailbox_bytes`) and, at a receiver that has mailbox quotas of its
+  own (a sandbox, or a trusted container launched with quotas), within the
+  receiver's quotas: one group takes at most a quarter of a bounded
+  mailbox, which holds 4 x the receiver's quotas (`RECEIVER_FACTOR`);
+- at a receiver with mailbox quotas, all sandboxed groups' messages
+  together stay within 3 x the receiver's quotas (`RECEIVER_FACTOR - 1`,
+  `Process::restricted_count_`, `restricted_bytes_`): a quarter of the
+  mailbox always remains for trusted senders, RPC replies to the receiver
+  among them.
+
+At a receiver without mailbox quotas (the system process, and every
+trusted process launched without quotas) there is no bound on the
+sandboxed messages of all groups together: each group is bounded by its
+own quotas only, and the sandbox heap floor bounds them all (an aggregate
+there is exactly the lockout described below). An untrusted sender gets
+`QUOTA_EXCEEDED`; for a trusted sender a message to a full mailbox is
+dropped (`process_send` returns false), so a sandbox can't make the system
+process throw (an RPC reply to a sandbox is replaced by an error reply,
+see below; a reply to a full trusted mailbox is lost and the caller waits
+for its own timeout). The sandbox heap floor bounds these messages
+further (see "Quotas").
+
+What a message costs: its byte count is its encoded size and out-of-line
+data plus a fixed overhead for the memory around it that the encoding
+doesn't contain (`SYSTEM_MESSAGE_OVERHEAD`, src/messaging.h): the
+`SystemMessage` object, the message header and the two heap blocks'
+headers, 64 bytes on 32-bit targets and 120 on 64-bit hosts. So
+`max_mailbox_bytes` bounds the memory the messages take, not only their
+contents (before, 64 one-byte messages counted 64 bytes and took about
+4.1 KB). Not counted: each out-of-line block's table entry and heap block
+header (16 bytes on 32-bit targets, at most 8 blocks per message), and the
+error replies the VM queues for refused replies (see below).
 
 What this gives:
 
 - One sandbox can't lock others out of a receiver: its messages fill only
-  its own share (`mailbox-quota-scope`, `rpc-reply-full-mailbox`).
+  its own share (`mailbox-quota-scope`, `rpc-reply-full-mailbox`); at a
+  receiver with quotas, three groups together can fill the sandboxes'
+  three quarters (see below).
+- Sandboxes can't lock trusted senders out of a receiver with quotas: a
+  quarter of its mailbox stays for them (`mailbox-receiver-aggregate`).
 - A receiver that doesn't process its messages holds only the shares in
   its own mailbox: the senders can still reach every other receiver, the
   system process included (printing, service discovery, RPC replies to
-  other clients). A client that doesn't process its replies can't take a
-  sandboxed provider away from its other clients
-  (`mailbox-quota-scope`, `mailbox-stuck-client`).
-- Memory: a sandbox can have at most its quotas queued in each mailbox it
-  may send to: the system process, its own group (one process) and the
-  live processes it holds grants for (at most `max_send_grants`, 64).
-  Sandboxes can't send to each other (see "Providing services is a
-  privilege"), so on a device with N sandboxed containers and T trusted
-  processes (the system process included) the sandboxes' messages take at
-  most N x (T + 1) x `max_mailbox_bytes` (and as many times 256 messages),
-  plus 16 bytes (4 words) per share on 32-bit targets (one share per
-  sandbox and receiver with queued messages, freed with the last of them);
-  the messages trusted senders queue at sandboxes take at most N x (4 x
-  `max_mailbox_bytes` + 8 error replies). With the device defaults that
-  is more than a classic ESP32 has free (N = 2, T = 3: 256 KB of
-  sandboxed messages): there the sandbox heap floor is the bound that
-  holds, nothing sandboxed takes the last 16 KB.
+  other clients) (`mailbox-quota-scope`, `mailbox-stuck-client`). A client
+  that doesn't process its replies fills only the provider's share of its
+  own mailbox; a sandboxed provider's broker retries each such reply for
+  5 s in one of its processing tasks (at most `MAX-TASKS`, 16, in
+  `lib/rpc/broker.toit`), so the stuck client delays the provider's other
+  clients by up to 5 s only while it has `MAX-TASKS` replies pending
+  (only trusted clients can be that client: sandboxes don't discover
+  sandboxed providers).
+- Memory: a sandbox group can have at most its quotas queued in each
+  mailbox it may send to: the system process, its own group (one process)
+  and the live processes it holds grants for (at most `max_send_grants`,
+  64). Sandboxes can't send to each other (see "Providing services is a
+  privilege"). On a device with T trusted processes (the system process
+  included) the sandboxes' messages take at most G x (T + 1) x
+  `max_mailbox_bytes` (and as many times `max_mailbox_messages` messages),
+  where G counts the sandbox groups that still have messages queued
+  anywhere, alive or exited: a group's queued messages stay in the
+  receivers' mailboxes after it ends, and a restarted container is a new
+  group, so a container restarted k times while a receiver is stuck counts
+  k times. At a receiver with quotas the sandboxes together take at most
+  3 x its quotas, whatever G is. Add a 16-byte share (24 with its heap
+  block header) per group and receiver with queued messages, freed with
+  the last of them. The messages trusted senders queue at sandboxes take
+  at most N x (4 x `max_mailbox_bytes` + 8 error replies) for N live
+  sandboxes. With the device defaults (16 KB, 64 messages) G = 2, T = 3
+  gives 128 KB of sandboxed messages, more than a classic ESP32 has free:
+  there the sandbox heap floor is the bound that holds, nothing sandboxed
+  takes the last 16 KB.
 
 What a hostile sandbox can still do:
 
@@ -765,29 +805,46 @@ What a hostile sandbox can still do:
   sandbox is refused, the other sandboxes' messages (and prints) too,
   until memory comes back (the refused send collects the idle processes,
   see "Quotas"). The floor is one pool for all sandboxes.
-- At a receiver with mailbox quotas of its own, four sandboxed groups
-  together (or trusted senders) can fill the mailbox; one alone takes a
-  quarter.
-- Make a sandboxed provider's replies to a client that doesn't process
-  its messages fail: they fill the provider's share of that client's
-  mailbox, and the broker retries each for 5 s (see "Replies that can't
-  be sent"); this costs the provider a processing task per pending reply,
-  not its other clients.
+- At a receiver with mailbox quotas of its own, three sandboxed groups
+  together fill the sandboxes' three quarters; a fourth group (alive, or
+  exited with messages still queued there) is then refused at that
+  receiver until the receiver processes messages. Trusted senders keep
+  their quarter. One group alone takes a quarter.
+- At a receiver without mailbox quotas (the system process, or a trusted
+  provider launched without quotas) that doesn't keep up, every group
+  queues its full quota: nothing bounds the groups together there but the
+  floor.
+- Leave its messages behind (accepted and documented, not fixed: review of
+  fix/hardening-dec26, O2): when a group ends, its messages stay queued in
+  the mailboxes of receivers that haven't processed them, with their
+  shares, and count toward the receivers' totals. A container that its
+  owner restarts while a trusted receiver is stuck adds a group each time
+  (G above). If a restarting sandbox next to a stuck trusted process
+  becomes a product case, the plan is one of: drop a group's still-queued
+  messages from the other mailboxes when the group ends (one walk over the
+  processes at group end), or key the shares by the container's image id
+  (the service identity) so that a restarted container reuses its shares.
 
-The rule has changed twice. Before 2026-12-26 the quotas were counted per
-receiver over all sandboxed senders together: one sandbox that filled a
-slow receiver's mailbox locked every other sandbox out of it (the owner's
-recorded position was to keep that bound until per-sender accounting was
-investigated). Commit 8d4f22061 (T2.4) replaced it by one budget per
-sender group over all receivers (`MailboxBudget`): a receiver that didn't
-process its messages then held the sender's whole budget, after which the
-sender could send nothing to anyone (its `print` and its service
-discovery threw `QUOTA_EXCEEDED`), and a client that didn't process its
-replies used up a sandboxed provider's budget so that it served no one
-(review of 2026-12-29, opentoit-sandbox-artifacts/review-2026-12-26-commits).
-The shares (branch fix/hardening-dec26) keep the per-sender part and the
-per-receiver bound; the cost on a classic ESP32 is in
-opentoit-sandbox-artifacts/fix-hardening-dec26/README.md.
+The rule has changed three times. Before 2026-12-26 the quotas were
+counted per receiver over all sandboxed senders together: one sandbox that
+filled a slow receiver's mailbox locked every other sandbox out of it (the
+owner's recorded position was to keep that bound until per-sender
+accounting was investigated). Commit 8d4f22061 (T2.4) replaced it by one
+budget per sender group over all receivers (`MailboxBudget`): a receiver
+that didn't process its messages then held the sender's whole budget,
+after which the sender could send nothing to anyone (its `print` and its
+service discovery threw `QUOTA_EXCEEDED`), and a client that didn't
+process its replies used up a sandboxed provider's budget so that it
+served no one (review of 2026-12-29,
+opentoit-sandbox-artifacts/review-2026-12-26-commits). The shares
+(fix/hardening-dec26) keep the per-sender part; the first version of them
+removed the aggregate per-receiver bound over all sandboxed senders, so
+that four groups (exited ones included) filled a bounded receiver and its
+trusted senders' messages were dropped (review of 2026-12-30,
+opentoit-sandbox-artifacts/review-hardening-dec26, O1). The aggregate is
+back at receivers with quotas, at three quarters of the mailbox instead of
+one sender quota; at receivers without quotas it is gone. The cost on a
+classic ESP32 is in opentoit-sandbox-artifacts/fix-hardening-dec26/README.md.
 
 ### Replies that can't be sent
 
@@ -801,7 +858,7 @@ process. What a client whose reply can't be sent observes:
 |---|---|---|---|
 | any | it can't be serialized, or it exceeds the provider's `max_message_bytes` (trusted containers can have that quota too) | sends a short exception reply with the error | the call fails (`QUOTA_EXCEEDED`, `SERIALIZATION_FAILED`, ...) |
 | trusted | the client is a sandbox and its mailbox refuses the reply (full, or the sandbox heap floor) | nothing: the send returns false, the provider is never blocked; the VM queues an error reply `[id, true, "QUOTA_EXCEEDED", null]` in its place (`Process::queue_reply_notice_locked`, the id read from the refused reply); these may exceed the quotas by 8 and the floor by 1 KB (all sandboxes together); beyond that the sandbox is ended with exit code 244 (`containers.EXIT-REPLY-LOST`, `Process::lose_reply_locked`; before: the reply was dropped) | the call fails with `QUOTA_EXCEEDED` once the client processes its messages (before: no reply, the call waited until its own timeout); beyond the allowance the sandbox ends (244) and its trusted owner sees the exit code (before: the call waited forever; a device worker waited 98 minutes); tests/sandbox/reply-lost-test.toit |
-| sandboxed (granted to provide services) | the provider's share of the client's mailbox is full (its own messages: replies or other messages the client hasn't processed), or the client's whole mailbox, if the client has mailbox quotas (see "Mailbox shares") | retries with an exponential backoff (1 ms to 100 ms) for 5 s, then sends the exception reply, then drops it | the real reply, once the client processes its messages; after 5 s the call fails with `QUOTA_EXCEEDED`, or, if the share is still full, waits until its own timeout |
+| sandboxed (granted to provide services) | the provider's share of the client's mailbox is full (its own messages: replies or other messages the client hasn't processed), or, if the client has mailbox quotas, the sandboxes' three quarters of its mailbox or the whole mailbox (see "Mailbox shares") | retries with an exponential backoff (1 ms to 100 ms) for 5 s, then sends the exception reply, then drops it | the real reply, once the client processes its messages; after 5 s the call fails with `QUOTA_EXCEEDED`, or, if the share is still full, waits until its own timeout |
 | sandboxed | the reply exceeds the provider's quotas | the same: a sandbox can't tell a reply that is too large from one to a full mailbox (both `QUOTA_EXCEEDED`) | the call fails with `QUOTA_EXCEEDED` after 5 s |
 
 A trusted provider never retries: a sandboxed client that doesn't process
@@ -1756,7 +1813,10 @@ Previously open questions now closed in implementation and regression tests:
   across receivers is to be investigated; until then the shared
   per-receiver bound stays"). Now a share per sender group and receiver
   (see "Mailbox shares"): no lockout, and a receiver that doesn't process
-  its messages holds only the shares in its own mailbox. The amplification
+  its messages holds only the shares in its own mailbox. The shared
+  per-receiver bound stays at receivers with mailbox quotas, at 3 x their
+  quotas for all sandboxed groups together (a quarter of the mailbox for
+  trusted senders); at receivers without quotas it is gone. The amplification
   across receivers remains (a quota per receiver a sandbox may send to);
   on devices the floor bounds it. The single budget per sender over all
   receivers of 8d4f22061 removed the amplification but let any stuck
@@ -1786,9 +1846,9 @@ and must be updated when the gap is closed.
 | Use, close, or close resources of another process' service clients (known client ids, guessed handles) | `SERVICE_CLIENT_NOT_OWNED` | `forge-client-id` | holds | |
 | Malformed `SYSTEM_RPC_REQUEST`, `_CANCEL` or `SYSTEM_TRACE` payload (null, byte array, empty list, non-integer id or name) to the system process or a provider | dropped | `forge-rpc-request-malformed` | fixed: a single message killed the receiver (the system process and with it the VM, exit code 1) | |
 | Flood one mailbox | `QUOTA_EXCEEDED` at the sender group's share | `flood-system`, `mailbox-flood-provider`, `mailbox-*-flood-self`, `message-too-large` | holds | |
-| Flood every receiver it may send to | memory bounded per sandbox | `mailbox-quota-scope` | gap: one share per receiver a sandbox may send to, so N sandboxes and T trusted processes hold up to N x (T + 1) x `max_mailbox_bytes` (see "Mailbox shares"); on devices the floor stops it at 16 KB free, for all sandboxes alike. The single budget over all receivers (8d4f22061) bounded this at one quota per sandbox but let a stuck receiver take a sandbox's messaging away (next rows) | accepted: the floor bounds the device; a per-sandbox total would bring back the next rows |
+| Flood every receiver it may send to | memory bounded per sandbox | `mailbox-quota-scope` | gap: one share per receiver a sandbox may send to, so G sandbox groups and T trusted processes hold up to G x (T + 1) x `max_mailbox_bytes`, where G counts every group, alive or exited, that still has messages queued (a container restarted k times while a receiver is stuck counts k times; see "Mailbox shares"); on devices the floor stops it at 16 KB free, for all sandboxes alike. The single budget over all receivers (8d4f22061) bounded this at one quota per sandbox but let a stuck receiver take a sandbox's messaging away (next rows) | accepted: the floor bounds the device; a per-sandbox total would bring back the next rows |
 | Make a sandbox unable to reach the system process or other providers: a receiver (a stuck provider, a client) that doesn't process its messages | the sandbox still prints, discovers and serves its other clients | `mailbox-quota-scope`, `mailbox-stuck-client` | fixed: with one outbound budget per sandbox (8d4f22061) the stuck receiver held all of it (print and discovery threw `QUOTA_EXCEEDED`; a sandboxed provider replied to no one); now shares per receiver | |
-| Lock other sandboxes out of a receiver | each sandbox has its own quota at a receiver | `mailbox-quota-scope`, `rpc-reply-full-mailbox` | fixed: before 8d4f22061 one count per receiver over all sandboxed senders (one sandbox locked the others out); now a share per sender group, at most a quarter of a receiver with its own mailbox quotas (there four groups together can still fill it) | |
+| Lock other sandboxes out of a receiver | each sandbox has its own quota at a receiver | `mailbox-quota-scope`, `rpc-reply-full-mailbox` | fixed: before 8d4f22061 one count per receiver over all sandboxed senders (one sandbox locked the others out); now a share per sender group, at most a quarter of a receiver with its own mailbox quotas, and all groups together at most three quarters there (three groups can fill that part and refuse a fourth; trusted senders keep a quarter: `mailbox-receiver-aggregate`); no bound over all groups at a receiver without quotas | |
 | Fill the system process' RPC queue (requests without waiting for replies) | other containers' requests to the system process succeed | `rpc-queue-flood-system` | fixed: about 2% of a trusted client's requests failed with "Cannot enqueue more requests"; the test failed in 1 to 6% of runs on an idle machine: its sandbox processed its mailbox only when a send failed, so when the system process kept up with the flood, more than 1024 replies arrived unprocessed and the VM ended the sandbox (244, as specified; the sandbox now counts its unanswered requests). In one such run the driver's request failed with "Cannot enqueue more requests": the requests of the ended sandbox still in the system process' mailbox were taken without the per-process limit (fixed, see the limits of service providers above) | |
 | Take all processing tasks of a provider with slow requests | other clients are served | `rpc-slow-requests` | fixed: a trusted ping waited 2.5 s | |
 | Register many services, pending discoveries or clients, with large strings | bounded memory in the system process | `discovery-quota` | fixed: the VM grew by 1.5 GB in 6 s | |

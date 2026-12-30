@@ -315,6 +315,10 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     replies to other clients). Replaced by one share per sender group and
     receiver inside the receiver's bound (`SenderShare`,
     docs/sandbox-policy.md, "Mailbox shares").
+    Since 2026-12-30 (round 2, review of the branch) also, at a receiver
+    with mailbox quotas, all sandboxed groups together within 3 x its
+    quotas (a quarter stays for trusted senders); a message counts a fixed
+    overhead in its bytes; devices default to 16 KB and 64 messages.
 
 - [x] **T2.5 — Verify `toit_v2_allocate_exception` in VeriFast (closing the last unrendered FFI contract)**
   - **Problem:** `gc_allocate_exception` (`src/interpreter_v2.cc`,
