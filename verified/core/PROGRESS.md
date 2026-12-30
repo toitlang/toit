@@ -235,7 +235,9 @@ Proofs: spec 1249, core 1113 -> 1148, core-split 1115 -> 1150 (32-bit:
 1249, 1115 -> 1150, 1117 -> 1152) verified, 0 errors.
 
 Mailbox (verified/cxx): ESBMC jobs `mailbox-quota-step` (the inductive
-step over `_append_message` x2 and `remove_first_message`),
+step over `_append_message` x2 and `remove_first_message`; since
+2026-12-30 the three jobs `mailbox-quota-step-append`, `-notify` and
+`-remove`, one per operation, below),
 `mailbox-quota-notice` (a refused reply's error reply, hypothesis H2;
 H3 dropped since queue_reply_notice_locked checks the counters),
 `mailbox-quota-run` (base case, three operations; LP64 in the slow tier),
