@@ -4147,27 +4147,19 @@ impl Heap {
     /// the card bytes) is initialized and is the memory at its address: the
     /// value it carries is the one the address holds (`held_words`,
     /// `held_bwords`, `held_halves`, `held_bytes`, `held_cards`: address and
-    /// value of each). One exception to "initialized": the content bytes of
-    /// a new string (one an `ffi::Allocator::string` call has just made) are
-    /// neither chosen nor written by that call; each holds a definite value,
-    /// whatever the memory held before (it may be what a previous owner of the
-    /// memory, also another process, left there), and keeps it, up to the next
-    /// derivation point, until the core writes it. Definite rests on
-    /// the memory the VM takes and returns: heap pages
-    /// by `mprotect` (Linux and macOS: no `madvise`, no `munmap` of a held
-    /// range), by `VirtualAlloc`/`VirtualFree` (Windows), by
-    /// `heap_caps_aligned_alloc`/`heap_caps_free` (ESP32) and
-    /// `aligned_alloc`/`free` (EC618); the content of a long (external)
-    /// string by the platform's `malloc` (`AllocationManager::alloc`),
-    /// assumed to hand out no memory whose content may still change by
-    /// itself (such as memory under `MADV_FREE`); unchanged rests on the
-    /// last clause of this paragraph.
+    /// value of each). This includes the content bytes of a new string (one
+    /// an `ffi::Allocator::string` call has just made): since 8d4f22061 the
+    /// call zeroes them (`ObjectHeap::allocate_internal_string` for an inline
+    /// string, `Process::allocate_string`'s `memset` of the malloced memory
+    /// for an external one; assumed, verified/TRUSTED.toml), so each holds 0
+    /// until the core writes it; no contract here states the value.
     /// The same holds for the heap view that each call that
     /// may GC and each `ffi::Allocator` call hands out, and while the core
     /// runs (from `Heap::new` in `toit_v2_run` until the run loop returns)
     /// nothing but the core writes that memory between two such derivation
     /// points. PENDING REVIEW: proposed in core-store-frame-2/TEXT-CHANGE.md
-    /// section 4.
+    /// section 4; a new string's bytes corrected in integration round 5
+    /// (review-integrate-round-5, C5).
     ///
     /// No formal content (not part of the trusted text above): the heap
     /// model's ghost fields `young_base` and `running` are what

@@ -54,4 +54,4 @@ Allocator::byte_array missing opentoit-sandbox-artifacts/core-store-frame-2/TEXT
 # top is free (the collector's review). The texts that said a new string's
 # bytes are not written by the call: TRUSTED.toml (corrected by
 # texts/collector-truth-v2), ffi.rs (corrected), view.rs `Heap::new`
-# (pending text, still to correct: review-integrate-round-5 C5).
+# (pending text; corrected for C5 of review-integrate-round-5 in integration round 5).
