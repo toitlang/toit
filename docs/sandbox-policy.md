@@ -286,8 +286,8 @@ program. A value of 0 means unlimited. Defaults of the untrusted policy:
 | Quota | Host default | Device default | Enforced in |
 |---|---|---|---|
 | heap per process (`max_heap_bytes`) | 64 MB | 128 KB | `Process` constructor; `set_max_heap_size` is denied, and for trusted policies with a cap it can't raise the cap |
-| messages a sender group may have queued in one mailbox, its share of that mailbox (`max_mailbox_messages`; at a receiver with its own quota at most that, see "Mailbox shares" below) | 256 | 256 | `Process::_append_message` |
-| bytes a sender group may have queued in one mailbox (`max_mailbox_bytes`; likewise) | 1 MB | 32 KB | `Process::_append_message` |
+| messages a sender group may have queued in one mailbox, its share of that mailbox (`max_mailbox_messages`; at a receiver with its own quota at most that, see "Mailbox shares" below) | 256 | 64 | `Process::_append_message` |
+| bytes a sender group may have queued in one mailbox (`max_mailbox_bytes`; likewise) | 1 MB | 16 KB | `Process::_append_message` |
 | total mailbox of an untrusted process | 4 x the two above, and the sandbox heap floor | 4 x the two above, and the floor | `Process::_append_message` |
 | message size (`max_message_bytes`) | 256 KB | 8 KB | `process_send` |
 | live timers per process (`max_timers`) | 64 | 64 | `timer.create` |
