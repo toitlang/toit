@@ -1180,7 +1180,8 @@ class Resource_:
       try:
         resource := resource_
         resource_ = null
-        resource-state_.dispose
+        // Disposing the state would throw in a canceled task.
+        critical-do: resource-state_.dispose
         ble-release-resource_ resource
       finally:
         remove-finalizer this
@@ -1359,6 +1360,10 @@ ble-callback-init_ resource timeout-ms for-read:
 
 ble-callback-deinit_ resource for-read:
   #primitive.ble.toit-callback-deinit
+
+/** Whether a request is still waiting. The next reply is for this request. */
+ble-callback-start_ resource for-read -> bool:
+  #primitive.ble.toit-callback-start
 
 ble-callback-reply_ resource value for-read:
   ble-run-with-quota-backoff_ :
