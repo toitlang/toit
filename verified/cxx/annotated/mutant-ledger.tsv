@@ -507,8 +507,8 @@ gc-spare-lifecycle-metadata-first/LP64	slow-mutants	269880afebcf2471	2026-12-16T
 gc-spare-selection-higher/ILP32	slow-mutants	88ac5f1b867d09df	2026-12-23T14:10:01+01:00	killed
 gc-stack-barrier-clean-value/ILP32	slow-mutants	0fb1f8efbc8a9a6a	2026-12-16T04:55:08+01:00	killed
 gc-stack-barrier-clean-value/LP64	slow-mutants	0fb1f8efbc8a9a6a	2026-12-16T04:55:09+01:00	killed
-gc-stack-scan-entry-old-tag/ILP32	fast	f683efd56c478566	2026-12-23T08:24:09+01:00	killed
-gc-stack-scan-entry-old-tag/LP64	fast	f683efd56c478566	2026-12-23T08:24:03+01:00	killed
+gc-stack-scan-entry-old-tag/ILP32	fast	f683efd56c478566	2026-12-30T13:36:08+01:00	killed
+gc-stack-scan-entry-old-tag/LP64	fast	f683efd56c478566	2026-12-30T13:36:09+01:00	killed
 gc-stack-shrink-slice-short/ILP32	slow-mutants	9f3adfc4f738f1dd	2026-12-16T04:58:38+01:00	killed
 gc-stack-shrink-slice-short/LP64	slow-mutants	9f3adfc4f738f1dd	2026-12-16T04:59:29+01:00	killed
 gc-sweep-chunk-no-sentinel/ILP32	slow	6ce64eb3b9808a04	2026-12-16T00:44:24+01:00	killed
