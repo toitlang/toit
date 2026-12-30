@@ -214,7 +214,7 @@ The switches (toolchains/idf/components/toit/Kconfig):
 | Kconfig | Effect |
 |---|---|
 | `TOIT_VERIFIED_CORE` | links the core (Rust, `libtoit_rust.a`) |
-| `TOIT_SANDBOX` (needs the core, default n) | sandboxed (untrusted) containers: links the install-time verifier and the untrusted policy; without it untrusted installs and launches are refused (`SANDBOX_NOT_SUPPORTED`); docs/sandbox-policy.md, "Firmware without sandboxes" |
+| `TOIT_SANDBOX` (needs the core, default n) | sandboxed (untrusted) containers: links the install-time verifier and the untrusted policy; without it untrusted launches are refused (`SANDBOX_NOT_SUPPORTED`), and so are untrusted installs that reach the VM (an image identical to one an earlier firmware installed is not written again and cannot start); docs/sandbox-policy.md, "Firmware without sandboxes" |
 | `TOIT_BYTECODE_FORMAT_2` (needs the core, default y) | the IDF component compiles the system snapshot and the entry program with `TOIT_BYTECODE_FORMAT=2`; CMake `TOIT_BYTECODE_FORMAT=2`; a device build without the core is a CMake error |
 | `TOIT_CXX_INTERPRETER` (only deselectable with format 2) | CMake option `TOIT_CXX_INTERPRETER=OFF` (hosts keep it on): interpreter_run.cc and method_entries.cc are not compiled, `Interpreter::run` only hands over to the core (interpreter_v2.cc), `ProcessGroup::create` refuses format-1 programs. printing.cc stays: it is compiled only with `TOIT_DEBUG` (empty on devices). The format-1 verifier was already a stub on FreeRTOS. |
 | `TOIT_VERIFIED_CORE_LOOP_IN_IRAM` (default without the C++ interpreter) | the core's loop in IRAM, its jump table in DRAM; the classic ESP32 needs three IRAM-freeing sdkconfig lines ("Devices: hardware results") |

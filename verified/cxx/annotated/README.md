@@ -33,9 +33,23 @@ The tagged-integer equivalence checks use ESBMC. The UTF-8 validator uses
 Frama-C/WP and Alt-Ergo. Install them with `verified/cxx/install-tools.sh esbmc framac`.
 What a run writes (Clang's AST dumps, the 32-bit renderings, logs, the
 mutants' copies) goes to a directory per checkout under `work/` there
-(`ACXX_WORK`, env.sh), and a lock serializes the runs of one checkout:
-the scratch directory was shared, and two checkouts rendering at once
+(`ACXX_WORK`, env.sh), and a lock per tier serializes the runs of one
+checkout (`lock` for the fast tier, `lock-slow` for the slow one; they do
+not exclude each other, see "Two tiers"): the scratch directory was
+shared, and two checkouts rendering at once
 wrote the same AST dump twice ("2 definitions of toit::Instance::at_put").
+A listing (`run.sh --list`) empties `ACXX_WORK/list` and prepares every
+job's inputs there; its lock (`ACXX_WORK/lock-list`) lies beside that
+directory, so two listings in one work directory wait for each other
+(until branch fix/gate-mc-callee-race the lock lay inside the directory
+the next listing deleted, so listings never excluded each other: in the
+gate on 4b3d3b7fb the device check's listing deleted the inputs that
+mc-callee-check.sh was compiling, and 1142 of 1825 inputs did not
+compile). The gate parts that read their listing's inputs afterwards
+list into a work directory of their own (`mc-callee/work`,
+`device-mc/work`, `mc-rows/work`); `ACXX_WORK/list` is left to
+mutation-check.sh and to manual runs, and a manual listing there during a
+fast run's mutation check can still replace what it reads.
 The checks run as parallel jobs: the LP64 proofs together with
 `render.sh --check`, the ILP32 proofs and the mutants after it. A job
 waiting for model-checker memory does not hold one of the `RUN_JOBS`
@@ -67,8 +81,16 @@ than 36 GB, so the matrix has two tiers:
   listed in `model-check-jobs.sh`;
 * the slow tier, `run.sh --slow` (and `verified/check.sh --slow`, which
   runs both): only the jobs listed by `slow` in `model-check-jobs.sh`. It
-  has its own lock, so the fast tier can run in the same checkout
-  meanwhile.
+  has its own lock, but it must not run beside a fast run of the same
+  checkout: about 55 wrappers prepare their inputs before `mc_select`
+  picks the tier, so both tiers rewrite in place 139 input directories
+  (`heap-quota-*`, `gc-ec618-*`, the scheduler and timer extractions,
+  ...) that 165 fast-tier entries read (161 jobs, 2 findings, 2 mutants;
+  opentoit-sandbox-artifacts/fix-gate-mc-callee-race/logs/
+  fast-entries-reading-slow-rewritten.tsv). The gate runs the slow tier
+  after the fast one (`cxx-slow` waits for `cxx`, since 4c30d9ba1); a
+  manual `run.sh --slow` beside a fast run in the same checkout is still
+  exposed. Checkouts do not share these directories.
 
 Every model-checker job, in either tier, runs under a memory cap
 (`ulimit -v`) and a timeout, and holds its cap from a memory budget shared

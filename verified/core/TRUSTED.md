@@ -1884,18 +1884,33 @@ a run-time check, so a wrong program terminates the process ("verified
 core: stuck state ..."), it does not crash the VM, with one exception: the
 provenance of block references and of unwinding tokens (format note 23),
 which are smis in memory. A smi where the spec has a block reference or a
-token is decoded and what it names is checked (the frame exists, the
-slot, height and bci are in range where they are used), so the step is a
-different, memory-safe one (a forged normal-completion token continues
-after UNWIND, a copied exception token rethrows; red-team round 5,
-battery T). That this is true is neither proven nor checked by a test
-of its own: no sandbox test forges a token, and review/red-team/round5
-(battery T) runs the forged and copied tokens on the trusted checked
-loop, where it records what each run printed without comparing it with
-an expected outcome and fails only on a sanitizer report, an assertion
-or a crash message in the output (as of 834754e48 the battery records no
-exit status, and a run that its timeout ends passes; branch
-fix/redteam-exit-codes). The verified loop
+token is decoded and what it names is checked (the frame exists; the
+slot and the height are in range; the bci of a branch token only in
+part, see below), so the step is a different, memory-safe one: a forged
+normal-completion token continues after UNWIND; a forged or copied
+exception token throws its value slot; a forged return or branch token
+unwinds to the frame it names, entering every finally code on the way;
+a token word used as a value is the smi it encodes. Not checked (as of
+7ebe61e0c): that a branch token's bci lies in its frame's method. Its
+arrival (`unwind_cold`) takes the bci from the token after checking
+only the height, and the next fetch (`instruction_in_method`) checks
+only that the instruction ends before the end of the frame's method,
+not that it starts at or after its entry (an ordinary branch,
+`c_branch`, checks both). So a forged branch token continues at any
+instruction before that end, the code of an earlier method included,
+which then runs in the frame with every instruction still checked
+(opentoit-sandbox-artifacts/fix-redteam-exit-codes/
+finding-forged-branch-bci/: the frame of `victim` runs the body of
+`sink`, also on the ASan build without a report; untrusted, the
+verifier rejects the program; the fix is planned on branch
+fix/checked-loop-branch-bci). That these steps are memory-safe is not
+proven. Red-team round 5 (battery T) tests them on the normal and the
+ASan build: it runs 47 programs with forged, copied, overwritten and
+misplaced tokens on the trusted checked loop, with a timeout on every
+run, and compares each run's exit status and output with an expected
+outcome (`trusted_want` in review/red-team/round5/battery-T.sh); no
+case sends a branch token's bci outside its method. No sandbox test
+forges a token. The verified loop
 uses none of them: its only plain-Rust callees are the `*_raw` FFI
 trampolines of the leaf contracts and the `cold!` trampoline. Without the
 Cargo feature `checked-loop` (devices) the checked loop is not compiled:

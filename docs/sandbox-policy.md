@@ -2070,26 +2070,42 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   characters around it, which in a left-to-right line does not move the
   prefix). Not attributed: a sandbox's traces (`SYSTEM-TRACE_`: the
   trace of an uncaught exception, or any byte array a sandbox sends with
-  that type), which the system process prints without the prefix; the
-  first trace of a container is not charged to the budget, a later one
-  is charged an estimate from its size (a third more, plus 32 bytes), not
-  the bytes written. On devices a trace is printed as four fixed lines and
-  one line of `jag decode ` followed by the base64 encoding of the trace
-  (`trace-using-print`, system/containers.toit): the sandbox chooses no
-  byte of these lines but the base64 text (letters, digits, `+`, `/`,
-  `=`) and its length, so it cannot start a line, or a row of a wrapped
-  line, with a prefix or a control character; what it chose (the
-  exception text) appears only when the line is decoded off the device
-  (`jag decode`, or a serial monitor that decodes such lines itself),
-  unsanitized. On the host `toit.run` decodes the trace
-  itself (`ContainerImageFromSnapshot.trace`,
-  system/extensions/host/toit.run.toit) and writes it to stderr without
-  the prefix and without replacing anything: an exception text with
-  newlines, `\r` and escape sequences starts stderr lines with whatever
-  the sandbox chose (`throw "x\n[system] forged"` under `toit run
-  --untrusted`; opentoit-sandbox-artifacts/review-hardening-dec26/logs/
-  p5-host-trace-forge.*; the device's path, which the host takes for a
-  trace without an origin id: p5-host-trace-raw.*)
+  that type). The system process decodes a trace only from a sender it
+  knows to be trusted: itself, or a process of a known container that is
+  not sandboxed (the pid and the group come from the VM, not from the
+  message; `ContainerManager.on-message`, system/containers.toit). Every
+  other trace, on hosts and devices alike (a sandboxed container's, and
+  one of a group without a container: a sandbox stopped while its traces
+  were queued, or a trusted container removed meanwhile), is printed by
+  `trace-using-print` without the prefix: four fixed lines and one line
+  of `jag decode ` followed by the base64 encoding of the message, on
+  stdout. The sender chooses no byte of these lines but the base64 text
+  (letters, digits, `+`, `/`, `=`) and its length, so it cannot start a
+  line, or a row of a wrapped line, with a prefix or a control
+  character; what it chose (the exception text) appears only when the
+  line is decoded off the console (`jag decode`, or a serial monitor
+  that decodes such lines itself), unsanitized. The first trace of a
+  sandboxed container is not charged; a later one is charged to the
+  group what it writes, 111 + 4·⌈n/3⌉ bytes for n message bytes
+  (`trace-print-size`; an empty message writes 99), so one over the
+  16 KB burst is never printed; the traces of groups without a container
+  are charged to one budget they all share. With the default
+  `message-bytes` quota a trace writes at most 349,639 bytes on hosts
+  and 11,035 on devices. No sandbox's trace is decoded because the
+  decoder is not bounded on bytes the sender chose
+  (`lib/encoding/ubjson.toit`, `decode-list_`: a 13-byte typed list of
+  nulls with a huge count loops and allocates once per element; a count
+  of 10^8 took 14.1 s on a host). Until 3deffd961 and 109728893
+  (2026-12-30, host only: devices never decoded a trace) the host's
+  `toit.run` decoded a sandboxed container's trace
+  (`ContainerImageFromSnapshot.trace`) and wrote it to stderr unsanitized
+  (an exception text with newlines, `\r` and escape sequences started
+  stderr lines with whatever the sandbox chose:
+  opentoit-sandbox-artifacts/review-hardening-dec26/logs/
+  p5-host-trace-forge.*), the system process ran that decoder on the
+  sandbox's bytes, and a stopped sandbox's queued traces were decoded
+  after its container had left the table
+  (opentoit-sandbox-artifacts/fix-host-trace-console/)
   (`tests/sandbox/console-rate-limit-test.toit`). A general
   per-client budget for arbitrary service calls remains planned
   (docs/sandbox-service-limits.md).
@@ -2142,6 +2158,35 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   primitives of the untrusted set are audited to be bounded by their
   quota-bounded arguments (docs/sandbox-primitive-audit.md); the Rust ports
   are proven safe, not bounded in time.
+- A sandbox can hold up every RPC to the system process for as long as
+  it keeps the system process' mailbox non-empty (availability). The
+  system process' message loop (`process-messages_`,
+  lib/core/message_.toit) takes messages while there are any, without
+  yielding; it handles a system message such as a trace in the loop but
+  only queues an RPC request (`RpcBroker.add`, lib/rpc/broker.toit),
+  whose processing task runs once the loop has returned, when the
+  mailbox is empty for a moment. A sender group's share bounds what it
+  has queued at a time, not in total: the share is handed back as each
+  message is taken (`Process::remove_first_message`, src/process.cc) and
+  the sandbox, on another thread, refills it at once. So a sandbox that
+  floods the system process with messages the loop handles (forged
+  traces, malformed requests) keeps every request to it waiting: a
+  manager's `Container.stop`, installs, the image list, discovery.
+  Measured on a host (integrate/round-5 b1b8b1146; per mode min /
+  median / max): `stop` returned after 25 / 175 / 28,630 ms and 33 /
+  1,889 / 20,336 ms under two trace floods, 0 / 74 / 1,057 ms under
+  malformed requests, 0 ms without a flood
+  (opentoit-sandbox-artifacts/fix-host-trace-console/, "Measurement");
+  nothing in the code bounds it. Once its handler runs, the stop kills
+  at once. Not affected: the run-time limit (by default 2 s without
+  yielding) and the CPU budget (none by default; the `cpu-ms` quota),
+  which the VM's scheduler enforces by itself (`Process::kill_for_policy`
+  from the scheduler's tick, src/scheduler.cc): the process is killed
+  once its running primitive returns, whatever the system process does.
+  A flood that yields between sends never meets the run-time limit, so
+  without a CPU budget only a stop ends it, after the wait above. A
+  bounded intake per call of the message loop is planned (branch
+  fix/message-loop-fairness).
 - The capability services (storage, GPIO, I2C, network policies per
   image) have the gaps listed in "Capability services": a collision of
   the 128-bit image id unless the installer compares the whole digest,
@@ -2192,11 +2237,11 @@ and must be updated when the gap is closed.
 | Make a provider's reply fail: ask a trusted provider with a message size quota for a large reply; fill a trusted client's mailbox (another sandbox's share, the provider's own share) so that a sandboxed provider's reply doesn't fit | the call fails or is delayed, the provider keeps serving its other clients | `rpc-reply-too-large`, `rpc-reply-full-mailbox` | fixed: `QUOTA_EXCEEDED` escaped the broker's processing task and terminated the provider (a sandbox could take a trusted provider with a `message-bytes` quota, or another sandbox's service, away from every client). See "Replies that can't be sent" | |
 | Use, close, or close resources of another process' service clients (known client ids, guessed handles) | `SERVICE_CLIENT_NOT_OWNED` | `forge-client-id` | holds | |
 | Malformed `SYSTEM_RPC_REQUEST`, `_CANCEL` or `SYSTEM_TRACE` payload (null, byte array, empty list, non-integer id or name) to the system process or a provider | dropped | `forge-rpc-request-malformed` | fixed: a single message killed the receiver (the system process and with it the VM, exit code 1) | |
-| Flood one mailbox | `QUOTA_EXCEEDED` at the sender group's share | `flood-system`, `mailbox-flood-provider`, `mailbox-*-flood-self`, `message-too-large` | holds | |
+| Flood one mailbox | `QUOTA_EXCEEDED` at the sender group's share | `flood-system`, `mailbox-flood-provider`, `mailbox-*-flood-self`, `message-too-large` | holds for what is queued at a time; not for how long: a flood of the system process holds up its RPCs, a manager's stop included (Known gaps) | |
 | Flood every receiver it may send to | memory bounded per sandbox | `mailbox-quota-scope` | gap: one share per receiver a sandbox may send to, so G sandbox groups and T trusted processes hold up to G x (T + 1) x `max_mailbox_bytes`, where G counts every group, alive or exited, that still has messages queued (a container restarted k times while a receiver is stuck counts k times; see "Mailbox shares"); on the ESP32 and the EC618 the floor stops it at 16 KB free, for all sandboxes alike (a Zephyr build has no floor). The single budget over all receivers (8d4f22061) bounded this at one quota per sandbox but let a stuck receiver take a sandbox's messaging away (next rows) | accepted: the floor bounds the ESP32 and the EC618 (not a Zephyr build); a per-sandbox total would bring back the next rows |
 | Make a sandbox unable to reach the system process or other providers: a receiver (a stuck provider, a client) that doesn't process its messages | the sandbox still prints, discovers and serves its other clients | `mailbox-quota-scope`, `mailbox-stuck-client` | fixed: with one outbound budget per sandbox (8d4f22061) the stuck receiver held all of it (print and discovery threw `QUOTA_EXCEEDED`; a sandboxed provider replied to no one); now shares per receiver | |
 | Lock other sandboxes out of a receiver | each sandbox has its own quota at a receiver | `mailbox-quota-scope`, `rpc-reply-full-mailbox` | fixed: before 8d4f22061 one count per receiver over all sandboxed senders (one sandbox locked the others out); now a share per sender group, at most a quarter of a receiver with its own mailbox quotas, and all groups together at most three quarters there (three groups can fill that part and refuse a fourth; trusted senders keep a quarter: `mailbox-receiver-aggregate`); no bound over all groups at a receiver without quotas | |
-| Fill the system process' RPC queue (requests without waiting for replies) | other containers' requests to the system process succeed | `rpc-queue-flood-system` | fixed: about 2% of a trusted client's requests failed with "Cannot enqueue more requests"; the test failed in 1 to 6% of runs on an idle machine: its sandbox processed its mailbox only when a send failed, so when the system process kept up with the flood, more than 1024 replies arrived unprocessed and the VM ended the sandbox (244, as specified; the sandbox now counts its unanswered requests). In one such run the driver's request failed with "Cannot enqueue more requests": the requests of the ended sandbox still in the system process' mailbox were taken without the per-process limit (fixed, see the limits of service providers above) | |
+| Fill the system process' RPC queue (requests without waiting for replies) | other containers' requests to the system process succeed (they may wait while a sandbox keeps the system process' mailbox non-empty: Known gaps) | `rpc-queue-flood-system` | fixed: about 2% of a trusted client's requests failed with "Cannot enqueue more requests"; the test failed in 1 to 6% of runs on an idle machine: its sandbox processed its mailbox only when a send failed, so when the system process kept up with the flood, more than 1024 replies arrived unprocessed and the VM ended the sandbox (244, as specified; the sandbox now counts its unanswered requests). In one such run the driver's request failed with "Cannot enqueue more requests": the requests of the ended sandbox still in the system process' mailbox were taken without the per-process limit (fixed, see the limits of service providers above) | |
 | Take all processing tasks of a provider with slow requests | other clients are served | `rpc-slow-requests` | fixed: a trusted ping waited 2.5 s | |
 | Register many services, pending discoveries or clients, with large strings | bounded memory in the system process | `discovery-quota` | fixed: the VM grew by 1.5 GB in 6 s | |
 | Register a malformed service (wrong value types) for a trusted service's uuid | refused | `listen-malformed` | fixed: a tag that wasn't a string made every client with a restricted selector (including `deny --tag="untrusted-provider"`) throw | |
@@ -2208,7 +2253,7 @@ and must be updated when the gap is closed.
 | Read what other processes freed | a new byte array or string is zeroed before any payload write | tests/`off-heap-byte-array-cleared-test`, tests/ctest/`string-zero-init-test` | fixed: `create_off_heap_byte_array` is disallowed (`core-external-byte-array`), large `ByteArray`s are cleared (`cli/large-byte-array`), and both `ObjectHeap::allocate_internal_string` and `Process::allocate_string(word)` zero `[0..length)` (verified with ESBMC killed mutants) | |
 | Send strings that aren't valid UTF-8 (crafted literals or string slices) to receivers that rely on valid ones; over-read with them | crafted literals rejected at launch; strings from crafted slices refused when sent, conversions stay inside the string | `invalid-utf-8-literal`, `cli/invalid-strings-snapshot` | fixed: delivered to the system process; `string-to-utf-16` read up to 7 bytes past the string. The literals of format-2 programs are now checked at launch (`loaded_ok`); the run-time checks make the strings with cut string slices (they used a format-1 program while untrusted format 1 could be allowed) | |
 | Create processes or groups; write flash | denied | `core-spawn`, `quota-processes`, `system-container-service`, `system-storage-service`, `module-flash-registry` | holds; no other path found | |
-| Starve the scheduler: tight loop, the longest primitives on 16 MB objects (15 ms on the host), recursion, 100 yielding tasks | the sibling and the system process answer within a few ms | `scheduler-starvation` | holds (also with the VM pinned to one core); run-time limit and CPU budget: `quota-run-time`, `quota-cpu-budget` | |
+| Starve the scheduler: tight loop, the longest primitives on 16 MB objects (15 ms on the host), recursion, 100 yielding tasks | the sibling and the system process answer within a few ms | `scheduler-starvation` | holds (also with the VM pinned to one core), for CPU; not while a sandbox floods the system process with messages, which holds up its RPCs (Known gaps); run-time limit and CPU budget: `quota-run-time`, `quota-cpu-budget` | |
 | Raise the own priority | denied | `core-process-set-priority` | holds; no other path found | |
 | Survive the own kill (services, used clients, queued messages, pending discovery, timers, tasks, finalizers) | all gone; clients of its services fail | `kill-cleanup` | holds | |
 | Read process statistics | denied | `core-process-stats` | holds | |
@@ -2218,7 +2263,7 @@ and must be updated when the gap is closed.
 | Use a service that accepts sandboxes but isn't on the container's service list: by discovery, by sending to the provider's pid directly, by opening a provider in the system process directly | not discovered; `PERMISSION_DENIED` from the VM (no grant) or from the system process | `service-allow-list`, `net/socket-echo`, `net/http-limits` | holds (new mechanism) | |
 | Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes`, `net/tls-policy` (on a classic ESP32 too) | holds (experimental provider) | |
 | Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
-| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and every line prefixed `[sandbox <gid>] `, control characters but tab, U+2028/U+2029, the bidirectional embeddings, overrides and isolates, and invalid UTF-8 written as `?` (2026-12-29/30); traces not prefixed (on devices fixed text and base64 only; on the host decoded and written to stderr unsanitized, the sandbox's exception text included); accepted: a line wider than the terminal wraps unprefixed, invisible format characters pass | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
+| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and every line prefixed `[sandbox <gid>] `, control characters but tab, U+2028/U+2029, the bidirectional embeddings, overrides and isolates, and invalid UTF-8 written as `?` (2026-12-29/30); traces not prefixed and not decoded, on hosts and devices (fixed text and base64 only; until 3deffd961 and 109728893 the host decoded them, with an unbounded decoder, and wrote them to stderr unsanitized); accepted: a line wider than the terminal wraps unprefixed, invisible format characters pass | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
 | Read, overwrite or clear another container's stored data; take its pins, bus addresses or network policy (after a reboot with another set or order of containers, by a group id that named another container before) | data and grants go to the installed image they belong to | `sandbox-storage-identity`, `sandbox-grant-identity`, `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | fixed (branch fix/service-identity): the providers keyed namespaces and grants by group id (a per-boot counter in load order); a container started first after a reboot read the data of the one that had its group id before. Now keyed by image id, with the install stamp for stored data | see the next row for the image id itself |
 | Fill or wear out the flash partition behind the sandbox storage provider; grow the provider's memory | bounded for all namespaces together; deleted with the image | `sandbox-storage-limits`, `sandbox-storage-identity` | fixed (branch fix/service-identity): only a per-namespace quota; 128 KB stored in 8 namespaces, 78 MB written in a loop, every namespace cached, a failed write still served. Now 24 KB and 16 namespaces in all, 64 KB of writes per hour (32 KB per namespace), 4 KB cache, namespaces of uninstalled images deleted | 6 KB more per boot (the budgets start with a burst); one image may hold 16 of the 24 KB (4 KB on small devices) and half the write budget; the providers have no heap quota when started at boot |
 | Take the grants or stored data of another application by writing its image id into an image's header (claim a configured id before the application is installed, or between the uninstall of a version and the install of its update; then block the application's install with `ALREADY_INSTALLED`); same program with other assets under the victim's id | the id of an untrusted image is its content id; the stamp covers the assets | `sandbox-identity-claim` | fixed (branch fix/service-identity, after the reviews): the id was 16 bytes the author wrote, unchecked, and the stamp left out the assets; then an image installed trusted with the victim's id and run sandboxed got the victim's pin. Now the image writer refuses an untrusted image whose id is not the SHA-256 of its bytes (`INVALID_IMAGE_ID`) and marks the image checked; a sandbox from an unchecked image (installed trusted, or by an earlier firmware) gets no grants and no storage; the stamp covers the assets | a collision of the 128-bit id (about 2^64 SHA-256 computations) unless the installer compares `content-digest`; run trusted, an image is served by whatever id its installer wrote |

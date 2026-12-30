@@ -11,8 +11,11 @@ docs/format2-migration.md.
   the Kconfig option `CONFIG_TOIT_SANDBOX` (needs `TOIT_VERIFIED_CORE`) and
   defaults to off; it costs about 35 KB of flash and 2.8 KB of static RAM on
   the classic ESP32. Host builds (CMake `-DTOIT_SANDBOX=ON|OFF`) have it on
-  by default. Without it, every untrusted start, launch and install fails
-  with `SANDBOX_NOT_SUPPORTED`; trusted containers are not affected.
+  by default. Without it, every untrusted start and launch fails with
+  `SANDBOX_NOT_SUPPORTED`, and so does every untrusted install that reaches
+  the VM (an image identical to one an earlier firmware with sandbox
+  support installed is not written again, and its containers cannot
+  start); trusted containers are not affected.
   Firmware that runs third-party code must set `CONFIG_TOIT_SANDBOX=y`
   (docs/sandbox-policy.md, "Firmware without sandboxes").
 - **Untrusted programs must be in bytecode format 2.** The host flag

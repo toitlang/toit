@@ -1280,14 +1280,20 @@ out-of-line data plus `SYSTEM_MESSAGE_OVERHEAD` (src/messaging.h; the
   covered by this job; `mailbox-sender-budget-again` checks it (concrete
   operations, symbolic sizes and quotas: a group's message after its
   share was freed is admitted against a new share, which is freed in
-  turn; `--memory-leak-check`). That admission starts from the state the
+  turn; `--memory-leak-check`; `/LP64`, `/ILP32` and `/ILP32-esp32`, fast,
+  each passed: opentoit-sandbox-artifacts/fix-hardening-dec26/logs/
+  r6-runsh-sender-budget-again-alone.log). That admission starts from the state the
   job's earlier claim pins down after the drain (no shares, restricted
   totals 0, empty FIFOs), so it repeats a first admission: no mutant was
   found that its own claim alone catches
   (`mailbox-sender-budget-again-kept-share` is caught by the drain's claim
   first). A job with three operations, `mailbox-quota-run3` (slow tier,
   no mutant of its own: `mutation-coverage.txt`), passed at
-  `mailbox-quota-run3/ILP32`; `mailbox-quota-run3/LP64` has no verdict.
+  `mailbox-quota-run3/ILP32` and `/ILP32-esp32` (fix-hardening-dec26/logs/
+  r5-runsh-slow-run3-ilp32.log, r6-runsh-run3-ilp32-esp32-alone.log); `mailbox-quota-run3/LP64`
+  has no verdict, and there is no `/ILP32-abi` job (`device-coverage.txt`:
+  the two-operation base case and the inductive step run there, and
+  together they cover every sequence, three operations included).
 * Inductive step (`mailbox-quota-step-append`, `-notify`, `-remove`, one
   job per public operation, `CXXV_STEP_OPERATION` 0, 1, 2: the operation
   is the harness's only choice of it, made after every other input, and
@@ -1756,8 +1762,11 @@ never saturates; (D) `O` and `N` are page multiples.
   `-run-pending` there; before, their device branches were "reviewed"
   (the floor only refuses). So do the mailbox jobs
   (`mailbox-quota-step-append`, `-step-notify`, `-step-remove`, `-notice`,
-  `-run`; mutants `mailbox-quota-refund`, `-run-refund`,
-  `-notice-allowance`) and the jobs of the scheduler, the mailbox removal,
+  `-run`, `-run3` (slow tier), `mailbox-sender-budget` and
+  `mailbox-sender-budget-again`; mutants `mailbox-quota-refund`,
+  `-run-refund`, `-notice-allowance` and those of `mailbox-sender-budget`;
+  `mailbox-sender-budget-again-kept-share` runs at LP64 and ILP32 only,
+  `mutation-coverage.txt` says why) and the jobs of the scheduler, the mailbox removal,
   the monitors, the process epoch, `process-send-body` and
   `process-blob-allocation` (whose property now includes the device's
   floor refusal; mutant `process-blob-allocation-floor-ignored`).
@@ -2842,8 +2851,9 @@ branch `gc/scavenger-fixes`):
   fix/loop-preemption: section 7, item 12). Denial of service of the system,
   of other containers or of services is mitigated by quotas and the heap
   floor, not proved; known gaps are listed in docs/sandbox-policy.md
-  (console flood, mailbox quota scope, native allocations not charged but
-  bounded: the inventory in 1.2, heap jobs,
+  (console flood, mailbox quota scope, a flood of the system process
+  holding up its RPCs, a manager's stop included, native allocations not
+  charged but bounded: the inventory in 1.2, heap jobs,
   the system process restarting the device on some of its own
   allocation failures, no watchdog on the classic ESP32).
 * **Side channels.** Timing, allocation and counting channels are not
