@@ -23,19 +23,30 @@ main:
   expect-empty (client.request 1 #[0])  // (NULL, 0).
   expect-empty (client.request 2 #[0])  // (block, 0).
   reserved := reserved-memory
-  expect-equals #[TOIT-ERR-ERROR] (client.request 3 #[0])  // (NULL, BIG).
+  // (NULL, BIG). The old code replied an unusable byte array: comparing it
+  // threw. Its result is checked after the memory, below.
+  reply3 := client.request 3 #[0]
+  error3 := catch: expect-equals #[TOIT-ERR-ERROR] reply3
+  reply3 = null
 
   // Notifications.
   expect-equals #[TOIT-OK] (client.request 4 #[0])  // (NULL, 0).
   expect-empty notifications.receive
   expect-equals #[TOIT-OK] (client.request 5 #[0])  // (block, 0).
   expect-empty notifications.receive
-  expect-equals #[TOIT-ERR-ERROR] (client.request 6 #[0])  // (NULL, BIG).
-  // Nothing was sent: no notification arrives, and no external memory was
-  // counted for the refused data.
+  reply6 := client.request 6 #[0]  // (NULL, BIG).
   sleep --ms=200
-  expect-null (notifications.receive --blocking=false)
+  stray := notifications.receive --blocking=false
+  stray-arrived := stray != null
+  stray = null
+  // First the memory: no external memory stays counted for the refused data
+  // once nothing refers to it (reserved-memory collects garbage first). The
+  // old code counted BIG for each of the two and never released it.
   expect reserved-memory - reserved < BIG / 2
+  // Then the results: both were refused, and nothing was sent.
+  expect-null error3
+  expect-not stray-arrived
+  expect-equals #[TOIT-ERR-ERROR] reply6
 
   client.close
   print "done"

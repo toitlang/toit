@@ -4062,8 +4062,9 @@ mutant sender-block-tag sender/external_send.render src/messaging.cc "Cannot pro
 mutant sender-block-table-index sender/external_send.render src/messaging.cc "Cannot prove|No matching|bounds" "$SEND_OPTS" \
   "if (index < table_size_) {" "if (index <= table_size_) {"
 # An empty message (length 0: include/toit/toit.h allows null data) has no
-# block: entered as one, the data would have to be a block of the message
-# (null is not), and nobody would free a non-null one.
+# block. Entered as one, it dies at "Cannot prove k < 8": the zero-length
+# case of encode_external_data's requires reserves no external slot (no
+# k < MESSAGING_ENCODING_MAX_EXTERNALS), which encode_bytes_external needs.
 mutant sender-empty-as-block sender/external_send.render src/messaging.cc "Cannot prove|No matching" "$SEND_OPTS" \
   "  if (length != 0) return encode_bytes_external(data, length, free_on_failure);" \
   "  if (length >= 0) return encode_bytes_external(data, length, free_on_failure);"
