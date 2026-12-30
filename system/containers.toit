@@ -745,19 +745,13 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     else if type == SYSTEM-TRACE_:
       // Any process can send trace messages; drop malformed ones.
       if arguments is not ByteArray: return
-      if container and container.is-sandboxed:
-        if not container.traced_:
-          // Always print the first trace of a sandboxed container in full.
-          container.traced_ = true
-        else:
-          if not (service-manager_.admit-sandbox-output gid (trace-print-size arguments.size)): return
-        // A sandbox chooses every byte of its trace messages: they are
-        // printed as on a device (fixed text and base64), never decoded
-        // here. The decoder isn't bounded for hostile input (a typed UBJSON
-        // list of nulls with a huge count takes no input bytes per element),
-        // and the decoded text would reach the console as the sandbox wrote
-        // it.
-        trace-using-print arguments
+      // Decoded only for a sender known to be trusted: the system process
+      // itself, or a process of a known container that isn't sandboxed (the
+      // pid and gid come from the VM, not from the message). Every other
+      // trace is printed as on a device, see $print-unknown-trace_.
+      trusted := pid == Process.current.id or (container and not container.is-sandboxed)
+      if not trusted:
+        print-unknown-trace_ arguments --gid=gid --container=container
         return
       origin-id/uuid.Uuid? ::= trace-find-origin-id arguments
       origin/ContainerImage? ::= origin-id and lookup-image origin-id
@@ -765,6 +759,40 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
         trace-using-print arguments
     else:
       unreachable
+
+  /**
+  The console budget (see `SystemServiceManager.admit-sandbox-output`) of
+    the traces of groups without a container: no group has a negative id.
+  */
+  static UNKNOWN-TRACE-GROUP_ ::= -1
+
+  /**
+  Prints the $trace message of a sender that isn't known to be trusted: a
+    sandboxed container ($container), or a group $gid without a container
+    (for example a sandbox whose container was stopped while messages it
+    sent were still queued).
+
+  The sender may have chosen every byte of the message: it is printed as on
+    a device (fixed text and base64, $trace-using-print), never decoded
+    here. The decoder isn't bounded for hostile input (a typed UBJSON list
+    of nulls with a huge count takes no input bytes per element), and the
+    decoded text would reach the console as the sender wrote it.
+
+  The output is charged with what it writes ($trace-print-size): to the
+    sandbox's group, except for the first trace of a container, which is
+    always printed; for a group without a container to one budget that all
+    such groups share ($UNKNOWN-TRACE-GROUP_).
+  */
+  print-unknown-trace_ trace/ByteArray --gid/int --container/Container? -> none:
+    size := trace-print-size trace.size
+    if container:
+      if not container.traced_:
+        container.traced_ = true
+      else if not (service-manager_.admit-sandbox-output gid size):
+        return
+    else if not (service-manager_.admit-sandbox-output UNKNOWN-TRACE-GROUP_ size):
+      return
+    trace-using-print trace
 
   send-container-event --gid/int event-kind/int event-value/any -> none:
     container/Container? := lookup-container gid
