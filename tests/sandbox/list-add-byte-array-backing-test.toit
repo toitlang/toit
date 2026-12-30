@@ -23,6 +23,10 @@
 //   - A direct call of the primitive (the "direct" lines): the two C++ runs
 //     store and answer null (DIRECT-CXX), the two port runs throw
 //     INVALID_ARGUMENT and leave the list unchanged (DIRECT-PORT).
+//   - A list backed by a chain of 8, 9 or 10 `LargeArray_` objects (the
+//     "deep" lines): all four print the same, through `List.add` and
+//     directly; a direct call stores for nine levels and fails with
+//     INVALID_ARGUMENT for ten (DEEP-DIRECT).
 
 import expect show *
 
@@ -51,6 +55,15 @@ direct-port kind/string -> List:
     "direct $kind full => throw INVALID_ARGUMENT; size 4; backing $b [0, 0, 0, 0]",
   ]
 
+/// The direct calls on a list backed by a chain of large arrays: nine levels
+/// store (the C++ `fast_at` checks MAX_LARGE_ARRAY_DEPTH only for a vector
+/// that is no array, the port's `large_slot` likewise), ten fail.
+DEEP-DIRECT ::= [
+  "deep 8 direct => ok null; size 1; slot 42",
+  "deep 9 direct => ok null; size 1; slot 42",
+  "deep 10 direct => throw INVALID_ARGUMENT; size 0; slot null",
+]
+
 main args:
   run := args[0]
   runs := {
@@ -60,6 +73,7 @@ main args:
     "untrusted": lines run ["--untrusted", SOURCE, "--paced"] {"TOIT_BYTECODE_FORMAT": null, "TOIT_TRUSTED_CHECKED_LOOP": null},
   }
   reference/List? := null
+  deep-reference/List? := null
   runs.do: | name/string output/List |
     expect-equals "done" output.last
     adds := output.filter: it.starts-with "add "
@@ -78,7 +92,16 @@ main args:
     expected.size.repeat:
       if directs[it] != expected[it]: print "$name: $directs[it]\nexpected: $expected[it]"
       expect-equals expected[it] directs[it]
-    print "$name: $adds.size add lines as format 1; direct calls $(is-cxx ? "store (C++)" : "throw INVALID_ARGUMENT, list unchanged (port)")"
+    deeps := output.filter: it.starts-with "deep "
+    expect-equals 6 deeps.size
+    if deep-reference == null:
+      deep-reference = deeps
+      DEEP-DIRECT.do: expect (deeps.contains it)
+    else:
+      deeps.size.repeat:
+        if deeps[it] != deep-reference[it]: print "$name: $deeps[it]\nformat 1: $deep-reference[it]"
+        expect-equals deep-reference[it] deeps[it]
+    print "$name: $adds.size add lines and $deeps.size deep lines as format 1; direct calls $(is-cxx ? "store (C++)" : "throw INVALID_ARGUMENT, list unchanged (port)")"
 
 /// The output lines of $run with $arguments in $environment, without the
 /// console prefix of a sandbox; it must exit with 0.

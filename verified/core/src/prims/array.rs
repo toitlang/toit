@@ -504,8 +504,9 @@ pub fn array_replace(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome, Gh
     (PrimOutcome::Success(nw), nv)
 }
 
-/// The number of nested vectors `large_slot` follows: a large array below
-/// 2^30 elements nests at most four deep (500^4 > 2^30).
+/// The number of nested vectors that are no array `large_slot` follows, the
+/// C++ MAX_LARGE_ARRAY_DEPTH; a large array below 2^30 elements nests at
+/// most four deep (500^4 > 2^30).
 pub const LARGE_SLOT_FUEL: usize = 8;
 
 /// `v` (word `w`) is an instance of the large-array class (`LargeArray_`)
@@ -551,12 +552,12 @@ pub fn large_array_arg(h: &Heap, p: &Program, w: usize, Ghost(v): Ghost<Value>) 
 /// The slot of element `n` of the large array `v` (word `w`), as
 /// `Interpreter::fast_at` finds it for `list_add`: the arraylet (an array:
 /// its word and id) and the index in it. `None` where the C++ `fast_at`
-/// fails, and also below `fuel` nested vectors: the C++ followed a chain of
-/// large arrays of decreasing sizes without a bound, so a program whose
-/// own library made a deep one overflowed the native stack (a VM crash;
-/// the C++ now gives up after 8 nested vectors, one more than this);
-/// real large arrays nest at most four deep. `list_add` then fails with
-/// INVALID_ARGUMENT and its Toit code grows the list.
+/// fails; with `fuel` LARGE_SLOT_FUEL exactly there: a vector that is no
+/// array is followed only `fuel` levels deep, as the C++ gives up at depth
+/// MAX_LARGE_ARRAY_DEPTH (8): a chain of nine large arrays stores, ten fail.
+/// (The C++ once followed such chains without a bound, a native stack
+/// overflow; real large arrays nest at most four deep.) On `None`
+/// `list_add` fails with INVALID_ARGUMENT and its Toit code grows the list.
 pub fn large_slot(h: &Heap, p: &Program, w: usize, Ghost(v): Ghost<Value>, n: usize, fuel: usize)
     -> (r: Option<(usize, Ghost<int>, usize)>)
     requires
@@ -590,7 +591,6 @@ pub fn large_slot(h: &Heap, p: &Program, w: usize, Ghost(v): Ghost<Value>, n: us
         None => return None,
     };
     if size < 0 || (n as u64) >= (size as u64) { return None; }
-    if fuel == 0 { return None; }
     let idx = n / 500;
     // The arraylet: element `n / 500` of the vector, an array or (for very
     // large arrays) a smaller large array.
@@ -603,6 +603,9 @@ pub fn large_slot(h: &Heap, p: &Program, w: usize, Ghost(v): Ghost<Value>, n: us
             (h.element(vector, idx, vid), Ghost(h.objs()[vid@].body->Array_0[idx as int]))
         },
         None => {
+            // As the C++ (`depth >= MAX_LARGE_ARRAY_DEPTH`): the depth only
+            // limits a vector that is no array.
+            if fuel == 0 { return None; }
             let vid = match large_array_arg(h, p, vector, Ghost(vv)) {
                 Some(vid) => vid,
                 None => return None,

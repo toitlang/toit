@@ -12,6 +12,9 @@
 //     primitive (format 1, the checked loop) stores through
 //     `Interpreter::fast_at`, the port (format 2, --untrusted) throws
 //     INVALID_ARGUMENT and leaves the list unchanged.
+//   "deep ..." lines: a list backed by a chain of 8, 9 or 10 `LargeArray_`
+//     objects, through `List.add` and directly; every format must print the
+//     same (nine levels store, ten fail).
 // --paced: wait between lines (the console budget of --untrusted runs).
 
 PACED := false
@@ -33,7 +36,33 @@ main args:
     out "direct $kind 300" (run: list-add_ direct 300) direct
     full := make kind 4
     out "direct $kind full" (run: list-add_ full 6) full
+  // A list backed by a chain of m `LargeArray_` objects (each one's vector
+  // the next, the deepest one's vector an `Array_`): the C++ `fast_at` and
+  // the port both follow nine, so every format prints the same "deep" lines.
+  [8, 9, 10].do: | m |
+    [false, true].do: | direct |
+      c := chain m
+      list := List_
+      list.array_ = c[0]
+      list.size_ = 0
+      outcome := run:
+        if direct: list-add_ list 42
+        else: list.add 42
+      out-line "deep $m $(direct ? "direct" : "add") => $outcome; size $list.size_; slot $(c[1][0])"
   out-line "done"
+
+/// A chain of $m large arrays of size 1 over the one-slot array `x0`:
+///   [the outermost large array, x0].
+chain m/int -> List:
+  x0 := Array_ 1 null
+  v := x0
+  m.repeat:
+    w := Array_ 1 null
+    w[0] = v
+    v = w
+  l := LargeArray_.internal_ v 1
+  (m - 1).repeat: l = LargeArray_.internal_ l (it + 2)
+  return [l, x0]
 
 /// A list of size $size whose backing of 4 slots is of the given $kind.
 make kind/string size/int -> List_:
