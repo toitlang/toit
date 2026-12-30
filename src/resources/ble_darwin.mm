@@ -1370,6 +1370,10 @@ PRIMITIVE(toit_callback_deinit) {
   FAIL(UNIMPLEMENTED);
 }
 
+PRIMITIVE(toit_callback_start) {
+  FAIL(UNIMPLEMENTED);
+}
+
 PRIMITIVE(toit_callback_reply) {
   FAIL(UNIMPLEMENTED);
 }

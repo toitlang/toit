@@ -29,6 +29,7 @@ import .flash.allocation
 import .flash.image-writer
 import .flash.registry
 import .flash.reservation
+import .sdk-version
 import .services
 
 class Container:
@@ -165,6 +166,8 @@ class ContainerImageFlash extends ContainerImage:
     return LITTLE-ENDIAN.uint32 allocation_.metadata 1
 
   spawn container/Container arguments/any:
+    // The firmware might have been updated since the container was installed.
+    check-sdk-version (container-sdk-version_ allocation_.offset)
     return container-spawn_ allocation_.offset container.id arguments
 
   stop-all -> none:
@@ -301,8 +304,14 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
   containers-by-id_/Map ::= {:}     // Map<int, Container>
   containers-by-image_/Map ::= {:}  // Map<uuid.Uuid, Container>
 
+  // The processes of the system itself are in a group with a lower id than all
+  // containers.
+  first-gid_/int ::= container-next-gid_
+
   system-image_/ContainerImage? := null
   done_ ::= monitor.Latch
+  // Whether there might be more containers to start before the system is done.
+  is-booting/bool := false
 
   constructor .image-registry .service-manager_:
     set-system-message-handler_ SYSTEM-TERMINATED_ this
@@ -341,6 +350,15 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
   unregister-image id/uuid.Uuid -> none:
     images_.remove id
 
+  /** Forgets a $container that was loaded but couldn't be started. */
+  unload-container container/Container -> none:
+    containers-by-id_.remove container.id
+    image-id := container.image.id
+    containers/Map? := containers-by-image_.get image-id
+    if not containers: return
+    containers.remove container.id
+    if containers.is-empty: containers-by-image_.remove image-id
+
   lookup-container id/int -> Container?:
     return containers-by-id_.get id
 
@@ -348,6 +366,10 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     image := ContainerImageFlash this allocation
     register-image image
     return image
+
+  /** Whether only the system container is left, and none has failed. */
+  is-idle -> bool:
+    return containers-by-id_.size <= 1 and not done_.has-value
 
   // TODO(kasper): Not so happy with this name.
   wait-until-done -> int:
@@ -379,7 +401,7 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     // we can generalize this handling and support background processes that do not
     // restrict us from exiting?
     remaining ::= containers-by-id_.size
-    if remaining <= 1 and not done_.has-value: done_.set 0
+    if remaining <= 1 and not is-booting and not done_.has-value: done_.set 0
 
   on-image-stop-all_ image/ContainerImage -> none:
     containers/Map? ::= containers-by-image_.get image.id
@@ -396,7 +418,12 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
         error/int := arguments
         container.on-process-stop_ pid error
     else if type == SYSTEM-SPAWNED_:
-      if container: container.on-process-start_ pid
+      if container:
+        container.on-process-start_ pid
+      else if gid >= first-gid_:
+        // The container was stopped before we learned about the new process.
+        // Nobody else knows that the process is still running.
+        container-kill-pid_ pid
     else if type == SYSTEM-TRACE_:
       // Any process can send trace messages; drop malformed ones.
       if arguments is not ByteArray: return
@@ -450,6 +477,9 @@ trace-find-origin-id trace/ByteArray -> uuid.Uuid?:
 
 container-spawn_ offset gid arguments -> int:
   #primitive.programs-registry.spawn
+
+container-sdk-version_ offset -> string?:
+  #primitive.programs-registry.sdk-version
 
 container-is-running_ offset -> bool:
   #primitive.programs-registry.is-running

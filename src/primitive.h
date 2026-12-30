@@ -394,7 +394,7 @@ namespace toit {
   PRIMITIVE(connect, 1)                      \
   PRIMITIVE(setup_ip, 1)                     \
   PRIMITIVE(disconnect, 2)                   \
-  PRIMITIVE(get_ip, 1)                       \
+  PRIMITIVE(get_ip, 2)                       \
   PRIMITIVE(set_hostname, 2)                 \
 
 #define MODULE_BLE(PRIMITIVE)                \
@@ -439,6 +439,7 @@ namespace toit {
   PRIMITIVE(get_bonded_peers, 1)             \
   PRIMITIVE(toit_callback_init, 3)           \
   PRIMITIVE(toit_callback_deinit, 2)         \
+  PRIMITIVE(toit_callback_start, 2)          \
   PRIMITIVE(toit_callback_reply, 3)          \
   PRIMITIVE(set_gap_device_name, 2)          \
 
@@ -743,6 +744,7 @@ namespace toit {
   PRIMITIVE(writer_write, 4)                 \
   PRIMITIVE(writer_commit, 2)                \
   PRIMITIVE(writer_close, 1)                 \
+  PRIMITIVE(writer_sdk_version, 1)           \
 
 #define MODULE_GPIO(PRIMITIVE)               \
   PRIMITIVE(init, 0)                         \
@@ -817,6 +819,7 @@ namespace toit {
   PRIMITIVE(bundled_images, 0)               \
   PRIMITIVE(assets, 0)                       \
   PRIMITIVE(config, 0)                       \
+  PRIMITIVE(sdk_version, 1)                  \
 
 #define MODULE_FLASH_REGISTRY(PRIMITIVE)     \
   PRIMITIVE(next, 1)                         \
