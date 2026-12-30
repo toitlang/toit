@@ -18,9 +18,11 @@
 # against the C++ ones.
 #
 # Runs tests/fuzz/primitive-diff.toit in format 2 for each seed twice: trusted
-# without verification (the core's checked loop, which calls the C++
-# primitives) and untrusted (the verified loop, which runs the Rust ports),
-# and compares the outputs (a checksum line per
+# without verification on the core's checked loop, which calls the C++
+# primitives (TOIT_TRUSTED_CHECKED_LOOP=1: without it a trusted program runs
+# on the verified loop and calls the Rust ports too,
+# V2MethodTable::trusted_on_verified_loop), and untrusted (the verified loop,
+# which runs the Rust ports), and compares the outputs (a checksum line per
 # 10,000 calls). On a difference it reruns the first differing window with
 # a trace and prints the first differing call.
 #
@@ -43,9 +45,11 @@ trap 'rm -rf "$OUT"' EXIT
 run() {  # seed rust iterations [trace-from trace-to]
   local seed="$1" rust="$2"; shift 2
   if [ "$rust" = 1 ]; then
-    (cd "$REPO" && env -u TOIT_BYTECODE_FORMAT -u TOIT_VERIFY "$RUN" --untrusted "$DRIVER" "$seed" "$@")
+    (cd "$REPO" && env -u TOIT_BYTECODE_FORMAT -u TOIT_VERIFY -u TOIT_TRUSTED_CHECKED_LOOP \
+        "$RUN" --untrusted "$DRIVER" "$seed" "$@")
   else
-    (cd "$REPO" && env -u TOIT_VERIFY TOIT_BYTECODE_FORMAT=2 "$RUN" "$DRIVER" "$seed" "$@")
+    (cd "$REPO" && env -u TOIT_VERIFY TOIT_BYTECODE_FORMAT=2 TOIT_TRUSTED_CHECKED_LOOP=1 \
+        "$RUN" "$DRIVER" "$seed" "$@")
   fi
 }
 
