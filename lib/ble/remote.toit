@@ -102,7 +102,7 @@ class Central extends Resource_:
     if window != 0 and not 4 <= window <= interval:
       throw "Invalid window"
     duration-us := duration ? (max 0 duration.in-us) : -1
-    resource-state_.clear-state COMPLETED-EVENT_
+    resource-state_.clear-state COMPLETED-EVENT_ | DISCOVERY-EVENT_
     ble-scan-start_ resource_ (not active) duration-us interval window limited-only
     is-macos := system.platform == system.PLATFORM_MACOS
     try:
@@ -494,7 +494,7 @@ class RemoteService extends Resource_ implements Attribute:
   */
   // TODO(florian): only add the characteristics that are not already in the list.
   discover-characteristics characteristic-uuids/List=[] -> List:
-    resource-state_.clear-state CHARACTERISTIS-DISCOVERED-EVENT_
+    resource-state_.clear-state CHARACTERISTIS-DISCOVERED-EVENT_ | DISCOVERY-OPERATION-FAILED_
     raw-characteristics-uuids := characteristic-uuids.map: | uuid/BleUuid | uuid.encode-for-platform_
     ble-discover-characteristics_ resource_ (Array_.ensure raw-characteristics-uuids)
     state := wait-for-state-with-oom_ CHARACTERISTIS-DISCOVERED-EVENT_
@@ -548,8 +548,17 @@ class RemoteDevice extends Resource_:
   constructor.private_ .manager .identifier secure/bool:
     device-resource := ble-connect_ manager.resource_ identifier secure
     super device-resource
-    state := resource-state_.wait-for-state CONNECTED-EVENT_ | CONNECT-FAILED-EVENT_
-    if state & CONNECT-FAILED-EVENT_ != 0:
+    state := 0
+    try:
+      // The connection can end again before it is ready to be used. For example,
+      // because the other device didn't receive our request.
+      state = resource-state_.wait-for-state
+          CONNECTED-EVENT_ | CONNECT-FAILED-EVENT_ | DISCONNECTED-EVENT_
+    finally: | is-exception _ |
+      // For example a timeout. Give up on the connection now, and not when the
+      // garbage collector finds this object. Closing would throw in a canceled task.
+      if is-exception: critical-do --no-respect-deadline: close_
+    if state & (CONNECT-FAILED-EVENT_ | DISCONNECTED-EVENT_) != 0:
       close_
       throw "BLE connection failed"
 
@@ -580,7 +589,7 @@ class RemoteDevice extends Resource_:
     one element.
   */
   discover-services service-uuids/List=[] -> List:
-    resource-state_.clear-state SERVICES-DISCOVERED-EVENT_
+    resource-state_.clear-state SERVICES-DISCOVERED-EVENT_ | DISCOVERY-OPERATION-FAILED_
     raw-service-uuids := service-uuids.map: | uuid/BleUuid | uuid.encode-for-platform_
     ble-discover-services_ resource_ (Array_.ensure raw-service-uuids)
     state := wait-for-state-with-oom_ SERVICES-DISCOVERED-EVENT_
@@ -645,8 +654,12 @@ class RemoteReadWriteElement_ extends Resource_:
         remote-service_.device.resource-state_.wait-for-state READY-TO-SEND-WITHOUT-RESPONSE-EVENT_
 
   request-read_ -> ByteArray:
-    resource-state_.clear-state VALUE-DATA-READY-EVENT_
+    // A read that timed out might have failed in the meantime.
+    resource-state_.clear-state VALUE-DATA-READY-EVENT_ | VALUE-DATA-READ-FAILED-EVENT_
     ble-request-read_ resource_
     state := resource-state_.wait-for-state VALUE-DATA-READY-EVENT_ | VALUE-DATA-READ-FAILED-EVENT_
-    if state & VALUE-DATA-READ-FAILED-EVENT_ != 0: throw-error_
+    if state & VALUE-DATA-READ-FAILED-EVENT_ != 0:
+      // Otherwise the next read or 'wait-for-notification' would fail as well.
+      resource-state_.clear-state VALUE-DATA-READ-FAILED-EVENT_
+      throw-error_
     return ble-get-value_ resource_

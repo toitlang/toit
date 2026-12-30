@@ -17,14 +17,14 @@ packages:
     url: github.com/toitlang/pkg-ar
     version: 1.4.1
   github.com/toitlang/pkg-cli-2:
-    hash: 8f58b041d55440916a2527899df505f6c6259b20
+    hash: ef701bec15b66fdd1bc9432316250d8e903ffc6d
     prefixes:
       desktop: github.com/toitlang/pkg-desktop-1
       fs: github.com/toitlang/pkg-fs-2
       host: github.com/toitlang/pkg-host-1
       lockfile: github.com/toitware/toit-lockfile-1
     url: github.com/toitlang/pkg-cli
-    version: 2.17.0
+    version: 2.18.0
   github.com/toitlang/pkg-desktop-1:
     hash: d6ad1d5c25e16d0c2910a132acba426251b5d87f
     prefixes:

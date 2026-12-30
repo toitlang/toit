@@ -228,7 +228,6 @@ jobs:
           shard: ${{ matrix.shard }}
           shard-count: ${{ strategy.job-total }}
           toit-version: ${{ needs.compile_linux.outputs.toit-version }}
-          ngrok-auth-token: ${{ secrets.NGROK_FLORIAN }}
           repository-dispatch-token: ${{ secrets.LEON_REPOSITORY_DISPATCH }}
 
   compile_macos:
@@ -258,7 +257,6 @@ jobs:
           shard: ${{ matrix.shard }}
           shard-count: ${{ strategy.job-total }}
           toit-version: ${{ needs.compile_macos.outputs.toit-version }}
-          ngrok-auth-token: ${{ secrets.NGROK_FLORIAN }}
           repository-dispatch-token: ${{ secrets.LEON_REPOSITORY_DISPATCH }}
 
   compile_windows:
@@ -288,7 +286,6 @@ jobs:
           shard: ${{ matrix.shard }}
           shard-count: ${{ strategy.job-total }}
           toit-version: ${{ needs.compile_windows.outputs.toit-version }}
-          ngrok-auth-token: ${{ secrets.NGROK_FLORIAN }}
           repository-dispatch-token: ${{ secrets.LEON_REPOSITORY_DISPATCH }}
 
   # Preserve the aggregate dependency used by packaging and external-test
@@ -733,7 +730,7 @@ jobs:
 
             echo "Downloading esptool for $os ($ESPTOOL_ARCH)..."
             echo https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH$ARCH_EXTENSION
-            curl -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH$ARCH_EXTENSION
+            curl --fail --retry 3 -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH$ARCH_EXTENSION
             if [[ "$ARCH_EXTENSION" == ".zip" ]]; then
               unzip esptool-$ESPTOOL_ARCH$ARCH_EXTENSION
             else
@@ -856,24 +853,32 @@ jobs:
         shell: bash
         run: |
           echo 'main: print "hello world"' > hello.toit
-          for out_os in linux darwin windows; do
-            for out_arch in amd64 aarch64 arm arm64 riscv64; do
-              # The windows build of the compiler needs .exe
-              COMPILER="toit/bin/toit"
-              if [[ "$RUNNER_OS" == "Windows" ]]; then COMPILER="toit/bin/toit.exe"; fi
 
-              VESSEL_ARCH=$out_arch
-              if [[ "$out_os" == "darwin" && "$out_arch" == "amd64" ]]; then
-                # The compiler automatically uses the fat binary in aarch64 for amd64 darwin.
-                VESSEL_ARCH="aarch64"
-              fi
+          # The windows build of the compiler needs .exe
+          COMPILER="toit/bin/toit"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then COMPILER="toit/bin/toit.exe"; fi
 
-              if [ -d "toit/lib/toit/vessels/$out_os/$VESSEL_ARCH" ]; then
-                echo "Cross-compiling for $out_os/$out_arch"
-                ./$COMPILER compile --os=$out_os --arch=$out_arch -o hello_out hello.toit
-              fi
-            done
+          # The SDK has no cross-compilation vessels for its own platform.
+          case "$RUNNER_OS" in
+            Linux)   OWN_TARGETS="linux/amd64" ;;
+            macOS)   OWN_TARGETS="darwin/aarch64 darwin/amd64" ;;
+            Windows) OWN_TARGETS="windows/amd64" ;;
+          esac
+
+          # Keep in sync with the vessels that the 'combine' job copies.
+          # The compiler automatically uses the fat binary in aarch64 for amd64 darwin.
+          for target in \
+              windows/amd64 \
+              darwin/aarch64 darwin/amd64 \
+              linux/amd64 linux/arm linux/arm64 linux/riscv64; do
+            if [[ " $OWN_TARGETS " == *" $target "* ]]; then continue; fi
+            echo "Cross-compiling for $target"
+            ./$COMPILER compile --os=${target%/*} --arch=${target#*/} -o hello_out hello.toit
           done
+
+          echo "Compiling for the own platform"
+          ./$COMPILER compile -o hello.exe hello.toit
+          ./hello.exe | grep "hello world"
 
   sign_windows:
     runs-on: windows-latest
@@ -943,7 +948,7 @@ jobs:
         with:
           name: Windows-build-signed
           path: |
-            toit-windows-x64.tar.gz
+            toit-windows.tar.gz
             toit-windows-x64-installer.exe
 
       - name: Prepare upload
@@ -963,13 +968,25 @@ jobs:
           tag: ${{ env.TOIT_VERSION }}
           overwrite: true
 
-      - name: Download winget binary
+      # A pre-release isn't published to winget. See promoted-release.yml for what
+      # happens when it is changed to a release.
+      - name: Check for pre-release
         if: (env.DO_RELEASE == 'true' && github.repository_owner == 'toitlang')
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=$(gh release view "$TOIT_VERSION" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)
+          echo "prerelease=$prerelease" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Download winget binary
+        if: steps.release.outputs.prerelease == 'false'
         run: |
           iwr https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
 
       - name: Update manifest
-        if: (env.DO_RELEASE == 'true' && github.repository_owner == 'toitlang')
+        if: steps.release.outputs.prerelease == 'false'
         run: |
           .\wingetcreate.exe update Toit.Toit -s -v ${{ steps.version.outputs.version }} -u https://github.com/toitlang/toit/releases/download/${{ env.TOIT_VERSION }}/toit-windows-x64-installer.exe -t ${{ secrets.WINGET_PAT }}
 
@@ -1157,57 +1174,24 @@ jobs:
     if: needs.prereqs.outputs.RUN_AUR_FLOW == 'true'
 
     steps:
-      # This shouldn't be necessary, but the archlinux-package-action
-      # doesn't work without it.
+      # A pre-release isn't published to the AUR. See promoted-release.yml for what
+      # happens when it is changed to a release.
+      - name: Check for pre-release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=$(gh release view "$TOIT_VERSION" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)
+          echo "prerelease=$prerelease" | tee -a "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
 
-      - name: Ssh
-        env:
-          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-        run: |
-          echo "$AUR_SSH_KEY" > ${{ github.workspace }}/aur_ssh_key
-          chmod 600 ${{ github.workspace }}/aur_ssh_key
-
-          mkdir -p $HOME/.ssh
-          echo "Host aur.archlinux.org" >> $HOME/.ssh/config
-          echo "  IdentityFile ${{ github.workspace }}/aur_ssh_key" >> $HOME/.ssh/config
-          echo "  User aur" >> $HOME/.ssh/config
-
-          ssh-keyscan -H aur.archlinux.org > $HOME/.ssh/known_hosts
-
-      - name: Fetch AUR package
-        run: |
-          git clone ssh://aur@aur.archlinux.org/toit-vessels-bin.git
-
-      - name: Configure git
-        run: |
-          cd toit-vessels-bin
-          git config user.email "leon@toit.io"
-          git config user.name "Leon Gungadin Mogensen"
-
-      - name: Update AUR package
-        shell: bash
-        run: |
-          cd toit-vessels-bin
-          sed -i "s/_pkgver=.*/_pkgver=\"${{ env.TOIT_VERSION }}\"/g" PKGBUILD
-          sed -i "s/pkgrel=.*/pkgrel=1/g" PKGBUILD
-
-      - name: Update pkgsums and .SRCINFO for toit-vessels-bin
-        uses: toitlang/archlinux-package-action@main
+      - uses: ./actions/update-aur
+        if: steps.release.outputs.prerelease == 'false'
         with:
-          path: toit-vessels-bin
-          flags: ''
-          namcap: false
-          updpkgsums: true
-          srcinfo: true
-
-      - name: Upload toit-vessels-bin
-        run: |
-          cd toit-vessels-bin
-          cat PKGBUILD
-          cat .SRCINFO
-          git commit -am "Update to version ${{ env.TOIT_VERSION }}"
-          git push origin master
+          package: toit-vessels-bin
+          version: ${{ env.TOIT_VERSION }}
+          ssh-key: ${{ secrets.AUR_SSH_KEY }}
 
   # Starts the hardware tests in their own workflow. They need a self-hosted
   # runner, and a job that waits for a runner that is offline would keep this

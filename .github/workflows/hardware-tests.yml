@@ -85,7 +85,7 @@ jobs:
         # The Toit SDK we got is not yet combined and thus missing the esptool.
         run: |
           export ESPTOOL_ARCH=linux-armv7
-          curl -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH.tar.gz
+          curl --fail --retry 3 -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH.tar.gz
           tar x -zvf esptool-$ESPTOOL_ARCH.tar.gz
           cp esptool-$ESPTOOL_ARCH/esptool$EXTENSION rpi/toit/lib/toit/bin/esptool$EXTENSION
           chmod +x rpi/toit/lib/toit/bin/esptool$EXTENSION
