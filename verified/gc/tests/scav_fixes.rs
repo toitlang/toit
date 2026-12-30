@@ -27,7 +27,7 @@
 //! - D4: a stale or duplicated free run used to be loaded and overwritten;
 //!   now it is dropped.
 
-use toit_gc::entry::load_runs;
+use toit_gc::entry::{collect_minor, load_runs};
 use toit_gc::freelist::FreeRun;
 use toit_gc::model::Ctx;
 use toit_gc::scav_run::{scavenge_minor, ScavOutcome};
@@ -293,4 +293,106 @@ fn d4_stale_and_overlapping_runs_are_dropped() {
     assert_eq!(n, 2);
     assert_eq!((buf[0].page, buf[0].off, buf[0].len), (0, 20, 16));
     assert_eq!((buf[1].page, buf[1].off, buf[1].len), (0, 40, 10));
+}
+
+/// The C++ side of one call of `entry::collect_minor` (the entry the glue
+/// calls, through `derive_scavenge`): the old tables, the run table, the run
+/// count and the tail cursor.
+struct EntryTabs {
+    otab: Vec<usize>,
+    oused: Vec<usize>,
+    cdtab: Vec<usize>,
+    runs: Vec<usize>,
+    nruns: usize,
+    tail: usize,
+}
+
+/// Calls `entry::collect_minor` on `h` (old pages' used words `used`, the
+/// run table `runs` with `nruns` runs).
+fn collect_entry(h: &mut Heap, used: &[usize], roots: &mut Vec<usize>, runs: Vec<usize>, nruns: usize) -> (usize, EntryTabs) {
+    let mut cb = class_table();
+    let mut ftab: Vec<usize> = (0..h.nf).map(|i| h.young(i)).collect();
+    let mut nodes = vec![0usize; 6];
+    let cbase = h.cards.as_mut_ptr();
+    let ocap = h.nold + h.nsp;
+    let mut t = EntryTabs {
+        otab: (0..ocap).map(|i| if i < h.nold { h.old(i) } else { 0 }).collect(),
+        oused: (0..ocap).map(|i| if i < h.nold { used[i] } else { 0 }).collect(),
+        cdtab: (0..ocap).map(|i| if i < h.nold { cbase as usize + i * NC } else { 0 }).collect(),
+        runs,
+        nruns,
+        tail: 0,
+    };
+    let runs_cap = t.runs.len() / 3;
+    let mut sb: Vec<usize> = (0..h.nsp).map(|k| h.spare(k)).collect();
+    let mut sc: Vec<usize> = (0..h.nsp).map(|k| cbase as usize + (h.nold + k) * NC).collect();
+    let r = collect_minor(
+        h.mem.as_mut_ptr(), ftab.as_mut_ptr(), h.nf, PW, cb.as_mut_ptr(), cb.len(), 8, h.null(),
+        CLS_MAP, CLS_LIST, CLS_TOMB, CLS_LARGE_ARRAY,
+        roots.as_mut_ptr(), roots.len(), nodes.as_mut_ptr(), 0, 0,
+        t.otab.as_mut_ptr(), t.oused.as_mut_ptr(), t.cdtab.as_mut_ptr(), ocap, h.nold, cbase,
+        usize::MAX, 0,
+        t.runs.as_mut_ptr(), runs_cap, &mut t.nruns, &mut t.tail,
+        sb.as_mut_ptr(), sc.as_mut_ptr(), h.nsp,
+    );
+    (r, t)
+}
+
+/// Review of gc/scavenger-fixes, mutant M03b (`Abort` reported as
+/// `MINOR_RESULT_FULL`) and M03 (`Refused` reported as done): the entry's
+/// outcome mapping. The d1 heap with one spare through the entry: FULL, and
+/// every page word, card byte, root, table entry, run word, the run count and
+/// the tail cursor unchanged.
+#[test]
+fn entry_refused_minor_is_full_and_changes_nothing() {
+    let (mut h, _y1, _y2) = d1_heap(1);
+    let mem0 = h.mem.clone();
+    let cards0 = h.cards.clone();
+    let mut roots = vec![0usize];
+    // One (unusable: too short for the copies) run on the old page.
+    let runs0 = vec![0usize, 60, 3, 7, 7, 7];
+    let (r, t) = collect_entry(&mut h, &[63], &mut roots, runs0.clone(), 1);
+    assert_eq!(r, toit_gc::entry::MINOR_RESULT_FULL);
+    assert!(h.mem == mem0, "no heap word changed");
+    assert!(h.cards == cards0, "no card byte changed");
+    assert_eq!(roots, vec![0]);
+    assert_eq!(t.otab[0], h.old(0));
+    assert_eq!(&t.otab[1..], &[0]);
+    assert_eq!(t.oused, vec![63, 0]);
+    assert_eq!(t.cdtab[1], 0);
+    assert_eq!(t.runs, runs0, "run table unchanged");
+    assert_eq!(t.nruns, 1);
+    assert_eq!(t.tail, 0);
+}
+
+/// The same heap with enough spares through the entry: done, two spares
+/// adopted as old pages 1 and 2, tables written, cards cleared.
+#[test]
+fn entry_completed_minor_writes_the_tables() {
+    let (mut h, _y1, _y2) = d1_heap(4);
+    let mut roots = vec![0usize];
+    let (r, t) = collect_entry(&mut h, &[63], &mut roots, vec![0usize; 3], 0);
+    assert_eq!(r, 3 + 1, "new_no + 1");
+    assert_eq!(t.otab[1], h.spare(0));
+    assert_eq!(t.otab[2], h.spare(1));
+    assert!(t.oused[1] > 0 && t.oused[2] > 0);
+    assert!(h.cards.iter().all(|&b| b == 0), "cards cleared");
+}
+
+/// A d2 heap (an old slot into an undecodable young word) through the
+/// entry: ABORT, not FULL (with FULL the glue would run a full collection
+/// on a partly scavenged heap: D1 again).
+#[test]
+fn entry_aborted_minor_is_abort_not_full() {
+    let mut h = Heap::new(1, 1, 2);
+    let (old, y) = (h.old(0), h.young(0));
+    h.wr(y, hdr(0, 9));
+    h.wr(old, hdr(0, 0));
+    h.wr(old + W, 1);
+    h.wr(old + 2 * W, y + 1);
+    h.fill_to_top(old, 3);
+    h.cards[0] = 1;
+    let mut roots = vec![0usize];
+    let (r, _t) = collect_entry(&mut h, &[63], &mut roots, vec![0usize; 3], 0);
+    assert_eq!(r, toit_gc::entry::MINOR_RESULT_ABORT);
 }

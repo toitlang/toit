@@ -842,6 +842,10 @@ fn derive_scavenge(
 /// - `MINOR_RESULT_ABORT`: an entry assumption was violated after the first
 ///   write (`ScavOutcome::Abort`); the caller must stop.
 /// - `0`: `ftab` failed `check_ftab` (nothing written).
+///
+/// The statements about the heap are proved for `collect_minor_derived`, on
+/// the permissions `derive_scavenge` hands over: this C-facing function has no
+/// permissions in its signature, so its own ensures can speak only of `r`.
 pub fn collect_minor(
     base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize, null: usize,
     map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
@@ -859,6 +863,118 @@ pub fn collect_minor(
     let ds = derive_scavenge(base, ftab, nf, pw, ctab, ncls, sw, null, map_cid, list_cid, tomb_cid, large_cid,
                              rptr, rlen, nptr, ncb, nn, otab, oused, cdtab, ocap, no, cbase,
                              runs_io, runs_cap, nruns_io, tail_pg_io, sp_bases, sp_cards, nspares);
+    let (r, Ghost(_fin)) = collect_minor_derived(ds, pw, rptr, rlen, nptr, ncb, nn, otab, oused, cdtab, ocap, no, cbase,
+                                                 run_p, run_o, runs_io, runs_cap, nruns_io, tail_pg_io,
+                                                 sp_bases, sp_cards, nspares);
+    r
+}
+
+/// The permissions a minor collection leaves (`collect_minor_derived`): the
+/// young and old page words, the card bytes, the roots, the finalizer nodes,
+/// the old tables, the run table, the run count and the tail cursor.
+pub struct MinorFinal {
+    pub fp: Map<(int, int), PointsTo<usize>>,
+    pub op: Map<(int, int), PointsTo<usize>>,
+    pub cp: Map<(int, int), PointsTo<u8>>,
+    pub rp: Map<int, PointsTo<usize>>,
+    pub np: Map<int, PointsTo<usize>>,
+    pub otab_p: Map<int, PointsTo<usize>>,
+    pub oused_p: Map<int, PointsTo<usize>>,
+    pub cdtab_p: Map<int, PointsTo<usize>>,
+    pub runs_p: Map<int, PointsTo<usize>>,
+    pub nruns_p: Map<int, PointsTo<usize>>,
+    pub tail_p: Map<int, PointsTo<usize>>,
+}
+
+/// Nothing the minor collection can write was changed: every young- and
+/// old-page word, card byte, root, node word, old-table entry, run-table
+/// word, the run count and the tail cursor are as `derive_scavenge` handed
+/// them over.
+pub open spec fn minor_unchanged(ds: DerivedScavenge, f: MinorFinal) -> bool {
+    &&& f.fp == ds.fp@ && f.op == ds.op@ && f.cp == ds.cp@ && f.rp == ds.rp@ && f.np == ds.np@
+    &&& f.otab_p == ds.otab_p@ && f.oused_p == ds.oused_p@ && f.cdtab_p == ds.cdtab_p@
+    &&& f.runs_p == ds.runs_p@ && f.nruns_p == ds.nruns_p@ && f.tail_p == ds.tail_p@
+}
+
+/// The first `n` values of a table.
+pub open spec fn tab_vals(t: Map<int, PointsTo<usize>>, n: int) -> Seq<usize> {
+    Seq::new(n as nat, |i: int| t[i].value())
+}
+
+/// A completed minor collection with `n` old pages: the old tables were
+/// written (entries `0..n`, at least the `no` handed over), they describe
+/// the pages and card bytes the permissions cover, every old page's used
+/// words are below its last word, every card byte of every old page is 0,
+/// and the run count written is at most the run table's capacity.
+pub open spec fn minor_done(ds: DerivedScavenge, f: MinorFinal, n: int, cbase: *mut u8, runs_cap: usize) -> bool {
+    &&& ds.ob_g@.len() <= n
+    &&& forall|i: int| 0 <= i < n ==> (#[trigger] f.otab_p[i]).is_init() && f.oused_p[i].is_init()
+            && f.cdtab_p[i].is_init() && f.oused_p[i].value() <= ds.c.pw - 1
+    &&& op_init(ds.c.base, tab_vals(f.otab_p, n), n, ds.c.pw as int, f.op)
+    &&& old_cards_shape(cbase, tab_vals(f.cdtab_p, n), n, ds.c.pw as int, f.cp)
+    &&& forall|p: int, q: int| 0 <= p < n && 0 <= q < (ds.c.pw / CARD_WORDS) as int ==>
+            #[trigger] f.cp[(p, q)].value() == 0u8
+    &&& f.nruns_p[0].is_init() && f.nruns_p[0].value() <= runs_cap
+}
+
+/// `op_init` and `old_cards_shape` read the tables only at `0..n`.
+proof fn lemma_tabs_ext(base: *mut usize, cbase: *mut u8, b1: Seq<usize>, b2: Seq<usize>, c1: Seq<usize>, c2: Seq<usize>,
+                        n: int, pw: int, op: Map<(int, int), PointsTo<usize>>, cp: Map<(int, int), PointsTo<u8>>)
+    requires
+        op_init(base, b1, n, pw, op), old_cards_shape(cbase, c1, n, pw, cp),
+        b2.len() == n, c2.len() == n,
+        forall|i: int| 0 <= i < n ==> #[trigger] b2[i] == b1[i],
+        forall|i: int| 0 <= i < n ==> #[trigger] c2[i] == c1[i],
+    ensures
+        op_init(base, b2, n, pw, op), old_cards_shape(cbase, c2, n, pw, cp),
+{
+    assert forall|p: int| 0 <= p < n implies #[trigger] b2[p] % W == 0 && b2[p] + pw * W < usize::MAX by {
+        assert(b1[p] % W == 0 && b1[p] + pw * W < usize::MAX);
+    }
+    assert forall|p: int, k: int| 0 <= p < n && 0 <= k < pw implies
+        #[trigger] wperm_ok(op, (p, k), base.with_addr(b2[p]), k) by {
+        assert(b2[p] == b1[p]);
+        assert(wperm_ok(op, (p, k), base.with_addr(b1[p]), k));
+    }
+    assert forall|p: int| 0 <= p < n implies #[trigger] c2[p] + pw / (CARD_WORDS as int) <= usize::MAX by {
+        assert(c1[p] + pw / (CARD_WORDS as int) <= usize::MAX);
+    }
+    assert forall|p: int, q: int| 0 <= p < n && 0 <= q < pw / (CARD_WORDS as int) implies
+        #[trigger] cp.contains_key((p, q))
+        && cp[(p, q)].ptr() == ptr_mut_from_data::<u8>(PtrData::<u8> {
+            addr: (c2[p] + q) as usize,
+            provenance: cbase@.provenance,
+            metadata: (),
+        }) by {
+        assert(c2[p] == c1[p]);
+    }
+}
+
+/// The minor collection on the heap `derive_scavenge` handed over. Proved:
+/// on `0` and `MINOR_RESULT_FULL` nothing was changed (`minor_unchanged`);
+/// on `Done` (`1 <= r <= ocap + 1`) the tables were written and every old
+/// card byte is 0 (`minor_done`). On `MINOR_RESULT_ABORT` nothing is stated
+/// (the heap is partly scavenged; the caller stops).
+pub fn collect_minor_derived(
+    ds: DerivedScavenge, pw: usize,
+    rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize,
+    otab: *mut usize, oused: *mut usize, cdtab: *mut usize, ocap: usize, no: usize, cbase: *mut u8,
+    run_p: usize, run_o: usize,
+    runs_io: *mut usize, runs_cap: usize, nruns_io: *mut usize, tail_pg_io: *mut usize,
+    sp_bases: *mut usize, sp_cards: *mut usize, nspares: usize,
+) -> (res: (usize, Ghost<MinorFinal>))
+    requires
+        ds.c.nf != 0, ocap <= MAX_OLD_PAGES, nspares <= MAX_SPARES, no <= ocap, nspares <= ocap - no,
+        runs_cap <= MAX_FREE_RUNS, ds.c.pw == pw,
+        ds.c.fused == core::ptr::null_mut::<usize>(), !ds.c.tail, ds.c.smin == usize::MAX,
+        entry_scav_ok(ds, cbase, rptr, rlen, nptr, ncb, nn, otab, oused, cdtab, ocap, no,
+                      runs_io, runs_cap, nruns_io, tail_pg_io, sp_bases, sp_cards, nspares),
+    ensures
+        res.0 == 0 || res.0 == MINOR_RESULT_FULL || res.0 == MINOR_RESULT_ABORT || (1 <= res.0 && res.0 - 1 <= ocap),
+        (res.0 == 0 || res.0 == MINOR_RESULT_FULL) ==> minor_unchanged(ds, res.1@),
+        (1 <= res.0 && res.0 - 1 <= ocap) ==> minor_done(ds, res.1@, res.0 - 1, cbase, runs_cap),
+{
+    let ghost ds0 = ds;
     let Tracked(ro) = ds.ro;
     let Tracked(mut fp) = ds.fp;
     let Tracked(mut op) = ds.op;
@@ -875,7 +991,7 @@ pub fn collect_minor(
     let Tracked(sp_c_p) = ds.sp_c_p;
 
     if !check_ftab(&ds.c, Tracked(&ro.ftp)) {
-        return 0;
+        return (0, Ghost(MinorFinal { fp, op, cp, rp, np, otab_p, oused_p, cdtab_p, runs_p, nruns_p, tail_p }));
     }
 
     proof { lemma_w(); }
@@ -1022,8 +1138,13 @@ pub fn collect_minor(
         Tracked(&ro), Tracked(&mut fp), Tracked(&mut op), Tracked(&mut cp), Tracked(&mut rp), Tracked(&mut np),
     );
     match res {
-        ScavOutcome::Refused => MINOR_RESULT_FULL,
-        ScavOutcome::Abort => MINOR_RESULT_ABORT,
+        ScavOutcome::Refused => {
+            proof {
+                assert(op == ds0.op@ && cp == ds0.cp@ && fp == ds0.fp@);
+            }
+            (MINOR_RESULT_FULL, Ghost(MinorFinal { fp, op, cp, rp, np, otab_p, oused_p, cdtab_p, runs_p, nruns_p, tail_p }))
+        }
+        ScavOutcome::Abort => (MINOR_RESULT_ABORT, Ghost(MinorFinal { fp, op, cp, rp, np, otab_p, oused_p, cdtab_p, runs_p, nruns_p, tail_p })),
         ScavOutcome::Done => {
             // Write updated old tables back to C++.
             let mut wi: usize = 0;
@@ -1034,6 +1155,9 @@ pub fn collect_minor(
                     oused@.addr + ocap * W <= usize::MAX,
                     cdtab@.addr + ocap * W <= usize::MAX,
                     old_tabs_ok(otab_p, oused_p, cdtab_p, otab, oused, cdtab, ocap as int),
+                    forall|k: int| 0 <= k < wi ==> (#[trigger] otab_p[k]).is_init() && otab_p[k].value() == ob_buf[k]
+                        && oused_p[k].is_init() && oused_p[k].value() == ou_buf[k]
+                        && cdtab_p[k].is_init() && cdtab_p[k].value() == oc_buf[k],
                 decreases cur_no - wi,
             {
                 proof {
@@ -1052,6 +1176,11 @@ pub fn collect_minor(
                     }
                     reveal(old_tabs_ok);
                     assert(old_tabs_ok(otab_p, oused_p, cdtab_p, otab, oused, cdtab, ocap as int));
+                    assert forall|k: int| 0 <= k < wi + 1 implies (#[trigger] otab_p[k]).is_init() && otab_p[k].value() == ob_buf[k]
+                        && oused_p[k].is_init() && oused_p[k].value() == ou_buf[k]
+                        && cdtab_p[k].is_init() && cdtab_p[k].value() == oc_buf[k] by {
+                        if k < wi { assert(obp0[k] == otab_p[k] && oup0[k] == oused_p[k] && ocp0[k] == cdtab_p[k]); }
+                    }
                 }
                 wi = wi + 1;
             }
@@ -1087,7 +1216,25 @@ pub fn collect_minor(
             proof { assert(wperm_ok(nruns_p, 0, nruns_io, 0)); assert(wperm_ok(tail_p, 0, tail_pg_io, 0)); }
             wr(nruns_io, 0, out_runs, Ghost(0int), Tracked(&mut nruns_p));
             wr(tail_pg_io, 0, tail_pg, Ghost(0int), Tracked(&mut tail_p));
-            cur_no + 1
+            let ghost fin = MinorFinal { fp, op, cp, rp, np, otab_p, oused_p, cdtab_p, runs_p, nruns_p, tail_p };
+            proof {
+                let n = cur_no as int;
+                assert(op_init(ds0.c.base, ob_buf@.subrange(0, oc_len as int), n, pw as int, op));
+                assert(old_cards_shape(cbase, oc_buf@.subrange(0, oc_len as int), n, pw as int, cp));
+                assert(wi == cur_no);
+                assert(tab_vals(otab_p, n).len() == n && tab_vals(cdtab_p, n).len() == n);
+                assert forall|i: int| 0 <= i < n implies #[trigger] tab_vals(otab_p, n)[i] == ob_buf@.subrange(0, oc_len as int)[i] by {
+                    assert(otab_p[i].value() == ob_buf[i]);
+                }
+                assert forall|i: int| 0 <= i < n implies #[trigger] tab_vals(cdtab_p, n)[i] == oc_buf@.subrange(0, oc_len as int)[i] by {
+                    assert(otab_p[i].is_init());
+                    assert(cdtab_p[i].value() == oc_buf[i]);
+                }
+                lemma_tabs_ext(ds0.c.base, cbase, ob_buf@.subrange(0, oc_len as int), tab_vals(otab_p, n),
+                               oc_buf@.subrange(0, oc_len as int), tab_vals(cdtab_p, n), n, pw as int, op, cp);
+                assert(minor_done(ds0, fin, n, cbase, runs_cap));
+            }
+            (cur_no + 1, Ghost(fin))
         }
     }
 }
