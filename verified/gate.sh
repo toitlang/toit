@@ -223,9 +223,14 @@ declare -A DEPS=(
   [layout-check]="host-tests-build"
   [layout-device]=""
   [cxx]="host-sdk"
-  [cxx-slow]="host-sdk"
+  # After cxx, whatever its result: both tiers prepare the inputs of many
+  # model-checker families before they select a family's jobs by tier, so
+  # each rewrites, in the shared work directory, inputs the other's jobs
+  # read (run.sh --slow; the fast and slow locks do not exclude each other).
+  [cxx-slow]="host-sdk ~cxx"
   [cxx-device]="host-sdk"
-  # Both list the jobs (run.sh --list), which runs Toit tools.
+  # Both list the jobs (run.sh --list, each into a work directory of its
+  # own), which runs Toit tools.
   [cxx-mc-callee]="host-sdk"
   [cxx-mc-rows]="host-sdk"
   [spec-tests]="host-sdk"

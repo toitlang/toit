@@ -30,10 +30,12 @@
 #   (shell-quoted words). The jobs' inputs that run.sh prepares (the
 #   extractions from src/) go to a separate work directory ($ACXX_WORK/list),
 #   so a listing does not disturb a run of the matrix in the same checkout.
-#   device-mc-check.sh reads it. The listing also goes to listing.tsv there,
-#   with mutants.tsv (each model-checker mutant's harness, file, property and
-#   change) and verifast.tsv (the VeriFast entries and mutants) beside it:
-#   mutation-check.sh reads them.
+#   A listing empties that directory first: a check that reads the inputs
+#   after its listing (mc-callee-check.sh, device-mc-check.sh under
+#   device-check.sh) lists with an ACXX_WORK of its own. The listing also
+#   goes to listing.tsv there, with mutants.tsv (each model-checker
+#   mutant's harness, file, property and change) and verifast.tsv (the
+#   VeriFast entries and mutants) beside it: mutation-check.sh reads them.
 # Exit status: 0 when every entry has its expected verdict; 1 when one has
 # not (a FAIL line); 4 when none failed but a model-checker job gave no
 # verdict (a NOVERDICT line: out of time or memory). Exit status 3 (and a
@@ -59,6 +61,18 @@ while [ $# -gt 0 ]; do
 done
 filter="${1:-}"
 if [ $LIST = 1 ]; then
+  # One listing at a time in a work directory, its lock beside the directory
+  # it empties (inside it, a second listing removed the first's lock and
+  # took a new one at once). Not acxx_lock: a listing inside a run that
+  # holds the run's lock (mutation-check.sh) takes it too. (A check that
+  # reads the inputs after its listing lists into a work directory of its
+  # own: ACXX_WORK=DIR run.sh --list.)
+  mkdir -p "$ACXX_WORK"
+  exec 8> "$ACXX_WORK/lock-list"
+  if ! flock -n 8; then
+    echo "waiting for another listing in this work directory ($ACXX_WORK/lock-list)" >&2
+    flock 8
+  fi
   ACXX_WORK="$ACXX_WORK/list"
   rm -rf "$ACXX_WORK"
   mkdir -p "$ACXX_WORK/logs"
@@ -66,9 +80,14 @@ if [ $LIST = 1 ]; then
   : > "$LIST_OUT"
   : > "$ACXX_WORK/selected.txt"
 fi
-# The slow tier renders nothing and writes only its own jobs' files, so it
-# has its own lock: the fast tier can run in this checkout meanwhile.
-if [ $LIST = 1 ]; then acxx_lock list; elif [ "$TIER" != fast ]; then acxx_lock slow; else acxx_lock; fi
+# The slow tier renders nothing, so it has its own lock: the fast tier can
+# run in this checkout meanwhile. (Not quite apart: the families whose
+# wrappers prepare their inputs before mc_select selects by tier, such as
+# heap_quota and the ec618_* ones, are prepared anew by both tiers, in
+# place, while the other tier's jobs may read them; the gate runs cxx-slow
+# after cxx, verified/gate.sh.) (A listing holds its lock above; what it
+# calls takes none, as under acxx_lock.)
+if [ $LIST = 1 ]; then export ACXX_LOCKED=1; elif [ "$TIER" != fast ]; then acxx_lock slow; else acxx_lock; fi
 cd "$ANNOTATED_DIR"
 
 if [ $LIST = 0 ] && [ ! -x "$VERIFAST" ]; then
