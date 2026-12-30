@@ -17,9 +17,11 @@
 #     prefix of a sandbox, "[sandbox N] "; a line without it is marked
 #     and does not match: ../sandbox-console.sh);
 #   trusted on the checked loop (no flag, TOIT_TRUSTED_CHECKED_LOOP=1: no
-#     verification, the core checks every step): any outcome but a crash,
-#     a sanitizer report, an assertion or a hang (a forged token is stuck
-#     in the spec: the checked loop must stop it). A trusted program runs
+#     verification, the core checks every step): the expected outcome,
+#     exit status and output, of trusted_want (below; a forged token is
+#     stuck in the spec: the checked loop must stop it or take a
+#     different, memory-safe step, TRUSTED.md section 4), and no crash,
+#     sanitizer report, assertion or hang. A trusted program runs
 #     on the verified loop by default (we trust the compiler for
 #     first-party code), where an ill-typed one is outside the claim.
 # Every run has a timeout (60 s on the normal build, 120 s on the ASan
@@ -35,6 +37,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../round4/battery-env.sh"
 source "$HERE/../sandbox-console.sh"
 source "$HERE/../run-status.sh"
+source "$HERE/../sandbox-trace.sh"
+TOIT_CLI="$(sdk_toit "$HOSTRUN")"
 if [ ! -x "$ASANRUN" ]; then echo "SKIP line T: no ASan build at $ASANRUN"; exit 0; fi
 ASM="$HOSTRUN --project-root tools tools/asm.toit"
 BASE="$WORK/tryfin.snapshot"
@@ -56,6 +60,79 @@ verdict () {
   if [ -n "$rule" ]; then echo "reject: $rule"; return; fi
   echo "$out" | grep -qE "VERIFICATION_FAILED" && { echo "reject: VERIFICATION_FAILED"; return; }
   echo "ran: $(echo "$out" | tr '\n' ' ' | sed 's/ *$//' | cut -c1-120)"
+}
+
+
+# The expected outcome of the trusted runs on the checked loop (both
+# builds): "EXIT|OUTPUT", OUTPUT the run's lines joined by spaces (spaces
+# squeezed) in the form of trusted_form. Each outcome is a step of
+# verified/core/src/machine.rs (`run_checked` and its handlers) and of the
+# core library; the README of fix/redteam-exit-codes (artifacts) has one
+# line per case with the check and its file and line. In short: a spec
+# outcome (the program is ill-typed for the verifier but not stuck in the
+# spec), a stuck state the checked loop reports ("verified core: stuck
+# state N at bci +K", K relative to the patched method's first bci), or a
+# different, memory-safe step on a token word (TRUSTED.md section 4): a
+# forged normal token continues after UNWIND; a forged or copied throw
+# token throws its value slot (null or a smi: catch's finally fails on
+# `.trace` with LOOKUP_FAILED, uncaught); a forged return or branch token
+# naming frame 0 unwinds through every finally code, and Task_.evaluate_'s
+# `finally: __exit__ 1` ends the process without output; a token word
+# read as a value is the smi it is encoded as.
+trusted_want () {
+  local stuck="verified core: stuck state"
+  local trace="---- Received a Toit system message. Executing the command below will make it human readable: ---- jag decode <base64> {decoded} (without the snapshot: its decoder exit 1)"
+  case "$1" in
+    good-try|forge-b|forge-both|store-a|store-reason|dup-b|dup-a|dup-pop-load|dup-wide|dup-unwind) echo '0|4' ;;
+    token-return|token-branch|token-store-global|jump-in|jump-out-merge|jump-out-pop|jump-back) echo '0|4' ;;
+    good-reason)        echo '0|4 -1 null' ;;
+    t-good|t-dup-unwind) echo '0|x' ;;
+    t-reason)           echo '0|-2 x' ;;
+    t-throw-in-finally) echo '0|9' ;;
+    forge-normal)       echo '0|' ;;
+    forge-throw)        echo '1|Uncaught exception: LOOKUP_FAILED' ;;
+    forge-return|forge-branch) echo '1|' ;;
+    forge-null)         echo "1|$stuck 21 at bci +4: terminating the process" ;;
+    forge-method)       echo "1|$stuck 21 at bci +12: terminating the process" ;;
+    store-b|token-throw) echo '1|4 Uncaught exception: LOOKUP_FAILED' ;;
+    unwind-twice)       echo "1|4 $stuck 1 at bci +7: terminating the process" ;;
+    unwind-off-top)     echo "1|4 $stuck 21 at bci +7: terminating the process" ;;
+    mix-two-tries)      echo "1|4 4 $stuck 21 at bci +15: terminating the process" ;;
+    nested-reuse)       echo '0|4 4' ;;
+    token-argument)     echo '0|4 0' ;;
+    token-identical)    echo "1|4 $stuck 1 at bci +12: terminating the process" ;;
+    leave-pop)          echo '0|4 1' ;;
+    t-leave-pop|t-leave-return|t-forge-normal|t-store-b) echo '0|null' ;;
+    try-smi|try-null)   echo "1|$trace {decoded} INVALID_PROGRAM error. {decoded} +1" ;;
+    try-foreign-block)  echo '0|2' ;;
+    try-other-method)   echo "1|$trace {decoded} EXCEPTION error. {decoded} x" ;;
+    try-empty-stack)    echo "1|$stuck 1 at bci +0: terminating the process" ;;
+    unwind-short)       echo "1|$stuck 1 at bci +2: terminating the process" ;;
+  esac
+}
+
+# trusted_form RAW SNAPSHOT METHOD: a trusted run's output as trusted_want
+# has it. A bci (of a stuck state, or the data line of a decoded
+# INVALID_PROGRAM) inside METHOD becomes +K; the base64 line (it carries
+# the SDK version) becomes <base64> and its decoding follows, "{decoded} "-
+# marked (../sandbox-trace.sh; the system process prints a trusted trace
+# undecoded when its own decoding fails).
+trusted_form () {
+  local raw="$1" snap="$2" method="$3" entry body line
+  line=$($ASM list "$snap" 2>/dev/null | grep -E " $method\$" | head -1)
+  entry=$(( $(echo "$line" | sed -E 's/.*id=([0-9]+).*/\1/') + $(echo "$line" | sed -E 's/.*hdr=([0-9]+).*/\1/') ))
+  body=$(echo "$line" | sed -E 's/.*body=([0-9]+).*/\1/')
+  { printf '%s\n' "$raw" | sed -E 's#^jag decode .*#jag decode <base64>#'
+    printf '%s\n' "$raw" | untrusted_trace "$TOIT_CLI" "$snap"; } \
+    | awk -v e="$entry" -v n="$body" '
+        function rel(b) { return (b >= e && b < e + n) ? "+" (b - e) : b }
+        match($0, /stuck state [0-9]+ at bci [0-9]+:/) {
+          s = substr($0, RSTART, RLENGTH); split(s, w, " ")
+          sub(/at bci [0-9]+:/, "at bci " rel(w[6] + 0) ":")
+        }
+        /^\{decoded\} [0-9]+$/ { $0 = "{decoded} " rel($2 + 0) }
+        { print }' \
+    | tr '\n' ' ' | tr -s ' ' | sed 's/ *$//'
 }
 
 # case NAME EXPECT ASM: EXPECT is `reject`, `out:TEXT` (the untrusted
@@ -84,6 +161,16 @@ case_ () {
     out:*) [ "$vu" = "ran: ${expect#out:}" ] || flag="$flag  <<< UNEXPECTED (want ${expect#out:})" ;;
     start:*) [[ "$vu" == "ran: ${expect#start:}"* ]] || flag="$flag  <<< UNEXPECTED (want ${expect#start:}...)" ;;
   esac
+  local twant tf atf
+  twant=$(trusted_want "$name")
+  if [ -z "$twant" ]; then
+    flag="$flag  <<< NO TRUSTED EXPECTATION"
+  else
+    tf="$tx|$(trusted_form "$ht" "$snap" "$method")"
+    atf="$atx|$(trusted_form "$at" "$snap" "$method")"
+    [ "$tf" = "$twant" ] || flag="$flag  <<< UNEXPECTED TRUSTED (got $tf; want $twant)"
+    [ "$atf" = "$twant" ] || flag="$flag  <<< UNEXPECTED TRUSTED ASAN (got $atf; want $twant)"
+  fi
   [ -n "$flag" ] && STATUS=1
   printf '[%s] x{%s/%s/%s/%s} untrusted: %s; trusted: %s%s\n' "$name" "$hx" "$ax" "$tx" "$atx" "$vu" "$vt" "$flag" | tee -a "$RES"
 }
@@ -182,7 +269,7 @@ case_ unwind-short    reject 'LOAD_NULL; LOAD_SMI_0; UNWIND; RETURN_NULL'
 echo "# done $(date)" | tee -a "$RES"
 bad=$(grep -c '<<<' "$RES")
 if [ "$STATUS" = 0 ]; then
-  echo "battery T: $(grep -c '^\[' "$RES") cases, verdicts as expected, no crash"
+  echo "battery T: $(grep -c '^\[' "$RES") cases, verdicts and trusted outcomes as expected, no crash"
 else
   echo "battery T: $bad unexpected verdicts or crashes (see $RES)"
 fi
