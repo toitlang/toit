@@ -743,6 +743,7 @@ namespace toit {
   PRIMITIVE(writer_write, 4)                 \
   PRIMITIVE(writer_commit, 2)                \
   PRIMITIVE(writer_close, 1)                 \
+  PRIMITIVE(writer_sdk_version, 1)           \
 
 #define MODULE_GPIO(PRIMITIVE)               \
   PRIMITIVE(init, 0)                         \
@@ -817,6 +818,7 @@ namespace toit {
   PRIMITIVE(bundled_images, 0)               \
   PRIMITIVE(assets, 0)                       \
   PRIMITIVE(config, 0)                       \
+  PRIMITIVE(sdk_version, 1)                  \
 
 #define MODULE_FLASH_REGISTRY(PRIMITIVE)     \
   PRIMITIVE(next, 1)                         \
