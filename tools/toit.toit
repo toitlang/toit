@@ -406,6 +406,11 @@ compile-or-analyze-or-run --command/string invocation/cli.Invocation:
     if not file.is-file source: ui.abort "Source file not found: $source"
     source-contents := file.read-contents source
     is-snapshot = snapshot-lib.SnapshotBundle.is-bundle-content source-contents
+    if is-snapshot:
+      // Otherwise the program itself would fail, or even an executable that was
+      // successfully created from the snapshot.
+      exception := catch: snapshot-lib.SnapshotBundle source source-contents
+      if exception: ui.abort "The snapshot '$source' is damaged ($exception)."
     sources = [source]
 
   args := []

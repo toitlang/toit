@@ -37,6 +37,7 @@ class MethodResolver : public ast::Visitor {
     IN_LOOP,  // In a loop. (Break/continue is active).
     IN_BLOCKED_LOOP,  // In a loop, but also in a block.
     IN_LAMBDA_LOOP,   // In a loop, but also in a lambda (break/continue is not allowed).
+    IN_DEFER_LOOP,    // In a loop, but also in the body of a `defer` (break/continue is not allowed).
   };
 
   enum ResolutionMode {
@@ -150,6 +151,12 @@ class MethodResolver : public ast::Visitor {
   int loop_block_depth_;
   bool has_primitive_invocation_ = false;
   std::vector<std::pair<Symbol, ast::Node*>> break_continue_label_stack_;
+  // The innermost `defer` whose body we are currently resolving.
+  // Null, if we are in a lambda inside that body.
+  ast::Defer* current_defer_ = null;
+  // The size of the label stack at the beginning of the innermost `defer`
+  // body. Labels below that index can't be reached.
+  int defer_label_boundary_ = 0;
 
   std::vector<ir::AssignmentGlobal*> global_assignments_;
 
@@ -303,24 +310,66 @@ class MethodResolver : public ast::Visitor {
     return ListBuilder<ir::Expression*>::build(first, second, third);
   }
 
+  typedef const std::function<ir::Expression* ()> ResolveBody;
+
   ir::Code* _create_code(ast::Node* node,
                          List<ast::Parameter*> parameters,
-                         ast::Sequence* body,
+                         ResolveBody& resolve_body,
                          bool has_implicit_block_argument,
                          bool has_implicit_it_parameter,
                          Symbol label);
+  ir::Code* _create_block(ast::Node* node,
+                          List<ast::Parameter*> parameters,
+                          ResolveBody& resolve_body,
+                          bool has_implicit_it_parameter,
+                          bool may_mutate_final,
+                          Symbol label);
   ir::Code* _create_block(ast::Block* node,
                           bool has_implicit_it_parameter,
                           bool may_mutate_final,
                           Symbol label);
   ir::Expression* _create_lambda(ast::Lambda* node,
                                  Symbol label);
+  /// Resolves the parameters of a finally block or of a `defer` body.
+  ///
+  /// Returns the locals that receive the values of the interpreter.
+  /// Adds the parameters to the current scope, and adds the expressions that
+  ///   initialize them to the [handler_expressions].
+  List<ir::Local*> _resolve_handler_parameters(List<ast::Parameter*> handler_parameters,
+                                               Source::Range range,
+                                               ListBuilder<ir::Expression*>* handler_expressions);
+
+  /// A resolved `defer`, without the code it protects.
+  struct DeferCleanup {
+    List<ir::Local*> handler_parameters;
+    ir::Sequence* handler;
+  };
+  DeferCleanup _resolve_defer_cleanup(ast::Defer* node);
+  /// Combines the [cleanup] with the code it protects.
+  ///
+  /// The [has_protected_code] is only used for warnings.
+  ir::Expression* _create_defer(ast::Defer* node,
+                                const DeferCleanup& cleanup,
+                                bool has_protected_code,
+                                ResolveBody& resolve_protected_code);
+  /// Resolves the [expressions] as part of the current scope.
+  ///
+  /// The expressions that follow a `defer` are nested in the expression that
+  ///   is created for the `defer`.
+  /// When [is_for_effect] is true, the sequence is evaluated only for its side
+  ///   effects, so a trailing block-valued statement after a `defer` is
+  ///   followed by `null` instead of failing with "Can't return a block".
+  List<ir::Expression*> _resolve_statements(List<ast::Expression*> expressions,
+                                            bool is_for_effect);
+  ir::Sequence* _resolve_sequence(ast::Sequence* node, bool is_for_effect);
+
   void _visit_block(ast::Block* node);
   void visit_Block(ast::Block* node);
   void visit_Lambda(ast::Lambda* node);
   void visit_Sequence(ast::Sequence* node);
   void visit_DeclarationLocal(ast::DeclarationLocal* node);
   void visit_TryFinally(ast::TryFinally* node);
+  void visit_Defer(ast::Defer* node);
   void visit_If(ast::If* node);
   void visit_loop(ast::Node* node,
                   bool is_while,

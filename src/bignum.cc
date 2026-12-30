@@ -14,7 +14,7 @@
 // directory of this repository.
 
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include <mbedtls/bignum.h>
+#include <mbedtls/private/bignum.h>
 
 #include "top.h"
 #include "objects_inline.h"
@@ -149,6 +149,8 @@ PRIMITIVE(exp_mod) {
   mbedtls_mpi_free(&a_mpi);
   if (ret != 0) {
     if (ret == MBEDTLS_ERR_MPI_DIVISION_BY_ZERO) return Primitive::mark_as_error(process->program()->division_by_zero());
+    if (ret == MBEDTLS_ERR_MPI_NEGATIVE_VALUE) return Primitive::mark_as_error(process->program()->negative_argument());
+    if (ret == MBEDTLS_ERR_MPI_BAD_INPUT_DATA) FAIL(INVALID_ARGUMENT);
     else FAIL(MALLOC_FAILED);
   }
 
