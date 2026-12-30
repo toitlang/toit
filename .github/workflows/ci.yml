@@ -962,13 +962,25 @@ jobs:
           tag: ${{ env.TOIT_VERSION }}
           overwrite: true
 
-      - name: Download winget binary
+      # A pre-release isn't published to winget. See promoted-release.yml for what
+      # happens when it is changed to a release.
+      - name: Check for pre-release
         if: (env.DO_RELEASE == 'true' && github.repository_owner == 'toitlang')
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=$(gh release view "$TOIT_VERSION" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)
+          echo "prerelease=$prerelease" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Download winget binary
+        if: steps.release.outputs.prerelease == 'false'
         run: |
           iwr https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
 
       - name: Update manifest
-        if: (env.DO_RELEASE == 'true' && github.repository_owner == 'toitlang')
+        if: steps.release.outputs.prerelease == 'false'
         run: |
           .\wingetcreate.exe update Toit.Toit -s -v ${{ steps.version.outputs.version }} -u https://github.com/toitlang/toit/releases/download/${{ env.TOIT_VERSION }}/toit-windows-x64-installer.exe -t ${{ secrets.WINGET_PAT }}
 
@@ -1156,57 +1168,24 @@ jobs:
     if: needs.prereqs.outputs.RUN_AUR_FLOW == 'true'
 
     steps:
-      # This shouldn't be necessary, but the archlinux-package-action
-      # doesn't work without it.
+      # A pre-release isn't published to the AUR. See promoted-release.yml for what
+      # happens when it is changed to a release.
+      - name: Check for pre-release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=$(gh release view "$TOIT_VERSION" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)
+          echo "prerelease=$prerelease" | tee -a "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
 
-      - name: Ssh
-        env:
-          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-        run: |
-          echo "$AUR_SSH_KEY" > ${{ github.workspace }}/aur_ssh_key
-          chmod 600 ${{ github.workspace }}/aur_ssh_key
-
-          mkdir -p $HOME/.ssh
-          echo "Host aur.archlinux.org" >> $HOME/.ssh/config
-          echo "  IdentityFile ${{ github.workspace }}/aur_ssh_key" >> $HOME/.ssh/config
-          echo "  User aur" >> $HOME/.ssh/config
-
-          ssh-keyscan -H aur.archlinux.org > $HOME/.ssh/known_hosts
-
-      - name: Fetch AUR package
-        run: |
-          git clone ssh://aur@aur.archlinux.org/toit-vessels-bin.git
-
-      - name: Configure git
-        run: |
-          cd toit-vessels-bin
-          git config user.email "leon@toit.io"
-          git config user.name "Leon Gungadin Mogensen"
-
-      - name: Update AUR package
-        shell: bash
-        run: |
-          cd toit-vessels-bin
-          sed -i "s/_pkgver=.*/_pkgver=\"${{ env.TOIT_VERSION }}\"/g" PKGBUILD
-          sed -i "s/pkgrel=.*/pkgrel=1/g" PKGBUILD
-
-      - name: Update pkgsums and .SRCINFO for toit-vessels-bin
-        uses: toitlang/archlinux-package-action@main
+      - uses: ./actions/update-aur
+        if: steps.release.outputs.prerelease == 'false'
         with:
-          path: toit-vessels-bin
-          flags: ''
-          namcap: false
-          updpkgsums: true
-          srcinfo: true
-
-      - name: Upload toit-vessels-bin
-        run: |
-          cd toit-vessels-bin
-          cat PKGBUILD
-          cat .SRCINFO
-          git commit -am "Update to version ${{ env.TOIT_VERSION }}"
-          git push origin master
+          package: toit-vessels-bin
+          version: ${{ env.TOIT_VERSION }}
+          ssh-key: ${{ secrets.AUR_SSH_KEY }}
 
   serial:
     needs: [prereqs, rpi, esp32]
