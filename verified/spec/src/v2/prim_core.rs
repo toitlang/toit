@@ -775,18 +775,19 @@ pub open spec fn byte_array_at_put_contract(p: Program2, args: Seq<Value>,
     }
 }
 
-/// `string_length` of a string: its byte count; OUT_OF_RANGE for a string
-/// longer than the largest smi (the heap model does not bound string lengths).
+/// `string_length` (`ARGS(StringOrSlice)`) of a string or a string slice:
+/// its byte count; OUT_OF_RANGE for one longer than the largest smi (the
+/// heap model does not bound string lengths); anything else
+/// WRONG_OBJECT_TYPE.
 pub open spec fn string_length_contract(p: Program2, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
-    args.len() == 1 ==> match args[0] {
-        Value::Obj(id) => ((id as int) < h.len() && h[id as int].body is Str) ==> {
-            let n = bytes_of(h[id as int]).len();
-            if n <= i64::MAX && smi_in(n as i64) { h2 == h && r == PrimRet::Success(Value::Smi(n as i64)) }
-            else { fails(p, h, h2, r, R_OUT_OF_RANGE) }
-        },
-        _ => true,
+    args.len() == 1 ==> match crate::v2::prim_core_blob::blob_bytes(p, h, args[0],
+            crate::v2::prim_core_blob::BLOB_STRINGS_ONLY) {
+        Some(s) => if s.len() <= i64::MAX && smi_in(s.len() as i64) {
+            h2 == h && r == PrimRet::Success(Value::Smi(s.len() as i64))
+        } else { fails(p, h, h2, r, R_OUT_OF_RANGE) },
+        None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
     }
 }
 

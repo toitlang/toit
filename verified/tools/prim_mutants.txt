@@ -18,8 +18,11 @@ int-parse-separator	src/prims/blob.rs	prims::blob	if idx == first || idx == slic
 int-parse-length	src/prims/blob.rs	prims::blob	if slice_len > 18 {	if slice_len > 19 {
 int-parse-sign	src/prims/blob.rs	prims::blob	let value: i64 = if negative { -magnitude } else { magnitude };	let value: i64 = if negative { magnitude } else { magnitude };
 int-parse-range	src/prims/blob.rs	prims::blob	if from < 0 || from >= to || to as usize > len {	if from < 0 || from > to || to as usize > len {
-# string_length (prim_core::string_length_contract, restored to every string).
+# string_length (prim_core::string_length_contract: strings and string slices,
+# WRONG_OBJECT_TYPE for anything else).
 string-length-long-error	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+string-length-nonstring-root	src/prims/blob.rs	prims::blob	ROOT_WRONG_OBJECT_TYPE) {\n        Ok(b) => b,\n        Err(r) => return r,\n    };\n    if b.len > MAX_SMI as usize	ROOT_WRONG_BYTES_TYPE) {\n        Ok(b) => b,\n        Err(r) => return r,\n    };\n    if b.len > MAX_SMI as usize
+string-length-slice-off-by-one	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }\n    let (rw, rv) = smi_res(heap, b.len as i64);	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }\n    let (rw, rv) = smi_res(heap, if b.start > 0 { b.len as i64 - 1 } else { b.len as i64 });
 # Blob arguments (prim_core_blob::blob_bytes, through int_parse).
 blob-slice-length	src/prims/blob.rs	prims::blob	len = (t - f) as usize;	len = (t - f) as usize / 2;
 # word_size, float_add..float_mod, byte_array_new, string_from_rune
