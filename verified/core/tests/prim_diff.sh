@@ -26,8 +26,18 @@
 # 10,000 calls). On a difference it reruns the first differing window with
 # a trace and prints the first differing call.
 #
-# Usage: [BUILD=DIR] prim_diff.sh [SEEDS [ITERATIONS [JOBS [FIRST-SEED]]]]
-#   defaults: 10 seeds, 1,000,000 calls each, 8 jobs, first seed 1.
+# First it checks that the two runs take different implementations: it runs
+# both sides of the first seed for MARKER_CALLS calls under gdb, with a
+# breakpoint on the C++ function of every primitive the driver calls
+# (`toit::primitive_<name>`, PORTED in the driver). The trusted run must
+# enter each of them, the untrusted run none (the driver's primitives are
+# all in `prims::never_falls_back`: their C++ never runs for an untrusted
+# program). Without gdb the script fails unless MARKER=0 skips the check.
+#
+# Usage: [BUILD=DIR] [MARKER=0|1] [MARKER_CALLS=N]
+#        prim_diff.sh [SEEDS [ITERATIONS [JOBS [FIRST-SEED]]]]
+#   defaults: 10 seeds, 1,000,000 calls each, 8 jobs, first seed 1;
+#   MARKER=1, MARKER_CALLS=2000.
 
 set -u
 
@@ -39,6 +49,9 @@ SEEDS="${1:-10}"
 ITERATIONS="${2:-1000000}"
 JOBS="${3:-8}"
 FIRST="${4:-1}"
+MARKER="${MARKER:-1}"
+MARKER_CALLS="${MARKER_CALLS:-2000}"
+WRAP=""  # A command (gdb) that runs toit.run.
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/prim-diff.XXXXXX")"
 trap 'rm -rf "$OUT"' EXIT
 
@@ -46,12 +59,79 @@ run() {  # seed rust iterations [trace-from trace-to]
   local seed="$1" rust="$2"; shift 2
   if [ "$rust" = 1 ]; then
     (cd "$REPO" && env -u TOIT_BYTECODE_FORMAT -u TOIT_VERIFY -u TOIT_TRUSTED_CHECKED_LOOP \
-        "$RUN" --untrusted "$DRIVER" "$seed" "$@")
+        $WRAP "$RUN" --untrusted "$DRIVER" "$seed" "$@")
   else
     (cd "$REPO" && env -u TOIT_VERIFY TOIT_BYTECODE_FORMAT=2 TOIT_TRUSTED_CHECKED_LOOP=1 \
-        "$RUN" "$DRIVER" "$seed" "$@")
+        $WRAP "$RUN" "$DRIVER" "$seed" "$@")
   fi
 }
+
+# Prints "<entered> <name>" for each primitive of the driver: 1 if a run of
+# seed FIRST with MARKER_CALLS calls entered its C++ function, else 0. A
+# temporary breakpoint per function: each stops the run at most once (gdb
+# prints "Temporary breakpoint N, ... toit::primitive_<name> ..." for a stop).
+cxx_entered() {  # rust
+  local rust="$1" names
+  names=$(sed -n '/^PORTED ::= {/,/^}/p' "$DRIVER" | grep -o '"core\.[a-z0-9_]*"' | tr -d '"' | sed 's/^core\.//')
+  {
+    echo "set pagination off"
+    echo "set confirm off"
+    echo "set breakpoint pending on"
+    echo "handle SIGUSR1 SIGUSR2 SIGALRM SIGPROF SIGPIPE SIGCHLD nostop noprint pass"
+    for name in $names; do
+      echo "tbreak toit::primitive_$name"
+    done
+    echo "run"
+    echo "while \$_isvoid(\$_exitcode)"
+    echo "  continue"
+    echo "end"
+  } > "$OUT/marker.gdb"
+  WRAP="gdb -q -batch -x $OUT/marker.gdb --args" run "$FIRST" "$rust" "$MARKER_CALLS" \
+      > "$OUT/marker.$rust" 2>&1
+  if ! grep -q "^done $MARKER_CALLS " "$OUT/marker.$rust"; then
+    echo "implementation check: the run (untrusted: $rust) under gdb did not complete:" >&2
+    tail -5 "$OUT/marker.$rust" >&2
+    return 1
+  fi
+  for name in $names; do
+    if grep -q "Temporary breakpoint [0-9]*, .*toit::primitive_$name[ (]" "$OUT/marker.$rust"; then
+      echo "1 $name"
+    else
+      echo "0 $name"
+    fi
+  done
+}
+
+marker() {
+  if [ "$MARKER" = 0 ]; then
+    echo "implementation check: SKIPPED (MARKER=0)"
+    return 0
+  fi
+  if ! command -v gdb > /dev/null; then
+    echo "implementation check: gdb not found (MARKER=0 skips the check)" >&2
+    return 1
+  fi
+  cxx_entered 0 > "$OUT/marker.cxx.entered" || return 1
+  cxx_entered 1 > "$OUT/marker.rust.entered" || return 1
+  local total entered rust_entered
+  total=$(wc -l < "$OUT/marker.cxx.entered")
+  entered=$(grep -c '^1 ' "$OUT/marker.cxx.entered")
+  rust_entered=$(grep -c '^1 ' "$OUT/marker.rust.entered")
+  echo "implementation check (seed $FIRST, $MARKER_CALLS calls under gdb): the trusted run entered" \
+       "$entered/$total C++ primitives, the untrusted run $rust_entered"
+  if [ "$entered" != "$total" ]; then
+    echo "implementation check FAILED: the trusted run did not enter the C++ primitive of:" \
+         "$(sed -n 's/^0 //p' "$OUT/marker.cxx.entered" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  if [ "$rust_entered" != 0 ]; then
+    echo "implementation check FAILED: the untrusted run entered the C++ primitive of:" \
+         "$(sed -n 's/^1 //p' "$OUT/marker.rust.entered" | tr '\n' ' ')" >&2
+    return 1
+  fi
+}
+
+marker || exit 1
 
 one() {  # seed
   local seed="$1"
@@ -72,7 +152,7 @@ one() {  # seed
 }
 
 export -f run one
-export REPO RUN DRIVER ITERATIONS OUT
+export REPO RUN DRIVER ITERATIONS OUT WRAP
 seq "$FIRST" "$((FIRST + SEEDS - 1))" | xargs -P "$JOBS" -I{} bash -c 'one {}' > "$OUT/summary"
 cat "$OUT/summary"
 failures=$(grep -c ': DIFFERENT' "$OUT/summary")
