@@ -1022,7 +1022,9 @@ from the mailbox, so the process stopped processing messages for good
 
 None of these paths can be driven by a sandboxed client: the handlers drop
 malformed messages without throwing, so they only fail when the receiver
-is out of memory; a kept message is handled again with bounded work; the
+is out of memory (which one small message of a sandbox can cause in any
+trusted receiver, whatever memory is free: "Known gaps", the item on
+maps in one page); a kept message is handled again with bounded work; the
 provider's retries hold one processing task (of the 8 a sandboxed client
 may use) for at most 15 s; and the system process never gets there, since
 it restarts the device when it is out of memory (except in the primitives
@@ -1431,7 +1433,13 @@ What stays with every policy, "all" included, protects the provider
 itself and the device: the bounds of the provider's profile (below), one
 TLS handshake at a time, 32 headers and 4 KB of head per HTTP message, 4
 roots of 8 KB per client session, and the services framework's bounds (8
-unprocessed requests and 32 open clients per sandboxed process). Start the
+unprocessed requests and 32 open clients per sandboxed process). These
+bound neither the cost of one handshake nor the bytes of HTTP framing,
+and the roots only per session (4 roots and 8 KB in all per session: up
+to 128 roots, 256 KB, per sandboxed process); the byte limits above
+count bodies and stream data, not chunk lines, chunk extensions or
+trailers ("Known gaps", the network provider: reported by an audit,
+planned on branch fix/network-provider-limits). Start the
 provider with a heap quota (`containers.start ... --quotas={"heap": ...}`)
 to bound its heap as a whole.
 
@@ -2091,11 +2099,28 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   16 KB burst is never printed; the traces of groups without a container
   are charged to one budget they all share. With the default
   `message-bytes` quota a trace writes at most 349,639 bytes on hosts
-  and 11,035 on devices. No sandbox's trace is decoded because the
-  decoder is not bounded on bytes the sender chose
+  and 11,035 on devices. A trace a sandbox sends is not decoded, because
+  the decoder is not bounded on bytes the sender chose
   (`lib/encoding/ubjson.toit`, `decode-list_`: a 13-byte typed list of
   nulls with a huge count loops and allocates once per element; a count
-  of 10^8 took 14.1 s on a host). Until 3deffd961 and 109728893
+  of 10^8 took 14.1 s on a host). The decision is by sender, not by the
+  bytes: a sandboxed provider's exception reply carries a trace
+  (`[id, true, value, trace]`) that a trusted client which opted in to
+  sandboxed providers rethrows with that trace (`rethrow exception
+  trace`, lib/rpc/rpc.toit) and, wherever the exception is printed (a
+  `catch --trace`, an uncaught exception, the library's own `catch
+  --trace` around a resource's close), sends as its own trace. The
+  system process decodes it as a trusted sender's: on a host the
+  unbounded decoder runs on the sandbox's bytes again (measured: the
+  next RPC to the system process waited 17.4 s for a count of 10^8, and
+  4·10^8 under a 4 GB limit ended the VM out of memory) and an exception
+  text the sandbox chose reaches stderr unsanitized (a forged
+  `[system]` line); on a device, where nothing is decoded, the bytes are
+  printed as the trusted client's base64 trace, charged to no budget
+  (expected, not run). Reported by an audit
+  (opentoit-sandbox-artifacts/audit-trusted-decoders/, F2; code and
+  logs checked by the review of 2026-12-30); a fix is planned (branch
+  fix/trace-laundering). Until 3deffd961 and 109728893
   (2026-12-30, host only: devices never decoded a trace) the host's
   `toit.run` decoded a sandboxed container's trace
   (`ContainerImageFromSnapshot.trace`) and wrote it to stderr unsanitized
@@ -2170,8 +2195,9 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   message is taken (`Process::remove_first_message`, src/process.cc) and
   the sandbox, on another thread, refills it at once. So a sandbox that
   floods the system process with messages the loop handles (forged
-  traces, malformed requests) keeps every request to it waiting: a
-  manager's `Container.stop`, installs, the image list, discovery.
+  traces, malformed requests, types without a handler: below) keeps
+  every request to it waiting: a manager's `Container.stop`, installs,
+  the image list, discovery.
   Measured on a host (integrate/round-5 b1b8b1146; per mode min /
   median / max): `stop` returned after 25 / 175 / 28,630 ms and 33 /
   1,889 / 20,336 ms under two trace floods, 0 / 74 / 1,057 ms under
@@ -2187,6 +2213,71 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   without a CPU budget only a stop ends it, after the wait above. A
   bounded intake per call of the message loop is planned (branch
   fix/message-loop-fairness).
+- One small message from a sandbox can end the system process, and with
+  it the VM, or a trusted provider. A receiver decodes a message whole
+  (`task_receive_message`, `MessageDecoder::decode_map`), and a map is
+  an instance, which `ObjectHeap::allocate_instance` takes from the new
+  space only (`allocate_new_space`; arrays fall back to the old space). A
+  trusted process' new space is one page (`semi_space_size_ =
+  TOIT_PAGE_SIZE`: 32 KB on hosts, 4 KB on devices) and an object shared
+  in a message is encoded once per reference, so a message holding the
+  same empty map K times needs K map instances in one page. Measured on a
+  host: 500 maps (about 1 KB) are decoded; 1,000 (about 2 KB) to the
+  system process end the VM ("Out of memory in system process;
+  aborting": `report_allocation_failure` calls `OS::out_of_memory`, since
+  receiving is not one of the recoverable primitives above), and 2,000
+  to a trusted provider end the provider (`ALLOCATION_FAILED` escapes its
+  RPC processing task). Expected on a device, not run: about 200 maps
+  (about 420 bytes, within the 8 KB message quota) restart the device,
+  at every boot if the sandbox is a boot container. Reported by an audit
+  (opentoit-sandbox-artifacts/audit-trusted-decoders/, F1; code and
+  logs checked by the review of 2026-12-30); a fix is planned (branch
+  fix/decoder-instance-allocation).
+- A message type that the receiver has no handler for makes it print
+  `WARNING: unhandled system message <type>` itself
+  (`MessageProcessor_.invoke-handler`, lib/core/message_.toit): in the
+  system process and in a trusted provider that line has no prefix and is
+  charged to no budget. A sandbox may send type 7
+  (`SYSTEM_RPC_NOTIFY_RESOURCE`) and every type from 64 up
+  (`PrimitivePolicy::may_send_type`), to the system process without a
+  grant: measured on a host, 1,376,606 such lines (50.9 MB) in 5 s,
+  against 105 KB through the print service in the same time. Reported by
+  an audit (opentoit-sandbox-artifacts/audit-trusted-decoders/, F3;
+  code and logs checked by the review of 2026-12-30); a fix is planned
+  (branch fix/trace-laundering).
+- The experimental sandbox network provider (reported by an audit,
+  opentoit-sandbox-artifacts/audit-trusted-decoders/, N1-N5; code and
+  logs checked by the review of 2026-12-30, measured on a host; a fix is
+  planned on branch fix/network-provider-limits): (N1) a connect may name
+  one of the session's roots many times (`ClientRoots.select` neither
+  removes duplicates nor bounds the count), and every copy is a candidate
+  the TLS verification tries; with a crafted root (an RSA key of 4096 or
+  8192 bits with a huge exponent) and a server the sandbox may reach,
+  the VM's single TLS thread, which runs every process' handshakes, was
+  busy for about 30 s, and a trusted handshake beside it failed after
+  30 s (expected worse on a device, not run); (N2) the HTTP client
+  charges the body only: chunk-size lines, chunk extensions, the CRLFs
+  and the trailer are read without being charged, and the trailer loop
+  ends only at the request's deadline (1.6 GB read in 20 s against a
+  policy of 100 KB a day); (N3) roots are bounded per client session (4
+  roots, 8 KB in all), and a sandboxed process may open 32 sessions:
+  128 roots of 256 KB in all, the provider's heap from 9.5 KB to 306 KB, charged to no
+  one; (N4) the pool key of an HTTP request is built from the duplicated
+  root ids, in the provider's heap before any connection; (N5) the framing
+  of a chunked request body is not charged (one-byte writes send about
+  eight times the charged bytes).
+- Minor, reported by the same audit (opentoit-sandbox-artifacts/
+  audit-trusted-decoders/; the code read by the review of 2026-12-30,
+  not run by it; fixes planned on branch fix/trace-laundering): (F4)
+  every sandboxed provider is registered at the same low priority, so a
+  second granted sandbox providing the same service makes an opted-in
+  trusted client's discovery fail with "Cannot disambiguate" (no trusted
+  provider for the uuid; `--provider-pid` avoids it); (C1) a malformed
+  snapshot bundle given to `toit run --untrusted` ends the host
+  launcher's system process with exit 1 before anything runs (hosts
+  only); the system process' RPC broker answers a handler's exception
+  with the exception's trace (lib/rpc/broker.toit), so a sandboxed
+  caller receives the system process' own trace bytes.
 - The capability services (storage, GPIO, I2C, network policies per
   image) have the gaps listed in "Capability services": a collision of
   the 128-bit image id unless the installer compares the whole digest,
@@ -2236,7 +2327,7 @@ and must be updated when the gap is closed.
 | Forge RPC replies and resource notifications for another process' pending requests; cancel them | no effect (replies and cancels are matched on id and sender pid) | `forge-rpc-reply` | holds; the test failed in about 15% of runs under load: the forged messages filled the driver's mailbox share, so the sandbox's own reply to the driver's `close` failed and terminated it (fixed with the next row) | |
 | Make a provider's reply fail: ask a trusted provider with a message size quota for a large reply; fill a trusted client's mailbox (another sandbox's share, the provider's own share) so that a sandboxed provider's reply doesn't fit | the call fails or is delayed, the provider keeps serving its other clients | `rpc-reply-too-large`, `rpc-reply-full-mailbox` | fixed: `QUOTA_EXCEEDED` escaped the broker's processing task and terminated the provider (a sandbox could take a trusted provider with a `message-bytes` quota, or another sandbox's service, away from every client). See "Replies that can't be sent" | |
 | Use, close, or close resources of another process' service clients (known client ids, guessed handles) | `SERVICE_CLIENT_NOT_OWNED` | `forge-client-id` | holds | |
-| Malformed `SYSTEM_RPC_REQUEST`, `_CANCEL` or `SYSTEM_TRACE` payload (null, byte array, empty list, non-integer id or name) to the system process or a provider | dropped | `forge-rpc-request-malformed` | fixed: a single message killed the receiver (the system process and with it the VM, exit code 1) | |
+| Malformed `SYSTEM_RPC_REQUEST`, `_CANCEL` or `SYSTEM_TRACE` payload (null, byte array, empty list, non-integer id or name) to the system process or a provider | dropped | `forge-rpc-request-malformed` | fixed: a single message killed the receiver (the system process and with it the VM, exit code 1); still open: a well-formed message holding about a thousand references to one empty map ends the system process (and the VM) or a trusted provider on a host, about 200 expected on a device (Known gaps; planned on branch fix/decoder-instance-allocation) | |
 | Flood one mailbox | `QUOTA_EXCEEDED` at the sender group's share | `flood-system`, `mailbox-flood-provider`, `mailbox-*-flood-self`, `message-too-large` | holds for what is queued at a time; not for how long: a flood of the system process holds up its RPCs, a manager's stop included (Known gaps) | |
 | Flood every receiver it may send to | memory bounded per sandbox | `mailbox-quota-scope` | gap: one share per receiver a sandbox may send to, so G sandbox groups and T trusted processes hold up to G x (T + 1) x `max_mailbox_bytes`, where G counts every group, alive or exited, that still has messages queued (a container restarted k times while a receiver is stuck counts k times; see "Mailbox shares"); on the ESP32 and the EC618 the floor stops it at 16 KB free, for all sandboxes alike (a Zephyr build has no floor). The single budget over all receivers (8d4f22061) bounded this at one quota per sandbox but let a stuck receiver take a sandbox's messaging away (next rows) | accepted: the floor bounds the ESP32 and the EC618 (not a Zephyr build); a per-sandbox total would bring back the next rows |
 | Make a sandbox unable to reach the system process or other providers: a receiver (a stuck provider, a client) that doesn't process its messages | the sandbox still prints, discovers and serves its other clients | `mailbox-quota-scope`, `mailbox-stuck-client` | fixed: with one outbound budget per sandbox (8d4f22061) the stuck receiver held all of it (print and discovery threw `QUOTA_EXCEEDED`; a sandboxed provider replied to no one); now shares per receiver | |
@@ -2262,8 +2353,8 @@ and must be updated when the gap is closed.
 | Reach a trusted container's service by its uuid | only services meant for sandboxes | `heat-pump` | fixed: providers outside the system process accepted sandboxed clients unless they opted out. Serving sandboxes is now opt-in for every provider, and discovery doesn't return (or grant) providers that don't opt in | |
 | Use a service that accepts sandboxes but isn't on the container's service list: by discovery, by sending to the provider's pid directly, by opening a provider in the system process directly | not discovered; `PERMISSION_DENIED` from the VM (no grant) or from the system process | `service-allow-list`, `net/socket-echo`, `net/http-limits` | holds (new mechanism) | |
 | Reach internal hosts through the sandbox network: an allowed name that resolves to a private or loopback address, an address instead of the allowed name, paths with dot segments or encoded dots, headers that change the framing; another sandbox's roots or policy | `CONNECT_FAILED`, `NETWORK_DENIED`, `INVALID_ARGUMENT`, `TLS_FAILED` | `net/socket-echo`, `net/http-limits`, `net/roots`, `net/policy-modes`, `net/tls-policy` (on a classic ESP32 too) | holds (experimental provider) | |
-| Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider) | |
-| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and every line prefixed `[sandbox <gid>] `, control characters but tab, U+2028/U+2029, the bidirectional embeddings, overrides and isolates, and invalid UTF-8 written as `?` (2026-12-29/30); traces not prefixed and not decoded, on hosts and devices (fixed text and base64 only; until 3deffd961 and 109728893 the host decoded them, with an unbounded decoder, and wrote them to stderr unsanitized); accepted: a line wider than the terminal wraps unprefixed, invisible format characters pass | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
+| Exhaust the sandbox network provider: many connections, attempts, bytes, roots, a flood of calls next to a trusted network client | `NETWORK_QUOTA_EXCEEDED`; the trusted client's round trips stay at a few ms | `net/socket-limits`, `net/roots`, `net/flood` | holds (experimental provider), for the limits it tests; not for one connect that names a crafted root hundreds of times (the TLS thread busy for about 30 s, trusted handshakes failing), HTTP framing and trailers read uncharged, or roots per session rather than per container (Known gaps, N1-N5; planned on branch fix/network-provider-limits) | |
+| Flood or spoof the console through traces and prints | bounded, attributed output | `console-rate-limit` | fixed: for prints and a sandbox's own traces; not for a sandbox's trace laundered through a trusted client or for the receiver's "unhandled system message" lines (Known gaps; planned on branch fix/trace-laundering): per-group `SandboxOutputBudget_` (16 KB burst, 4 KB/s refill) and every line prefixed `[sandbox <gid>] `, control characters but tab, U+2028/U+2029, the bidirectional embeddings, overrides and isolates, and invalid UTF-8 written as `?` (2026-12-29/30); traces not prefixed and not decoded, on hosts and devices (fixed text and base64 only; until 3deffd961 and 109728893 the host decoded them, with an unbounded decoder, and wrote them to stderr unsanitized); accepted: a line wider than the terminal wraps unprefixed, invisible format characters pass | general per-client service call budget remains planned: docs/sandbox-service-limits.md |
 | Read, overwrite or clear another container's stored data; take its pins, bus addresses or network policy (after a reboot with another set or order of containers, by a group id that named another container before) | data and grants go to the installed image they belong to | `sandbox-storage-identity`, `sandbox-grant-identity`, `sandbox-storage-service`, `sandbox-hardware-services`, `sandbox-network-upgrade` | fixed (branch fix/service-identity): the providers keyed namespaces and grants by group id (a per-boot counter in load order); a container started first after a reboot read the data of the one that had its group id before. Now keyed by image id, with the install stamp for stored data | see the next row for the image id itself |
 | Fill or wear out the flash partition behind the sandbox storage provider; grow the provider's memory | bounded for all namespaces together; deleted with the image | `sandbox-storage-limits`, `sandbox-storage-identity` | fixed (branch fix/service-identity): only a per-namespace quota; 128 KB stored in 8 namespaces, 78 MB written in a loop, every namespace cached, a failed write still served. Now 24 KB and 16 namespaces in all, 64 KB of writes per hour (32 KB per namespace), 4 KB cache, namespaces of uninstalled images deleted | 6 KB more per boot (the budgets start with a burst); one image may hold 16 of the 24 KB (4 KB on small devices) and half the write budget; the providers have no heap quota when started at boot |
 | Take the grants or stored data of another application by writing its image id into an image's header (claim a configured id before the application is installed, or between the uninstall of a version and the install of its update; then block the application's install with `ALREADY_INSTALLED`); same program with other assets under the victim's id | the id of an untrusted image is its content id; the stamp covers the assets | `sandbox-identity-claim` | fixed (branch fix/service-identity, after the reviews): the id was 16 bytes the author wrote, unchecked, and the stamp left out the assets; then an image installed trusted with the victim's id and run sandboxed got the victim's pin. Now the image writer refuses an untrusted image whose id is not the SHA-256 of its bytes (`INVALID_IMAGE_ID`) and marks the image checked; a sandbox from an unchecked image (installed trusted, or by an earlier firmware) gets no grants and no storage; the stamp covers the assets | a collision of the 128-bit id (about 2^64 SHA-256 computations) unless the installer compares `content-digest`; run trusted, an image is served by whatever id its installer wrote |

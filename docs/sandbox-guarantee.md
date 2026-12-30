@@ -2855,7 +2855,12 @@ branch `gc/scavenger-fixes`):
   holding up its RPCs, a manager's stop included, native allocations not
   charged but bounded: the inventory in 1.2, heap jobs,
   the system process restarting the device on some of its own
-  allocation failures, no watchdog on the classic ESP32).
+  allocation failures (one of them, and the end of a trusted provider,
+  caused by one small message of a sandbox: many references to one map,
+  decoded into a one-page new space), console output that escapes the
+  budget (a sandbox's trace laundered through a trusted client,
+  "unhandled system message" lines), the experimental network
+  provider's uncharged work, no watchdog on the classic ESP32).
 * **Side channels.** Timing, allocation and counting channels are not
   addressed (docs/sandbox-policy.md lists them as accepted).
 * **Confidentiality and integrity between processes** as a theorem
