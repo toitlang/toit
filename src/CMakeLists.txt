@@ -169,6 +169,12 @@ endif()
 
 set_source_files_properties(interpreter_core.cc PROPERTIES COMPILE_OPTIONS "-O3;$ENV{LOCAL_INTERPRETER_CXXFLAGS}")
 set_source_files_properties(interpreter_run.cc PROPERTIES COMPILE_OPTIONS "-O3;${TOIT_INTERPRETER_FLAGS};$ENV{LOCAL_INTERPRETER_CXXFLAGS}")
+# Garbage collection takes most of the time in programs that allocate a lot.
+# Embedded builds optimize it for size, because flash is scarce there.
+if (NOT ${TOIT_IS_EMBEDDED})
+  set_source_files_properties(${gc_sources_SRC} heap.cc objects.cc
+      PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
+endif()
 set_source_files_properties(utils.cc PROPERTIES COMPILE_FLAGS "-DTOIT_MODEL=\"\\\"${TOIT_MODEL}\\\"\" -DVM_GIT_INFO=\"\\\"${VM_GIT_INFO}\\\"\" -DVM_GIT_VERSION=\"\\\"${TOIT_GIT_VERSION}\\\"\"")
 
 set(GEN_DIR "${PROJECT_BINARY_DIR}/generated")

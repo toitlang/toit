@@ -24,10 +24,12 @@ static toit_err_t on_message(void* user_data, int sender, uint8_t* data, int len
   test_service_t* test_service = (test_service_t*)user_data;
   printf("received message in C %d\n", test_service->id);
   toit_msg_context_t* context = ((test_service_t*)(user_data))->msg_context;
+  // The receiver owns the data after the notification, and may free it at any time.
+  int should_remove = length == 2 && data[0] == 99 && data[1] == 99;
   if (toit_msg_notify(context, sender, data, length, true) != TOIT_OK) {
     printf("unable to send\n");
   }
-  if (length == 2 && ((char*)data)[0] == 99 && ((char*)data)[1] == 99) {
+  if (should_remove) {
     toit_msg_remove_handler(context);
   }
   return TOIT_OK;
