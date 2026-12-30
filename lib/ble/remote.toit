@@ -494,7 +494,7 @@ class RemoteService extends Resource_ implements Attribute:
   */
   // TODO(florian): only add the characteristics that are not already in the list.
   discover-characteristics characteristic-uuids/List=[] -> List:
-    resource-state_.clear-state CHARACTERISTIS-DISCOVERED-EVENT_
+    resource-state_.clear-state CHARACTERISTIS-DISCOVERED-EVENT_ | DISCOVERY-OPERATION-FAILED_
     raw-characteristics-uuids := characteristic-uuids.map: | uuid/BleUuid | uuid.encode-for-platform_
     ble-discover-characteristics_ resource_ (Array_.ensure raw-characteristics-uuids)
     state := wait-for-state-with-oom_ CHARACTERISTIS-DISCOVERED-EVENT_
@@ -589,7 +589,7 @@ class RemoteDevice extends Resource_:
     one element.
   */
   discover-services service-uuids/List=[] -> List:
-    resource-state_.clear-state SERVICES-DISCOVERED-EVENT_
+    resource-state_.clear-state SERVICES-DISCOVERED-EVENT_ | DISCOVERY-OPERATION-FAILED_
     raw-service-uuids := service-uuids.map: | uuid/BleUuid | uuid.encode-for-platform_
     ble-discover-services_ resource_ (Array_.ensure raw-service-uuids)
     state := wait-for-state-with-oom_ SERVICES-DISCOVERED-EVENT_
@@ -654,8 +654,12 @@ class RemoteReadWriteElement_ extends Resource_:
         remote-service_.device.resource-state_.wait-for-state READY-TO-SEND-WITHOUT-RESPONSE-EVENT_
 
   request-read_ -> ByteArray:
-    resource-state_.clear-state VALUE-DATA-READY-EVENT_
+    // A read that timed out might have failed in the meantime.
+    resource-state_.clear-state VALUE-DATA-READY-EVENT_ | VALUE-DATA-READ-FAILED-EVENT_
     ble-request-read_ resource_
     state := resource-state_.wait-for-state VALUE-DATA-READY-EVENT_ | VALUE-DATA-READ-FAILED-EVENT_
-    if state & VALUE-DATA-READ-FAILED-EVENT_ != 0: throw-error_
+    if state & VALUE-DATA-READ-FAILED-EVENT_ != 0:
+      // Otherwise the next read or 'wait-for-notification' would fail as well.
+      resource-state_.clear-state VALUE-DATA-READ-FAILED-EVENT_
+      throw-error_
     return ble-get-value_ resource_
