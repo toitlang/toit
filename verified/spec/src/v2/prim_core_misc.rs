@@ -14,7 +14,7 @@
 // directory of this repository.
 
 //! Contracts of further core primitives (`prim_core::core_contract`):
-//! `word_size`, the float arithmetic `float_add` .. `float_mod`,
+//! `word_size`, the float arithmetic `float_add` .. `float_mod`, `float_sqrt`,
 //! `byte_array_new` and `string_from_rune`. They follow the C++ primitives
 //! of src/primitive_core.cc, including the order in which `ARGS` decodes
 //! the arguments.
@@ -33,6 +33,7 @@ pub spec const I_FLOAT_SUBTRACT: int = 57;
 pub spec const I_FLOAT_MULTIPLY: int = 58;
 pub spec const I_FLOAT_DIVIDE: int = 59;
 pub spec const I_FLOAT_MOD: int = 60;
+pub spec const I_FLOAT_SQRT: int = 94;
 pub spec const I_BYTE_ARRAY_NEW: int = 122;
 pub spec const I_STRING_FROM_RUNE: int = 129;
 pub spec const I_WORD_SIZE: int = 177;
@@ -70,6 +71,22 @@ pub open spec fn float_arith_contract(p: Program2, op: u8, args: Seq<Value>,
         (Some(x), Some(y)) => exists|bits: u64|
             #[trigger] boxed_result(p, h, h2, r, crate::spec_common::DOUBLE_CLASS, Body::Double(bits)),
         _ => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
+    }
+}
+
+/// `float_sqrt`: `ARGS(double, receiver)`, so WRONG_OBJECT_TYPE unless the
+/// argument is a double; else a freshly boxed double or the allocation
+/// failure with the heap unchanged. The VALUE is not stated (the C
+/// library's sqrt, `fp::libm_unop`, has no ensures): a port that returns
+/// its argument, or any other double, verifies (the review's mutant
+/// rv-float-sqrt-identity survives).
+pub open spec fn float_sqrt_contract(p: Program2, args: Seq<Value>,
+    h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
+{
+    args.len() == 1 ==> match double_val(h, args[0]) {
+        Some(x) => exists|bits: u64|
+            #[trigger] boxed_result(p, h, h2, r, crate::spec_common::DOUBLE_CLASS, Body::Double(bits)),
+        None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
     }
 }
 
@@ -174,7 +191,7 @@ pub open spec fn string_from_rune_contract(p: Program2, args: Seq<Value>,
 
 pub open spec fn is_misc_index(index: int) -> bool {
     index == I_WORD_SIZE || (I_FLOAT_ADD <= index <= I_FLOAT_MOD)
-        || index == I_BYTE_ARRAY_NEW || index == I_STRING_FROM_RUNE
+        || index == I_FLOAT_SQRT || index == I_BYTE_ARRAY_NEW || index == I_STRING_FROM_RUNE
 }
 
 /// The contract of core primitive `index` of this family (`is_misc_index`).
@@ -188,6 +205,7 @@ pub open spec fn misc_contract(p: Program2, index: int, args: Seq<Value>,
     else if I_FLOAT_ADD <= index <= I_FLOAT_MOD {
         float_arith_contract(p, (index - I_FLOAT_ADD) as u8, args, h, h2, r)
     }
+    else if index == I_FLOAT_SQRT { float_sqrt_contract(p, args, h, h2, r) }
     else if index == I_BYTE_ARRAY_NEW { byte_array_new_contract(p, args, h, h2, r) }
     else { string_from_rune_contract(p, args, h, h2, r) }
 }
