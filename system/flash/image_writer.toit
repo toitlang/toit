@@ -21,6 +21,7 @@ import system.services show ServiceProvider ServiceResource
 import .allocation
 import .registry
 import .reservation
+import ..sdk-version
 
 IMAGE-WORD-SIZE  ::= system.BYTES-PER-WORD
 IMAGE-CHUNK-SIZE ::= (system.BITS-PER-WORD + 1) * IMAGE-WORD-SIZE
@@ -58,9 +59,19 @@ class ContainerImageWriter extends ServiceResource:
           partial-chunk-fill_ = new-fill
         remaining-input-bytes_ -= size
 
+  /**
+  The version of the SDK that built the image.
+  Null if the image doesn't have a readable version.
+  All bytes must have been written.
+  */
+  sdk-version -> string?:
+    return image-writer-sdk-version_ image_
+
   commit --flags/int --data/int -> FlashAllocation:
     try:
       if partial-chunk-fill_ > 0: throw "Incomplete image"
+      // Before the commit: until then, nothing in the flash is a valid container.
+      check-sdk-version sdk-version
       metadata := #[flags, 0, 0, 0, 0]
       LITTLE-ENDIAN.put-uint32 metadata 1 data
       image-writer-commit_ image_ metadata
@@ -87,3 +98,6 @@ image-writer-commit_ image metadata/ByteArray:
 
 image-writer-close_ image:
   #primitive.image.writer-close
+
+image-writer-sdk-version_ image -> string?:
+  #primitive.image.writer-sdk-version
