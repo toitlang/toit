@@ -86,6 +86,10 @@ class Emitter {
   int height() const { return stack_.height(); }
   int max_height() const { return stack_.max_height(); }
 
+  // Raises the maximum height, so there is room for the given number of slots
+  // on top of the current height.
+  void reserve_stack(int count) { stack_.reserve(count); }
+
   // Whether an operand didn't fit into its one-byte encoding. This happens
   // when a local or parameter is too deep in the stack to be addressed. The
   // emitted bytecodes are then invalid and must not be used.
