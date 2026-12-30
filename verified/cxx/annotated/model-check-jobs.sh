@@ -218,9 +218,11 @@ slow encode-trace-instance/LP64                  6  1800
 slow mailbox-quota-run/LP64                      5  1800
 # 2026-12-30 (fix/hardening-dec26 round 2): the base case with three
 # operations (round 1 of that branch cut the fast job to two: at three it ran
-# out of the 4 GB); not measured (cap and timeout: estimates).
-slow mailbox-quota-run3/LP64                     16  7200
-slow mailbox-quota-run3/ILP32                    16  7200
+# out of the 4 GB). LP64 run once, stopped without a verdict after 2370 s of
+# CPU in the solver (Bitwuzla; peak 2.8 GB resident, 3.74 GB virtual);
+# ILP32 not run. The timeout is a guess; the cap 1.5 times that peak.
+slow mailbox-quota-run3/LP64                     6  7200
+slow mailbox-quota-run3/ILP32                    6  7200
 # 2026-12-30 (fix/hardening-dec26 round 2): the inductive step with the
 # shares (two groups, both orders) and the aggregate over further groups,
 # CPU with run.sh --quick, one job at a time (the machine otherwise
