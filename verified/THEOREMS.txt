@@ -494,7 +494,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (62)
+Top-level theorems: crate gc (63)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
