@@ -69,15 +69,10 @@ main args/List:
   // re-dispatch through the root command group.
   root-ref/cli.CommandGroup? := null
 
-  // The default command handles direct file arguments like `toit foo.toit`.
-  // It is part of the CommandGroup below. In practice, this command's
-  // run callback is usually not invoked because we intercept toit-source
-  // arguments early (see below) and rewrite them to `run -- <args>`. The
-  // early interception is needed so that `toit foo.toit -- arg` forwards
-  // the `--` to the program rather than having the CLI parser consume it.
-  // However, the callback *is* reached when the early interception doesn't
-  // fire, for example `toit -- foo.toit arg1 arg2`, or when the first
-  // argument isn't a known command and isn't a Toit source file.
+  // The default command handles direct file arguments like `toit foo.toit`
+  // (as well as `toit -- foo.toit`). With `--rest-stops-options`, option
+  // parsing stops at the source file so all subsequent arguments (including
+  // flags like `--help` and `--`) are forwarded verbatim to the program.
   default-command := cli.Command "default"
       --rest=[
         cli.OptionPath "source"
@@ -89,6 +84,7 @@ main args/List:
             --multi,
       ]
       --dash-dash-is-rest
+      --rest-stops-options
       --run=:: | invocation/cli.Invocation |
         source := invocation["source"]
         rest-args := invocation["arg"]
@@ -102,16 +98,19 @@ main args/List:
           rest-args = rest-args[1..]
         if not is-toit-source source:
           invocation.cli.ui.abort "Unknown command or invalid source file: '$source'"
-        // This path is reached when the early interception (which
-        // rewrites `toit foo.toit` to `toit run -- foo.toit`) does
-        // not fire. For example, `toit -- foo.toit arg1 arg2`.
-        root-ref.run ["run", "--"] + [source] + rest-args
+        run-args := []
+        if invocation.parameters.was-provided "sdk-dir":
+          sdk-dir := invocation["sdk-dir"]
+          run-args.add "--sdk-dir=$sdk-dir"
+        run-args.add-all ["run", "--", source]
+        run-args.add-all rest-args
+        root-ref.run run-args --cli=invocation.cli
 
   commands-command := cli.Command "commands"
-      --options=[sdk-dir-option]
 
   root-command := cli.CommandGroup "toit"
       --help="The Toit command line tool."
+      --options=[sdk-dir-option]
       --default=default-command
       --default-title="Run"
       --commands=commands-command
@@ -280,9 +279,6 @@ main args/List:
     // If the check fails, it throws an exception.
     root-command.check
     true
-
-  if args.size > 0 and is-toit-source args[0]:
-    args = ["run", "--"] + args
 
   root-command.run args
 
