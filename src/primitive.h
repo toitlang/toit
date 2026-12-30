@@ -16,7 +16,7 @@
 #pragma once
 
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include <mbedtls/aes.h>
+#include <mbedtls/private/aes.h>
 
 #include "top.h"
 #include "objects.h"
@@ -82,8 +82,24 @@ namespace toit {
   M(bignum,  MODULE_BIGNUM)                  \
   M(unix_socket, MODULE_UNIX_SOCKET)         \
   M(one_wire, MODULE_ONE_WIRE)               \
+  M(ulp, MODULE_ULP)                         \
   M(watchdog, MODULE_WATCHDOG)               \
   M(zephyr, MODULE_ZEPHYR)                   \
+
+#define MODULE_ULP(PRIMITIVE)                \
+  PRIMITIVE(memory_size, 0)                  \
+  PRIMITIVE(target, 0)                       \
+  PRIMITIVE(stop, 0)                         \
+  PRIMITIVE(load, 1)                         \
+  PRIMITIVE(start, 1)                        \
+  PRIMITIVE(program_id, 0)                   \
+  PRIMITIVE(is_running, 0)                   \
+  PRIMITIVE(attach, 0)                       \
+  PRIMITIVE(read, 1)                         \
+  PRIMITIVE(write, 2)                        \
+  PRIMITIVE(configure_pin, 7)                \
+  PRIMITIVE(configure_adc, 2)                \
+  PRIMITIVE(enable_wakeup, 0)                \
 
 #define MODULE_WATCHDOG(PRIMITIVE)           \
   PRIMITIVE(start, 1)                        \
@@ -353,7 +369,6 @@ namespace toit {
   PRIMITIVE(add_certificate, 4)              \
   PRIMITIVE(error, 2)                        \
   PRIMITIVE(get_internals, 1)                \
-  PRIMITIVE(get_random, 1)                   \
   PRIMITIVE(token_acquire, 1)                \
   PRIMITIVE(token_release, 1)                \
 
@@ -379,7 +394,7 @@ namespace toit {
   PRIMITIVE(connect, 1)                      \
   PRIMITIVE(setup_ip, 1)                     \
   PRIMITIVE(disconnect, 2)                   \
-  PRIMITIVE(get_ip, 1)                       \
+  PRIMITIVE(get_ip, 2)                       \
   PRIMITIVE(set_hostname, 2)                 \
 
 #define MODULE_BLE(PRIMITIVE)                \
@@ -728,6 +743,7 @@ namespace toit {
   PRIMITIVE(writer_write, 4)                 \
   PRIMITIVE(writer_commit, 2)                \
   PRIMITIVE(writer_close, 1)                 \
+  PRIMITIVE(writer_sdk_version, 1)           \
 
 #define MODULE_GPIO(PRIMITIVE)               \
   PRIMITIVE(init, 0)                         \
@@ -802,6 +818,7 @@ namespace toit {
   PRIMITIVE(bundled_images, 0)               \
   PRIMITIVE(assets, 0)                       \
   PRIMITIVE(config, 0)                       \
+  PRIMITIVE(sdk_version, 1)                  \
 
 #define MODULE_FLASH_REGISTRY(PRIMITIVE)     \
   PRIMITIVE(next, 1)                         \
@@ -1306,6 +1323,7 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
 #define _A_T_TcpSocketResource(N, name)   MAKE_UNPACKING_MACRO(TcpSocketResource, N, name)
 #define _A_T_TcpServerSocketResource(N, name)   MAKE_UNPACKING_MACRO(TcpServerSocketResource, N, name)
 #define _A_T_SubprocessResource(N, name)  MAKE_UNPACKING_MACRO(SubprocessResource, N, name)
+#define _A_T_HandlePipeResource(N, name)  MAKE_UNPACKING_MACRO(HandlePipeResource, N, name)
 #define _A_T_ReadPipeResource(N, name)    MAKE_UNPACKING_MACRO(ReadPipeResource, N, name)
 #define _A_T_WritePipeResource(N, name)   MAKE_UNPACKING_MACRO(WritePipeResource, N, name)
 #define _A_T_I2sResource(N, name)         MAKE_UNPACKING_MACRO(I2sResource, N, name)

@@ -34,7 +34,12 @@ PRIMITIVE(current_id) {
 
 PRIMITIVE(writer_create) {
   ARGS(int, offset, int, byte_size);
-  if (offset < 0 || offset + byte_size > FlashRegistry::allocations_size()) FAIL(OUT_OF_BOUNDS);
+  if (offset < 0 || byte_size <= 0 ||
+      !Utils::is_aligned(offset, FLASH_PAGE_SIZE) ||
+      !Utils::is_aligned(byte_size, FLASH_PAGE_SIZE) ||
+      byte_size > FlashRegistry::allocations_size() - offset) {
+    FAIL(OUT_OF_BOUNDS);
+  }
 
   ByteArray* result = process->object_heap()->allocate_proxy();
   if (result == null) FAIL(ALLOCATION_FAILED);
@@ -55,8 +60,12 @@ static Object* write_image_chunk(Process* process, ImageOutputStream* output, co
   word buffer[WORD_BIT_SIZE];
 
   bool first = output->empty();
+  // The flash after the image belongs to somebody else.
+  word remaining = Utils::address_distance(output->cursor(), output->image().end());
+  if (output_byte_size > remaining) FAIL(OUT_OF_BOUNDS);
+  // The first chunk must contain the full header.
+  if (first && output_byte_size < static_cast<word>(sizeof(Program::Header))) FAIL(OUT_OF_BOUNDS);
   word offset = FlashRegistry::offset(output->cursor());
-  if (offset < 0 || offset + output_byte_size > FlashRegistry::allocations_size()) FAIL(OUT_OF_BOUNDS);
   output->write(data, length, buffer);
 
   bool success = false;
@@ -104,12 +113,15 @@ PRIMITIVE(writer_commit) {
   // If there are extra bytes after the program, they represent assets associated
   // with the program image. Check that the size of the encoded assets is within
   // bounds and mark the metadata to indicate the presence of the assets.
+  // The program size comes from the image and can't be trusted.
   uword program_size = output->program_size();
+  if (program_size == 0 || program_size > static_cast<uword>(image.byte_size())) FAIL(OUT_OF_BOUNDS);
   uword assets_extra = image.byte_size() - program_size;
   if (assets_extra > 0) {
+    if (assets_extra < sizeof(uint32)) FAIL(OUT_OF_BOUNDS);
     uword assets_address = reinterpret_cast<uword>(image.begin()) + program_size;
     uword assets_length = *reinterpret_cast<uint32*>(assets_address);
-    if (assets_length + sizeof(uint32) > assets_extra) FAIL(OUT_OF_BOUNDS);
+    if (assets_length > assets_extra - sizeof(uint32)) FAIL(OUT_OF_BOUNDS);
     // TODO(kasper): Can we get the metadata to already contain the right bits
     // from the get go? Right now, we ignore the bits put in there when
     // converting from snapshot to image, but that seems fishy.
@@ -126,6 +138,22 @@ PRIMITIVE(writer_commit) {
       metadata);
   if (!FlashAllocation::commit(image.begin(), program_size, &header)) FAIL(HARDWARE_ERROR);
   return process->null_object();
+}
+
+// Returns the version of the SDK that built the written image, or null if the
+// image doesn't have a readable version.
+PRIMITIVE(writer_sdk_version) {
+  ARGS(ImageOutputStream, output);
+  ProgramImage image = output->image();
+  if (!image.is_valid() || output->cursor() != image.end()) FAIL(OUT_OF_BOUNDS);
+  // The assets after the program don't matter here.
+  // The program size comes from the image and can't be trusted.
+  uword program_size = output->program_size();
+  if (program_size == 0 || program_size > static_cast<uword>(image.byte_size())) FAIL(OUT_OF_BOUNDS);
+  const String* version = Program::sdk_version_of_image(image.begin(), program_size);
+  if (!version) return process->null_object();
+  String::Bytes content(version);
+  return process->allocate_string_or_error(char_cast(content.address()), content.length());
 }
 
 PRIMITIVE(writer_close) {

@@ -207,6 +207,12 @@ class Program : public FlashAllocation {
   // information.
   const uint8* snapshot_uuid() const { return snapshot_uuid_; }
 
+  // Returns the version of the SDK that built the program image, or null if the
+  // image doesn't contain a readable version.
+  // The image has $size bytes. It might come from another SDK, where programs
+  // have a different layout, so nothing in it is trusted.
+  static const String* sdk_version_of_image(const void* image, word size);
+
   // Return the program heap.
   ProgramRawHeap* heap() { return &heap_; }
   // The address of where the program heap starts.
