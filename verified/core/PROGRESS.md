@@ -241,10 +241,18 @@ H3 dropped since queue_reply_notice_locked checks the counters),
 `mailbox-quota-run` (base case, three operations; LP64 in the slow tier),
 mutants `mailbox-quota-restricted-room` and `mailbox-quota-refund`.
 Since the shares (2026-12-29/30, fix/hardening-dec26): the base case runs
-two operations, three in the slow-tier job `mailbox-quota-run3`; the
-inductive step's LP64 job is in the slow tier, without a verdict on this
-code yet (stopped without one after 3564 s of CPU), its other jobs and its
-mutants in the fast one.
+two operations, three in the slow-tier job `mailbox-quota-run3`. The
+inductive step is split by operation since 2026-12-30
+(fix/mailbox-step-split: `mailbox-quota-step-append`, `-notify`,
+`-remove`, each at LP64, ILP32, ILP32-abi and ILP32-esp32; the one LP64
+job before had no verdict at 1200 s of CPU): every split job has a
+verdict (pass), the LP64 append and notify jobs in the slow tier, the
+others fast; each step mutant runs with the operation that reaches its
+mutation (times and loads: opentoit-sandbox-artifacts/fix-hardening-dec26/
+logs/r5-timing-*.tsv). The two-operation base case `mailbox-quota-run/LP64`
+(slow tier) passes too: 207 s of CPU, run alone; the three-operation
+`mailbox-quota-run3/ILP32` passed once in 1780 s of CPU, its LP64 job has
+no verdict.
 
 Heap (verified/cxx, branch proofs/heap-accounting): the C++ heap
 accounting as an inductive invariant (docs/sandbox-guarantee.md clause 10,

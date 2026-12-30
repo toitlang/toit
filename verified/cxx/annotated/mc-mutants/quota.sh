@@ -32,10 +32,16 @@ qm_delivery() {
   spawn cpp_violation "$1" ILP32 32 mailbox_delivery "$2" "$3" "$4" "$5" --unwind 4 "${@:6}"
   spawn cpp_violation "$1" ILP32-esp32 32 mailbox_delivery "$2" "$3" "$4" "$5" "${ESP32_CONFIG[@]}" --unwind 4 "${@:6}"
 }
+# qm_step OPERATION NAME FILE PROPERTY FROM TO [OPTION...]: a mutant of the
+# inductive step with the operation that reaches the mutation
+# (CXXV_STEP_OPERATION: 0 -append, 1 -notify, 2 -remove; run.sh), in that
+# family.
 qm_step() {
-  spawn cpp_violation "$1" LP64 64 mailbox_quota_step "$2" "$3" "$4" "$5" --unwind 4
-  spawn cpp_violation "$1" ILP32 32 mailbox_quota_step "$2" "$3" "$4" "$5" --unwind 4
-  spawn cpp_violation "$1" ILP32-esp32 32 mailbox_quota_step "$2" "$3" "$4" "$5" --unwind 4 "${ESP32_CONFIG[@]}"
+  local op="-DCXXV_STEP_OPERATION=$1"
+  shift
+  spawn cpp_violation "$1" LP64 64 mailbox_quota_step "$2" "$3" "$4" "$5" "$op" --unwind 4 "${@:6}"
+  spawn cpp_violation "$1" ILP32 32 mailbox_quota_step "$2" "$3" "$4" "$5" "$op" --unwind 4 "${@:6}"
+  spawn cpp_violation "$1" ILP32-esp32 32 mailbox_quota_step "$2" "$3" "$4" "$5" "$op" --unwind 4 "${ESP32_CONFIG[@]}" "${@:6}"
 }
 qm_notice() {
   spawn cpp_violation "$1" LP64 64 mailbox_quota_step "$2" "$3" "$4" "$5" -DCXXV_REPLY_NOTICE --unwind 4
@@ -286,7 +292,7 @@ spawn cpp_violation mailbox-delivery-esp32-caps ILP32-esp32 32 mailbox_delivery 
 # configuration only: here their other configurations.
 spawn cpp_violation mailbox-quota-restricted-room ILP32-esp32 32 mailbox_quota_step process.cc \
   "the restricted senders' messages stay within the restricted quotas" \
-  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0," --unwind 4 "${ESP32_CONFIG[@]}"
+  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0," -DCXXV_STEP_OPERATION=0 --unwind 4 "${ESP32_CONFIG[@]}"
 qm_notice mailbox-quota-notice-allowance process.cc \
   "the mailbox stays within the receiver's quotas and the error replies' allowance" \
   "mailbox_count_ >= count_quota * factor + REPLY_NOTICE_ALLOWANCE) {" "false) {"
@@ -301,7 +307,7 @@ spawn cpp_violation mailbox-quota-run-refund ILP32 32 mailbox_quota_run process.
   "share->count--;" "share->count -= 0;" --unwind 5
 # A message of negative size admitted (mailbox_has_room's check of the
 # addition dropped): the step and the base case.
-qm_step mailbox-quota-step-negative-size process.cc \
+qm_step 0 mailbox-quota-step-negative-size process.cc \
   "queue only system messages of nonnegative size" \
   "if (used < 0 || added < 0 || added > INTPTR_MAX - used) return false;" \
   "if (used < 0 || added > INTPTR_MAX - used) return false;"
@@ -310,7 +316,7 @@ qm_run mailbox-quota-run-negative-size process.cc \
   "if (used < 0 || added < 0 || added > INTPTR_MAX - used) return false;" \
   "if (used < 0 || added > INTPTR_MAX - used) return false;"
 # The bytes compared with the receiver's count quota (the wrong field).
-qm_step mailbox-quota-step-bytes-quota-field process.cc \
+qm_step 0 mailbox-quota-step-bytes-quota-field process.cc \
   "the mailbox stays within the receiver's quotas and the error replies' allowance" \
   "mailbox_has_room(mailbox_bytes_, size, quotas.max_mailbox_bytes, factor)" \
   "mailbox_has_room(mailbox_bytes_, size, quotas.max_mailbox_messages, factor)"
@@ -347,6 +353,25 @@ qm_sender_budget mailbox-sender-budget-leak process.cc \
   "          *link = share->next;
           delete share;" \
   "          *link = share->next;"
+# A sender group's share kept after its last message here was removed (not
+# unlinked, not freed): the group's next message is charged to the kept
+# share, not to a new one (mailbox-sender-budget-again: the after-free
+# step's claim). The drain's claim, "refund and free the shares as queued
+# messages drain", and the step's other claim, "free the new share with its
+# message", can come first and are rechecked away (mc-verdict.sh): the base
+# job sees the kept share too. The drain's claim checks every counter and
+# list that outlives the drain (the FIFOs, the shares, the restricted
+# totals; the mailbox counters do not change an admission at the harness's
+# receivers without quotas): a mutant that only the after-free step catches
+# would need state it leaves out, and none was found.
+spawn cpp_violation mailbox-sender-budget-again-kept-share LP64 64 mailbox_sender_budget process.cc \
+  "admit a sender group again with a new share after its last one was freed" \
+  "        if (share->count == 0) {" "        if (false) {" \
+  -DCXXV_SEND_AFTER_FREE --unwind 4 --memory-leak-check
+spawn cpp_violation mailbox-sender-budget-again-kept-share ILP32 32 mailbox_sender_budget process.cc \
+  "admit a sender group again with a new share after its last one was freed" \
+  "        if (share->count == 0) {" "        if (false) {" \
+  -DCXXV_SEND_AFTER_FREE --unwind 4 --memory-leak-check
 # The share looked up without its group: every sender group uses the last
 # share of a mailbox, so one group's messages take another's room (the
 # lockout of one count over all restricted senders).
@@ -356,7 +381,7 @@ qm_sender_budget mailbox-sender-budget-shared process.cc \
   "while (*link != null && (*link)->next != null) link = &(*link)->next;"
 # A share bounded by its sender's quota alone, not also by the receiver's:
 # one sender group could fill a bounded mailbox and lock the others out.
-qm_step mailbox-quota-share-receiver-cap process.cc \
+qm_step 0 mailbox-quota-share-receiver-cap process.cc \
   "the restricted senders' messages stay within the restricted quotas" \
   "  if (receiver_quota > 0 && (sender_quota <= 0 || receiver_quota < sender_quota)) return receiver_quota;" ""
 qm_delivery mailbox-delivery-share-receiver-cap process.cc \
@@ -366,10 +391,21 @@ qm_delivery mailbox-delivery-share-receiver-cap process.cc \
 # receiver's quota, not RECEIVER_FACTOR - 1: groups whose shares are each
 # within the receiver's quota fill the whole mailbox and trusted senders
 # are dropped (the step's rest holds further groups' messages).
-qm_step mailbox-quota-aggregate-factor process.cc \
+qm_step 0 mailbox-quota-aggregate-factor process.cc \
   "the restricted senders together stay within RECEIVER_FACTOR - 1 times the receiver's quotas" \
   "room = room && mailbox_has_room(restricted_count_, 1, quotas.max_mailbox_messages, factor - 1) &&" \
   "room = room && mailbox_has_room(restricted_count_, 1, quotas.max_mailbox_messages, factor) &&"
+# A system message without a reply grant (Process::_append_message(Message*))
+# queued without its admission: not charged, and past every quota. The
+# operation -notify (CXXV_STEP_OPERATION=1) is the only one that reaches it.
+# Judged per claim (--multi-property): at LP64 the unadmitted message of
+# negative size comes first in program order (ILP32 reported the counters).
+qm_step 1 mailbox-quota-step-notify-unadmitted process.cc \
+  "the counters are the charges of the queued messages" \
+  "    return append_system_message_locked(static_cast<SystemMessage*>(message), -1);" \
+  "    messages_.append(message);
+    return true;" \
+  --multi-property
 # The restricted senders' bytes not bounded together. The mutation also
 # lets restricted_bytes_ overflow, which at LP64 can come first in program
 # order (with the real SystemMessage constructor, on integrate/hardening-r2):
@@ -383,6 +419,15 @@ qm_delivery mailbox-delivery-aggregate-bytes process.cc \
 qm_run mailbox-quota-run-aggregate-unrefunded process.cc \
   "the counters are the charges of the queued messages" \
   "      restricted_count_--;" ""
+# A share allocated for every restricted message, not only for its group's
+# first one here: the existing share is replaced by a new, empty one (its
+# charges lost). Judged per claim (--multi-property): a failed allocation
+# of the needless share also refuses the message, which "admit exactly
+# when ..." reports.
+qm_delivery mailbox-delivery-share-every-message process.cc \
+  "allocate a share only for a sender group's first message that the quotas and the floor admit" \
+  "  if (link != null && *link == null) {" "  if (link != null) {" \
+  --multi-property
 # A failed share allocation admits the message (dead code to every job
 # before the delivery harness made the nothrow allocation fail).
 qm_delivery mailbox-delivery-share-oom-admitted process.cc \

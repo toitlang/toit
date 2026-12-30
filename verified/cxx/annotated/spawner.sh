@@ -23,12 +23,23 @@
 # once fewer than MAXJOBS jobs run (a job waiting for model-checker memory
 # does not count) and fewer than MAXJOBS wait.
 spawn() {
-  local running waiting
+  local running waiting delay=0.01
   while :; do
     running=$(jobs -rp | wc -l)
     waiting=$(find "$JOBS/waiting" -type f | wc -l)
     (( running - waiting < MAXJOBS && waiting < MAXJOBS )) && break
-    sleep 1
+    # Most jobs of a filtered run end within milliseconds (their wrapper
+    # returns at filtered_out): poll fast at first, then once a second. A
+    # second's sleep each time cost a run with RUN_JOBS=1, where the job
+    # just spawned still runs at the next spawn, a second for each of its
+    # 1800 spawns: half an hour after its last verdict, which looked like
+    # a hang (fix-hardening-dec26 round 5).
+    sleep "$delay"
+    case "$delay" in
+      0.01) delay=0.05 ;;
+      0.05) delay=0.2 ;;
+      *) delay=1 ;;
+    esac
   done
   printf '%q ' "$@" > "$JOBS/$njobs.cmd"
   (

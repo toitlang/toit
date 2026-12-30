@@ -104,7 +104,9 @@ device_abi heap-quota-rust-gen-grow
 device_abi mailbox-delivery
 device_abi mailbox-quota-notice
 device_abi mailbox-quota-run
-device_abi mailbox-quota-step
+device_abi mailbox-quota-step-append
+device_abi mailbox-quota-step-notify
+device_abi mailbox-quota-step-remove
 device_abi mailbox-sender-budget
 device_abi prepare-process-v2
 device_abi process-send-body
@@ -152,7 +154,9 @@ device_esp32 event-monitor-lifetime
 device_esp32 gc-process-epoch
 device_esp32 mailbox-quota-notice
 device_esp32 mailbox-quota-run
-device_esp32 mailbox-quota-step
+device_esp32 mailbox-quota-step-append
+device_esp32 mailbox-quota-step-notify
+device_esp32 mailbox-quota-step-remove
 device_esp32 mailbox-removal
 device_esp32 mailbox-sender-budget
 device_esp32 process-blob-allocation
@@ -215,13 +219,15 @@ slow encoder-collections/LP64                    4  1800
 slow encode-trace-instance/LP64                  6  1800
 # 2026-11-30: 368 s CPU in run.sh --slow, peak 3.0 GB virtual (ILP32: 43 s, fast); the
 # inductive step mailbox-quota-step/LP64 (about 30 s then) stayed fast.
-# 2026-12-30: no verdict since the shares (fix/hardening-dec26). Timeout
-# raised from 1800 s: before the shares LP64 took 8.5 times ILP32 (368 s
-# against 43 s); ILP32 now takes 434 to 551 s of wall time
-# (integrate/hardening-r2, logs/r3-runsh-mailbox.log), so about 4700 s are
-# expected at LP64, and three times that leaves room for the loaded machine:
-# 14400 s. The cap as before.
-slow mailbox-quota-run/LP64                      5  14400
+# 2026-12-30 (fix/mailbox-step-split), each run alone (RUN_JOBS=1): PASS
+# in 207.2 s of CPU at a load of 14 (run.sh --slow; peak 2.3 GB virtual),
+# its ILP32 jobs 149 to 167 s (load 2 to 13), fast; opentoit-sandbox-
+# artifacts/fix-hardening-dec26/logs/r5-timing-slow-run-lp64.tsv,
+# r5-timing-mailbox-quota-run-alone.tsv. (The 434 to 551 s of wall time
+# of logs/r3-runsh-mailbox.log were 6 jobs at once on a loaded machine.)
+# Slow: above the 150 s rule, and near half the fast limit already at
+# that low load. Timeout about eight times the CPU time; the cap as before.
+slow mailbox-quota-run/LP64                      5  1800
 # 2026-12-30 (fix/hardening-dec26 round 2): the base case with three
 # operations (round 1 of that branch cut the fast job to two: at three it ran
 # out of the 4 GB). NO VERDICT: LP64 run once with run.sh --slow and stopped
@@ -229,31 +235,38 @@ slow mailbox-quota-run/LP64                      5  14400
 # (Bitwuzla; CPU time and a peak of 2.8 GB resident, 3.74 GB virtual read
 # with ps, not logged; the run's log has no verdict line); ILP32 not run.
 # The cap is 1.5 times that peak. The timeout (raised from 7200 s on the same
-# day): the two-operation base case is expected at about 4700 s at LP64 (see
-# above) and a third operation multiplies the paths; 28800 s (8 hours) is
-# twelve times the CPU already spent without a verdict, for both ABIs.
+# day): the two-operation base case was expected at about 4700 s at LP64 (it
+# took 207 s, measured later: see above) and a third operation multiplies
+# the paths; 28800 s (8 hours) is twelve times the CPU already spent
+# without a verdict, for both ABIs.
+# 2026-12-30 (fix/mailbox-step-split): ILP32 run alone with run.sh --slow:
+# PASS in 1780.4 s of CPU at a load of 7.5 (peak 17), peak 4.7 GB virtual
+# of the 6 GB cap (opentoit-sandbox-artifacts/fix-hardening-dec26/logs/
+# r5-timing-slow-run3-ilp32.tsv). LP64 still has no verdict.
 slow mailbox-quota-run3/LP64                     6  28800
 slow mailbox-quota-run3/ILP32                    6  28800
-# 2026-12-30 (fix/hardening-dec26 round 2): the inductive step with the
-# shares (two groups, both orders) and the aggregate over further groups.
-# LP64 has NO VERDICT on this code in any kept log: in the fast tier RETRY
-# and then NOVERDICT at 1200 s of CPU (opentoit-sandbox-artifacts/
-# fix-hardening-dec26/logs/r2b-runsh-mailbox.log, r2c-runsh-mailbox-quota.log),
-# and run.sh --slow alone was stopped by the reviewer after 3564 s of CPU
-# (opentoit-sandbox-artifacts/review-hardening-dec26, second pass). Before
-# the shares (4ba75b7be) it took 42 to 56 s. ABOVE THE 150 s RULE BUT LEFT
-# FAST, so that the gate still checks the unmutated invariant: on
-# integrate/hardening-r2 (logs/r3-runsh-mailbox.log of the same artifacts,
-# run.sh mailbox with 6 jobs at once on the loaded machine, WALL seconds)
-# the step's ILP32 624 s, ILP32-abi 476 s, ILP32-esp32 572 s;
-# mailbox-quota-notice/LP64 460 s, its 32-bit jobs 192 to 280 s;
-# mailbox-quota-run/ILP32* 434 to 551 s. The way back under the rule: split
-# the step job by operation (the harness's `operation`). The timeout
-# (raised from 9300 s): before the shares LP64 took about 4 times ILP32
-# (42 to 56 s against 10 to 14 s), which would give about 2500 s now, but
-# 3564 s of CPU did not reach a verdict; 21600 s (6 hours) is six times
-# that. The cap 1.5 times the 1.9 GB virtual seen in the fast tier.
-slow mailbox-quota-step/LP64                     3  21600
+# 2026-12-30 (fix/mailbox-step-split): the inductive step with the shares,
+# one job per operation (CXXV_STEP_OPERATION; the one job before it,
+# mailbox-quota-step/LP64, had no verdict in any kept log: RETRY and then
+# NOVERDICT at 1200 s of CPU in the fast tier, fix-hardening-dec26
+# logs/r2b-runsh-mailbox.log, r2c-runsh-mailbox-quota.log). Each job run
+# alone (RUN_JOBS=1), on the loaded machine; CPU seconds and the 1-minute
+# load at the start and its peak (opentoit-sandbox-artifacts/
+# fix-hardening-dec26/logs/r5-timing-*.tsv and r5-joblogs/):
+#   -append LP64 345 (load 37, peak 54; slow tier: run.sh --slow),
+#           ILP32 128, ILP32-abi 136, ILP32-esp32 187 (load 23 to 28,
+#           peak 48);
+#   -notify LP64 750 (load 41, peak 53; run.sh --slow; in the fast tier
+#           543 at load 27, peak 33), ILP32 139, ILP32-abi 159,
+#           ILP32-esp32 139 (load 29 to 36);
+#   -remove LP64 55, ILP32 30, ILP32-abi 23, ILP32-esp32 28 (load 27 to 34).
+# The 32-bit jobs stay fast: within half the fast tier's 600 s at that
+# load, at the 150 s rule's edge (load inflates CPU time 1.4 to 1.6 times
+# above 16, README "Load and the CPU-time cap"). The two LP64 jobs above
+# 300 s are slow; timeouts five to seven times their CPU time, the cap
+# 2.2 times their peak of 1.4 GB virtual.
+slow mailbox-quota-step-append/LP64              3  2400
+slow mailbox-quota-step-notify/LP64              3  3600
 # 2026-12-01 (branch proofs/heap-accounting), CPU alone (build/tmp/mc.sh,
 # the same ESBMC command): the heap accounting jobs above 150 s. Fast:
 # grow ILP32 48 s, external ILP32 100 s, refund 5-11 s, limit 6-25 s,
