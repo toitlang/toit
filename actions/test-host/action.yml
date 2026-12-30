@@ -29,9 +29,6 @@ inputs:
   toit-version:
     description: The version embedded in the shared build.
     required: true
-  ngrok-auth-token:
-    description: The token for an explicitly requested SSH debugging session.
-    required: false
   repository-dispatch-token:
     description: The token for requesting a Toit documentation rebuild.
     required: false
@@ -112,11 +109,10 @@ runs:
       if: env.ENABLE_SSH == 'true'
       run: echo $PATH
 
-    - uses: luchihoratiu/debug-via-ssh@main
+    - uses: mxschmitt/action-tmate@35b54afac29c97fb54faba5b513f8fbd1882f113  # v3.24
       if: env.ENABLE_SSH == 'true'
       with:
-        NGROK_AUTH_TOKEN: "${{ inputs.ngrok-auth-token }}"
-        SSH_PASS: "aoeuAOEU0"
+        limit-access-to-actor: true
 
     - name: Setup multicast route
       if: env.DO_TESTS == 'true'
@@ -155,6 +151,12 @@ runs:
         # If we reach here, then the test-flaky target succeeded.
         echo "SUCCESS"
         echo success > ${{ steps.constants.outputs.flaky_result }}
+
+    - name: Compare optimization levels
+      if: env.DO_TESTS == 'true' && runner.os == 'Linux' && inputs.shard == '1'
+      shell: bash
+      run: |
+        build/host/sdk/bin/toit run tests/compare/compare.toit -- random 0 199
 
     - name: Test type propagator
       if: env.DO_MORE_TESTS == 'true' && runner.os == 'Linux'
