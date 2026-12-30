@@ -436,11 +436,11 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     only, not to be a spec collection [after gc/scavenger-fixes]; the minor
     collection's derivation point `entry::derive_scavenge` assumes no heap
     well-formedness, no tiling (`rtiled`) and no remembered-set invariant
-    [after gc/scavenger-fixes];
+    of the real heap (it names them only as placeholders tied to no page
+    word, `entry::scav_heap_model`) [after gc/scavenger-fixes];
     there is no stateful `SandboxHeap` (`heap.rs` has `PageIndex` and
     helpers that no product code calls; the C++ still builds the tables on
-    every collection); "100% young page reclamation" fails after a fallback
-    from `OutOfOldSpace` (defect D1) [after gc/scavenger-fixes]; (2) `fin::fate_gen` is proved but no
+    every collection); (2) `fin::fate_gen` is proved but no
     executable code uses it; (4) the removed ESBMC jobs checked glue that
     still runs (the page half, on devices too), which is unchecked since;
     the `young_base` gap is not closed (verified/core/TRUSTED.md, the

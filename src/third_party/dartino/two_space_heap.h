@@ -33,6 +33,11 @@ class HeapObjectFunctionVisitor : public HeapObjectVisitor {
   const std::function<void (HeapObject*)>& func_;
 };
 
+#if defined(TOIT_SANDBOX_RUST_GC_GEN) && !defined(TOIT_EMBEDDED)
+// Frees verify mode's page cache of a heap (sandbox_gc.cc).
+void rust_verify_cache_free(void* cache);
+#endif
+
 // TwoSpaceHeap represents the container for all HeapObjects.
 class TwoSpaceHeap {
  public:
@@ -268,6 +273,9 @@ class TwoSpaceHeap {
   uword rust_gen_tail_pg_ = 0;
   uword* rust_gen_runs_ = null;   // 3 * RUST_GEN_MAX_RUNS words (page, off, len).
   uword rust_gen_nruns_ = 0;
+#ifndef TOIT_EMBEDDED
+  void* rust_verify_cache_ = null;  // Verify mode's page cache (sandbox_gc.cc, RustVerifyCache).
+#endif
   bool rust_gen_full_next_ = false;
   bool rust_gen_test_limit_ = false;
   bool rust_gen_test_skip_ = false;

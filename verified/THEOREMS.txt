@@ -494,7 +494,7 @@ pub proof fn theorem_initial(p: Program2, c: Cert, trusted: bool, heap0: Seq<Hea
         wf(p, c, initial_state(p, heap0, globals0)),
 
 ==============================================================================
-Top-level theorems: crate gc (62)
+Top-level theorems: crate gc (63)
 ==============================================================================
 
 --- lemma_roots_cover_live  (gc/src/bridge.rs)
@@ -563,6 +563,23 @@ pub proof fn lemma_spec_collection_core_fin(ap: Program2, cb: Seq<u16>, s: State
         &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
         &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
     }),
+
+--- lemma_scav_placeholder_constrains_no_words_or_cards  (gc/src/entry.rs)
+pub proof fn lemma_scav_placeholder_constrains_no_words_or_cards(
+    c: Ctx, op: Map<(int, int), PointsTo<usize>>, cp: Map<(int, int), PointsTo<u8>>,
+    s0: usize, rp: Map<int, PointsTo<usize>>, rptr: *mut usize, np: Map<int, PointsTo<usize>>,
+    otab: *mut usize, cbase: *mut u8, hn: usize, ha: usize, a1: usize)
+    requires
+        c.nullid@ == 0, c.null % 4 == 1, !in_from(c, c.null),
+        a1 % 4 == 1, a1 != c.null, !in_from(c, a1),
+        // The null object: an oddball of a class with at least one word.
+        htag(hn) == ODDBALL_TAG, hn % 2 == 0, (hcid(hn) as int) < c.ncls, c.cbs@.len() == c.ncls,
+        isize_bits(c.cbs@[hcid(hn) as int]) >= 1,
+        // An array header.
+        htag(ha) == ARRAY_TAG, ha % 2 == 0, (hcid(ha) as int) < c.ncls,
+        rptr@.addr <= usize::MAX,
+    ensures
+        scav_heap_model(c, op, cp, seq![s0], seq![3usize], rp, rptr, 0, np, 0, Seq::<FreeRun>::empty()),
 
 --- lemma_sw_ipc  (gc/src/evbridge.rs)
 pub proof fn lemma_sw_ipc(c: Ctx, h: H, st: St, rptr: *mut usize, rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>,
@@ -1482,7 +1499,7 @@ pub fn collect_minor(
     runs_io: *mut usize, runs_cap: usize, nruns_io: *mut usize, tail_pg_io: *mut usize,
     sp_bases: *mut usize, sp_cards: *mut usize, nspares: usize,
 ) -> (r: usize)
-    ensures r == 0 || r == MINOR_RESULT_FULL || (1 <= r && r - 1 <= ocap),
+    ensures r == 0 || r == MINOR_RESULT_FULL || r == MINOR_RESULT_ABORT || (1 <= r && r - 1 <= ocap),
 
 --- collect_ev  (gc/src/evst.rs)
 pub fn collect_ev(c: &Ctx, m: &MCtx, l: &LCtx, rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize,

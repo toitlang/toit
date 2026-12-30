@@ -133,11 +133,11 @@ if (NOT ${TOIT_IS_EMBEDDED})
 endif()
 # EXPERIMENTAL, devices only, default off (Kconfig TOIT_SANDBOX_RUST_GC_EXPERIMENT;
 # verified/gc/DEVICE-GEN.md): a measurement build that links the minor and
-# sweeping collections next to TOIT_SANDBOX_RUST_GC. Since 2026-12-26
-# src/sandbox_gc.cc reads no environment on devices, so this build selects
-# the C++ generational collector for every heap and uses neither.
+# sweeping collections next to TOIT_SANDBOX_RUST_GC. No device mode selects
+# them: src/sandbox_gc.cc reads no environment on devices and keeps the proved
+# compacting collection (Kconfig help).
 # Outside the in-force texts' scope: nothing is claimed for this build.
-option(TOIT_SANDBOX_RUST_GC_EXPERIMENT "Devices: link the proved minor and sweeping collections (measurement only)" OFF)
+option(TOIT_SANDBOX_RUST_GC_EXPERIMENT "Devices: link the proved minor and sweeping collections, unused (measurement only)" OFF)
 set(TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENABLED OFF CACHE INTERNAL "")
 set(TOIT_SANDBOX_RUST_GC_GEN_ENABLED OFF CACHE INTERNAL "")
 

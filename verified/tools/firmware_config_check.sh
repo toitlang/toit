@@ -38,8 +38,9 @@
 #        all          #define CONFIG_TOIT_SANDBOX_RUST_GC_ALL 1 (every process)
 #      Configurations: default (cxx; no core, verifier, rgc), sandbox
 #      (core, verifier; no cxx, rgc), rgc (sandbox + rgc; not all, no
-#      experiment), rgcall (rgc + all), experiment (rgcall + experiment),
-#      rgcall-pin (rgcall + pin).
+#      experiment), rgcall (rgc + all), experiment (rgcall + experiment: the
+#      minor and sweeping collections linked but never called; every heap
+#      gets the compacting collection, hence +all), rgcall-pin (rgcall + pin).
 #
 # Usage: firmware_config_check.sh --config NAME --syms FILE --sdkconfig-h FILE
 #            [--sdkconfig FILE --requested FILE]
@@ -157,6 +158,8 @@ self_test() {
     "0 experiment syms-experiment h-all sdk-experiment req-experiment"
     "0 experiment syms-experiment h-all sdk-experiment req-core"
     "0 rgcall-pin syms-pin h-all"
+    # An experiment whose heaps would not all get the compacting collection.
+    "1 experiment syms-experiment h-rgc"
     # The defect: an "experiment" that is the default firmware.
     "1 experiment syms-default h-default"
     "1 experiment syms-experiment h-all sdk-dropped req-experiment"

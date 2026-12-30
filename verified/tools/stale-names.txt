@@ -551,3 +551,6 @@ sweep-tails.sh
 # Found by run.sh --list at b94da5f3e and e7e47c145 (round 3): a job of the
 # heap-quota-rust harness removed by the redesign.
 heap-quota-rust-trusted-limit
+# Removed by gc/scavenger-fixes (248e6cfd8): the Kconfig string that nothing
+# read since 2026-12-26 (its CONFIG_ form is listed above).
+TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV

@@ -439,18 +439,19 @@ menu "Toit"
             Collects the heap of every process, the system process and
             the trusted containers included, with the proved in-place
             collector, not only the heaps of sandboxed processes. The
-            generational collector stays linked (unused). The sandbox heap
-            floor and its growth budget (TOIT_SANDBOX_RUST_GC_SOFT_KB)
-            still apply to sandboxed heaps only, and so does the spare page
-            (TOIT_SANDBOX_RUST_GC_SPARE_PAGE) unless
-            TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE; trusted heaps collect at
-            their growth target (TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT),
-            may grow by a share of the free memory above the growth mark
-            (TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT), and the system process
-            collects every page below the growth mark
-            (TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES); no cross-process
-            collections at the floor (TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS) and
-            no VM-wide spare chunk (TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK).
+            generational collector stays linked (unused). The policy is
+            fixed (src/sandbox_gc.cc; a device reads no environment, so
+            the hosts' TOIT_SANDBOX_GC_* variables keep their defaults):
+            the sandbox heap floor applies to sandboxed heaps only; a
+            collection that frees pages keeps one empty page for the next
+            allocations (sandboxed heaps not below the floor;
+            keep_spare_page); trusted heaps collect once they have grown by
+            a quarter of the pages they kept (at least 2 pages;
+            rust_gc_trusted_collect_first); a sandboxed heap refused a page
+            at the floor asks for a collection of every process, each time
+            (copying_allocate_slow; see TOIT_SANDBOX_RUST_GC_CROSS_IDLE); no
+            pages are retained between collections and no VM-wide spare
+            chunk is allocated (TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK).
             Stage 1 of the
             plan to replace the generational collector: the root
             completeness the collector's glue assumes is argued for
@@ -461,159 +462,6 @@ menu "Toit"
             containers never fail for want of the collector's tables
             alone: the heap then grows without collecting until they can
             be had (src/sandbox_gc.cc, rust_gc_tables_optional).
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_GROWTH_PCT
-        int "Growth target of trusted heaps (percent of the pages kept; 0 = their limit)"
-        default 25
-        range 0 1000
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-        help
-            With the proved collector for every process: a trusted heap
-            that has taken max(2, this percentage of the pages it kept)
-            pages since its last collection collects before it takes
-            another (the retry grows if it must). 0: a trusted heap grows
-            up to its own limit (twice its pages and external memory after
-            the last collection) before it collects
-            (src/sandbox_gc.cc, rust_gc_trusted_collect_first). The
-            default, 25, was measured on a classic ESP32 with two
-            sandboxed workers against 0 and 100 (gc-all-device): with 0
-            the controller's heap held about 9 KB more than with the
-            generational collector and the workers' calls dropped by a
-            quarter.
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_SPARE
-        bool "Trusted heaps keep a spare page after a collection"
-        default n
-        depends on TOIT_SANDBOX_RUST_GC_ALL && TOIT_SANDBOX_RUST_GC_SPARE_PAGE
-        help
-            With the proved collector for every process: the spare page
-            (TOIT_SANDBOX_RUST_GC_SPARE_PAGE) for the heaps of the system
-            process and trusted containers too. Without it (the default)
-            only sandboxed heaps keep one: trusted heaps are not bound by
-            the sandbox heap floor, so a stack that grows right after a
-            collection takes a new page, and the spare pages of the system
-            process and a trusted controller cost about 8 KB of free
-            memory (gc-all-device).
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_PAGES
-        int "Pages a trusted heap takes between collections below the growth mark (0 = growth target)"
-        default 1
-        range 0 64
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-        help
-            With the proved collector for every process: while the system
-            heap has less than the growth mark free (where sandboxed heaps
-            stop growing), a trusted heap that has taken this many pages
-            since its last collection collects before it takes another,
-            instead of after its growth target
-            (src/sandbox_gc.cc, rust_gc_trusted_mark_pages).
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_MARK_SYSTEM
-        bool "The budget below the growth mark applies to the system process only"
-        default y
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT
-        int "Room of trusted heaps (percent of the free memory above the growth mark; 0 = off)"
-        default 50
-        range 0 100
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-        help
-            With the proved collector for every process: a trusted heap
-            may take this percentage of the system heap's free memory
-            above the growth mark (TOIT_SANDBOX_HEAP_FLOOR_KB plus
-            TOIT_SANDBOX_GROWTH_HEADROOM_KB), at most
-            TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB, in pages or external
-            memory since its last collection before it collects, whatever
-            its growth target and its limit say: generous while memory is
-            plentiful, nothing extra at the growth mark
-            (src/sandbox_gc.cc, rust_gc_trusted_room).
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_SYSTEM
-        bool "The system process gets the room too"
-        default y
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-        help
-            Without this only trusted containers get the room of
-            TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT.
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_MAX_KB
-        int "Largest room of trusted heaps (KB)"
-        default 32
-        range 0 1024
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-        help
-            The cap of TOIT_SANDBOX_RUST_GC_TRUSTED_ROOM_PCT.
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES
-        int "Pages freed by trusted heaps' collections kept for reuse (0 = none)"
-        default 0
-        range 0 8
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-        help
-            With the proved collector for every process: up to this many
-            pages that collections of trusted heaps free are kept in a
-            pool, outside every heap, and trusted heaps take their next
-            pages from it, instead of giving them back to the system heap
-            and taking new ones a moment later (which fragments the system
-            heap). See TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_MS,
-            TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FREE_KB and
-            TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FLOOR_RELEASE for when they
-            go back (src/sandbox_gc.cc, rust_pool_put).
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_MS
-        int "Age (ms) after which a kept page goes back to the system heap (0 = never)"
-        default 10000
-        range 0 600000
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FREE_KB
-        int "Free memory above the sandbox heap floor (KB) below which kept pages go back"
-        default 0
-        range 0 1024
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_FLOOR_RELEASE
-        bool "Kept pages go back when the floor refuses a page to a sandboxed heap"
-        default n
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_HARD
-        bool "Collections that try hard keep the pool's pages too"
-        default n
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-        help
-            Without this a collection of a trusted heap that tries hard
-            (the second attempt of a failed allocation, the cross-process
-            collections at the floor) gives the pool's pages and its own
-            freed pages back to the system heap.
-
-    config TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_RESERVE
-        bool "The pool is a reserve: used only when the system heap has no page"
-        default n
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-        help
-            The pool's pages (TOIT_SANDBOX_RUST_GC_TRUSTED_RETAIN_PAGES)
-            are taken by trusted heaps only when the system heap can't
-            supply a page, and they are not given back when memory is low,
-            at the floor or in collections that try hard: a page that a
-            trusted heap's collection freed is kept for the next time the
-            system process (or a trusted container) would otherwise fail
-            to grow. (Without this, a trusted heap takes from the pool
-            first, and when the system heap can't supply a page it takes
-            what the pool has.)
-
-    config TOIT_SANDBOX_RUST_GC_ALL_CROSS_MS
-        int "Interval (ms) of the cross-process collections at the floor with every process collected by the proved collector"
-        default 0
-        range -1 60000
-        depends on TOIT_SANDBOX_RUST_GC_ALL
-        help
-            With the proved collector for every process, the interval of
-            the collections of every process asked for when the floor
-            refuses a page to a sandboxed heap; -1: the one of
-            TOIT_SANDBOX_RUST_GC_CROSS_MS, 0: none (src/sandbox_gc.cc,
-            rust_gc_all_cross_interval_ms).
 
     config TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK
         bool "No VM-wide spare chunk for scavenges"
@@ -650,121 +498,38 @@ menu "Toit"
             all the same and the collection is skipped). 0: off. For device
             tests only.
 
-    config TOIT_SANDBOX_RUST_GC_SPARE_PAGE
-        bool "Keep a spare page after a collection that frees pages"
-        default y
-        depends on TOIT_SANDBOX_RUST_GC
-        help
-            After a collection by the proved collector that frees pages, the
-            first freed page stays in the heap, empty, and allocation goes on
-            there (unless the system is below the sandbox heap floor), as the
-            generational collector's new space after a scavenge: a stack that
-            grows (to 1.5 times its size, up to a page) then fits without the
-            heap growing at the floor. Fewer "out of memory in 'stack grow'"
-            deaths; each sandbox heap holds one page more near the floor
-            (src/sandbox_gc.cc, keep_spare_page).
-
-    config TOIT_SANDBOX_RUST_GC_REUSE_TAIL
-        bool "Allocate in the closed tail of the last page once the spare page is full"
-        default n
-        depends on TOIT_SANDBOX_RUST_GC_SPARE_PAGE
-        help
-            A collection that keeps the spare page closes the tail of the
-            last used page. With this, once the spare page is too full for
-            an object, the allocation goes on in that tail (if the object
-            fits) before the heap takes a new page or collects again: more
-            room between two collections in the same pages (src/sandbox_gc.cc,
-            rust_gc_reuse_tail).
-
-    config TOIT_SANDBOX_RUST_GC_CROSS_MS
-        int "Collect every process when a heap is refused at the floor (ms between)"
-        default 100
-        range 0 60000
-        depends on TOIT_SANDBOX_RUST_GC
-        help
-            When the sandbox heap floor refuses a page to a heap collected
-            by the proved collector, its collection is one of every process,
-            trying hard (the trusted processes' garbage is compacted, as the
-            generational collector's second GC attempt does), at most once
-            per this many milliseconds. 0 turns this off
-            (src/sandbox_gc.cc, rust_gc_cross_due).
-
     config TOIT_SANDBOX_RUST_GC_CROSS_IDLE
         bool "Collect only the idle processes when a heap is refused at the floor"
         default n
         depends on TOIT_SANDBOX_RUST_GC
         help
-            With TOIT_SANDBOX_RUST_GC_CROSS_MS: the collection asked for at
-            the floor collects, trying hard, only the processes that are
-            idle or waiting to run; no running process is preempted.
-
-    config TOIT_SANDBOX_RUST_GC_SOFT_KB
-        int "Free heap (KB) above the growth mark below which heaps collect first"
-        default 0
-        range 0 1024
-        depends on TOIT_SANDBOX_RUST_GC
-        help
-            While the system heap has less than the growth mark
-            (TOIT_SANDBOX_HEAP_FLOOR_KB plus TOIT_SANDBOX_GROWTH_HEADROOM_KB)
-            plus this much free, a heap collected by the proved collector
-            that has taken a page since its last collection (the spare page
-            counts as one) collects before it takes another, instead of
-            growing with garbage up to the growth mark; after the
-            collection it grows as before if it must. 0 turns this off
-            (src/sandbox_gc.cc, rust_gc_collect_first).
+            The collection of every process that a heap of the proved
+            collector asks for when the sandbox heap floor refuses it a
+            page collects, trying hard, only the processes that are idle
+            or waiting to run; no running process is preempted. Without
+            this it collects every process, preempting the running ones
+            (src/scheduler.cc, Scheduler::gc).
 
     config TOIT_SANDBOX_RUST_GC_EXPERIMENT
-        bool "EXPERIMENTAL: proved minor, sweeping and evacuating collections (measurements only)"
+        bool "EXPERIMENTAL: link the proved minor and sweeping collections (measurements only)"
         default n
         depends on TOIT_SANDBOX_RUST_GC
         help
             EXPERIMENTAL, for measurements only; never for products. Links
-            the proved collector's minor (generational), sweeping and
-            evacuating collections, whose derivation points are in force
-            for host builds since 2026-12-19 (verified/gc/GENERATIONAL.md,
-            SWEEP.md, EVACUATE.md, SMALLHEAPS.md); device builds are
-            outside every one of those texts. Selects the
-            collector and its knobs as hosts do with the environment, from
-            TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV (verified/gc/DEVICE-GEN.md).
-            Product risk of the bound rule (review of the bound rule, A7;
-            DEVICE-GEN.md, head): under it a trusted heap below the growth
-            mark keeps its sweeps' fillers and tails until a collection for
-            another process reaches it. Allocations outside the VM (WiFi,
-            lwIP; TLS and BLE ask for a cross-process collection) get no
-            collection. Measured on the classic ESP32 without WiFi or BLE:
-            the least free memory at a collection 2.4-2.5 KB (rule 0:
-            1.6-2.2; the C++ collector 3.5-4.1); the workloads' peaks
-            40-75 KB above rule 0 (stage 11); in stage 12, with the
-            default environment below (A1h512): 1.6-2.5 KB (rule 0:
-            0.3-1.2; the C++ collector 5.9), the peaks 190-200 KB above the
-            default firmware (DEVICE-GEN.md section 70). Driver allocation failures were not
-            measured; a product configuration needs a run with WiFi, TLS and
-            a sandbox under memory pressure at once. Newly possible: a
-            sandbox refused because a trusted heap that was not paused in
-            time kept space a compaction would have freed.
-
-    config TOIT_SANDBOX_RUST_GC_EXPERIMENT_ENV
-        string "EXPERIMENTAL: the collector and its knobs (hosts' TOIT_SANDBOX_GC* variables)"
-        default "TOIT_SANDBOX_GC=rust-minor-evacuate-all TOIT_SANDBOX_GC_YOUNG_KB=0 TOIT_SANDBOX_GC_AGE_PCT=25 TOIT_SANDBOX_GC_WASTE_TAILS=2 TOIT_SANDBOX_GC_GEN_ROOM=256 TOIT_SANDBOX_GC_YOUNG_EXT=1 TOIT_SANDBOX_GC_YOUNG_MIN_KB=8 TOIT_SANDBOX_GC_YOUNG_DIV=2 TOIT_SANDBOX_GC_YOUNG_MAX_KB=32 TOIT_SANDBOX_GC_TRUSTED_ROOM_SYSTEM=0 TOIT_SANDBOX_GC_GEN_TABLES_FREE=2 TOIT_SANDBOX_GC_YOUNG_LIMIT=2 TOIT_SANDBOX_GC_YOUNG_TRUSTED=1 TOIT_SANDBOX_GC_BOUND_RULE=1 TOIT_SANDBOX_GC_SPLIT=25"
-        depends on TOIT_SANDBOX_RUST_GC_EXPERIMENT
-        help
-            Space-separated NAME=VALUE words that the glue
-            (src/sandbox_gc.cc) reads where hosts read the environment,
-            e.g. "TOIT_SANDBOX_GC=rust-minor-evacuate-all
-            TOIT_SANDBOX_GC_AGE_PCT=50 TOIT_SANDBOX_GC_WASTE_TAILS=1".
-            TOIT_SANDBOX_GC=generational keeps the C++ collector (then
-            turn TOIT_SANDBOX_RUST_GC_NO_SPARE_CHUNK off). The default is
-            the configuration measured on the classic ESP32
-            (verified/gc/DEVICE-GEN.md stages 11-12, "A1h512", with the
-            features' default below): the evacuating combined mode, aging
-            25 %, the stage-5 cuts, the bound rule 1 with the old pages'
-            tails counted as waste for the system process only (its heap
-            gets the bound rule only while the waste rule counts its
-            tails, i.e. generations are active for it; otherwise it keeps
-            rule 0, every bound compacts), and split promotion at 25 %
-            (TOIT_SANDBOX_GC_SPLIT=25, stage 14: the last kept page of a
-            minor collection stays young when it is filled below a quarter,
-            the other kept pages are promoted).
+            the proved collector's minor (generational) and sweeping
+            collections (verified/gc/GENERATIONAL.md, SWEEP.md); device
+            builds are outside the texts of both. Nothing selects them on a
+            device: the collection mode stays the proved compacting
+            collection of TOIT_SANDBOX_RUST_GC (for every process with
+            TOIT_SANDBOX_RUST_GC_ALL; src/sandbox_gc.cc, sandbox_gc_mode),
+            so this option only adds code. (Before 2026-12-30 it gave every
+            heap the C++ generational collector.) A device mode for the
+            minor and sweeping collections needs a Kconfig-selected mode
+            instead of the environment, the spare-page reservation and the
+            collector's tables under the embedded RAM budget, device
+            no-panic and size sign-off, and hardware tests. The stages measured before the
+            redesign (verified/gc/DEVICE-GEN.md) used collections that no
+            longer exist.
 
     config TOIT_SANDBOX_RUST_GC_EXPERIMENT_FEATURES
         string "EXPERIMENTAL: the proved collector's speed features (crate features)"
