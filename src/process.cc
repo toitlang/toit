@@ -121,10 +121,13 @@ Process::~Process() {
     remove_first_message();
   }
 
-  Locker locker(OS::tls_mutex());
-  while (auto certificate = root_certificates_.remove_first()) {
-    delete certificate;
+  { Locker locker(OS::tls_mutex());
+    while (auto certificate = root_certificates_.remove_first()) {
+      delete certificate;
+    }
   }
+
+  if (runner_ != null) runner_->on_process_deleted();
 }
 
 void Process::set_main_arguments(uint8* arguments) {

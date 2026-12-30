@@ -49,10 +49,11 @@ class SystemImage extends ContainerImage:
 main:
   registry ::= FlashRegistry.scan
   service-manager ::= SystemServiceManager
-  (FirmwareServiceProvider).install
+  firmware-service-provider ::= FirmwareServiceProvider
+  firmware-service-provider.install
   (StorageServiceProviderEsp32 registry).install
   (WifiServiceProvider).install
   container-manager := ContainerManager registry service-manager
   system-image := SystemImage container-manager
   container-manager.register-system-image system-image
-  exit (boot container-manager)
+  exit (boot container-manager --firmware=firmware-service-provider)
