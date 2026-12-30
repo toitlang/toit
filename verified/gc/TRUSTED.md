@@ -183,6 +183,27 @@ shrunk stack as `cimg`), and of the read-only objects' words nothing is
 stated. The core never sees this predicate (what stays assumed:
 CONTRACTS.toml `gc_equiv_trans`).
 
+**Strings and byte arrays** (`bridge::blobs_kept`, `bridge::blobs_same`,
+in the same ensures and conclusions): every string and byte array of the
+spec state after the collection is the saved state's object it
+renumbers; its survivor `j = back[k]` is a string or byte array of the
+collector's model, copied exactly when it lies in the collector's pages.
+For every copied one (in a sweep every survivor in the pages, at its own
+place) `obj(hf, j) == obj(h, j)`, header included, every word is raw,
+and the page word at its place is its word from before: a byte array's
+length word, a string's hash and length half words, the inline bytes up
+to the end of the last word (a string's terminating byte and the padding
+included), an external byte array's address and tag words, and an
+external string's length and address words. `lemma_blob_frame` gives the
+first: the weak-map and finalizer passes change only weak maps, zapped
+arrays and the keys of callback nodes, which `weak::keys_ok` (E4) makes
+instances; an external string or byte array may be the key of a
+VM-finalizer node (`ObjectHeap::add_vm_finalizer`, when its memory is to
+be freed; it sets the finalizer bit), and no pass changes the object a VM
+node's key refers to. The core's `blob_mem_ok` after the call is not
+proved (CONTRACTS.toml `gc_equiv_trans`); an external one's bytes are
+off-heap, outside every permission the collector holds.
+
 ## 4. Layout facts (`layout.rs`)
 
 The collector reads object sizes and reference slots as the C++
