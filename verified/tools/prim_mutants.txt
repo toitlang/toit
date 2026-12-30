@@ -59,6 +59,9 @@ mutable-blob-unshare-flag	src/prims/blob.rs	prims::blob	heap.set_field(cur, 1, t
 # crc and the UTF-8/UTF-16 primitives (prim_core_utf::utf_family_contract;
 # the deleted crc-table-length, crc-shift-count, blob-validation-convert-utf8,
 # utf16-capacity, utf16-to-8-byte-order, ...).
+# utf16-high-unit-masked: the port's high unit before review round 2 (masked
+# with 0x3ff; differs from the C++ above U+10FFFF, string_to_utf_16_contract
+# now states the C++ units for every input).
 crc-table-length	src/prims/blob.rs	prims::blob	if tb.len != 256 {	if tb.len < 256 {
 crc-step-shift	src/prims/blob.rs	prims::blob	checksum >> 8u64 }	checksum >> 4u64 }
 crc-width-bound	src/prims/blob.rs	prims::blob	|| width > 64 {	|| width > 63 {
@@ -67,6 +70,7 @@ convert-to-string-unchecked	src/prims/blob.rs	prims::blob	if !is_valid_utf8_blob
 utf16-capacity	src/prims/blob.rs	prims::blob	u16_len += 2;	u16_len += 1;
 utf16-byte-order	src/prims/blob.rs	prims::blob	heap.content_set(&dst, pos, lo);	heap.content_set(&dst, pos, hi);
 utf16-short-write	src/prims/blob.rs	prims::blob	while k2 < 4	while k2 < 2
+utf16-high-unit-masked	src/prims/blob.rs	prims::blob	let u0: u32 = 0xd800u32 + (adj >> 10u32);	let u0: u32 = 0xd800u32 + ((adj >> 10u32) & 0x3ffu32);
 utf16-to-8-byte-order	src/prims/blob.rs	prims::blob	let lo = blob_at(heap, &b, i * 2) as u32;	let lo = blob_at(heap, &b, i * 2 + 1) as u32;
 utf16-to-8-lead-byte	src/prims/blob.rs	prims::blob	(0xf0u32 | (cp >> 18u32)) as u8,	(0xe0u32 | (cp >> 18u32)) as u8,
 # Readers and lists (prim_core_read::read_family_contract): byte_array_length/

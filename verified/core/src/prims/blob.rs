@@ -4279,15 +4279,12 @@ fn utf8_prefix_payload(prefix: u8, count: usize) -> (r: u32)
 }
 
 /// The UTF-16 units of the code points from byte `i` on: those of the code
-/// point at `i`, then those of the rest; and whether they are all at most
-/// U+10FFFF.
+/// point at `i`, then those of the rest.
 pub proof fn lemma_utf8_to_16_step(t: Seq<u8>, i: int)
     requires 0 <= i < t.len(),
     ensures
         utf16_encode(utf8_decode_from(t, i)) == utf16_units(utf8_to_16_cp_at(t, i))
             + utf16_encode(utf8_decode_from(t, i + utf8_char_len(t, i))),
-        cps_in_unicode(utf8_decode_from(t, i)) == (utf8_to_16_cp_at(t, i) <= 0x10ffff
-            && cps_in_unicode(utf8_decode_from(t, i + utf8_char_len(t, i)))),
 {
     let x = utf8_decode_from(t, i);
     assert(x == seq![utf8_to_16_cp_at(t, i)] + utf8_decode_from(t, i + utf8_char_len(t, i)));
@@ -4454,7 +4451,6 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
     // Pass 2: write little-endian UTF-16 code units.
     let mut out_units: usize = 0;
     let mut p_idx: usize = 0;
-    let ghost mut good_so_far: bool = true;
     while p_idx < b.len
         invariant
             h0 == *old(heap),
@@ -4467,8 +4463,7 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
             w == heap.addrs()[id@],
             t == blob_view(heap, &b), u16_len == uu.len(), ll == utf16le_bytes(uu),
             uu.subrange(out_units as int, uu.len() as int) == utf16_encode(utf8_decode_from(t, p_idx as int)),
-            cps_in_unicode(d0) == (good_so_far && cps_in_unicode(utf8_decode_from(t, p_idx as int))),
-            good_so_far ==> forall|j: int| 0 <= j < 2 * out_units ==> #[trigger] content(heap.objs()[id@])[j] == ll[j],
+            forall|j: int| 0 <= j < 2 * out_units ==> #[trigger] content(heap.objs()[id@])[j] == ll[j],
             heap.objs().subrange(0, id@) == h0.objs(),
             heap.objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_BYTE_ARRAY as int],
             !heap.objs()[id@].ro, heap.objs()[id@].body is Bytes,
@@ -4527,8 +4522,6 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                 assert(uu.subrange(out_units as int, uu.len() as int)[0] == uu[out_units as int]);
             }
         }
-        let ghost good_before = good_so_far;
-        proof { good_so_far = good_so_far && cp <= 0x10ffff; }
         if cp < 0x10000 {
             if out_units >= u16_len { return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT); }
             let lo: u8 = (cp & 0xff) as u8;
@@ -4566,10 +4559,17 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
             if out_units + 1 >= u16_len { return fail_post(c.p, Ghost(h0), heap, ROOT_INVALID_ARGUMENT); }
             let adj: u32 = cp - 0x10000;
             proof {
-                assert(((adj >> 10u32) & 0x3ffu32) <= 0x3ffu32) by (bit_vector);
+                // A 4-byte sequence carries at most 21 bits (the loop bound
+                // is 23): `adj >> 10` needs no mask to stay below 0x2000,
+                // so the high unit is at most 0xf7ff (Utils::utf_8_to_16
+                // does not mask either: above U+10FFFF it writes a low
+                // surrogate there).
+                assert(cp <= 0x7f_ffff);
+                assert((adj >> 10u32) == adj / 1024 && (adj >> 10u32) <= 0x1fffu32) by (bit_vector)
+                    requires adj < 0x80_0000u32;
                 assert((adj & 0x3ffu32) <= 0x3ffu32) by (bit_vector);
             }
-            let u0: u32 = 0xd800u32 + ((adj >> 10u32) & 0x3ffu32);
+            let u0: u32 = 0xd800u32 + (adj >> 10u32);
             let u1: u32 = 0xdc00u32 + (adj & 0x3ffu32);
             let pos = out_units * 2;
             let bytes4: [u8; 4] = [
@@ -4584,15 +4584,12 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                 lemma_unit_bytes(u0);
                 lemma_unit_bytes(u1);
                 assert((adj & 0x3ffu32) == adj % 1024) by (bit_vector);
-                if cp <= 0x10ffff {
-                    assert(((adj >> 10u32) & 0x3ffu32) == adj / 1024) by (bit_vector) requires adj < 0x10_0000u32;
-                    assert(cu[0] == u0 as u16);
-                    assert(cu[1] == u1 as u16);
-                    assert(ll[pos as int] == bytes4@[0]);
-                    assert(ll[pos + 1] == bytes4@[1]);
-                    assert(ll[pos + 2] == bytes4@[2]);
-                    assert(ll[pos + 3] == bytes4@[3]);
-                }
+                assert(cu[0] == u0 as u16);
+                assert(cu[1] == u1 as u16);
+                assert(ll[pos as int] == bytes4@[0]);
+                assert(ll[pos + 1] == bytes4@[1]);
+                assert(ll[pos + 2] == bytes4@[2]);
+                assert(ll[pos + 3] == bytes4@[3]);
             }
             let mut k2: usize = 0;
             while k2 < 4
@@ -4606,8 +4603,8 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     id@ == h0.objs().len(), heap.objs().len() == id@ + 1, heap.addrs().len() == id@ + 1,
                     w == heap.addrs()[id@],
                     t == blob_view(heap, &b), pos == 2 * out_units,
-                    good_so_far ==> forall|m: int| 0 <= m < 4 ==> #[trigger] ll[pos + m] == bytes4@[m],
-                    good_so_far ==> forall|j: int| 0 <= j < pos + k2 ==> #[trigger] content(heap.objs()[id@])[j] == ll[j],
+                    forall|m: int| 0 <= m < 4 ==> #[trigger] ll[pos + m] == bytes4@[m],
+                    forall|j: int| 0 <= j < pos + k2 ==> #[trigger] content(heap.objs()[id@])[j] == ll[j],
                     heap.objs().subrange(0, id@) == h0.objs(),
                     heap.objs()[id@].class_id == c.p.ap@.builtin[BUILTIN_BYTE_ARRAY as int],
                     !heap.objs()[id@].ro, heap.objs()[id@].body is Bytes,
@@ -4623,7 +4620,7 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
                     lemma_post_trans(c.p, &h0, &hs2, heap);
                     assert(heap.objs().subrange(0, id@) =~= hs2.objs().subrange(0, id@));
                     assert(heap.objs()[b.c.id()] == hs2.objs()[b.c.id()]);
-                    if good_so_far { assert(ll[pos + k2] == bytes4@[k2 as int]); }
+                    assert(ll[pos + k2] == bytes4@[k2 as int]);
                 }
                 k2 += 1;
             }
@@ -4643,15 +4640,8 @@ pub fn string_to_utf_16(a: &Args, heap: &mut Heap, c: &Ctx) -> (r: (PrimOutcome,
     }
     proof {
         lemma_new_res(&h0, heap, w, id@);
-        if cps_in_unicode(d0) {
-            assert(content(heap.objs()[id@]) =~= ll);
-            lemma_byte_array_result(c.p, &h0, heap, id@, ll);
-        } else {
-            let bb = content(heap.objs()[id@]);
-            lemma_byte_array_result(c.p, &h0, heap, id@, bb);
-            assert(toit_spec::v2::prim_core_blob::byte_array_result(ap, hs, heap.objs(),
-                toit_spec::v2::prim::PrimRet::Success(Value::Obj(id@ as usize)), bb));
-        }
+        assert(content(heap.objs()[id@]) =~= ll);
+        lemma_byte_array_result(c.p, &h0, heap, id@, ll);
     }
     (PrimOutcome::Success(w), Ghost(Value::Obj(id@ as usize)))
 }
