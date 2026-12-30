@@ -109,19 +109,24 @@ class TcpServerSocket extends TcpSocket_ implements tcp.ServerSocket:
   listen address port:
     open_ (tcp-listen_ tcp-resource-group_ address port backlog_)
 
-  accept:
+  accept -> TcpSocket:
     return accept: throw it
 
-  accept [failure]:
-    state := ensure-state_ TOIT-TCP-READ_ --failure=failure
-    id := tcp-accept_ state.group state.resource
-    if not id:
-      state_.clear-state TOIT-TCP-READ_
-      return null
-    // Create a new client socket and return it.
-    socket := TcpSocket network_
-    socket.open_ id
-    return socket
+  accept [failure] -> any:
+    while true:
+      state := ensure-state_ TOIT-TCP-READ_ --failure=failure
+      id := tcp-accept_ state.group state.resource
+      if id:
+        // Create a new client socket and return it.
+        socket := TcpSocket network_
+        socket.open_ id
+        return socket
+      // The READ state is sticky: it is still set after we have accepted the
+      // last connection in the backlog, and the primitive then reports that
+      // there is nothing to accept. That is not an error and must not be
+      // reported to the caller. Clear the state and wait for the next
+      // connection.
+      state.clear-state TOIT-TCP-READ_
 
 
 class TcpSocket extends TcpSocket_ with io.CloseableInMixin io.CloseableOutMixin implements tcp.Socket Reader:
