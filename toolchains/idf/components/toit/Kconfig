@@ -222,6 +222,23 @@ menu "Toit"
             help
                 Ethernet support in the toit binary.
 
+        config TOIT_ETHERNET_CLOCK_OUT_GPIO
+            int "GPIO on which the ESP32 outputs the clock for the Ethernet PHY"
+            default -1
+            range -1 17
+            depends on TOIT_ENABLE_ETHERNET && IDF_TARGET_ESP32 && ETH_USE_ESP32_EMAC
+            help
+                Some boards have no oscillator for the RMII clock of the
+                Ethernet PHY, and need the ESP32 to generate it. The ESP32 can
+                output the clock on GPIO 0, 16, or 17.
+
+                With -1, the ESP32 expects an external clock on GPIO 0.
+
+                Programs can choose the clock mode and pin themselves with the
+                '--mac-clock-out' or '--mac-clock-in' argument of
+                EthernetServiceProvider.mac-esp32. This option is only the
+                default.
+
         config TOIT_ENABLE_WIFI
             boolean "Enable WIFI on ESP32"
             default "y"
