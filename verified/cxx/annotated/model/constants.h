@@ -234,6 +234,7 @@
 #define MESSAGE_NO_SUCH_RECEIVER 2
 #define MESSAGE_PERMISSION_DENIED 3
 #define MESSAGE_QUOTA_EXCEEDED 4
+#define MESSAGE_INVALID_DATA 5
 #define SYSTEM_RPC_REPLY 4
 // The decoder (src/messaging.h MessageDecoder::Status, Smi limits, top.h).
 #define MessageDecoder_DECODE_SUCCESS 0

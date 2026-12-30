@@ -192,12 +192,17 @@ toit_err_t toit_msg_remove_handler(toit_msg_context_t* context);
  * *
  * @param context The context of the message handler.
  * @param target_pid The PID of the target process.
- * @param data The data to send: a block from `malloc` (or `toit_malloc`) of
- *             at least `length` bytes, all of them written.
+ * @param data The data to send: for a non-zero `length`, a block from `malloc`
+ *             (or `toit_malloc`) of at least `length` bytes, all of them
+ *             written. For a `length` of 0 it may be NULL (as `malloc(0)`
+ *             returns on some platforms, ESP-IDF among them) or such a block;
+ *             the receiver gets an empty byte array either way.
  * @param length The length of the data.
  * @param free_on_failure Whether to free the data if the message cannot be sent.
  * @return toit_err_t
  *     - TOIT_OK: The message was sent successfully.
+ *     - TOIT_ERR_ERROR: `data` is NULL and `length` is not 0. Nothing is sent
+ *       and nothing is freed.
  *     - TOIT_ERR_NO_SUCH_RECEIVER: The target process does not exist.
  *     - TOIT_ERR_OOM: Out of memory, despite calling `toit_gc`.
  */
@@ -217,12 +222,18 @@ toit_err_t toit_msg_notify(toit_msg_context_t* context,
  *
  * @param handle The handle to the request. This handle must have been received
  *              through the `on_rpc_request` callback.
- * @param data The data to send: a block from `malloc` (or `toit_malloc`) of
- *             at least `length` bytes, all of them written.
+ * @param data The data to send: for a non-zero `length`, a block from `malloc`
+ *             (or `toit_malloc`) of at least `length` bytes, all of them
+ *             written. For a `length` of 0 it may be NULL (as `malloc(0)`
+ *             returns on some platforms, ESP-IDF among them) or such a block;
+ *             the requester gets an empty byte array either way.
  * @param length The length of the data.
  * @param free_on_failure Whether to free the data if the message cannot be sent.
  * @return toit_err_t
  *    - TOIT_OK: The message was sent successfully.
+ *    - TOIT_ERR_ERROR: `data` is NULL and `length` is not 0. Nothing is sent
+ *      and nothing is freed; the request is still open (reply again, or use
+ *      `toit_msg_request_fail`).
  *    - TOIT_ERR_NO_SUCH_RECEIVER: The target process does not exist.
  *    - TOIT_ERR_OOM: Out of memory, despite calling `toit_gc`.
  */
