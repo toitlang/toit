@@ -1552,6 +1552,180 @@ pub proof fn lemma_words_encode(ap: Program2, cb: Seq<u16>, c: Ctx, s: State2, h
     }
 }
 
+/// A string or a byte array of the collector's model (by its header's tag).
+pub open spec fn is_blob(o: AObj) -> bool {
+    htag(hdr(o)) == STRING_TAG || htag(hdr(o)) == BYTE_ARRAY_TAG
+}
+
+/// STRINGS AND BYTE ARRAYS ACROSS A COLLECTION: every string or byte array
+/// in the collector's pages (`copied`) is, after the collection, the object
+/// it was before (`obj(hf, j) == obj(h, j)`: no pass changes it, its header
+/// included), and the page words at its place are its words from before,
+/// raw (a blob has no reference slot): the length word or half words, the
+/// hash half word, the inline bytes, and for an external one its length,
+/// tag and address words (the external bytes are off-heap, outside every
+/// permission the collector holds).
+pub open spec fn blobs_kept(c: Ctx, h: H, hf: H, st: St) -> bool {
+    forall|j: int| 0 <= j < h.objs.len() && #[trigger] copied(st, j) && is_blob(obj(h, j)) ==> {
+        &&& obj(hf, j) == obj(h, j)
+        &&& forall|k: int| 0 <= k < size(h, j) ==> {
+                &&& obj(h, j).words[k] is Raw
+                &&& (#[trigger] st.tp[(cpg(st, j), coff(st, j) + k)]).is_init()
+                &&& st.tp[(cpg(st, j), coff(st, j) + k)].value() == raw(obj(h, j).words[k])
+            }
+    }
+}
+
+/// The weak-map and finalizer passes leave every string and byte array of
+/// from-space as it was: the hidden and reset objects are weak maps
+/// (instances), the zapped ones arrays, and a killed key is an instance
+/// (`weak::keys_ok`, E4: `add_finalizer` takes only instances).
+pub proof fn lemma_blob_frame(c: Ctx, h: H, hs: H, hw: H, hf: H, st: St, rv: Seq<AVal>,
+                              nodes: Seq<Node>, nodes2: Seq<Node>, nodesw: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                              ncb: int, nn: int, main: Set<int>, j: int)
+    requires
+        hide_ok(c, h, hs, nodes, nodes2, ncb), weak_ok(c, hs, hw, nodes2, nodesw, ncb),
+        fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main),
+        nodesw.len() == nodes.len(),
+        forall|m: int| 0 <= m < nodes.len() ==> (#[trigger] nodesw[m]).key == nodes[m].key && nodesw[m].kind == nodes[m].kind,
+        keys_ok(h, nodes, ncb), 0 <= ncb <= nodes.len(),
+        0 <= j < h.objs.len(), from(h, j), is_blob(obj(h, j)),
+    ensures obj(hf, j) == obj(h, j),
+{
+    // The weak maps' hiding.
+    assert(obj(hs, j) == obj(h, j)) by {
+        if obj(hs, j) != obj(h, j) {
+            let m = choose|m: int| 0 <= m < ncb && (#[trigger] nodes2[m]).hid && nodes[m].key == AVal::Ref(j);
+            assert(weak_map(c, obj(h, nodes[m].key->Ref_0)));
+        }
+    }
+    // The weak pass.
+    assert(obj(hw, j) == obj(hs, j)) by {
+        assert(wchanged(c, hs, hw, nodes2, ncb, j));
+        if obj(hw, j) != obj(hs, j) {
+            if exists|m: int| 0 <= m < ncb && (#[trigger] nodes2[m]).hid && nodes2[m].key == AVal::Ref(j) {
+                let m = choose|m: int| 0 <= m < ncb && (#[trigger] nodes2[m]).hid && nodes2[m].key == AVal::Ref(j);
+                assert(nodes2[m].key == nodes[m].key);
+                assert(weak_map(c, obj(h, nodes[m].key->Ref_0)));
+            } else {
+                assert(!zapped_arr(c, hs, obj(hs, j), obj(hw, j)));
+            }
+        }
+    }
+    // The finalizer pass.
+    assert(obj(hf, j) == obj(hw, j)) by {
+        assert(changed_ok(c, hw, hf, nodesw, ncb, main, j));
+        if obj(hf, j) != obj(hw, j) {
+            let m = choose|m: int| 0 <= m < ncb && #[trigger] nodesw[m].key == AVal::Ref(j) && nodesw[m].kind <= KIND_WEAK_QUEUED
+                && obj(hf, j) == killed(obj(hw, j), c.nullid@, nodesw[m].kind != KIND_TOIT);
+            assert(nodes[m].key == AVal::Ref(j));
+            assert(htag(hdr(obj(h, nodes[m].key->Ref_0))) == INSTANCE_TAG);
+        }
+    }
+}
+
+/// `blobs_kept` from the passes' statements and the copies' words.
+pub proof fn lemma_blobs_kept(c: Ctx, h: H, hs: H, hw: H, hf: H, st: St, rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>,
+                              nodes: Seq<Node>, nodes2: Seq<Node>, nodesw: Seq<Node>, nm: Map<int, PointsTo<usize>>,
+                              ncb: int, nn: int, main: Set<int>, tn: int)
+    requires
+        heap_ok(c, h), heap_ok(c, hf),
+        hide_ok(c, h, hs, nodes, nodes2, ncb), weak_ok(c, hs, hw, nodes2, nodesw, ncb),
+        fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main),
+        nodesw.len() == nodes.len(),
+        forall|m: int| 0 <= m < nodes.len() ==> (#[trigger] nodesw[m]).key == nodes[m].key && nodesw[m].kind == nodes[m].kind,
+        keys_ok(h, nodes, ncb), 0 <= ncb <= nodes.len(),
+        collected_objs(c, hf, st, rptr, rv, rvp, tn),
+    ensures blobs_kept(c, h, hf, st),
+{
+    assert forall|j: int| 0 <= j < h.objs.len() && #[trigger] copied(st, j) && is_blob(obj(h, j)) implies {
+        &&& obj(hf, j) == obj(h, j)
+        &&& forall|k: int| 0 <= k < size(h, j) ==> {
+                &&& obj(h, j).words[k] is Raw
+                &&& (#[trigger] st.tp[(cpg(st, j), coff(st, j) + k)]).is_init()
+                &&& st.tp[(cpg(st, j), coff(st, j) + k)].value() == raw(obj(h, j).words[k])
+            }
+    } by {
+        assert(hf.objs.len() == h.objs.len());
+        assert(from(hf, j));
+        assert(hf.loc == h.loc);
+        lemma_blob_frame(c, h, hs, hw, hf, st, rv, nodes, nodes2, nodesw, nm, ncb, nn, main, j);
+        let o = obj(h, j);
+        assert(obj_ok(o));
+        assert forall|k: int| 0 <= k < size(h, j) implies {
+            &&& obj(h, j).words[k] is Raw
+            &&& (#[trigger] st.tp[(cpg(st, j), coff(st, j) + k)]).is_init()
+            &&& st.tp[(cpg(st, j), coff(st, j) + k)].value() == raw(obj(h, j).words[k])
+        } by {
+            assert(o.words[k] is Raw);
+            assert(st.tp[(cpg(st, j), coff(st, j) + k)].value() == wval(cimg(c, obj(hf, j)), st.addr2, k));
+            crate::shrink::lemma_cimg_word(c, o, k);
+        }
+    }
+}
+
+/// THE SPEC'S STRINGS AND BYTE ARRAYS AFTER THE COLLECTION: every string or
+/// byte array of the spec state `s2` of the bridge's conclusion is the
+/// saved state's object it renumbers (same class, flags and contents: the
+/// weak step and the renaming leave strings and byte arrays as they are),
+/// and its survivor `j = back[k]` is a string or byte array of the
+/// collector's model, in the collector's pages exactly when it is in
+/// from-space. With `blobs_kept`, the page words at its place are then the
+/// words it had before the collection.
+pub open spec fn blobs_same(ap: Program2, c: Ctx, s: State2, h: H, hf: H, st: St) -> bool {
+    let s1 = fin_state_w(ap, c, saved(s), h, hf);
+    let lv = live_seq(hf, st);
+    let back = gcbridge::back_of(lv);
+    let s2 = renamed(s1, gcbridge::ren_of(lv), back);
+    forall|k: int| 0 <= k < s2.heap.len() && ((#[trigger] s2.heap[k]).body is Str || s2.heap[k].body is Bytes) ==> {
+        let j = back[k];
+        &&& 0 <= j < h.objs.len()
+        &&& s2.heap[k] == saved(s).heap[j]
+        &&& is_blob(obj(h, j))
+        &&& (copied(st, j) <==> from(hf, j))
+    }
+}
+
+pub proof fn lemma_blobs_same(ap: Program2, cb: Seq<u16>, c: Ctx, s: State2, h: H, hf: H, st: St,
+                              rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tn: int)
+    requires
+        collected_objs(c, hf, st, rptr, rv, rvp, tn),
+        hf.objs.len() == h.objs.len(), hf.loc == h.loc,
+        toit_spec::v2::sound::running_ok(ap, s),
+        h.objs.len() == s.heap.len(),
+        forall|i: int| 0 <= i < s.heap.len() ==> #[trigger] obj_struct(saved(s).heap[i], h.objs[i], cb),
+        heap_model_ok(s.heap, h.addr, cb),
+    ensures blobs_same(ap, c, s, h, hf, st),
+{
+    let s0 = saved(s);
+    let s1 = fin_state_w(ap, c, s0, h, hf);
+    let lv = live_seq(hf, st);
+    let ren = gcbridge::ren_of(lv);
+    let back = gcbridge::back_of(lv);
+    let s2 = renamed(s1, ren, back);
+    lemma_saved_model(ap, s, h.addr, cb);
+    assert forall|k: int| 0 <= k < s2.heap.len() && ((#[trigger] s2.heap[k]).body is Str || s2.heap[k].body is Bytes) implies {
+        let j = back[k];
+        &&& 0 <= j < h.objs.len()
+        &&& s2.heap[k] == saved(s).heap[j]
+        &&& is_blob(obj(h, j))
+        &&& (copied(st, j) <==> from(hf, j))
+    } by {
+        lemma_back_live(lv, k);
+        let j = back[k];
+        assert(s2.heap[k] == toit_spec::v2::gc::ren_obj(ren, s1.heap[j]));
+        let o = s0.heap[j];
+        assert(!is_map(ap, o) || !(o.body is Str || o.body is Bytes));
+        assert(s1.heap[j] == o);
+        assert(o.body is Str || o.body is Bytes);
+        assert(s2.heap[k] == o);
+        assert(obj_struct(o, h.objs[j], cb));
+        assert(obj_model_ok(o, cb, h.addr));
+        lemma_htag(hdr(obj(h, j)));
+        assert(live(hf, st, j));
+    }
+}
+
 /// THE BRIDGE (collections with hidden weak maps, the weak pass and the
 /// finalizer pass; `statement::collect`'s result): for the core's state `s`
 /// at a collection point, with the C++ roots starting with the running task
@@ -1599,6 +1773,8 @@ pub proof fn lemma_spec_collection_core_w(ap: Program2, cb: Seq<u16>, s: State2,
         &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
         &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
         &&& words_encode(ap, cb, c, s, h, hf, st)
+        &&& blobs_kept(c, h, hf, st)
+        &&& blobs_same(ap, c, s, h, hf, st)
     }),
 {
     let s0 = saved(s);
@@ -1636,6 +1812,8 @@ pub proof fn lemma_spec_collection_core_w(ap: Program2, cb: Seq<u16>, s: State2,
     lemma_bridge(ap, cb, s1, n0, c, hf, st, rptr, rv, fin_roots(rv, nodesw), ttab, tused, w);
     gcbridge::lemma_collected(ap, cb, s0, s1, live_seq(hf, st), st.addr2, n0);
     lemma_words_encode(ap, cb, c, s, h, hf, st, rptr, rv, fin_roots(rv, nodesw), w.pages as int);
+    lemma_blobs_kept(c, h, hs, hw, hf, st, rptr, rv, fin_roots(rv, nodesw), nodes, nodes2, nodesw, nm, ncb, nn, main, w.pages as int);
+    lemma_blobs_same(ap, cb, c, s, h, hf, st, rptr, rv, fin_roots(rv, nodesw), w.pages as int);
 }
 
 
@@ -1681,6 +1859,8 @@ pub proof fn lemma_spec_collection_core_ip_w(ap: Program2, cb: Seq<u16>, s: Stat
         &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
         &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
         &&& words_encode(ap, cb, c, s, h, hf, st)
+        &&& blobs_kept(c, h, hf, st)
+        &&& blobs_same(ap, c, s, h, hf, st)
     }),
 {
     let w = Window { pages: tn as usize, top: 0 };

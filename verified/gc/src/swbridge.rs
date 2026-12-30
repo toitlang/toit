@@ -86,9 +86,13 @@ pub open spec fn sw_fl_words(c: Ctx, h: H, hf: H, st: St, mk: Mk, runs: Seq<crat
 /// also carries the statement's word clauses for it (`ip_collected`: the
 /// survivors' and the roots' words; `fin_done`: the node words; for the
 /// free-list sweep `sw_fl_words`: the old addresses, the region-swept
-/// pages, the dead runs), and `bridge::words_encode`: every word the core
-/// models of every object of the spec state the conclusion names is the
-/// encoding of that spec word, in the page memory for the copies.
+/// pages, the dead runs), and `bridge::words_encode`: every word of the
+/// core's word view (`view::is_word`) of every object of the spec state the
+/// conclusion names is the encoding of that spec word, in the page memory for the copies; and
+/// `bridge::blobs_kept` / `blobs_same`: every string and byte array of
+/// `s2` is the saved state's, and its page words (lengths, hash, bytes,
+/// an external one's length, tag and address words) are its words from
+/// before the collection.
 pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
                            rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
                            tused: *mut usize, mk: Mk, lw: int, runs: Seq<crate::freelist::FreeRun>)
@@ -114,6 +118,7 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
         exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
             #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
             heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st) && words_encode(ap, cb, c, s, h, hf, st)
+            && blobs_kept(c, h, hf, st) && blobs_same(ap, c, s, h, hf, st)
             && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
             && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
             && (sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs) ==> sw_fl_words(c, h, hf, st, mk, runs)),
@@ -195,6 +200,7 @@ pub proof fn lemma_ip_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
         exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
             #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
             heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st) && words_encode(ap, cb, c, s, h, hf, st)
+            && blobs_kept(c, h, hf, st) && blobs_same(ap, c, s, h, hf, st)
             && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn)
             && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
             && crate::tiling::kept_dense(hf, st, tn),
