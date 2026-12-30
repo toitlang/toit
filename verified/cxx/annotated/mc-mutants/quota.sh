@@ -130,6 +130,8 @@ qm_removal mailbox-removal-delete-unlocked process.cc \
     mailbox_bytes_ -= size;
     uncharge_simulated_message_locked(system, size);
     if (system->is_restricted()) {
+      restricted_count_--;
+      restricted_bytes_ -= size;
       // The sender group's share: admission charged the message to it.
       SenderShare** link = find_share_locked(system->gid());
       SenderShare* share = *link;
@@ -159,6 +161,8 @@ qm_removal mailbox-removal-delete-unlocked process.cc \
       mailbox_bytes_ -= size;
       uncharge_simulated_message_locked(system, size);
       if (system->is_restricted()) {
+        restricted_count_--;
+        restricted_bytes_ -= size;
         // The sender group's share: admission charged the message to it.
         SenderShare** link = find_share_locked(system->gid());
         SenderShare* share = *link;
@@ -363,6 +367,23 @@ qm_step mailbox-quota-share-receiver-cap process.cc \
 qm_delivery mailbox-delivery-share-receiver-cap process.cc \
   "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
   "  if (receiver_quota > 0 && (sender_quota <= 0 || receiver_quota < sender_quota)) return receiver_quota;" ""
+# The restricted senders together bounded by RECEIVER_FACTOR times the
+# receiver's quota, not RECEIVER_FACTOR - 1: groups whose shares are each
+# within the receiver's quota fill the whole mailbox and trusted senders
+# are dropped (the step's rest holds further groups' messages).
+qm_step mailbox-quota-aggregate-factor process.cc \
+  "the restricted senders together stay within RECEIVER_FACTOR - 1 times the receiver's quotas" \
+  "room = room && mailbox_has_room(restricted_count_, 1, quotas.max_mailbox_messages, factor - 1) &&" \
+  "room = room && mailbox_has_room(restricted_count_, 1, quotas.max_mailbox_messages, factor) &&"
+# The restricted senders' bytes not bounded together.
+qm_delivery mailbox-delivery-aggregate-bytes process.cc \
+  "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
+  "        mailbox_has_room(restricted_bytes_, size, quotas.max_mailbox_bytes, factor - 1);" \
+  "        true;"
+# The restricted total not refunded when a restricted message is removed.
+qm_run mailbox-quota-run-aggregate-unrefunded process.cc \
+  "the counters are the charges of the queued messages" \
+  "      restricted_count_--;" ""
 # A restricted sender admitted one message beyond its quota: the base case.
 qm_run mailbox-quota-run-restricted-room process.cc \
   "the restricted senders' messages stay within the restricted quotas" \

@@ -578,6 +578,11 @@ class Process : public ProcessListFromProcessGroup::Element,
   // The parts of the mailbox that messaging-restricted senders sent, one
   // share per sender group (SenderShare), linked in no particular order.
   SenderShare* shares_ = null;
+  // All messaging-restricted senders' messages together. At a receiver
+  // with mailbox quotas they get at most (RECEIVER_FACTOR - 1) times them,
+  // so that a part of the mailbox always remains for trusted senders.
+  word restricted_count_ = 0;
+  word restricted_bytes_ = 0;
 
 #ifndef TOIT_FREERTOS
   // Host: the bytes of this sandboxed process's heap counted in the

@@ -23,7 +23,7 @@ static bool held;
 static SystemMessage* released;
 static Process* locked_receiver;
 static MessageFIFO::Element* tail_at_unlock;
-static word count_at_unlock, bytes_at_unlock, grants_at_unlock;
+static word count_at_unlock, bytes_at_unlock, grants_at_unlock, restricted_count_at_unlock, restricted_bytes_at_unlock;
 static SenderShare* shares_at_unlock;
 static word share_count_at_unlock, share_bytes_at_unlock;
 
@@ -38,7 +38,7 @@ static SenderShare* sender_share(Process* p) {
 // the delivery changes nothing before it holds the lock (other senders and
 // the receiver's removal change them under the lock concurrently).
 static MessageFIFO::Element* tail_at_lock;
-static word count_at_lock, bytes_at_lock, grants_at_lock;
+static word count_at_lock, bytes_at_lock, grants_at_lock, restricted_count_at_lock, restricted_bytes_at_lock;
 static SenderShare* shares_at_lock;
 static word share_count_at_lock, share_bytes_at_lock;
 static int* grant_storage_at_lock;
@@ -49,6 +49,8 @@ void Locker::enter() {
   tail_at_lock = locked_receiver->messages_.tail_;
   count_at_lock = locked_receiver->mailbox_count_;
   bytes_at_lock = locked_receiver->mailbox_bytes_;
+  restricted_count_at_lock = locked_receiver->restricted_count_;
+  restricted_bytes_at_lock = locked_receiver->restricted_bytes_;
   shares_at_lock = locked_receiver->shares_;
   if (SenderShare* share = sender_share(locked_receiver)) {
     share_count_at_lock = share->count;
@@ -68,6 +70,8 @@ void Locker::leave() {
   tail_at_unlock = locked_receiver->messages_.tail_;
   count_at_unlock = locked_receiver->mailbox_count_;
   bytes_at_unlock = locked_receiver->mailbox_bytes_;
+  restricted_count_at_unlock = locked_receiver->restricted_count_;
+  restricted_bytes_at_unlock = locked_receiver->restricted_bytes_;
   grants_at_unlock = locked_receiver->group()->grants_count_;
   shares_at_unlock = locked_receiver->shares_;
   if (SenderShare* share = sender_share(locked_receiver)) {
@@ -122,6 +126,10 @@ int main() {
   word count = nondet_word(), bytes = nondet_word();
   receiver.mailbox_count_ = count;
   receiver.mailbox_bytes_ = bytes;
+  // All restricted senders' messages: any counters.
+  word restricted_count = nondet_word(), restricted_bytes = nondet_word();
+  receiver.restricted_count_ = restricted_count;
+  receiver.restricted_bytes_ = restricted_bytes;
   // The shares of the mailbox: maybe one of another sender group (gid 2),
   // then maybe the sender's (gid 1), with any counters.
   SenderShare other_share = {nullptr, 2, nondet_word(), nondet_word()};
@@ -189,7 +197,9 @@ int main() {
   bool room = fits(count, 1, count_limit, PolicyQuotas::RECEIVER_FACTOR) &&
                   fits(bytes, size, byte_limit, PolicyQuotas::RECEIVER_FACTOR) &&
                   (!restricted || (fits(used_count, 1, share_limit(sender_count, count_limit), 1) &&
-                                   fits(used_bytes, size, share_limit(sender_bytes, byte_limit), 1)));
+                                   fits(used_bytes, size, share_limit(sender_bytes, byte_limit), 1) &&
+                                   fits(restricted_count, 1, count_limit, PolicyQuotas::RECEIVER_FACTOR - 1) &&
+                                   fits(restricted_bytes, size, byte_limit, PolicyQuotas::RECEIVER_FACTOR - 1)));
   MessageFIFO::Element* tail_before = receiver.messages_.tail_;
   bool admitted = receiver._append_message(message, reply_to);
 #ifdef CXXV_ESP32_CONFIG
@@ -209,6 +219,7 @@ int main() {
   CXXV_ASSERT(tail_at_lock == tail_before && count_at_lock == count && bytes_at_lock == bytes &&
               shares_at_lock == shares_before &&
               (!has_share || (share_count_at_lock == share_count && share_bytes_at_lock == share_bytes)) &&
+              restricted_count_at_lock == restricted_count && restricted_bytes_at_lock == restricted_bytes &&
               grants_at_lock == grants && grant_storage_at_lock == (has_storage ? grants_storage : nullptr)
 #ifndef CXXV_ESP32_CONFIG
               && simulated_at_lock == simulated
@@ -227,6 +238,8 @@ int main() {
 #endif
   CXXV_ASSERT(receiver.mailbox_count_ == (admitted ? count + 1 : count) &&
               receiver.mailbox_bytes_ == (admitted ? bytes + size : bytes) &&
+              receiver.restricted_count_ == restricted_count + (admitted && restricted) &&
+              receiver.restricted_bytes_ == restricted_bytes + (admitted && restricted ? size : 0) &&
               (admitted && restricted
                    ? share_after != nullptr && share_after->gid == 1 && share_after->next == nullptr &&
                      share_after->count == used_count + 1 && share_after->bytes == used_bytes + size
@@ -244,6 +257,8 @@ int main() {
   CXXV_ASSERT(tail_at_unlock == receiver.messages_.tail_ && count_at_unlock == receiver.mailbox_count_ &&
               bytes_at_unlock == receiver.mailbox_bytes_ && grants_at_unlock == group->grants_count_ &&
               shares_at_unlock == receiver.shares_ &&
+              restricted_count_at_unlock == receiver.restricted_count_ &&
+              restricted_bytes_at_unlock == receiver.restricted_bytes_ &&
               (share_after == nullptr || (share_count_at_unlock == share_after->count &&
                                           share_bytes_at_unlock == share_after->bytes)),
               "complete grant publication, mailbox charging and FIFO insertion before unlocking");

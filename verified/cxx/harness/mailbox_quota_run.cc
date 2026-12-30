@@ -130,6 +130,8 @@ int main() {
                 "the counters are the charges of the queued messages");
     CXXV_ASSERT(quota_ok(now, qc, qb, count_quota, bytes_quota),
                 "the restricted senders' messages stay within the restricted quotas");
+    CXXV_ASSERT(aggregate_ok(now, count_quota, bytes_quota),
+                "the restricted senders together stay within RECEIVER_FACTOR - 1 times the receiver's quotas");
     CXXV_ASSERT(total_ok(now, count_quota, bytes_quota),
                 "the mailbox stays within the receiver's quotas and the error replies' allowance");
   }

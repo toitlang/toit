@@ -22,14 +22,14 @@ static unsigned acquisitions;
 static unsigned destructions;
 static Message* head_at_unlock;
 static MessageFIFO::Element* tail_at_unlock;
-static word count_at_unlock, bytes_at_unlock;
+static word count_at_unlock, bytes_at_unlock, restricted_count_at_unlock, restricted_bytes_at_unlock;
 static SenderShare* shares_at_unlock;
 // The queue and the counters as the last acquisition found them: the
 // removal changes nothing before it holds the lock (a sender appends under
 // the lock concurrently; an unlink before it races with the append).
 static Message* head_at_lock;
 static MessageFIFO::Element* tail_at_lock;
-static word count_at_lock, bytes_at_lock;
+static word count_at_lock, bytes_at_lock, restricted_count_at_lock, restricted_bytes_at_lock;
 static SenderShare* shares_at_lock;
 // The head's share (gid 1), when the head is restricted, and its counters
 // as the last acquisition found them.
@@ -49,6 +49,8 @@ void Locker::enter() {
   tail_at_lock = receiver.messages_.tail_;
   count_at_lock = receiver.mailbox_count_;
   bytes_at_lock = receiver.mailbox_bytes_;
+  restricted_count_at_lock = receiver.restricted_count_;
+  restricted_bytes_at_lock = receiver.restricted_bytes_;
   shares_at_lock = receiver.shares_;
   if (SenderShare* share = listed_head_share()) {
     share_count_at_lock = share->count;
@@ -64,6 +66,8 @@ void Locker::leave() {
   tail_at_unlock = receiver.messages_.tail_;
   count_at_unlock = receiver.mailbox_count_;
   bytes_at_unlock = receiver.mailbox_bytes_;
+  restricted_count_at_unlock = receiver.restricted_count_;
+  restricted_bytes_at_unlock = receiver.restricted_bytes_;
   shares_at_unlock = receiver.shares_;
   if (SenderShare* share = listed_head_share()) {
     share_count_at_unlock = share->count;
@@ -135,6 +139,11 @@ int main() {
   CXXV_ASSUME(count >= system && bytes >= (system ? size : 0));
   receiver.mailbox_count_ = count;
   receiver.mailbox_bytes_ = bytes;
+  // The restricted total holds at least the head when it is restricted.
+  word restricted_count = nondet_word(), restricted_bytes = nondet_word();
+  CXXV_ASSUME(!restricted || (restricted_count >= 1 && restricted_bytes >= size));
+  receiver.restricted_count_ = restricted_count;
+  receiver.restricted_bytes_ = restricted_bytes;
   // The shares: maybe one of another sender group (gid 2), then, for a
   // restricted head, the share of its group (gid 1), which holds at least
   // the head.
@@ -168,6 +177,7 @@ int main() {
   // counters as they were before the call.
   CXXV_ASSERT(head_at_lock == head && tail_at_lock == original_tail && count_at_lock == count &&
               bytes_at_lock == bytes && shares_at_lock == shares_before &&
+              restricted_count_at_lock == restricted_count && restricted_bytes_at_lock == restricted_bytes &&
               (!restricted || (share_count_at_lock == share_count && share_bytes_at_lock == share_bytes)),
               "take the mailbox lock before changing the queue or the counters");
   CXXV_ASSERT(destructions == (retained ? 0 : 1), "destroy exactly the released head");
@@ -178,6 +188,8 @@ int main() {
   }
   CXXV_ASSERT(receiver.mailbox_count_ == count - system &&
               receiver.mailbox_bytes_ == bytes - (system ? size : 0) &&
+              receiver.restricted_count_ == restricted_count - restricted &&
+              receiver.restricted_bytes_ == restricted_bytes - (restricted ? size : 0) &&
               receiver.shares_ == shares_after && (!has_other || other_share.next == (share_freed ? nullptr : head_share)) &&
               (!restricted || share_freed ||
                (head_share->count == share_count - 1 && head_share->bytes == share_bytes - size)),
@@ -187,6 +199,8 @@ int main() {
   CXXV_ASSERT(head_at_unlock == (has_successor ? &successor : nullptr) &&
               tail_at_unlock == expected_tail && count_at_unlock == receiver.mailbox_count_ &&
               bytes_at_unlock == receiver.mailbox_bytes_ && shares_at_unlock == receiver.shares_ &&
+              restricted_count_at_unlock == receiver.restricted_count_ &&
+              restricted_bytes_at_unlock == receiver.restricted_bytes_ &&
               (!restricted || share_freed ||
                (share_count_at_unlock == head_share->count && share_bytes_at_unlock == head_share->bytes)),
               "publish the new queue and counters before unlock");

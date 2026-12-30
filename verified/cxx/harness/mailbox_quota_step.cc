@@ -8,13 +8,20 @@
 //     and mailbox_bytes_ the number and the sizes of the system messages,
 //     the share of each messaging-restricted sender group (shares_, one
 //     SenderShare per group with queued messages, here gids 1 and 2) those
-//     of the group's messages; every queued system message has a
-//     nonnegative size (`charges_of`, `charges_ok`, `shares_ok`);
+//     of the group's messages, restricted_count_ and restricted_bytes_
+//     those of all restricted messages (of gid 1, 2 and, behind the head,
+//     of further groups whose shares are left out, mailbox_quota.h); every
+//     queued system message has a nonnegative size (`charges_of`,
+//     `charges_ok`, `shares_ok`);
 //   * each share is within its group's quotas: at most qc messages and qb
 //     bytes, where every restricted message carries quotas 0 < max_count
 //     <= qc, 0 < max_bytes <= qb (the hypothesis: process_send sets them
 //     from the sender's policy, whose untrusted defaults are positive), and
 //     at most the receiver's quotas where it has them (`quota_ok`);
+//   * all restricted messages together are within the receiver's quotas
+//     times RECEIVER_FACTOR - 1, when the quota is positive and that bound
+//     representable (`aggregate_ok`): a quarter of the mailbox stays for
+//     trusted senders;
 //   * the whole mailbox is within the receiver's quotas times
 //     RECEIVER_FACTOR plus the error replies' allowance, when the quota is
 //     positive and that bound representable (`total_ok`): at most
@@ -181,6 +188,10 @@ int main() {
         rest.share_count[k] = nondet_word();
         rest.share_bytes[k] = nondet_word();
       }
+      // The restricted total of the rest: its shares of gid 1 and 2 and
+      // any number of messages of further groups.
+      rest.restricted_count = nondet_word();
+      rest.restricted_bytes = nondet_word();
       CXXV_ASSUME(charges_ok(rest));
       last.mark_queued();
       head->next_ = arbitrary_link();
@@ -190,7 +201,8 @@ int main() {
   Charges head_charges = charges_of(head);
   CXXV_ASSUME(sum_fits(head_charges, rest));
   Charges before = sum(head_charges, rest);
-  CXXV_ASSUME(quota_ok(before, qc, qb, count_quota, bytes_quota) && total_ok(before, count_quota, bytes_quota));
+  CXXV_ASSUME(quota_ok(before, qc, qb, count_quota, bytes_quota) && aggregate_ok(before, count_quota, bytes_quota) &&
+              total_ok(before, count_quota, bytes_quota));
   receiver.mailbox_count_ = before.count;
   receiver.mailbox_bytes_ = before.bytes;
   install_shares(receiver, before);
@@ -236,6 +248,8 @@ int main() {
               "the counters are the charges of the queued messages");
   CXXV_ASSERT(quota_ok(counters(receiver), qc, qb, count_quota, bytes_quota),
               "the restricted senders' messages stay within the restricted quotas");
+  CXXV_ASSERT(aggregate_ok(counters(receiver), count_quota, bytes_quota),
+              "the restricted senders together stay within RECEIVER_FACTOR - 1 times the receiver's quotas");
   CXXV_ASSERT(total_ok(counters(receiver), count_quota, bytes_quota),
               "the mailbox stays within the receiver's quotas and the error replies' allowance");
 }

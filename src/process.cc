@@ -580,6 +580,13 @@ bool Process::append_system_message_locked(SystemMessage* system, int reply_to) 
     word used_bytes = *link == null ? 0 : (*link)->bytes;
     room = mailbox_has_room(used_count, 1, share_quota(system->restricted_max_count(), quotas.max_mailbox_messages), 1) &&
         mailbox_has_room(used_bytes, size, share_quota(system->restricted_max_bytes(), quotas.max_mailbox_bytes), 1);
+    // All sandboxed senders together, at a receiver with quotas: at most
+    // (RECEIVER_FACTOR - 1) times them, the rest stays for trusted senders
+    // (RPC replies to this receiver among them). At a receiver without
+    // quotas (the system process) there is no such bound: it would let
+    // one sandbox lock the others out; the floor bounds the device.
+    room = room && mailbox_has_room(restricted_count_, 1, quotas.max_mailbox_messages, factor - 1) &&
+        mailbox_has_room(restricted_bytes_, size, quotas.max_mailbox_bytes, factor - 1);
   }
   // The sandbox heap floor: the memory of a message to or from a sandbox.
   if (room) room = message_floor_allows_locked(system, size);
@@ -611,6 +618,8 @@ bool Process::append_system_message_locked(SystemMessage* system, int reply_to) 
     SenderShare* share = *link;
     share->count++;
     share->bytes += size;
+    restricted_count_++;
+    restricted_bytes_ += size;
   }
   mailbox_count_++;
   mailbox_bytes_ += size;
@@ -762,6 +771,8 @@ void Process::remove_first_message() {
     mailbox_bytes_ -= size;
     uncharge_simulated_message_locked(system, size);
     if (system->is_restricted()) {
+      restricted_count_--;
+      restricted_bytes_ -= size;
       // The sender group's share: admission charged the message to it.
       SenderShare** link = find_share_locked(system->gid());
       SenderShare* share = *link;
