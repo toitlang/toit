@@ -1170,6 +1170,7 @@ mailbox-quota-run/ILP32-abi job
 mailbox-quota-run/ILP32-esp32 job
 mailbox-quota-run/LP64 job
 mailbox-quota-run3/ILP32 job
+mailbox-quota-run3/ILP32-esp32 job
 mailbox-quota-run3/LP64 job
 mailbox-quota-share-receiver-cap/ILP32 mutant
 mailbox-quota-share-receiver-cap/ILP32-esp32 mutant
@@ -1231,6 +1232,7 @@ mailbox-room/LP64 job
 mailbox-sender-budget-again-kept-share/ILP32 mutant
 mailbox-sender-budget-again-kept-share/LP64 mutant
 mailbox-sender-budget-again/ILP32 job
+mailbox-sender-budget-again/ILP32-esp32 job
 mailbox-sender-budget-again/LP64 job
 mailbox-sender-budget-leak/ILP32 mutant
 mailbox-sender-budget-leak/ILP32-abi mutant
