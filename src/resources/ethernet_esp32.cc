@@ -66,6 +66,13 @@ enum {
 
 const int kInvalidEthernet = -1;
 
+// Starting the driver waits this long for the negotiation of the link, and
+// blocks the thread of the process meanwhile. Without a cable there is never
+// a link, so only wait until the PHY has dropped the old one. The driver
+// notices the new link the next time it checks for it.
+const int kNegotiationTimeoutMs = 100;
+const int kCheckLinkPeriodMs = 500;
+
 // Only allow one instance of WiFi running.
 static ResourcePool<int, kInvalidEthernet> ethernet_pool(
     0
@@ -84,13 +91,25 @@ class EthernetResourceGroup : public ResourceGroup {
       , phy_(phy)
       , netif_(netif)
       , eth_handle_(eth_handle)
-      , netif_glue_(netif_glue)
-      , ip_address_(0) {}
+      , netif_glue_(netif_glue) {
+    clear_ip_addresses();
+  }
 
-  // Returns 0 if there is no address.
+  // Keep in sync with the definitions in ethernet.toit.
+  static const int OWN_ADDRESS = 0;
+  static const int MAIN_DNS_ADDRESS = 1;
+  static const int BACKUP_DNS_ADDRESS = 2;
+  static const int NUMBER_OF_ADDRESSES = 3;
+
+  // Returns 0 if there is no such address.
   // Callers must hold event_source()->mutex().
-  uint32 ip_address() const { return ip_address_; }
-  void set_ip_address(uint32 address) { ip_address_ = address; }
+  uint32 ip_address(int index) const { return ip_addresses_[index]; }
+  bool has_ip_address(int index) const { return ip_addresses_[index] != 0; }
+
+  void set_ip_address(int index, uint32 address) { ip_addresses_[index] = address; }
+  void clear_ip_addresses() {
+    for (int i = 0; i < NUMBER_OF_ADDRESSES; i++) ip_addresses_[i] = 0;
+  }
 
   void connect() {
     ESP_ERROR_CHECK(esp_eth_start(eth_handle_));
@@ -116,13 +135,22 @@ class EthernetResourceGroup : public ResourceGroup {
   GpioPins& owned_pins() { return owned_pins_; }
 
  private:
+  uint32 read_dns_address(esp_netif_dns_type_t type) {
+    esp_netif_dns_info_t dns_info = {};
+    if (esp_netif_get_dns_info(netif_, type, &dns_info) == ESP_OK &&
+        dns_info.ip.type == ESP_IPADDR_TYPE_V4) {
+      return dns_info.ip.u_addr.ip4.addr;
+    }
+    return 0;
+  }
+
   int id_;
   esp_eth_mac_t* mac_;
   esp_eth_phy_t* phy_;
   esp_netif_t* netif_;
   esp_eth_handle_t eth_handle_;
   esp_eth_netif_glue_handle_t netif_glue_;
-  uint32 ip_address_;
+  uint32 ip_addresses_[NUMBER_OF_ADDRESSES];
   GpioPins owned_pins_;
 };
 
@@ -188,7 +216,12 @@ uint32_t EthernetResourceGroup::on_event(Resource* resource, word data, uint32_t
       case IP_EVENT_ETH_GOT_IP: {
         ip_event_got_ip_t* event = reinterpret_cast<ip_event_got_ip_t*>(system_event->event_data);
         if (event == null || event->esp_netif != netif_) break;
-        set_ip_address(event->ip_info.ip.addr);
+        uint32 main_dns = read_dns_address(ESP_NETIF_DNS_MAIN);
+        uint32 backup_dns = read_dns_address(ESP_NETIF_DNS_BACKUP);
+        clear_ip_addresses();
+        set_ip_address(OWN_ADDRESS, event->ip_info.ip.addr);
+        set_ip_address(MAIN_DNS_ADDRESS, main_dns);
+        set_ip_address(BACKUP_DNS_ADDRESS, backup_dns);
         state |= ETHERNET_DHCP_SUCCESS;
         break;
       }
@@ -198,8 +231,8 @@ uint32_t EthernetResourceGroup::on_event(Resource* resource, word data, uint32_t
         if (event == null || event->esp_netif != netif_) break;
         // The timer behind this event can be from before the connection was
         // closed and opened again. Nothing is lost before there is an address.
-        if (ip_address() == 0) break;
-        set_ip_address(0);
+        if (!has_ip_address(OWN_ADDRESS)) break;
+        clear_ip_addresses();
         state |= ETHERNET_IP_LOST;
         break;
       }
@@ -251,6 +284,7 @@ PRIMITIVE(init) {
 
   phy_config.phy_addr = phy_addr;
   phy_config.reset_gpio_num = phy_reset;
+  phy_config.autonego_timeout_ms = kNegotiationTimeoutMs;
 
   esp_eth_mac_t* mac = null;
   if (mac_chip == MAC_CHIP_ESP32) {
@@ -264,7 +298,6 @@ PRIMITIVE(init) {
 #ifdef CONFIG_ETH_USE_OPENETH
     // Openeth is the network driver that is used with QEMU.
     mac = esp_eth_mac_new_openeth(&mac_config);
-    phy_config.autonego_timeout_ms = 100;
 #endif
   } else {
     ethernet_pool.put(id);
@@ -297,6 +330,7 @@ PRIMITIVE(init) {
   }
 
   esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
+  config.check_link_period_ms = kCheckLinkPeriodMs;
   esp_eth_handle_t eth_handle = NULL;
   esp_err_t err = esp_eth_driver_install(&config, &eth_handle);
   if (err != ESP_OK) {
@@ -412,6 +446,7 @@ PRIMITIVE(init_spi) {
   }
 
   esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
+  config.check_link_period_ms = kCheckLinkPeriodMs;
   esp_eth_handle_t eth_handle = NULL;
   esp_err_t err = esp_eth_driver_install(&config, &eth_handle);
   if (err != ESP_OK) {
@@ -507,12 +542,13 @@ PRIMITIVE(disconnect) {
 }
 
 PRIMITIVE(get_ip) {
-  ARGS(EthernetResourceGroup, group);
+  ARGS(EthernetResourceGroup, group, int, index);
+  if (index < 0 || index >= EthernetResourceGroup::NUMBER_OF_ADDRESSES) FAIL(INVALID_ARGUMENT);
 
   uint32 address;
   {
     Locker locker(group->event_source()->mutex());
-    address = group->ip_address();
+    address = group->ip_address(index);
   }
   if (address == 0) return process->null_object();
 

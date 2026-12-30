@@ -18,6 +18,10 @@ test-allocate-doubles:
   x := 1.2
   allocated := List 5
   stats := List 5
+  // Grows the stack, so that this doesn't happen while measuring.
+  1.repeat:
+    process-stats stats
+    expect stats[ALLOCATED] > 0
   process-stats stats
   memory := stats[ALLOCATED]
   allocated.size.repeat:

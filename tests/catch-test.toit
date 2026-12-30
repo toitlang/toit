@@ -63,3 +63,42 @@ main:
   expect-equals "bird" exception
 
   // TODO(kasper): Find a good way to test stack traces.
+
+  test-custom-equality
+  test-canceled
+
+/**
+An exception whose operator doesn't work for other types.
+*/
+class CustomException:
+  code/int
+  constructor .code:
+  operator == other/CustomException -> bool:
+    return code == other.code
+
+test-custom-equality:
+  thrown := CustomException 42
+  expect (identical thrown (catch: throw thrown))
+  expect (identical thrown (catch --unwind=(: false): throw thrown))
+
+test-canceled:
+  thrown := CustomException 42
+  caught := null
+  caught-with-block := null
+  is-canceled-caught := false
+  is-done := false
+  task::
+    try:
+      Task.current.cancel
+      caught = catch: throw thrown
+      caught-with-block = catch --unwind=(: false): throw thrown
+      // The exception of a cancelation isn't caught. Its value can be a copy, for
+      // example from another process.
+      catch: throw "xCANCELED"[1..].copy
+      is-canceled-caught = true
+    finally:
+      is-done = true
+  while not is-done: yield
+  expect (identical thrown caught)
+  expect (identical thrown caught-with-block)
+  expect-not is-canceled-caught
