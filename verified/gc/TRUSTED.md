@@ -159,6 +159,29 @@ the state. Their extra hypotheses are in section 6. Instead of `rep` they
 take `obj_struct` of every object (the VM's layout), from which they derive
 `rep` of the heap after the pass.
 
+**The words** (`bridge::words_encode`, in the ensures of
+`lemma_spec_collection_core_w` and `_ip_w` and in the conclusions of
+`swbridge::lemma_ip_spec` and `swbridge::lemma_sw_spec`): for every object
+`k` of the spec state after the collection and every word `w` of the
+core's word view (`view::is_word`), the survivor `j = back[k]` is a live
+object of `hf`; `j` is copied exactly when it lies in the collector's
+pages (`copied(st, j) <==> from(hf, j)`, a clause of the predicate; by
+section 3's premises every survivor but the program's read-only objects);
+`hf`'s word `w` of `j` under `st.addr2` is the core's word
+(`view::word_val`) of the spec object at the addresses `a2`; and if `j` is
+copied, the page word at `j`'s place is initialized, is `shrink::cimg`'s
+word, and is that same encoding. `ip_collected` (in
+`lemma_spec_collection_core_w`, its premise `collected_objs`) puts that
+place at the tagged address `a2[k]`. Not in the core's word view, so not
+covered: the lengths, hash codes and bytes of strings and byte arrays, the
+length, tag and address words of external ones (the core's
+`blob_mem_ok`), the words of a stack object other than its header, and any
+other word inside an object's size; for those of a copied survivor the
+statement gives the page words as `hf`'s (references under `st.addr2`, a
+shrunk stack as `cimg`), and of the read-only objects' words nothing is
+stated. The core never sees this predicate (what stays assumed:
+CONTRACTS.toml `gc_equiv_trans`).
+
 ## 4. Layout facts (`layout.rs`)
 
 The collector reads object sizes and reference slots as the C++
