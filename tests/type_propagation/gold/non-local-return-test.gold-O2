@@ -7,14 +7,16 @@ main tests/type_propagation/non-local-return-test.toit
 test-simple tests/type_propagation/non-local-return-test.toit
   0[029] - load method [block] in test-simple tests/type_propagation/non-local-return-test.toit
   5[038] - load block 0
-  7[053] - invoke static invoke tests/type_propagation/non-local-return-test.toit // [[block]] -> {}
- 10[041] - pop 1
+  7[053] - invoke static invoke tests/type_propagation/non-local-return-test.toit // [[block]] -> {Null_}
+ 10[040] - pop 2
+ 12[053] - invoke static unreachable <sdk>/core/exceptions.toit // {}
+ 15[041] - pop 1
 
 [block] in test-simple tests/type_propagation/non-local-return-test.toit
  - argument 0: [block]
   0[029] - load method [block] in [block] in test-simple tests/type_propagation/non-local-return-test.toit
   5[038] - load block 0
-  7[053] - invoke static invoke tests/type_propagation/non-local-return-test.toit // [[block]] -> {}
+  7[053] - invoke static invoke tests/type_propagation/non-local-return-test.toit // [[block]] -> {Null_}
  10[004] - store local, pop S1
  12[091] - return S1 1
 
@@ -23,7 +25,7 @@ test-simple tests/type_propagation/non-local-return-test.toit
   0[029] - load method [block] in [block] in [block] in test-simple tests/type_propagation/non-local-return-test.toit
   5[026] - load smi 3
   7[038] - load block 1
-  9[058] - invoke virtual repeat // [{SmallInteger_}, [block]] -> {}
+  9[058] - invoke virtual repeat // [{SmallInteger_}, [block]] -> {Null_}
  13[004] - store local, pop S1
  15[091] - return S1 1
 
@@ -39,7 +41,7 @@ test-simple tests/type_propagation/non-local-return-test.toit
 test-continue tests/type_propagation/non-local-return-test.toit
   0[029] - load method [block] in test-continue tests/type_propagation/non-local-return-test.toit
   5[038] - load block 0
-  7[053] - invoke static invoke tests/type_propagation/non-local-return-test.toit // [[block]] -> {String_}
+  7[053] - invoke static invoke tests/type_propagation/non-local-return-test.toit // [[block]] -> {String_|Null_}
  10[092] - return null S2 0
 
 [block] in test-continue tests/type_propagation/non-local-return-test.toit
@@ -47,7 +49,7 @@ test-continue tests/type_propagation/non-local-return-test.toit
   0[029] - load method [block] in [block] in test-continue tests/type_propagation/non-local-return-test.toit
   5[026] - load smi 3
   7[038] - load block 1
-  9[058] - invoke virtual repeat // [{SmallInteger_}, [block]] -> {}
+  9[058] - invoke virtual repeat // [{SmallInteger_}, [block]] -> {Null_}
  13[004] - store local, pop S1
  15[091] - return S1 1
 
@@ -61,5 +63,5 @@ test-continue tests/type_propagation/non-local-return-test.toit
 invoke tests/type_propagation/non-local-return-test.toit
  - argument 0: [block]
   0[016] - load local 2
-  1[055] - invoke block S1 // [[block]] -> {String_}
+  1[055] - invoke block S1 // [[block]] -> {String_|Null_}
   3[091] - return S1 1
