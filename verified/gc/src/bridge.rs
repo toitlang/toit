@@ -1561,10 +1561,12 @@ pub open spec fn is_blob(o: AObj) -> bool {
 /// in the collector's pages (`copied`) is, after the collection, the object
 /// it was before (`obj(hf, j) == obj(h, j)`: no pass changes it, its header
 /// included), and the page words at its place are its words from before,
-/// raw (a blob has no reference slot): the length word or half words, the
-/// hash half word, the inline bytes, and for an external one its length,
-/// tag and address words (the external bytes are off-heap, outside every
-/// permission the collector holds).
+/// raw (a blob has no reference slot): a byte array's length word, a
+/// string's hash and length half words, the inline bytes up to the end of
+/// the last word (a string's terminating byte and the padding included),
+/// an external byte array's address and tag words, an external string's
+/// length and address words (the external bytes are off-heap, outside
+/// every permission the collector holds).
 pub open spec fn blobs_kept(c: Ctx, h: H, hf: H, st: St) -> bool {
     forall|j: int| 0 <= j < h.objs.len() && #[trigger] copied(st, j) && is_blob(obj(h, j)) ==> {
         &&& obj(hf, j) == obj(h, j)

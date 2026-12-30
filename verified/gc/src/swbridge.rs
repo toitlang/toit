@@ -90,9 +90,10 @@ pub open spec fn sw_fl_words(c: Ctx, h: H, hf: H, st: St, mk: Mk, runs: Seq<crat
 /// core's word view (`view::is_word`) of every object of the spec state the
 /// conclusion names is the encoding of that spec word, in the page memory for the copies; and
 /// `bridge::blobs_kept` / `blobs_same`: every string and byte array of
-/// `s2` is the saved state's, and its page words (lengths, hash, bytes,
-/// an external one's length, tag and address words) are its words from
-/// before the collection.
+/// `s2` is the saved state's, and, for one in the collector's pages, its
+/// page words (lengths, hash, bytes, an external byte array's address and
+/// tag words, an external string's length and address words) are its
+/// words from before the collection.
 pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
                            rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
                            tused: *mut usize, mk: Mk, lw: int, runs: Seq<crate::freelist::FreeRun>)
