@@ -1170,6 +1170,7 @@ mailbox-quota-run/ILP32-abi job
 mailbox-quota-run/ILP32-esp32 job
 mailbox-quota-run/LP64 job
 mailbox-quota-run3/ILP32 job
+mailbox-quota-run3/ILP32-esp32 job
 mailbox-quota-run3/LP64 job
 mailbox-quota-share-receiver-cap/ILP32 mutant
 mailbox-quota-share-receiver-cap/ILP32-esp32 mutant

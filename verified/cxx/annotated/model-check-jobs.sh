@@ -154,6 +154,7 @@ device_esp32 event-monitor-lifetime
 device_esp32 gc-process-epoch
 device_esp32 mailbox-quota-notice
 device_esp32 mailbox-quota-run
+device_esp32 mailbox-quota-run3
 device_esp32 mailbox-quota-step-append
 device_esp32 mailbox-quota-step-notify
 device_esp32 mailbox-quota-step-remove
@@ -246,6 +247,13 @@ slow mailbox-quota-run/LP64                      5  1800
 # r5-timing-slow-run3-ilp32.tsv). LP64 still has no verdict.
 slow mailbox-quota-run3/LP64                     6  28800
 slow mailbox-quota-run3/ILP32                    6  28800
+# 2026-12-30 (fix/round-5-gate-device): ILP32-esp32 (the gate's device
+# check named its eight Process functions) run alone before this entry
+# (RUN_DEVICE_ESP32_EXTRA, cap 6 GB, timeout 7200 s): PASS, 807 properties,
+# 4381.6 s, 3622.9 s of CPU at a load of 28.6 (peak 105.8), peak 4.7 GB
+# virtual of the 6 GB cap (fix-hardening-dec26/logs/
+# r6-timing-run3-ilp32-esp32-alone.tsv). No ILP32-abi job: device-coverage.txt.
+slow mailbox-quota-run3/ILP32-esp32              6  28800
 # 2026-12-30 (fix/mailbox-step-split): the inductive step with the shares,
 # one job per operation (CXXV_STEP_OPERATION; the one job before it,
 # mailbox-quota-step/LP64, had no verdict in any kept log: RETRY and then
