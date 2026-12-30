@@ -98,9 +98,12 @@ void* tagging_mbedtls_calloc(size_t nelem, size_t size) {
   // a pre-allocated timed-wait timer, so a first timed wait under OOM would
   // otherwise fail fatally. On spawned VM threads prepare_timed_wait() is a
   // fast O(1) null check.
-  if (!result && Thread::current_or_null() != null && OS::prepare_timed_wait()) {
-    VM::current()->scheduler()->gc_on_scheduler_thread();
-    result = calloc(1, total_size);
+  if (!result && Thread::current_or_null() != null) {
+    if (OS::prepare_timed_wait()) {
+      VM::current()->scheduler()->gc_on_scheduler_thread();
+      result = calloc(1, total_size);
+    }
+    if (!result) Thread::current()->count_failed_mbedtls_allocation();
   }
   return result;
 }
@@ -119,6 +122,18 @@ psa_status_t ensure_psa_crypto_initialized() {
   }
 #endif
   return psa_crypto_init();
+}
+
+MbedTlsAllocationCheck::MbedTlsAllocationCheck()
+    : failures_at_start_(Thread::current()->failed_mbedtls_allocations()) {}
+
+bool MbedTlsAllocationCheck::has_failed() const {
+  return Thread::current()->failed_mbedtls_allocations() != failures_at_start_;
+}
+
+Object* MbedTlsAllocationCheck::error(Process* process, int err) const {
+  if (has_failed()) FAIL(MALLOC_FAILED);
+  return mbedtls_error(process, err);
 }
 
 Object* mbedtls_error(Process* process, int err) {
