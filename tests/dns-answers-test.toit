@@ -36,7 +36,7 @@ lookup network/net.Client name/string types/List --mdns/bool=false reply/Lambda 
   address := net.SocketAddress (net.IpAddress.parse "127.0.0.1") server.local-address.port
   task::
     // The client can be done before the server has sent all packets.
-    catch --unwind=(: it != "NOT_CONNECTED"):
+    catch --unwind=(: it != "NOT_CONNECTED" and it != "ALREADY_CLOSED"):
       while true:
         message/udp.Datagram? := server.receive
         if not message: break

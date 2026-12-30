@@ -22,7 +22,7 @@ This program reads a snapshot, converts it into an image
 
 import .image
 import .snapshot
-import .firmware show pad
+import .firmware show is-snapshot-bundle pad read-file
 
 import .firmware.relocation show RelocatedOutput BinaryRelocatedOutput
 export RelocatedOutput BinaryRelocatedOutput
@@ -97,12 +97,16 @@ snapshot-to-image invocation/cli.Invocation:
     ui.abort "More than one machine flag provided"
 
   snapshot-path/string := invocation[SNAPSHOT-FILE]
-  snapshot-bundle := SnapshotBundle.from-file snapshot-path
+  snapshot-content := read-file snapshot-path --ui=ui
+  if not is-snapshot-bundle snapshot-content: ui.abort "Not a snapshot: '$snapshot-path'."
+  snapshot-bundle := SnapshotBundle snapshot-path snapshot-content
+  if not snapshot-bundle.has-source-map:
+    ui.abort "Cannot convert '$snapshot-path', because it was compiled with '--strip'."
   snapshot-uuid ::= snapshot-bundle.uuid
   program := snapshot-bundle.decode
   system-uuid ::= sdk-version-uuid --sdk-version=snapshot-bundle.sdk-version
   assets-path := invocation[ASSETS-OPTION]
-  assets := assets-path ? file.read-contents assets-path : null
+  assets := assets-path ? (read-file assets-path --ui=ui) : null
   id := image-id --snapshot-uuid=snapshot-uuid --assets=assets
 
   output := { "id": id.stringify }
@@ -118,16 +122,16 @@ snapshot-to-image invocation/cli.Invocation:
       // to round up to full "flash" pages.
       assets-size := ByteArray 4
       LITTLE-ENDIAN.put-uint32 assets-size 0 assets.size
-      assets = pad (assets-size + assets) 4096
+      padded-assets := pad (assets-size + assets) 4096
       // Encode the assets with dummy relocation information for
       // every chunk. The assets do not need relocation, but it
       // is simpler to just use the same image format for the
       // asset pages.
       chunk-size := word-size * 8 * word-size
       no-relocation := ByteArray word-size
-      List.chunk-up 0 assets.size chunk-size: | from to |
+      List.chunk-up 0 padded-assets.size chunk-size: | from to |
         buffer.write no-relocation
-        buffer.write assets[from..to]
+        buffer.write padded-assets[from..to]
     images := output.get "images" --init=: []
     machine := "-m$(word-size * 8)"
     images.add { "flags": [machine], "bytes": buffer.bytes }

@@ -351,17 +351,16 @@ Scheduler.queue tests/type_propagation/richards-test.toit
  21[013] - store field, pop 0
  23[002] - pop, load local S3
  25[022] - load null
- 26[048] - as class Packet?(47 - 48) // {True}
- 28[013] - store field, pop 0
- 30[017] - load local 3
- 31[009] - load field local 85 // [{Scheduler}] -> {Null_|LargeInteger_|SmallInteger_|ByteArray_}
- 33[048] - as class LargeInteger_(27 - 29) // {True|False}
- 35[013] - store field, pop 1
- 37[014] - load local 0
- 38[009] - load field local 69 // [{Scheduler}] -> {*}
- 40[019] - load local 5
- 41[058] - invoke virtual check-priority-add // [{*}, {*}, {Packet}] -> {*}
- 45[091] - return S2 2
+ 26[013] - store field, pop 0
+ 28[017] - load local 3
+ 29[009] - load field local 85 // [{Scheduler}] -> {Null_|LargeInteger_|SmallInteger_|ByteArray_}
+ 31[048] - as class LargeInteger_(27 - 29) // {True|False}
+ 33[013] - store field, pop 1
+ 35[014] - load local 0
+ 36[009] - load field local 69 // [{Scheduler}] -> {*}
+ 38[019] - load local 5
+ 39[058] - invoke virtual check-priority-add // [{*}, {*}, {Packet}] -> {*}
+ 43[091] - return S2 2
 
 STATE-NOT-HELD tests/type_propagation/richards-test.toit
   0[026] - load smi 4
@@ -888,25 +887,24 @@ Packet.add-to tests/type_propagation/richards-test.toit
  - argument 1: {Null_|Packet}
   0[017] - load local 3
   1[022] - load null
-  2[048] - as class Packet?(47 - 48) // {True}
-  4[013] - store field, pop 0
-  6[016] - load local 2
-  7[082] - branch if true T14
- 10[017] - load local 3
- 11[091] - return S1 2
- 14[016] - load local 2
- 15[014] - load local 0
- 16[060] - invoke virtual get link // [{Null_|Packet}] -> {Null_|Packet}
- 19[014] - load local 0
- 20[082] - branch if true T27
- 23[041] - pop 1
- 24[081] - branch T36
- 27[014] - load local 0
- 28[004] - store local, pop S2
- 30[041] - pop 1
- 31[085] - branch back T15
- 36[014] - load local 0
- 37[019] - load local 5
- 38[061] - invoke virtual set link // [{Null_|Packet}, {Packet}] -> {Packet}
- 41[002] - pop, load local S3
- 43[091] - return S2 2
+  2[013] - store field, pop 0
+  4[016] - load local 2
+  5[082] - branch if true T12
+  8[017] - load local 3
+  9[091] - return S1 2
+ 12[016] - load local 2
+ 13[014] - load local 0
+ 14[060] - invoke virtual get link // [{Null_|Packet}] -> {Null_|Packet}
+ 17[014] - load local 0
+ 18[082] - branch if true T25
+ 21[041] - pop 1
+ 22[081] - branch T34
+ 25[014] - load local 0
+ 26[004] - store local, pop S2
+ 28[041] - pop 1
+ 29[085] - branch back T13
+ 34[014] - load local 0
+ 35[019] - load local 5
+ 36[061] - invoke virtual set link // [{Null_|Packet}, {Packet}] -> {Packet}
+ 39[002] - pop, load local S3
+ 41[091] - return S2 2

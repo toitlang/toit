@@ -28,6 +28,7 @@
 #include <freertos/task.h>
 #include <hal/efuse_hal.h>
 #include <malloc.h>
+#include <sdkconfig.h>
 #include <sys/time.h>
 #include <sys/queue.h>
 
@@ -42,24 +43,15 @@
 #include "utils.h"
 #include "vm.h"
 
+#include <esp_rtc_time.h>
 #include <soc/soc.h>
 #include <soc/uart_reg.h>
 #include <hal/efuse_hal.h>
 
-#if CONFIG_IDF_TARGET_ESP32
-  #include <esp32/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32C3
-  #include <esp32c3/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32C6
-  #include <esp32c6/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32P4
-  #include <esp32p4/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32S2
-  #include <esp32s2/rtc.h>
-#elif CONFIG_IDF_TARGET_ESP32S3
-  #include <esp32s3/rtc.h>
-#else
-  #error "Unknown target"
+#if defined(CONFIG_ESP32_ECO3_CACHE_LOCK_FIX) && !defined(CONFIG_ESP_INT_WDT)
+  // ESP-IDF's runtime check in freertos/app_startup.c uses assert(), which is
+  // compiled out when CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y.
+  #error "CONFIG_ESP32_ECO3_CACHE_LOCK_FIX requires CONFIG_ESP_INT_WDT"
 #endif
 
 #include "uuid.h"
@@ -467,9 +459,24 @@ void Thread::ensure_system_thread() {
 }
 
 Thread* Thread::current() {
-  Thread* result = current_thread_;
+  Thread* result = current_or_null();
   if (result == null) FATAL("thread must be present");
   return result;
+}
+
+Thread* Thread::current_or_null() {
+  return current_thread_;
+}
+
+void Thread::set_current(Thread* thread) {
+  if (thread == null && prepared_condition_wait_timer_ == null) {
+    // A task the VM did not create leaves its ExternalThreadScope. Without a
+    // Thread it cannot have waited before the scope, so the timed-wait
+    // resources it has were allocated in the scope: release them, so that
+    // they are not lost when the task is deleted.
+    condition_wait_timer_.dispose();
+  }
+  current_thread_ = thread;
 }
 
 void OS::set_up() {
@@ -507,6 +514,7 @@ void OS::unlock(Mutex* mutex) { mutex->unlock(); }
 ConditionVariable* OS::allocate_condition_variable(Mutex* mutex) { return _new ConditionVariable(mutex); }
 void OS::wait(ConditionVariable* condition) { condition->wait(); }
 bool OS::wait_us(ConditionVariable* condition, int64 us) { return condition->wait_us(us); }
+bool OS::prepare_timed_wait() { return condition_wait_resources()->initialize(condition_wait_timeout); }
 void OS::signal(ConditionVariable* condition) { condition->signal(); }
 void OS::signal_all(ConditionVariable* condition) { condition->signal_all(); }
 void OS::dispose(ConditionVariable* condition) { delete condition; }
@@ -1025,7 +1033,8 @@ bool OS::unsetenv(const char* variable) {
 bool OS::set_real_time(struct timespec* time) {
   if (clock_settime(CLOCK_REALTIME, time) == 0) return true;
   struct timeval timeofday{};
-  TIMESPEC_TO_TIMEVAL(&timeofday, time);
+  timeofday.tv_sec = time->tv_sec;
+  timeofday.tv_usec = time->tv_nsec / 1000;
   return settimeofday(&timeofday, NULL) == 0;
 }
 

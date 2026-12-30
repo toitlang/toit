@@ -406,6 +406,12 @@ void ByteGen::visit_Sequence(Sequence* node) {
 }
 
 void ByteGen::visit_TryFinally(TryFinally* node) {
+  // The value of the body is stored below the try block, since the link
+  // information and the handler use the stack above it.
+  bool needs_body_value = is_for_value() && node->is_defer();
+  int result_slot = emitter_->height();
+  if (needs_body_value) __ load_null();
+
   // Create the try block.
   int block_slot = emitter_->height();
   visit_for_value(node->body());
@@ -419,6 +425,10 @@ void ByteGen::visit_TryFinally(TryFinally* node) {
   // between the block-call and the pushed link information.
   ASSERT(after_body_height == link_height + 1);
   __ invoke_block(1);
+  // When the body is unwound, we also get here, but with an arbitrary smi at the
+  // top of the stack. In that case the stored value isn't used, as the `unwind`
+  // below doesn't fall through.
+  if (needs_body_value) __ store_local(result_slot);
   __ pop(1);
 
   // Unlink, invoke finally block, and continue unwinding.
@@ -444,7 +454,7 @@ void ByteGen::visit_TryFinally(TryFinally* node) {
   __ unwind();
 
   __ pop(1); // Pop the pushed block.
-  if (is_for_value()) __ load_null();
+  if (is_for_value() && !needs_body_value) __ load_null();
 }
 
 void ByteGen::visit_If(If* node) {
@@ -824,6 +834,28 @@ void ByteGen::visit_CallBuiltin(CallBuiltin* node) {
       if (is_for_value()) emitter()->remember(1);
       break;
 
+    case Builtin::RESERVE_STACK: {
+      // Code that must not fail halfway, such as the code that unlocks a
+      // monitor, can't call anything if the calls might have to grow the
+      // stack: that throws when the heap is full, also in a `finally`.
+      //
+      // The interpreter checks the maximum height of a method when the method
+      // is entered, before any of its code has run. By including the stack
+      // space of the calls in that height, a lack of memory is reported at that
+      // point instead, where nothing has to be undone.
+      //
+      // Once the method has been entered the space can't disappear again:
+      // growing a stack keeps the space, and when the garbage collector shrinks
+      // a stack (see `Stack::roots_do`) it leaves room for the maximum height
+      // of any method in the program, which includes this one.
+      //
+      // The compiler doesn't check that the calls fit in the reserved space.
+      // For the core library, 'tests/monitor-oom-test-compiler.toit' does.
+      emitter()->reserve_stack(node->arguments()[0]->as_LiteralInteger()->value());
+      if (is_for_value()) __ load_null();
+      break;
+    }
+
     case Builtin::GLOBAL_ID: {
       ASSERT(node->arguments()[0]->is_ReferenceGlobal());
       auto global = node->arguments()[0]->as_ReferenceGlobal()->target();
@@ -853,9 +885,9 @@ void ByteGen::visit_Typecheck(Typecheck* node) {
     // always throws. Hmm.
     if (node->is_as_check()) {
       visit(node->expression());
-    } else if (is_for_value()) {
+    } else {
       visit_for_effect(node->expression());
-      __ load_true();
+      if (is_for_value()) __ load_true();
     }
     return;
   }

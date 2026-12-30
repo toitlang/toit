@@ -980,7 +980,7 @@ bool ExternalSystemMessageHandler::start(int priority) {
 }
 
 int ExternalSystemMessageHandler::pid() const {
-  return process_ ? process_->id() : -1;
+  return process_ ? pid_ : -1;
 }
 
 int ExternalSystemMessageHandler::priority() const {
@@ -1043,7 +1043,7 @@ message_err_t ExternalSystemMessageHandler::reply_rpc(int pid,
 
 message_err_t ExternalSystemMessageHandler::send_(int pid, int type, MessageEncoder* encoder, bool free_on_failure) {
   // Takes over the buffer and neuters the message encoder.
-  SystemMessage* system_message = _new SystemMessage(type, process_->group()->id(), process_->id(), encoder);
+  SystemMessage* system_message = _new SystemMessage(type, gid_, pid_, encoder);
   if (system_message == null) {
     // No need to free the data or the buffer, since the destructor of the
     // encoder already takes care of that.
@@ -1061,8 +1061,12 @@ message_err_t ExternalSystemMessageHandler::send_(int pid, int type, MessageEnco
 }
 
 Interpreter::Result ExternalSystemMessageHandler::run() {
+  static const int MAX_ALLOCATION_RETRIES = 3;
   Process* process = process_;
+  int retries = 0;
   while (true) {
+    // The process has been killed.
+    if (process->signals() != 0) return Interpreter::Result(Interpreter::Result::PREEMPTED);
     Message* message = process->peek_message();
     if (message == null) {
       return Interpreter::Result(Interpreter::Result::YIELDED);
@@ -1091,7 +1095,11 @@ Interpreter::Result ExternalSystemMessageHandler::run() {
       // allocation. If so, we leave the message in place and try again. Otherwise,
       // we remove it but do not call on_message.
       bool allocation_failed = !success && decoder.allocation_failed();
-      if (allocation_failed && on_failed_allocation(length)) continue;
+      if (allocation_failed && retries < MAX_ALLOCATION_RETRIES && on_failed_allocation(length)) {
+        retries++;
+        continue;
+      }
+      retries = 0;
 
       if (success) {
         system_message->free_data_but_keep_externals();
@@ -1103,6 +1111,10 @@ Interpreter::Result ExternalSystemMessageHandler::run() {
         } else {
           on_message(pid, type, data, length);
         }
+      } else if (id >= 0) {
+        // The sender waits for a reply.
+        const char* error = allocation_failed ? "OUT_OF_MEMORY" : "INVALID_ARGUMENT";
+        reply_rpc(pid, id, true, error, null, 0, false);
       }
     }
   }
@@ -1111,6 +1123,14 @@ Interpreter::Result ExternalSystemMessageHandler::run() {
 void ExternalSystemMessageHandler::set_process(Process* process) {
   ASSERT(process_ == null);
   process_ = process;
+  pid_ = process->id();
+  gid_ = process->group()->id();
+}
+
+bool ExternalSystemMessageHandler::end_process() {
+  if (process_ == null) return false;
+  vm_->scheduler()->kill(pid_);
+  return true;
 }
 
 void ExternalSystemMessageHandler::collect_garbage(bool try_hard) {
@@ -1145,14 +1165,19 @@ class ExternalMessageHandler : public ExternalSystemMessageHandler {
     if (callbacks_.on_removed != null) callbacks_.on_removed(user_context_);
   }
 
+  // The callback, or another thread, may already remove the handler.
   void on_created() {
-    if (!callbacks_.on_created) return;
-    callbacks_.on_created(user_context_, as_msg_context());
+    if (callbacks_.on_created) callbacks_.on_created(user_context_, as_msg_context());
+    Locker locker(OS::global_mutex());
+    is_created_ = true;
+    if (is_removed_) end_process();
   }
 
   void on_message(int pid, int type, void* data, int length) override {
-    if (callbacks_.on_message == null) return;
-    if (type != SYSTEM_EXTERNAL_NOTIFICATION) return;
+    if (callbacks_.on_message == null || type != SYSTEM_EXTERNAL_NOTIFICATION) {
+      free(data);
+      return;
+    }
     callbacks_.on_message(user_context_, pid, unvoid_cast<uint8_t*>(data), length);
   }
 
@@ -1163,7 +1188,11 @@ class ExternalMessageHandler : public ExternalSystemMessageHandler {
   bool supports_rpc_requests() const override { return true; }
 
   void on_request(int sender, int id, int name, void* data, int length) override {
-    if (callbacks_.on_rpc_request == null) return;
+    if (callbacks_.on_rpc_request == null) {
+      free(data);
+      reply_rpc(sender, id, true, "UNIMPLEMENTED", null, 0, false);
+      return;
+    }
     toit_msg_request_handle_t rpc_handle = {
       .sender = sender,
       .request_handle = id,
@@ -1176,6 +1205,23 @@ class ExternalMessageHandler : public ExternalSystemMessageHandler {
     return reinterpret_cast<toit_msg_context_t*>(this);
   }
 
+  // Ends the process. It may be running or have messages, so the handler is
+  // deleted when the process is gone.
+  // Returns false if the process is already gone. The caller must then delete
+  // the handler.
+  bool remove(const Locker& locker) {
+    is_removed_ = true;
+    return is_created_ ? end_process() : true;
+  }
+
+  void on_process_deleted() override {
+    { Locker locker(OS::global_mutex());
+      ExternalSystemMessageHandler::on_process_deleted();
+      if (!is_removed_) return;
+    }
+    delete this;
+  }
+
   bool on_failed_allocation(word length) override {
     collect_garbage(true);
     return true;
@@ -1184,6 +1230,9 @@ class ExternalMessageHandler : public ExternalSystemMessageHandler {
  private:
   void* user_context_;
   toit_msg_cbs_t callbacks_;
+  // Protected by the global mutex.
+  bool is_created_ = false;
+  bool is_removed_ = false;
 };
 
 struct IdHandlerEntry {
@@ -1205,7 +1254,6 @@ void create_and_start_external_message_handlers(VM* vm) {
 
   // Create the mapping from ID to PID.
   id_handler_entry_mapping = unvoid_cast<IdHandlerEntry*>(malloc(count * sizeof(IdHandlerEntry)));
-  id_handler_entry_mapping_length = count;
   if (!id_handler_entry_mapping) {
     FATAL("[OOM while creating external message processs]");
   }
@@ -1223,10 +1271,12 @@ void create_and_start_external_message_handlers(VM* vm) {
     if (!handler->start()) {
       FATAL("[failed to start external message process]");
     }
+    { Locker locker(OS::global_mutex());
+      id_handler_entry_mapping[i].id = id;
+      id_handler_entry_mapping[i].handler = handler;
+      id_handler_entry_mapping_length = ++i;
+    }
     handler->on_created();
-    id_handler_entry_mapping[i].id = id;
-    id_handler_entry_mapping[i].handler = handler;
-    i++;
   }
   // Free the list.
   while (registered_message_handlers != null) {
@@ -1238,6 +1288,7 @@ void create_and_start_external_message_handlers(VM* vm) {
 
 int pid_for_external_id(String* id) {
   auto c_id = id->as_cstr();
+  Locker locker(OS::global_mutex());  // The handler may be removed.
   for (int i = 0; i < id_handler_entry_mapping_length; i++) {
     auto entry = id_handler_entry_mapping[i];
     if (strcmp(c_id, entry.id) == 0) {
@@ -1270,17 +1321,25 @@ toit_err_t toit_msg_add_handler(const char* id,
 }
 
 toit_err_t toit_msg_remove_handler(toit_msg_context_t* context) {
-  // TODO(florian): this lookup and removal should be protected by a lock.
-  for (int i = 0; i < toit::id_handler_entry_mapping_length; i++) {
-    auto entry = toit::id_handler_entry_mapping[i];
-    if (toit::void_cast(entry.handler) == toit::void_cast(context)) {
-      auto handler = entry.handler;
-      toit::id_handler_entry_mapping[i].handler = null;
-      delete handler;
-      return TOIT_OK;
+  if (context == null) return TOIT_ERR_NOT_FOUND;
+  toit::ExternalThreadScope thread_scope;
+  toit::ExternalMessageHandler* handler = null;
+  { toit::Locker locker(toit::OS::global_mutex());
+    for (int i = 0; i < toit::id_handler_entry_mapping_length; i++) {
+      auto entry = toit::id_handler_entry_mapping[i];
+      if (toit::void_cast(entry.handler) == toit::void_cast(context)) {
+        handler = entry.handler;
+        toit::id_handler_entry_mapping[i].handler = null;
+        if (handler->remove(locker)) return TOIT_OK;
+        break;
+      }
     }
   }
-  return TOIT_ERR_NOT_FOUND;
+  if (handler == null) return TOIT_ERR_NOT_FOUND;
+  // The VM is shutting down and has deleted the process. The callback may use
+  // the API, so call it without the lock.
+  delete handler;
+  return TOIT_OK;
 }
 
 static toit_err_t message_err_to_toit_err(toit::message_err_t err) {
@@ -1296,6 +1355,7 @@ toit_err_t toit_msg_notify(toit_msg_context_t* context,
                            int target_pid,
                            uint8_t* data, int length,
                            bool free_on_failure) {
+  toit::ExternalThreadScope thread_scope;
   auto handler = reinterpret_cast<toit::ExternalMessageHandler*>(context);
   auto type = toit::SYSTEM_EXTERNAL_NOTIFICATION;
   toit::message_err_t err = handler->send_with_err(target_pid, type, data, length, false);
@@ -1308,6 +1368,7 @@ toit_err_t toit_msg_notify(toit_msg_context_t* context,
 }
 
 toit_err_t toit_msg_request_fail(toit_msg_request_handle_t rpc_handle, const char* error) {
+  toit::ExternalThreadScope thread_scope;
   auto handler = reinterpret_cast<toit::ExternalMessageHandler*>(rpc_handle.context);
   toit::message_err_t err = handler->reply_rpc(rpc_handle.sender, rpc_handle.request_handle, true, error, null, 0, false);
   if (err == toit::MESSAGE_OOM) {
@@ -1318,6 +1379,7 @@ toit_err_t toit_msg_request_fail(toit_msg_request_handle_t rpc_handle, const cha
 }
 
 toit_err_t toit_msg_request_reply(toit_msg_request_handle_t rpc_handle, uint8_t* data, int length, bool free_on_failure) {
+  toit::ExternalThreadScope thread_scope;
   auto handler = reinterpret_cast<toit::ExternalMessageHandler*>(rpc_handle.context);
   toit::message_err_t err = handler->reply_rpc(rpc_handle.sender, rpc_handle.request_handle, false, null, data, length, false);
   if (err == toit::MESSAGE_OOM) {
@@ -1330,7 +1392,16 @@ toit_err_t toit_msg_request_reply(toit_msg_request_handle_t rpc_handle, uint8_t*
 
 // TODO(florian): this isn't really a messaging function. It should probably be somewhere else.
 toit_err_t toit_gc() {
-  toit::VM::current()->scheduler()->gc(NULL, true, true);
+  // The caller may be a task the VM did not create (an external service's
+  // own task). Hand the collection off to a scheduler thread when we can wait
+  // for it (this also runs in place if already on a scheduler thread). If the
+  // memory for the timed wait is not available under extreme OOM, skip the
+  // collection best-effort rather than running an unsafe in-place collection
+  // on the calling thread's stack.
+  toit::ExternalThreadScope thread_scope;
+  if (toit::OS::prepare_timed_wait()) {
+    toit::VM::current()->scheduler()->gc_on_scheduler_thread();
+  }
   return TOIT_OK;
 }
 
