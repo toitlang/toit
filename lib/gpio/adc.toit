@@ -219,13 +219,16 @@ class Adc:
   Closes the ADC unit and releases the associated resources.
   */
   close:
-    mutex_.do:
-      if resource_:
-        if events_:
-          events_.dispose
-          events_ = null
-        adc-close_ resource_
-        resource_ = null
+    // Taking the mutex would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-close-do_:
+      mutex_.do:
+        if resource_:
+          if events_:
+            events_.dispose
+            events_ = null
+          adc-close_ resource_
+          resource_ = null
 
 adc-init_ group num allow-restricted max:
   #primitive.adc.init

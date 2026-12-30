@@ -217,7 +217,13 @@ void BaseMbedTlsSocket::disable_certificate_validation() {
 }
 
 word BaseMbedTlsSocket::handshake() {
-  return mbedtls_ssl_handshake(&ssl);
+  MbedTlsAllocationCheck allocations;
+  int ret = mbedtls_ssl_handshake(&ssl);
+  if (ret == 0 || ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) return ret;
+  // If there isn't enough memory to check a certificate, then MbedTLS refuses it
+  // as if it was signed by somebody else. Report the real reason.
+  if (allocations.has_failed()) return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+  return ret;
 }
 
 #ifdef DEBUG_TLS
@@ -273,7 +279,7 @@ void BaseMbedTlsSocket::clear_error_data() {
   }
 }
 
-void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
+int MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
   mbedtls_ssl_config_init(conf);
   auto transport = MBEDTLS_SSL_TRANSPORT_STREAM;
   auto client_server = (mode_ == TLS_SERVER) ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
@@ -284,6 +290,7 @@ void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
                                             client_server,
                                             transport,
                                             MBEDTLS_SSL_PRESET_DEFAULT)) {
+    if (is_mbedtls_malloc_failure(ret)) return ret;
     FATAL("mbedtls_ssl_config_defaults returned %d", ret);
   }
   mbedtls_ssl_conf_session_tickets(conf, MBEDTLS_SSL_SESSION_TICKETS_ENABLED);
@@ -294,6 +301,7 @@ void MbedTlsResourceGroup::init_conf(mbedtls_ssl_config* conf) {
 #endif
 
   mbedtls_ssl_conf_max_frag_len(conf, MBEDTLS_SSL_MAX_FRAG_LEN_4096);
+  return 0;
 }
 
 int MbedTlsResourceGroup::init() {
@@ -319,7 +327,7 @@ BaseMbedTlsSocket::BaseMbedTlsSocket(MbedTlsResourceGroup* group)
     , owned_certs_(null)
     ,   error_flags_(0) {
   mbedtls_ssl_init(&ssl);
-  group->init_conf(&conf_);
+  conf_status_ = group->init_conf(&conf_);
   for (int i = 0; i < ERROR_DETAILS; i++) error_details_[i] = null;
 }
 
@@ -509,9 +517,11 @@ PRIMITIVE(init) {
     FAIL(MALLOC_FAILED);
   }
 
+  MbedTlsAllocationCheck allocations;
   int ret = group->init();
   if (ret != 0) {
     group->tear_down();
+    if (allocations.has_failed()) FAIL(MALLOC_FAILED);
     return tls_error(null, process, ret);
   }
 
@@ -537,7 +547,8 @@ Object* MbedTlsResourceGroup::tls_socket_create(Process* process, const char* ho
   // Setting the hostname copies it and can fail (allocation, or a name that
   // is too long). Ignoring that left a socket that verified the peer
   // certificate against no name at all.
-  int ret = mbedtls_ssl_set_hostname(&socket->ssl, hostname);
+  int ret = socket->conf_status();
+  if (ret == 0) ret = mbedtls_ssl_set_hostname(&socket->ssl, hostname);
   if (ret != 0) {
     delete socket;
     return tls_error(null, process, ret);
@@ -752,6 +763,7 @@ static Object* add_global_root(const uint8* data, size_t length, Object* hash, P
     // know when to use it.
     mbedtls_x509_crt cert;
     mbedtls_x509_crt_init(&cert);
+    MbedTlsAllocationCheck allocations;
     int ret;
     if (X509ResourceGroup::is_pem_format(data, length)) {
       ret = mbedtls_x509_crt_parse(&cert, data, length);
@@ -760,6 +772,7 @@ static Object* add_global_root(const uint8* data, size_t length, Object* hash, P
     }
     if (ret != 0) {
       mbedtls_x509_crt_free(&cert);
+      if (allocations.has_failed()) FAIL(MALLOC_FAILED);
       if ((flags & SKIP_UNSUPPORTED) != 0 && !is_mbedtls_malloc_failure(ret)) {
         // The error code can't tell apart why a certificate isn't usable:
         // MbedTLS 4 only returns the low-level code of a combined error.
@@ -822,11 +835,13 @@ PRIMITIVE(add_certificate) {
     parse_len++;
   }
 
+  MbedTlsAllocationCheck allocations;
   int ret = socket->add_certificate(certificate, parse_buf, parse_len, password.address(), password.length());
   if (pem_buf) {
     mbedtls_platform_zeroize(pem_buf, parse_len);
     free(pem_buf);
   }
+  if (ret != 0 && allocations.has_failed()) FAIL(MALLOC_FAILED);
   if (ret != 0) return tls_error(socket, process, ret);
   return process->null_object();
 }

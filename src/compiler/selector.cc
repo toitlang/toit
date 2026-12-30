@@ -160,7 +160,7 @@ ir::Expression* CallBuilder::with_hoisted_args(ir::Expression* target,
   }
 
   ListBuilder<ir::Expression*> sequence_exprs;
-  auto create_temporary_if_necessary = [&] (ir::Expression* expression) {
+  auto create_temporary_if_necessary = [&] (ir::Expression* expression, bool is_before_side_effect) {
     // Block-code can not be in the middle of a call. They must be evaluated separately and
     // get referenced through a `ReferenceBlock`.
     if (expression->is_Code()) {
@@ -173,8 +173,12 @@ ir::Expression* CallBuilder::with_hoisted_args(ir::Expression* target,
     // other type.
     if (named_count_ == 0) return expression;
 
-    if (expression->is_Reference()) return expression;
     if (expression->is_Literal()) return expression;
+    // Variables are only safe if the evaluation of a later argument can't change them.
+    // Blocks can't be reassigned.
+    if (expression->is_Reference() && (expression->is_block() || !is_before_side_effect)) {
+      return expression;
+    }
 
     auto temporary = zone_new<ir::Local>(Symbol::synthetic("<tmp>"),
                                     true,   // Final.
@@ -184,12 +188,22 @@ ir::Expression* CallBuilder::with_hoisted_args(ir::Expression* target,
     return (zone_new<ir::ReferenceLocal>(temporary, 0, expression->range()))->as_Expression();
   };
 
+  // The index of the last argument whose evaluation could have side effects.
+  // This includes globals, as reading them can run their initializer.
+  int last_side_effect = -1;
+  for (size_t i = 0; i < args_.size(); i++) {
+    auto expression = args_[i].expression;
+    if (expression->is_Code() || expression->is_Literal() || expression->is_ReferenceLocal()) continue;
+    last_side_effect = i;
+  }
+
   // Create temporaries, so that we can guarantee the evaluation order.
   if (target != null) {
-    target = create_temporary_if_necessary(target);
+    target = create_temporary_if_necessary(target, last_side_effect >= 0);
   }
-  for (auto& arg : args_) {
-    arg.expression = create_temporary_if_necessary(arg.expression);
+  for (size_t i = 0; i < args_.size(); i++) {
+    auto& arg = args_[i];
+    arg.expression = create_temporary_if_necessary(arg.expression, static_cast<int>(i) < last_side_effect);
   }
 
   if (sequence_exprs.is_empty()) return fun(target);
