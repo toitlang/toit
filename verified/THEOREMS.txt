@@ -312,7 +312,7 @@ pub proof fn lemma_card_byte(&self, obj: usize)
     ensures self.card_marked(obj) == (self.card_byte(card_index(obj).wrapping_add(self.bias())) == Some(NEW_SPACE_POINTERS)),
 
 ==============================================================================
-Top-level theorems: crate spec (21)
+Top-level theorems: crate spec (22)
 ==============================================================================
 
 --- lemma_gc_steps_refl  (spec/src/v2/gc.rs)
@@ -351,6 +351,14 @@ pub proof fn lemma_gc_step_primitive(p: Program2, s: State2, s2: State2, module:
 pub proof fn lemma_gc_steps_double(p: Program2, s: State2, s2: State2, op: u8)
     requires crate::v2::prim::allocates_double(p, s, op), gc_steps(p, s, s2), s.heap.len() < 0x8000_0000,
     ensures crate::v2::prim::allocates_double(p, s2, op),
+
+--- lemma_rune_utf8_ok  (spec/src/v2/prim_core_misc.rs)
+pub proof fn lemma_rune_utf8_ok(c: u32)
+    requires c <= 0x10ffff, !(0xd800 <= c && c <= 0xdfff),
+    ensures
+        1 <= rune_utf8(c).len() <= 4,
+        crate::v2::sound::utf8_seq_len(rune_utf8(c), 0) == rune_utf8(c).len(),
+        crate::v2::sound::utf8_ok(rune_utf8(c)),
 
 --- lemma_heap_ext_grows  (spec/src/v2/sound_frames.rs)
 pub proof fn lemma_heap_ext_grows(p: Program2, h: Seq<HeapObj>, h2: Seq<HeapObj>)

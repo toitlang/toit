@@ -12,9 +12,16 @@ core's checked loop calls the C++ primitives) and once untrusted (the
 verified loop runs the Rust ports) and compare the outputs;
 verified/core/tests/prim_diff.sh does that.
 
-Usage: primitive-diff.toit <seed> <iterations> [<trace-from> [<trace-to>]]
+Usage: primitive-diff.toit [--ignore-two-nan-payloads] <seed> <iterations>
+    [<trace-from> [<trace-to> [<stride>]]]
 
-With a trace range every call in it is printed with its description.
+With a trace range every call in it is printed with its description
+  (bytes outside ASCII 0x20-0x7e escaped as \xNN: an untrusted program's
+  console output is sanitized); with a stride the running checksum after
+  every stride-th call of the range instead ("trace <iteration> <checksum>").
+  The console budget of an untrusted program (a 16 KB burst) limits how
+  much a range may print: verified/core/tests/prim_diff.sh narrows a
+  difference down with strides 100 and 1 before it prints one call.
 */
 
 import .primitives
@@ -55,6 +62,19 @@ PORTED ::= {
   "core.read_uint_little_endian", "core.put_uint_big_endian", "core.put_uint_little_endian",
   "core.put_float_64_little_endian", "core.put_float_32_little_endian",
   "core.int_vector_equals", "core.string_from_rune",
+  "core.word_size", "core.int64_to_string", "core.uint64_to_string",
+  "core.printf_style_int64_to_string", "core.smi_to_string_base_10", "core.int_parse",
+  "core.crc", "core.byte_array_is_valid_string_content",
+  "core.byte_array_convert_to_string", "core.string_to_utf_16", "core.utf_16_to_string",
+}
+
+// The arithmetic whose NaN payload for two NaN operands differs between the
+// ports and the C++ on some targets (i686: verified/core/TRUSTED.md,
+// `prims/fp.rs`): with --ignore-two-nan-payloads such a NaN result becomes the
+// canonical NaN, in the checksum and in the pool.
+FLOAT-ARITHMETIC ::= {
+  "core.float_add", "core.float_subtract", "core.float_multiply", "core.float_divide",
+  "core.float_mod",
 }
 
 class Rng:
@@ -93,6 +113,9 @@ interesting-floats ::= [
   0.0, -0.0, 0.5, 1.0, -1.5, 3.14159, 1e10, 1e300, -1e300, 1e-300, 5e-324,
   float.MAX-FINITE, float.MIN-POSITIVE, float.INFINITY, -float.INFINITY,
   float.NAN, 9.2233720368547758e18, -9.2233720368547758e18, 4503599627370497.0,
+  // NaNs with payloads: quiet, negative quiet, signaling.
+  float.from-bits 0x7ff8_0000_0000_0001, float.from-bits 0xfff8_0000_0000_0002,
+  float.from-bits 0x7ff0_0000_0000_0003,
 ]
 
 big-string ::= "x" * 70_000
@@ -118,6 +141,10 @@ make-pool rng/Rng -> List:
     (ByteArray 100: it)[10..20], "abc".to-byte-array,
     #[0x7b, 0x7d], ByteArray 1, ByteArray 33: 0xff, #[0x22, 0x61, 0x22][1..],
     (ByteArray 50: it)[5..40][3..20],
+    // UTF-8 (valid, overlong, surrogate, above U+10FFFF, cut) and UTF-16.
+    "ünïcödé €𝄞".to-byte-array, #[0xc0, 0x80], #[0xed, 0xa0, 0x80],
+    #[0xf4, 0x90, 0x80, 0x80], #[0xe2, 0x82], #[0x41, 0xf0, 0x9f, 0x98, 0x80, 0x42],
+    #[0x41, 0x00, 0x00, 0xd8, 0x00, 0xdc], #[0x00, 0xdc, 0x41], #[0xff, 0xdb, 0xff, 0xdf],
   ]
   pool.add-all [
     [], [1, 2, 3], ["a", "b"], List 100: it, ["ab", "cd"[0..1], "é"],
@@ -148,7 +175,9 @@ random-argument rng/Rng pool/List -> any:
 Argument types for typed calls (half of the calls), so that the success
   paths are exercised too: i int, n small int (an index or length), L large
   int, f float, s string (or slice), B byte array (or slice), b string or
-  byte array, a array, S array of strings, l list, x anything.
+  byte array, a array, S array of strings, l list, x anything, r rune,
+  R radix, d string of digits, separators and signs, w CRC width, T CRC
+  table.
 */
 SIGNATURES ::= {
   "core.string_length": "s", "core.string_at": "sn", "core.string_raw_at": "sn",
@@ -195,7 +224,36 @@ SIGNATURES ::= {
   "core.put_uint_big_endian": "xBnni", "core.put_uint_little_endian": "xBnni",
   "core.put_float_64_little_endian": "xBnf", "core.put_float_32_little_endian": "xBnf",
   "core.int_vector_equals": "ii", "core.string_from_rune": "r",
+  "core.word_size": "", "core.int64_to_string": "iR", "core.uint64_to_string": "i",
+  "core.printf_style_int64_to_string": "iR", "core.smi_to_string_base_10": "i",
+  "core.int_parse": "dnni", "core.crc": "iwbnnT",
+  "core.byte_array_is_valid_string_content": "Bnn",
+  "core.byte_array_convert_to_string": "Bnn", "core.string_to_utf_16": "b",
+  "core.utf_16_to_string": "B",
 }
+
+RADIXES ::= [2, 8, 10, 16, 36, 37, 1, 0, -1, 0x1_0000_0002, "16"]
+CRC-WIDTHS ::= [0, 8, 16, 32, 64, 7, 65, 33]
+CRC-TABLES ::= [
+  ByteArray 256: it * 13, List 256: it * 0x1_0000_0101, #[1, 2], [1, 2], null,
+  List 256: (it == 7 ? "x" : it),
+]
+
+// The blob argument and the range after it (from, to) of the primitives
+// whose typed calls mostly get a range inside the blob.
+RANGED ::= {
+  "core.int_parse": 0, "core.crc": 2, "core.byte_array_is_valid_string_content": 0,
+  "core.byte_array_convert_to_string": 0,
+}
+
+/// Replaces the range after the blob at $blob-index by one inside the blob (3 of 4 calls).
+fix-range rng/Rng arguments/List blob-index/int -> none:
+  blob := arguments[blob-index]
+  if (rng.next 4) == 0 or not (blob is string or blob is ByteArray): return
+  size := blob is string ? (blob as string).size : (blob as ByteArray).size
+  from := rng.next size + 1
+  arguments[blob-index + 1] = from
+  arguments[blob-index + 2] = from + (rng.next (min 20 (size - from)) + 1)
 
 large-ints ::= [
   0x4000_0000_0000_0000, 0x7fff_ffff_ffff_ffff, int.MIN, int.MIN + 1,
@@ -216,6 +274,17 @@ typed-argument rng/Rng pool/List type/int -> any:
     if c == 1: return (rng.next 200) - 100
     return rng.next - (rng.next)
   if type == 'L': return large-ints[rng.next large-ints.size]
+  if type == 'R':
+    if (rng.next 2) == 0: return RADIXES[rng.next RADIXES.size]
+    return (rng.next 40) - 2
+  if type == 'w': return CRC-WIDTHS[rng.next CRC-WIDTHS.size]
+  if type == 'T': return CRC-TABLES[rng.next CRC-TABLES.size]
+  if type == 'd':
+    if (rng.next 4) == 0: return random-argument rng pool
+    chars := "0123456789012345678901234567890123456789_-a "
+    s := ""
+    (rng.next 21).repeat: s += chars[rng.next chars.size..][..1]
+    return (rng.next 2) == 0 ? s : s.to-byte-array
   if type == 'f':
     if (rng.next 2) == 0: return interesting-floats[rng.next interesting-floats.size]
     return ((rng.next 2000) - 1000) / 7.0
@@ -253,14 +322,28 @@ describe value/any --depth/int=0 -> string:
     return "A$(a.size)[$((List n: a[it]).map: describe it --depth=depth + 1)]"
   return "o$(object-class-id value)"
 
+all-nan values/List -> bool:
+  return values.every: it is float and (it as float).is-nan
+
+/// The bytes of $line outside 0x20-0x7e (and the backslash) as \xNN.
+escape line/string -> string:
+  result := ""
+  line.size.repeat:
+    c := line.at --raw it
+    result += (0x20 <= c <= 0x7e and c != '\\') ? (string.from-rune c) : "\\x$(%02x c)"
+  return result
+
 object-class-id o -> int:
   #primitive.core.object-class-id
 
-main args:
+main all-args:
+  ignore-two-nan-payloads := all-args.contains "--ignore-two-nan-payloads"
+  args := all-args.filter: it != "--ignore-two-nan-payloads"
   seed := args.size > 0 ? int.parse args[0] : 1
   iterations := args.size > 1 ? int.parse args[1] : 100_000
   trace-from := args.size > 2 ? int.parse args[2] : -1
   trace-to := args.size > 3 ? int.parse args[3] : int.MAX
+  stride := args.size > 4 ? int.parse args[4] : 0
   ported := []
   PRIMITIVE-COUNT.repeat: if PORTED.contains PRIMITIVE-NAMES[it]: ported.add it
   if ported.size != PORTED.size: throw "primitives.toit lacks some ported primitives"
@@ -278,16 +361,23 @@ main args:
     arguments := List arity: typed
         ? typed-argument rng pool (signature.at --raw it)
         : random-argument rng pool
+    if typed and RANGED.contains name: fix-range rng arguments RANGED[name]
     if name == "core.array_new" or name == "core.byte_array_new":
       arguments.map --in-place: | arg | (arg is int and arg > MAX-SIZE) ? arg % MAX-SIZE : arg
     result := null
     exception := catch:
       result = call-primitive index arguments
+    if ignore-two-nan-payloads and FLOAT-ARITHMETIC.contains name and (all-nan [result])
+        and (all-nan arguments):
+      result = float.NAN
     line := "$name $(exception ? "!$(describe exception)" : describe result) $(arguments.map: describe it)"
-    if 0 <= trace-from <= iteration < trace-to:
-      print "$iteration: $line"
+    in-trace := 0 <= trace-from <= iteration < trace-to
+    if in-trace and stride == 0:
+      print "$iteration: $(escape line)"
     line.size.repeat:
       checksum = (checksum ^ (line.at --raw it)) * 0x100_0000_01b3
+    if in-trace and stride > 0 and (iteration + 1 - trace-from) % stride == 0:
+      print "trace $iteration $checksum"
     if (iteration + 1) % 10_000 == 0:
       print "checksum $(iteration + 1) $checksum"
     if result != null and (rng.next 4) == 0:
