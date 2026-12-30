@@ -159,6 +159,7 @@ device_esp32 mailbox-quota-step-notify
 device_esp32 mailbox-quota-step-remove
 device_esp32 mailbox-removal
 device_esp32 mailbox-sender-budget
+device_esp32 mailbox-sender-budget-again
 device_esp32 process-blob-allocation
 device_esp32 process-send-body
 device_esp32 scheduler-delivery

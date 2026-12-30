@@ -1231,6 +1231,7 @@ mailbox-room/LP64 job
 mailbox-sender-budget-again-kept-share/ILP32 mutant
 mailbox-sender-budget-again-kept-share/LP64 mutant
 mailbox-sender-budget-again/ILP32 job
+mailbox-sender-budget-again/ILP32-esp32 job
 mailbox-sender-budget-again/LP64 job
 mailbox-sender-budget-leak/ILP32 mutant
 mailbox-sender-budget-leak/ILP32-abi mutant
