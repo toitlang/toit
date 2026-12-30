@@ -43,6 +43,16 @@ set(TOOL_TESTS
 set(SLOW_TOOL_TESTS
   "tests/sandbox/verify-reject-test.toit|300"
 )
+# Other tests that need more than the 40 s of the others, with their cap.
+# try-finally-resource-test: an attempt at every depth and word offset
+# around the stack overflow and at every depth with the heap at its quota.
+# On the 32-bit host build with 32 kB pages and the default collector it
+# took 33.8 s in the gate on 4b3d3b7fb and timed out at 40 s in the gate
+# on 1b2cb5a36 (10.7-16.7 s with the proved collectors there, 4.0 s with
+# 4 kB pages).
+set(SLOW_TESTS
+  "tests/sandbox/try-finally-resource-test.toit|120"
+)
 # The devices' 4 kB pages (TOIT_HOST_SMALL_PAGES, the 32-bit host build):
 # a task's stack is at most one page, about 140 frames of a simple
 # recursion (about 1,300 with 32 kB pages on 32 bits, 650 on 64 bits), as on
@@ -83,7 +93,15 @@ foreach(file ${SANDBOX_TESTS})
       COMMAND $<TARGET_FILE:toit.run> ${file}
       WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
       )
-    set_tests_properties(${file} PROPERTIES TIMEOUT 40 ENVIRONMENT "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
+    set(timeout 40)
+    foreach(entry ${SLOW_TESTS})
+      string(REPLACE "|" ";" fields "${entry}")
+      list(GET fields 0 slow_file)
+      if("${slow_file}" STREQUAL "${file}")
+        list(GET fields 1 timeout)
+      endif()
+    endforeach()
+    set_tests_properties(${file} PROPERTIES TIMEOUT ${timeout} ENVIRONMENT "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
   endif()
 endforeach()
 
