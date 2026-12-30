@@ -18,7 +18,9 @@ class Certificate:
       x509-close this.res_
 
   // Get the Common Name (CN) of the certificate.
-  common-name -> string:
+  // Returns null if the certificate doesn't have a common name.
+  // Throws if the common name isn't valid UTF-8.
+  common-name -> string?:
     return x509-get-common-name_ res_
 
 x509-init_:

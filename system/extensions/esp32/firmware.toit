@@ -49,6 +49,9 @@ class FirmwareServiceProvider extends EmbeddedFirmwareServiceProviderBase:
     return "partition:$ota-current-partition-name_"
 
   firmware-writer-open client/int from/int to/int -> FirmwareWriter:
+    // While the validation is pending, the other partition holds the last good
+    // firmware. If we overwrite it, then the device can't go back to it anymore.
+    if is-validation-pending: throw "FIRMWARE_NOT_VALIDATED"
     writer := FirmwareWriter_ this client from to
     current-writer_ = writer
     return writer
