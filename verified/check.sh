@@ -138,8 +138,8 @@ done
 
 # The sections, in the order they run. Those after TEST_SECTIONS need
 # --tests, `cxx-slow` needs --slow.
-BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit heap-writers contracts trusted-quotes layout-table prim-arity no-python stale-names counter-access size-writers epoch)
-TEST_SECTIONS=(ieee audit-test heap-writers-self-test trusted-quotes-self-test core-store-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test stale-names-self-test counter-access-self-test size-writers-self-test contract-sweep-self-test mc-verdict-self-test reached-undefined-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-mc-callee cxx-mc-rows cxx-slow spec-tests vmverify
+BASE_SECTIONS=(pinned-tools verus verus32 verus-cargo verus-gc rlimit-margin audit heap-writers contracts trusted-quotes layout-table prim-arity no-python stale-names recoverable-marks counter-access size-writers epoch)
+TEST_SECTIONS=(ieee audit-test heap-writers-self-test trusted-quotes-self-test core-store-test rlimit-margin-self-test proof-stress-self-test verus-pin-self-test cadical-pin-self-test pinned-tools-self-test prim-arity-self-test no-python-self-test stale-names-self-test recoverable-marks-self-test counter-access-self-test size-writers-self-test contract-sweep-self-test mc-verdict-self-test reached-undefined-self-test spawner-self-test pool-self-test hot-flash-self-test firmware-config-self-test ctest-accept-self-test epoch-self-test layout-check layout-device cxx cxx-device cxx-mc-callee cxx-mc-rows cxx-slow spec-tests vmverify
                nopanic ec618-nopanic ec618-codegen xtensa-codegen
                sandbox-ctests sandbox32 sandbox-4k sandbox-off
                redteam3-heap redteam3-asm
@@ -932,6 +932,25 @@ sec_stale_names_self_test() {
   section "Stale-name check self-test (verified/tools/stale_name_check.sh --self-test)"
   if ! "$VERIFIED/tools/stale_name_check.sh" --self-test; then
     fail "stale-name check self-test"
+  fi
+}
+
+# The primitives the system process runs for others mark a failed allocation
+# as recoverable first (verified/tools/recoverable_marks_check.sh,
+# recoverable-marks.txt; docs/sandbox-policy.md, the table of requests).
+# Awk over src/; no build. Its self-test (a late mark, a missing one, a
+# commented one, an unlisted one) runs with --tests.
+sec_recoverable_marks() {
+  section "Recoverable marks of the system process's requests (verified/tools/recoverable_marks_check.sh)"
+  if ! "$VERIFIED/tools/recoverable_marks_check.sh" "$REPO"; then
+    fail "a listed primitive does not mark a failed allocation as recoverable first, or an unlisted mark (see above)"
+  fi
+}
+
+sec_recoverable_marks_self_test() {
+  section "Recoverable-marks check self-test (verified/tools/recoverable_marks_check.sh --self-test)"
+  if ! "$VERIFIED/tools/recoverable_marks_check.sh" --self-test; then
+    fail "recoverable-marks check self-test"
   fi
 }
 

@@ -28,6 +28,7 @@
 #     firmware-config-self-test,
 #     ieee, no-python, no-python-self-test,
 #     stale-names, stale-names-self-test,
+#     recoverable-marks, recoverable-marks-self-test,
 #     heap-writers, heap-writers-self-test,
 #     trusted-quotes, trusted-quotes-self-test,
 #     core-store-test,
@@ -187,6 +188,8 @@ declare -A DEPS=(
   [no-python]=""
   # Shell, git and awk over the in-force texts (stale_name_check.sh); no build.
   [stale-names]=""
+  # Awk over src/ (recoverable_marks_check.sh); no build.
+  [recoverable-marks]=""
   # Shell and awk over the core's sources and TRUSTED.md; no build.
   [heap-writers]=""
   [trusted-quotes]=""
@@ -197,6 +200,7 @@ declare -A DEPS=(
   [audit-test]="host-sdk"
   [no-python-self-test]=""
   [stale-names-self-test]=""
+  [recoverable-marks-self-test]=""
   [heap-writers-self-test]=""
   [trusted-quotes-self-test]=""
   # The core's store frame executed (cargo, in a directory of its own).

@@ -1,0 +1,32 @@
+# The primitives that the system process runs for others and that mark a
+# failed allocation as recoverable first (docs/sandbox-policy.md, the table
+# of requests; verified/tools/recoverable_marks_check.sh). FILE:PRIMITIVE,
+# FILE relative to src/. The list of d9e5fe01b and 04d8f7e39 (branch
+# mc/ml-shared-tables, reviewed in review-memory-next; integration round 5,
+# c7b6cb9d8).
+primitive_programs_registry.cc:spawn
+resources/image.cc:writer_create
+resources/image.cc:writer_commit
+primitive_flash_registry.cc:get_header_page
+primitive_flash_registry.cc:get_all_pages
+primitive_flash_registry.cc:reserve_hole
+primitive_flash_registry.cc:allocate
+primitive_flash_registry.cc:grant_access
+primitive_flash_registry.cc:partition_find
+primitive_flash_registry.cc:region_open
+primitive_flash_registry.cc:region_is_erased
+resources/primitive_kv_flash_esp32.cc:init
+resources/primitive_kv_flash_esp32.cc:read_bytes
+resources/primitive_kv_flash_esp32.cc:write_bytes
+resources/primitive_kv_flash_esp32.cc:delete
+resources/wifi_esp32.cc:init
+resources/wifi_esp32.cc:connect
+resources/wifi_esp32.cc:establish
+resources/wifi_esp32.cc:setup_ip
+resources/wifi_esp32.cc:get_ip
+resources/wifi_esp32.cc:init_scan
+resources/wifi_esp32.cc:start_scan
+resources/wifi_esp32.cc:read_scan
+resources/wifi_esp32.cc:set_hostname
+resources/wifi_esp32.cc:ap_info
+resources/wifi_esp32.cc:disconnect_reason
