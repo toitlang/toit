@@ -1148,7 +1148,10 @@ sec_cxx_mc_callee() {
   fi
   TOIT="$TOIT_BIN" "$VERIFIED/cxx/annotated/mc-callee-check.sh" --self-test > "$LOGS/cxx-mc-callee.log" 2>&1
   if [ $? -ne 0 ]; then
-    grep -E '^(FAIL|self-test FAIL)' "$LOGS/cxx-mc-callee.log" | cut -c1-400 | awk 'NR <= 40'
+    # (With the compiler's first lines of an input that does not compile; the
+    # FAIL lines are sorted by name, so a count of all of them.)
+    grep -E '^(FAIL|self-test FAIL|      clang: )' "$LOGS/cxx-mc-callee.log" | cut -c1-400 | awk 'NR <= 40'
+    echo "($(grep -cE '^(FAIL|self-test FAIL)' "$LOGS/cxx-mc-callee.log") FAIL lines in all: $LOGS/cxx-mc-callee.log)"
     fail "a model-checker job reaches a function without a body that is not listed, or an input does not compile (or the check's self-test failed)"
   else
     grep -E '^ok' "$LOGS/cxx-mc-callee.log"

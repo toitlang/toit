@@ -114,7 +114,7 @@ units() {
 }
 
 # names NAME COMMAND OUT: OUT gets "KIND NAME HARNESS ENTRY" lines, or
-# "error ENTRY".
+# "error ENTRY" (Clang's output of both attempts kept in OUT.err).
 names() {
   local name="$1" cmdline="$2" out="$3" w words=() args=() input="" harness lang=c++ std=-std=c++11 target=x86_64-linux-gnu pre ok=0
   [[ "$name" == */ILP32* ]] && target=i686-linux-gnu
@@ -132,20 +132,21 @@ names() {
   [[ "$input" == *.i ]] && { lang=cpp-output; std=-std=gnu11; }
   # (As mc-pitfall-check.sh: stdlib.h first for a harness that renames malloc
   # or free by a macro. CBMC takes its own functions undeclared.)
+  : > "$out.err"
   for pre in "" stdlib.h; do
     local includes=(-include "$WORK/esbmc_intrinsics.h")
     [ -n "$pre" ] && includes=(-include "$pre" "${includes[@]}")
     [ "$lang" = cpp-output ] && includes=()
+    echo "--- $CLANG${pre:+ -include $pre} $input" >> "$out.err"
     if (cd "$ANNOTATED_DIR" && "$CLANG" -x "$lang" "$std" --target="$target" -O0 -S -emit-llvm -Xclang -disable-llvm-passes -w \
           -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=int-conversion \
-          -fno-exceptions -fno-threadsafe-statics "${includes[@]}" "${args[@]}" "$input" -o "$out.ll") 2> "$out.err" &&
-        awk -f "$WORK/undefined.awk" "$out.ll" > "$out.raw"; then
-      ok=1
-      break
+          -fno-exceptions -fno-threadsafe-statics "${includes[@]}" "${args[@]}" "$input" -o "$out.ll") 2>> "$out.err"; then
+      awk -f "$WORK/undefined.awk" "$out.ll" > "$out.raw" && { ok=1; break; }
+      echo "undefined.awk: exit status $? (3: the unit defines no main)" >> "$out.err"
     fi
   done
   rm -f "$out.ll"
-  [ $ok = 1 ] || { echo "error $name" > "$out"; return 0; }
+  [ $ok = 1 ] || { echo "error $name $out.err" > "$out"; return 0; }
   # The demangled name without parameters, blanks as "_".
   local path="$input"
   [[ "$input" == /* ]] || path="$ANNOTATED_DIR/$input"
@@ -187,7 +188,24 @@ check() {
   n=$(find "$d" -name '*.txt' | wc -l)
   [ "$n" = "$(wc -l < "$d/units.tsv")" ] || { echo "FAIL  mc-callee: $n results for $(wc -l < "$d/units.tsv") inputs"; status=1; }
   find "$d" -name '*.txt' -exec cat {} + | sort > "$out"
-  awk '$1 == "error" { print "FAIL  mc-callee: the input of " $2 " does not compile"; bad = 1 } END { exit bad }' "$out" || status=1
+  # An input that does not compile: Clang's output stays in its .err file, the
+  # first lines of the first ten in the log.
+  local errors
+  errors=$(awk '$1 == "error"' "$out" | wc -l)
+  if [ "$errors" -gt 0 ]; then
+    status=1
+    echo "FAIL  mc-callee: $errors of $(wc -l < "$d/units.tsv") inputs do not compile (Clang's output: $d/*.txt.err; of the first 10 below)"
+    awk '$1 == "error" { print $2, $3 }' "$out" | {
+      shown=0
+      while read -r name err; do
+        echo "FAIL  mc-callee: the input of $name does not compile"
+        [ $shown -lt 10 ] || continue
+        shown=$((shown + 1))
+        echo "      clang: ($err)"
+        grep -v -m4 '^--- ' "$err" | cut -c1-300 | sed 's/^/      clang: /'
+      done
+    }
+  fi
   if [ $PRINT = 1 ]; then awk '$1 != "error" { print $1, $2, $3 }' "$out" | sort -u; return $status; fi
   # mc-no-body.txt: NAME HARNESS[,HARNESS...] KIND REASON; a "*" at the end of
   # a name, or as the harness, matches everything.
