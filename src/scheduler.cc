@@ -204,8 +204,6 @@ Scheduler::ExitState Scheduler::launch_program(Locker& locker, Process* process)
   while (ProcessGroup* group = groups_.remove_first()) {
     while (Process* process = group->processes().remove_first()) {
       Unlocker unlock(locker);
-      // TODO(kasper): We should let any ExternalSystemMessageHandler know that
-      // their process has been deleted.
       delete process;
     }
     delete group;
@@ -347,20 +345,23 @@ int Scheduler::spawn(Program* program, ProcessGroup* process_group, int priority
   SystemMessage* termination = new_process_message(SystemMessage::TERMINATED, process_group->id());
   if (!termination) return INVALID_PROCESS_ID;
 
+  // Allocate both messages before creating the process: the process takes over
+  // the termination message and the arguments, and registers itself with the group.
+  SystemMessage* spawned = new_process_message(SystemMessage::SPAWNED, process_group->id());
+  if (!spawned) {
+    delete termination;
+    return INVALID_PROCESS_ID;
+  }
+
   // Takes over the initial_memory.
   Process* process = _new Process(program, process_group, termination, method, initial_memory);
   if (!process) {
+    delete spawned;
     delete termination;
     return INVALID_PROCESS_ID;
   }
   process->set_spawn_arguments(arguments->take_buffer());  // Neuters the encoder.
 
-  SystemMessage* spawned = new_process_message(SystemMessage::SPAWNED, process_group->id());
-  if (!spawned) {
-    delete termination;
-    delete process;
-    return INVALID_PROCESS_ID;
-  }
   int pid = process->id();
   spawned->set_pid(pid);
   // Send the SPAWNED message before returning from the call to spawn. This is necessary
@@ -453,6 +454,14 @@ bool Scheduler::is_running(const Program* program) {
   return false;
 }
 
+void Scheduler::kill(int process_id) {
+  Locker locker(mutex_);
+  Process* process = find_process(locker, process_id);
+  if (process == null) return;
+  process->signal(Process::KILL);
+  process_ready(locker, process);
+}
+
 bool Scheduler::kill(const Program* program) {
   Locker locker(mutex_);
   for (ProcessGroup* group : groups_) {
@@ -537,11 +546,7 @@ void Scheduler::gc(Process* process, bool malloc_failed, bool try_hard) {
     { Locker locker(mutex_);
       for (ProcessGroup* group : groups_) {
         for (Process* target : group->processes()) {
-          if (target->program() == null) continue;  // External process.
-          if (target->state() != Process::RUNNING && !target->idle_since_gc()) {
-            if (target->state() != Process::SUSPENDED_AWAITING_GC) {
-              gc_suspend_process(locker, target);
-            }
+          if (claim_gc_target(locker, target, doing_cross_process_gc)) {
             targets.append(target);
           }
         }
@@ -843,7 +848,8 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
 
     case Interpreter::Result::YIELDED:
       wait_for_any_gc_to_complete(locker, process, Process::IDLE);
-      if (process->has_messages()) {
+      // An external process may have been killed while we waited.
+      if (process->has_messages() || process->signals() != 0) {
         process_ready(locker, process);
       }
       break;
@@ -881,7 +887,11 @@ void Scheduler::run_process(Locker& locker, Process* process, SchedulerThread* s
       // Send the termination message after having deleted the process. This ensures
       // that the message for the boot process will not be assumed to be handled by
       // the boot process that is going away.
-      if (send_system_message(locker, message) != MESSAGE_OK) {
+      if (!interpreted && boot_process_ == null) {
+        // Without a boot process the message would end the execution. An
+        // external process can end before the boot process has started.
+        delete message;
+      } else if (send_system_message(locker, message) != MESSAGE_OK) {
 #ifdef TOIT_EMBEDDED
         printf("[message: cannot send termination message for pid %d]\n", id);
 #endif
@@ -941,6 +951,19 @@ void Scheduler::update_priority(Locker& locker, Process* process, uint8 priority
     process->set_state(Process::IDLE);
     process_ready(locker, process);
   }
+}
+
+bool Scheduler::claim_gc_target(Locker& locker, Process* target, bool doing_cross_process_gc) {
+  if (target->program() == null) return false;  // External process.
+  if (target->idle_since_gc()) return false;
+  // Only one thread at a time does a cross-process GC, and the waiting processes
+  // stay suspended until it is done. Any other thread must leave them alone.
+  if (target->state() == Process::SUSPENDED_AWAITING_GC) return doing_cross_process_gc;
+  // A running process can't be collected, and a suspended one already belongs
+  // to a GC on another thread.
+  if (target->state() != Process::IDLE && target->state() != Process::SCHEDULED) return false;
+  gc_suspend_process(locker, target);
+  return true;
 }
 
 void Scheduler::gc_suspend_process(Locker& locker, Process* process) {

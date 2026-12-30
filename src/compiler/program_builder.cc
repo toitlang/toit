@@ -146,9 +146,19 @@ int ProgramBuilder::create_method(word selector_offset,
   int method_id;
   auto method = Method::invalid();
   allocate_method(bytecodes.length(), max_height, &method_id, &method);
-  (*method_selector_offsets_)[method_id] = selector_offset;
+  (*method_selector_offsets_)[method_id] = {
+    .offset = selector_offset,
+    .holder_start_id = 0,
+    .holder_end_id = 0,
+  };
   method._initialize_method(selector_offset, is_field_accessor, arity, bytecodes, max_height);
   return method_id;
+}
+
+void ProgramBuilder::set_method_holder_range(int method_id, int start_id, int end_id) {
+  auto& selector = method_selector_offsets_->at(method_id);
+  selector.holder_start_id = start_id;
+  selector.holder_end_id = end_id;
 }
 
 int ProgramBuilder::create_lambda(int captured_count, int arity, List<uint8> bytecodes, int max_height) {

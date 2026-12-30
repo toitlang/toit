@@ -6,6 +6,7 @@ import expect show *
 
 import core
 import crypto
+import monitor
 import crypto show *
 import crypto.adler32 show *
 import crypto.aes show *
@@ -63,6 +64,7 @@ main:
   md5-test
   hmac-test
   random-test
+  concurrent-crypto-test
 
 hex-test -> none:
   expect-equals "" (hex.encode #[])
@@ -278,6 +280,11 @@ chacha-test:
   decrypted := (ChaCha20Poly1305.decryptor KEY IV).decrypt EXPECTED-CIPHERTEXT --authenticated-data=AAD --verification-tag=EXPECTED-TAG
   expect-equals (EXPECTED-CIPHERTEXT + EXPECTED-TAG) encrypted
   expect-equals EXPECTED-PLAINTEXT.to-byte-array decrypted
+
+  // The key always has 32 bytes.
+  [0, 16, 24, 31, 33].do: | size/int |
+    expect-throw "INVALID_ARGUMENT": ChaCha20Poly1305.encryptor (ByteArray size) IV
+    expect-throw "INVALID_ARGUMENT": ChaCha20Poly1305.decryptor (ByteArray size) IV
 
 sip-test:
   key := ByteArray 16: it
@@ -549,6 +556,48 @@ random-test:
   expect-not-equals b96-a b96-b
   expect-not-equals (ByteArray 32) b96-a[64..96]
 
+concurrent-crypto-test:
+  key := ByteArray 32: it + 1
+  iv := ByteArray 12: it + 0x10
+  payload := ByteArray 128: (it * 7) & 0xff
+  expected-sha := sha256 payload
+  expected-hmac := hmac-sha256 --key=key payload
+
+  workers := 4
+  remaining := workers
+  done := monitor.Latch
+  workers.repeat: | worker |
+    task::
+      try:
+        prev := ByteArray 96
+        8.repeat: | iter |
+          buf := crypto.random --size=96
+          expect-not-equals prev buf
+          prev = buf
+
+          expect-equals expected-sha (sha256 payload)
+          expect-equals expected-hmac (hmac-sha256 --key=key payload)
+
+          aad := #[(worker & 0xff), (iter & 0xff)]
+          encrypted := (ChaCha20Poly1305.encryptor key iv).encrypt payload --authenticated-data=aad
+          decrypted := (ChaCha20Poly1305.decryptor key iv).decrypt encrypted[..payload.size] --authenticated-data=aad --verification-tag=encrypted[payload.size..]
+          expect-equals payload decrypted
+          yield
+      finally:
+        remaining--
+        if remaining == 0: done.set true
+  done.get
+
+  // Verify >64 KB single-shot and incremental SHA-256 work without hitting
+  // allocator caps or extra PSA shadow copies.
+  large := ByteArray 131_072: it & 0xff
+  single := sha256 large
+  expect-equals 32 single.size
+  hasher := Sha256
+  hasher.add large[..65_536]
+  hasher.add large[65_536..]
+  expect-equals single hasher.get
+
 aead-security-test:
   key := ByteArray 16: it
   iv := ByteArray 12: it + 1
@@ -649,6 +698,14 @@ aead-security-test:
   ct2 := ec.Ecies.encrypt "secret payload" kp.public-key
   expect-not-equals ct1 ct2
   expect-equals "secret payload".to-byte-array (kp.decrypt-ecies ct1)
+
+  // 6. Curve25519 (x25519) key generation uses 255-bit PSA keys and supports ECDH.
+  x1 := ec.EcKeyPair.generate --curve="x25519"
+  x2 := ec.EcKeyPair.generate --curve="x25519"
+  s1 := x1.compute-shared-secret x2.public-key
+  s2 := x2.compute-shared-secret x1.public-key
+  expect-equals 32 s1.size
+  expect-equals s1 s2
 
 SIP-VECTOR-8 ::= [
     #[0x31, 0x0e, 0x0e, 0xdd, 0x47, 0xdb, 0x6f, 0x72,],

@@ -121,10 +121,13 @@ Process::~Process() {
     remove_first_message();
   }
 
-  Locker locker(OS::tls_mutex());
-  while (auto certificate = root_certificates_.remove_first()) {
-    delete certificate;
+  { Locker locker(OS::tls_mutex());
+    while (auto certificate = root_certificates_.remove_first()) {
+      delete certificate;
+    }
   }
+
+  if (runner_ != null) runner_->on_process_deleted();
 }
 
 void Process::set_main_arguments(uint8* arguments) {
@@ -350,7 +353,9 @@ void Process::_ensure_random_seeded() {
     FATAL("hardware entropy source unavailable");
   }
 #else
-  EntropyMixer::instance()->get_entropy(seed, sizeof(seed));
+  if (!EntropyMixer::instance()->get_entropy(seed, sizeof(seed))) {
+    FATAL("failed to get entropy");
+  }
 #endif
   random_seed(seed, sizeof(seed));
   random_seeded_ = true;
