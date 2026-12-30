@@ -556,6 +556,8 @@ class SocketResourceProxy_ extends ServiceResourceProxy with io.CloseableInMixin
     // TODO(florian): Implement this.
 
 class UdpSocketResourceProxy_ extends SocketResourceProxy_ implements udp.Socket udp.MulticastSocket:
+  static MAX-WRITE-SIZE_ ::= 2048
+
   constructor client/NetworkServiceClientBase handle/int:
     super client handle
 
@@ -571,6 +573,17 @@ class UdpSocketResourceProxy_ extends SocketResourceProxy_ implements udp.Socket
   connect address/net.SocketAddress -> none:
     client ::= client_ as NetworkServiceClientBase
     client.udp-connect handle_ address.ip.to-byte-array address.port
+
+  /**
+  Sends the $data as one datagram, just like $write.
+
+  Throws if there are more than $MAX-WRITE-SIZE_ bytes. The super method would only
+    send a part of them, and callers would send the rest as another datagram.
+  Use $send for bigger datagrams.
+  */
+  try-write_ data/io.Data from/int to/int -> int:
+    if to - from > MAX-WRITE-SIZE_: throw "DATAGRAM_TOO_LARGE"
+    return super data from to
 
   broadcast -> bool:
     client ::= client_ as NetworkServiceClientBase
