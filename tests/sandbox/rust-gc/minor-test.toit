@@ -13,10 +13,7 @@ Tests the proved minor collection (CMake TOIT_SANDBOX_RUST_GC_GEN,
 Run in verify mode (TOIT_SANDBOX_GC_VERIFY=1): before each minor collection
   the VM checks that every old object holding a young reference has a dirty
   card (a store that missed the write barrier stops the VM), after it every
-  reference of the heap. Arguments: none (the store paths), "buffer" (run
-  with a tiny root buffer, TOIT_SANDBOX_GC_GEN_ROOM: a minor collection
-  whose remembered slots do not fit falls back to a full one, nothing lost),
-  "stress" (minor and full collections alternating with mutations of old
+  reference of the heap. Arguments: none (the store paths), "stress" (minor and full collections alternating with mutations of old
   objects), "tail-skip" (run with TOIT_SANDBOX_GC_GEN_TAIL_SKIP=1: a full
   collection owed after an old page's tail was reopened at the heap's limit
   is skipped; no minor collection may run before a full collection that
@@ -125,8 +122,6 @@ main args:
     // The policy may turn a minor collection into a full one (a minor that
     // freed little); most of the collections above must still be minor.
     expect minors > 10
-  else if mode == "buffer":
-    test-buffer-full
   else if mode == "stress":
     test-stress
   else if mode == "tail-skip":
@@ -271,28 +266,6 @@ test-finalizers -> none:
   full-gc
   sleep --ms=100
   expect (ran.contains "held")
-
-test-buffer-full -> none:
-  // TOIT_SANDBOX_GC_GEN_ROOM is tiny: more remembered young references than
-  // the root buffer holds make the minor collection fall back to a full
-  // one (MINOR_FULL); nothing may be lost.
-  array := Array_ 2000
-  full-gc
-  3.repeat: | round |
-    // One young object in every slot: 2000 remembered slots, no allocation
-    // (and so no collection) while they are stored.
-    young := young-string "buf$round" round
-    array.size.repeat: array[it] = young
-    expect-not collect-young
-    array.size.repeat: expect-equals (young-string "buf$round" round) array[it]
-  // Few remembered references fit: minor collections again.
-  small := Array_ 4
-  full-gc
-  4.repeat: | round |
-    small.size.repeat: small[it] = young-string "few$round" it
-    collect-young
-    small.size.repeat: expect-equals (young-string "few$round" it) small[it]
-  expect minors > 0
 
 test-stress -> none:
   // Old structures mutated with young values between minor collections and

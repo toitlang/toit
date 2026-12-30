@@ -2605,7 +2605,7 @@ fn t31_scavenge_minor_object_granular_and_freeruns() {
             nodes.as_mut_ptr(), 1, 2,
             &mut ob, &mut ou, &mut oc, &mut cur_no,
             &orig_snap, &mut runs, &mut nruns, &mut tail_pg,
-            &mut src,
+            &mut src, usize::MAX, 0,
             Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
             Tracked::assume_new(), Tracked::assume_new(), Tracked::assume_new(),
         );

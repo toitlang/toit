@@ -18,14 +18,23 @@
 //!   0-page working reservation (`TOIT_SANDBOX_RUST_GC`).
 //! - `toit_gc_collect_sweep`: O(1) `FreeListRegion` non-compacting full collection
 //!   (`freelist::collect_sw_fl`), populating reusable `FreeRun`s (`feature = "sweep"`).
-//! - `toit_gc_collect_minor`: object-granular Cheney minor scavenger
-//!   (`scav_run::scavenge_minor`), directly scanning dirty `rtiled` old cards,
-//!   promoting young survivors into swept `FreeRun`s, open old tails, and
-//!   pre-reserved spare pages (`SlicePageSource`), with native generational
-//!   finalizers (`fin::fate_gen`) and 100% young reclamation (`feature = "minor"`).
+//! - `toit_gc_collect_minor`: object-granular Cheney minor collection
+//!   (`scav_run::scavenge_minor`, `feature = "minor"`): a capacity pre-check
+//!   before the first write (refused: nothing changed, proved), then the dirty
+//!   old cards scanned in place, young survivors copied into the free runs
+//!   that pass `load_runs`'s checks, open old tails and pre-reserved spare
+//!   pages (`SlicePageSource`), finalizer verdicts by `scav_fin_pass` (old
+//!   keys KEEP, promoted keys KEEP, the others by kind), every young page
+//!   left empty. Proved: memory safety, no panic, the refusal's "no change",
+//!   cards cleared on success; not proved: that the result is a collection
+//!   (`entry_scav_ok`'s placeholders `scav_heap_model` give the shape of what
+//!   such a proof needs; they are not yet tied to the heap).
 //!
-//! Only two trusted derivation points exist in the entire crate (`derive` and
-//! `derive_scavenge`), with ZERO `unsafe` blocks.
+//! The crate's trusted items are those of verified/TRUSTED.toml (checked by
+//! `verified/gc/check.sh audit`): the two derivation points `derive` and
+//! `derive_scavenge` (`external_body`, with their `assume_new` ghost state),
+//! the three C entries (plain Rust outside `verus!`, for `no_mangle`) and one
+//! layout fact (`size_of`). No `unsafe`.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -64,6 +73,12 @@ pub const MAX_SPARES: usize = 64;
 /// Result of a minor collection that cannot proceed (capacity bound or out of
 /// pre-reserved old space): the caller runs a full collection.
 pub const MINOR_RESULT_FULL: usize = usize::MAX;
+
+/// Result of a minor collection that found an entry assumption violated after
+/// its first write (`scav_run::ScavOutcome::Abort`): the heap is partly
+/// scavenged, and the caller must stop (the glue: FATAL), never run a full
+/// collection on it.
+pub const MINOR_RESULT_ABORT: usize = usize::MAX - 1;
 
 /// What the full-GC derivation gives: the contexts built from the C++'s
 /// arguments and the ghost state of the collection.
@@ -341,6 +356,10 @@ pub struct DerivedScavenge {
 /// - Old-generation pages `0..no` (`op_init`, `old_cards_shape`, `otab`/`oused`/`cdtab` perms for `0..ocap`)
 /// - Reusable `FreeRun` I/O buffer (`runs_io`, `nruns_io`, `tail_pg_io`)
 /// - Pre-reserved spare old pages `0..nspares` (`sp_bases`, `sp_cards`, `sp_ops`, `sp_cps`)
+/// - (S6) the placeholders `scav_heap_wf`, `scav_cards_complete`, `scav_runs_dead`
+///   and `scav_roots_complete` over one heap model (`scav_heap_model`): the
+///   shape of the functional proof's assumptions, not yet tied to the pages
+///   (see their section)
 pub open spec fn entry_scav_ok(
     ds: DerivedScavenge, cbase: *mut u8,
     rptr: *mut usize, rlen: usize,
@@ -385,28 +404,424 @@ pub open spec fn entry_scav_ok(
     // (S5) Pre-reserved spare old pages `0..nspares`.
     &&& ds.sp_b_g@.len() == nspares &&& ds.sp_c_g@.len() == nspares
     &&& sp_bases@.addr + nspares * W <= usize::MAX &&& sp_cards@.addr + nspares * W <= usize::MAX
-    &&& (forall|i: int| 0 <= i < nspares ==>
-            #[trigger] wperm_ok(ds.sp_b_p@, i, sp_bases, i) && ds.sp_b_p@[i].is_init() && ds.sp_b_p@[i].value() == ds.sp_b_g@[i]
-            && wperm_ok(ds.sp_c_p@, i, sp_cards, i) && ds.sp_c_p@[i].is_init() && ds.sp_c_p@[i].value() == ds.sp_c_g@[i]
-            && ds.sp_b_g@[i] % W == 0
-            && ds.sp_b_g@[i] + c.pw * W < usize::MAX
-            && ds.sp_c_g@[i] + c.pw / CARD_WORDS <= usize::MAX
-            && ds.sp_ops@.contains_key(i) && ds.sp_cps@.contains_key(i)
-            && (forall|k: int| 0 <= k < c.pw ==>
-                    #[trigger] ds.sp_ops@[i].contains_key(k)
-                    && ds.sp_ops@[i][k].ptr() == at(c.base.with_addr(ds.sp_b_g@[i]), k))
-            && (forall|q: int| 0 <= q < (c.pw / CARD_WORDS) as int ==>
-                    #[trigger] ds.sp_cps@[i].contains_key(q)
-                    && ds.sp_cps@[i][q].ptr() == ptr_mut_from_data::<u8>(PtrData::<u8> {
-                        addr: (ds.sp_c_g@[i] + q) as usize,
-                        provenance: cbase@.provenance,
-                        metadata: (),
-                    })))
+    &&& spares_ok(c, cbase, nspares as int, ds.sp_b_p@, ds.sp_c_p@, sp_bases, sp_cards, ds.sp_b_g@, ds.sp_c_g@,
+                  ds.sp_ops@, ds.sp_cps@)
+    // (S6) Assumed, not checked: the heap is well formed, the remembered set
+    // and the roots are complete, the free runs are dead (see below).
+    &&& scav_heap_model(c, ds.op@, ds.cp@, ds.ob_g@, ds.ou_g@, ds.rp@, rptr, rlen, ds.np@, nn,
+                        runs_in(ds.runs_p@, runs_cap, ds.nruns_p@))
+}
+
+// ---------------------------------------------------------------------------
+// PLACEHOLDERS for the minor collection's entry assumptions (review of
+// 2026-12-29, D2 to D5; review of gc/scavenger-fixes, point 4). They give the
+// SHAPE of what the scavenger's functional proof (stages S1 to S6 of the
+// review's plan) will need of the handed-over heap, over one heap model
+// (`scav_heap_model`, part of `entry_scav_ok`, so `derive_scavenge` hands it
+// over). They are NOT yet statements about the real heap: no clause ties the
+// model `h` to the old pages' words or addresses, or to the young pages, and
+// no proof uses them. `lemma_scav_placeholder_constrains_no_words_or_cards`
+// proves that they hold for any old-page words and any card bytes. What they
+// constrain in real memory today is only this:
+// - every handed-over run (`runs_in`, before `load_runs` filters) lies on a
+//   page `< no`, is at least `MIN_REUSE_WORDS` long and below its page's top,
+//   is a 3-word `FreeListRegion` of its length (word 2 = 0), and the runs are
+//   pairwise disjoint;
+// - root and node words that point into young pages point at distinct
+//   positions with room below the sentinel;
+// - the class table has a class that can serve as the null object.
+// Before they mean what their names say, three changes are needed (the
+// first step of stage S1, on its own branch and review): tie `h` to the
+// pages (`gscan::old_ok`, `gscan::owords_ok`, the young pages' words); make
+// the card exemption the object at `ol` location `(run_p, run_o)` (the
+// running stack; none when `run_p >= no`) instead of "some old object";
+// state `scav_runs_dead` over `load_runs`' output instead of the raw runs.
+// Then the satisfiability witness has to be redone: the lemma below fails
+// once the predicate is tied, by design.
+
+/// The runs handed over: words `3 * k .. 3 * k + 3` of `runs_io` for the
+/// first `min(*nruns_io, runs_cap)` runs, as `(page, off, len)`.
+pub open spec fn runs_in(runs_p: Map<int, PointsTo<usize>>, runs_cap: usize, nruns_p: Map<int, PointsTo<usize>>) -> Seq<FreeRun> {
+    let n = if (nruns_p[0].value() as int) <= runs_cap as int { nruns_p[0].value() as int } else { runs_cap as int };
+    Seq::new(n as nat, |k: int| FreeRun {
+        page: runs_p[3 * k].value(), off: runs_p[3 * k + 1].value(), len: runs_p[3 * k + 2].value(),
+    })
+}
+
+/// PLACEHOLDER (for D2: a well-formed heap). The shape: a minor collection's
+/// heap model (`gen::mheap_ok`) whose old objects `ol` tile the old pages
+/// over their used words together with fillers and `FreeListRegion`s
+/// (`freelist::rtiled`). Untied: `rtiled` reads the page words only at
+/// fillers and regions, and `h`'s objects, addresses and words are chosen
+/// freely, so any page can be tiled. The real assumption (decodable pages,
+/// disjoint young objects, references to object starts) is what makes
+/// `ScavOutcome::Abort` unreachable; that is argued, not proved (stage S2).
+pub open spec fn scav_heap_wf(c: Ctx, oc: crate::gscan::OCtx, h: H, ol: Map<int, (int, int)>,
+                              op: Map<(int, int), PointsTo<usize>>) -> bool {
+    &&& crate::gen::mheap_ok(c, h)
+    &&& rtiled(c, oc, h, ol, op)
+    &&& forall|j: int| #[trigger] ol.contains_key(j) ==> crate::gen::old_obj(h, j)
+}
+
+/// PLACEHOLDER (for D5: the remembered set). The shape: in the model, every
+/// old object with a reference to a young object has a non-zero card byte at
+/// the card of its header word, one object excepted. Untied, it says nothing
+/// about the real card bytes: the model's objects need not have the real
+/// words (an old object holding a young reference on a clean card satisfies
+/// it), and the exception is "some old object" (the null object qualifies),
+/// not the running stack. The real invariant is established by the write
+/// barrier (`GcMetadata::insert_into_remembered_set`; the verified core's
+/// marked stores) and the collections' card clearing; verify mode checks it
+/// on the real heap before every minor collection (hosts). Violated, a young
+/// object reachable only through a clean card is not promoted and the old
+/// slot dangles (no abort).
+pub open spec fn scav_cards_complete(h: H, ol: Map<int, (int, int)>, cp: Map<(int, int), PointsTo<u8>>) -> bool {
+    exists|x: int| #![trigger crate::gen::old_obj(h, x)] crate::gen::old_obj(h, x) && crate::gen::rs_ok(h, |j: int| j == x || (ol.contains_key(j)
+        && cp[(ol[j].0, ol[j].1 / (CARD_WORDS as int))].value() != 0u8))
+}
+
+/// PLACEHOLDER (for D4: dead runs). The shape, in the sweep proof's
+/// vocabulary: the runs are `freelist::runs_free` (no model object overlaps
+/// them, pairwise disjoint) and `runs_regions` (each a `FreeListRegion` of
+/// its length in the real words). Only `runs_regions` reads real memory; it
+/// ranges over the raw handed-over runs, not over `load_runs`' output.
+/// Backing of the real assumption, link by link: (1) a sweep records only
+/// dead gaps (`sweepst::lemma_sw_fl_old`: proved); (2) the remap in
+/// `rust_gen_after_full` (C++; it keeps a run only in order and with its
+/// header words intact); (3) nothing writes into a run before the minor
+/// collection uses it (C++; `SandboxRustCollector::collect_minor` checks the
+/// current allocation top against the recorded tops); (4) runs one minor
+/// collection passes to the next stay free (not proved). `load_runs` proves of
+/// the runs it loads: the bounds, the three region words as read, pairwise
+/// disjointness; nothing checks that a run's interior is dead. Violated, a promoted object overwrites a live
+/// one.
+pub open spec fn scav_runs_dead(oc: crate::gscan::OCtx, h: H, ol: Map<int, (int, int)>,
+                                op: Map<(int, int), PointsTo<usize>>, runs: Seq<FreeRun>) -> bool {
+    &&& runs_free(oc, h, ol, runs)
+    &&& runs_regions(op, runs)
+}
+
+/// PLACEHOLDER (for D3: complete roots). The shape: the roots
+/// `rptr[0..rlen]` and the finalizer nodes `0..nn` are values and nodes of
+/// the model (`roots_in`, `fin::node_in`). Untied, it says only that root and
+/// node words into young pages point at distinct positions below the
+/// sentinel (a word that is not a young pointer can be `Raw`); it does not
+/// say that the model holds every reachable object. The real assumption
+/// (with the remembered set) makes an unpromoted young key unreachable, so
+/// that `FREE` frees memory no one uses; a VM node's key being a byte array
+/// or string is checked (abort otherwise).
+pub open spec fn scav_roots_complete(c: Ctx, h: H, rp: Map<int, PointsTo<usize>>, rptr: *mut usize, rlen: usize,
+                                     np: Map<int, PointsTo<usize>>, nn: usize) -> bool {
+    exists|rv: Seq<AVal>, nodes: Seq<Node>| #![trigger roots_in(c, h, rp, rptr, rv), nodes.len()]
+        rv.len() == rlen && nodes.len() == nn && roots_in(c, h, rp, rptr, rv)
+        && forall|i: int| 0 <= i < nn ==> #[trigger] node_in(np, h, nodes[i], i)
+}
+
+/// The one heap model the four placeholders share (old-page tables `ob`,
+/// `ou`). Untied to the pages: see the section comment above.
+pub open spec fn scav_heap_model(c: Ctx, op: Map<(int, int), PointsTo<usize>>, cp: Map<(int, int), PointsTo<u8>>,
+                                 ob: Seq<usize>, ou: Seq<usize>, rp: Map<int, PointsTo<usize>>, rptr: *mut usize,
+                                 rlen: usize, np: Map<int, PointsTo<usize>>, nn: usize, runs: Seq<FreeRun>) -> bool {
+    exists|oc: crate::gscan::OCtx, h: H, ol: Map<int, (int, int)>| #![trigger rtiled(c, oc, h, ol, op)]
+        oc.no as int == ob.len() && oc.oss@ == ob && oc.ous@ == ou
+        && scav_heap_wf(c, oc, h, ol, op)
+        && scav_cards_complete(h, ol, cp)
+        && scav_runs_dead(oc, h, ol, op, runs)
+        && scav_roots_complete(c, h, rp, rptr, rlen, np, nn)
+}
+
+/// THE PLACEHOLDER IS SATISFIABLE BY ANY HEAP: for ANY old-page words `op`
+/// and ANY card bytes `cp` (so also for a heap whose only old object holds a
+/// young reference on a clean card), one old page with 3 used words, no
+/// roots, no nodes and no runs satisfy `scav_heap_model`. So it is not
+/// vacuous, and it constrains nothing about the old pages' words or the
+/// cards. (The witness of the review of gc/scavenger-fixes, point 4.) Once
+/// `scav_heap_model` is tied to the pages (stage S1) this lemma fails: replace
+/// it then by a witness for the tied predicate.
+pub proof fn lemma_scav_placeholder_constrains_no_words_or_cards(
+    c: Ctx, op: Map<(int, int), PointsTo<usize>>, cp: Map<(int, int), PointsTo<u8>>,
+    s0: usize, rp: Map<int, PointsTo<usize>>, rptr: *mut usize, np: Map<int, PointsTo<usize>>,
+    otab: *mut usize, cbase: *mut u8, hn: usize, ha: usize, a1: usize)
+    requires
+        c.nullid@ == 0, c.null % 4 == 1, !in_from(c, c.null),
+        a1 % 4 == 1, a1 != c.null, !in_from(c, a1),
+        // The null object: an oddball of a class with at least one word.
+        htag(hn) == ODDBALL_TAG, hn % 2 == 0, (hcid(hn) as int) < c.ncls, c.cbs@.len() == c.ncls,
+        isize_bits(c.cbs@[hcid(hn) as int]) >= 1,
+        // An array header.
+        htag(ha) == ARRAY_TAG, ha % 2 == 0, (hcid(ha) as int) < c.ncls,
+        rptr@.addr <= usize::MAX,
+    ensures
+        scav_heap_model(c, op, cp, seq![s0], seq![3usize], rp, rptr, 0, np, 0, Seq::<FreeRun>::empty()),
+{
+    let sn = isize_bits(c.cbs@[hcid(hn) as int]);
+    let nobj = AObj { words: Seq::new(sn as nat, |k: int| AVal::Raw(if k == 0 { hn } else { 0usize })),
+                      cbits: c.cbs@[hcid(hn) as int], sw: c.sw as int };
+    let arr = AObj { words: seq![AVal::Raw(ha), AVal::Raw(1usize), AVal::Ref(0)],
+                     cbits: c.cbs@[hcid(ha) as int], sw: c.sw as int };
+    let h = H { objs: seq![nobj, arr], addr: seq![c.null, a1], loc: Map::empty() };
+    let ol: Map<int, (int, int)> = Map::empty().insert(1int, (0int, 0int));
+    let oc = crate::gscan::OCtx { otab: otab, oused: otab, cdtab: otab, no: 1, cbase: cbase,
+                                  oss: Ghost(seq![s0]), ous: Ghost(seq![3usize]), cds: Ghost(seq![0usize]) };
+    assert(lay(nobj).size == sn);
+    assert(obj_ok(nobj));
+    assert(lay(arr).size == 3);
+    assert(obj_ok(arr));
+    assert(crate::gen::mheap_ok(c, h)) by {
+        assert(forall|j: int| !from(h, j));
+        assert forall|j: int| 0 <= j < 2 implies #[trigger] slots_ok(c, h, j) by {
+            if j == 1 { assert(slot_ok(c, 2, arr.words[2])); }
+        }
+        assert forall|j: int| 0 <= j < 2 implies #[trigger] obj_ok(obj(h, j)) by {}
+        assert forall|j: int| 0 <= j < 2 implies #[trigger] cls_ok(c, obj(h, j)) by {}
+    }
+    assert(crate::gscan::oend(oc, 0) == 3);
+    assert(size(h, 1) == 3);
+    assert(rtiled_from(oc, h, ol, op, 0, 3));
+    assert(crate::gscan::oobj_at(ol, 0, 0)) by { assert(ol.contains_key(1) && crate::gscan::opg(ol, 1) == 0 && crate::gscan::ooff(ol, 1) == 0); }
+    assert(rtiled_from(oc, h, ol, op, 0, 0)) by {
+        assert(ol.contains_key(1) && crate::gscan::opg(ol, 1) == 0 && crate::gscan::ooff(ol, 1) == 0
+            && 1 <= size(h, 1) && 0 + size(h, 1) <= crate::gscan::oend(oc, 0)
+            && rtiled_from(oc, h, ol, op, 0, 0 + size(h, 1)));
+    }
+    assert(rtiled(c, oc, h, ol, op));
+    assert(scav_heap_wf(c, oc, h, ol, op)) by {
+        assert forall|j: int| #[trigger] ol.contains_key(j) implies crate::gen::old_obj(h, j) by {}
+    }
+    assert(crate::gen::old_obj(h, 0));
+    assert(crate::gen::rs_ok(h, |j: int| j == 0 || (ol.contains_key(j)
+        && cp[(ol[j].0, ol[j].1 / (CARD_WORDS as int))].value() != 0u8))) by {
+        assert(forall|v: AVal| !#[trigger] crate::gen::yref(h, v));
+    }
+    assert(scav_cards_complete(h, ol, cp));
+    assert(scav_runs_dead(oc, h, ol, op, Seq::<FreeRun>::empty()));
+    let rv = Seq::<AVal>::empty();
+    let nodes = Seq::<Node>::empty();
+    assert(roots_in(c, h, rp, rptr, rv));
+    assert(nodes.len() == 0);
+    assert(scav_roots_complete(c, h, rp, rptr, 0, np, 0));
+    assert(oc.no as int == seq![s0].len() && oc.oss@ == seq![s0] && oc.ous@ == seq![3usize]);
+}
+
+/// The spare pages handed over (`entry_scav_ok`, S5): per spare `i`, its
+/// base and card addresses read from `sp_bases`/`sp_cards`, aligned, in
+/// range, with permissions for every word of the page and every card byte.
+pub open spec fn spares_ok(c: Ctx, cbase: *mut u8, nspares: int,
+                          sp_b_p: Map<int, PointsTo<usize>>, sp_c_p: Map<int, PointsTo<usize>>,
+                          sp_bases: *mut usize, sp_cards: *mut usize, bg: Seq<usize>, cg: Seq<usize>,
+                          sp_ops: Map<int, Map<int, PointsTo<usize>>>, sp_cps: Map<int, Map<int, PointsTo<u8>>>) -> bool {
+    forall|i: int| 0 <= i < nspares ==>
+        #[trigger] wperm_ok(sp_b_p, i, sp_bases, i) && sp_b_p[i].is_init() && sp_b_p[i].value() == bg[i]
+        && wperm_ok(sp_c_p, i, sp_cards, i) && sp_c_p[i].is_init() && sp_c_p[i].value() == cg[i]
+        && bg[i] % W == 0
+        && bg[i] + c.pw * W < usize::MAX
+        && cg[i] + c.pw / CARD_WORDS <= usize::MAX
+        && sp_ops.contains_key(i) && sp_cps.contains_key(i)
+        && (forall|k: int| 0 <= k < c.pw ==>
+                #[trigger] sp_ops[i].contains_key(k)
+                && sp_ops[i][k].ptr() == at(c.base.with_addr(bg[i]), k))
+        && (forall|q: int| 0 <= q < (c.pw / CARD_WORDS) as int ==>
+                #[trigger] sp_cps[i].contains_key(q)
+                && sp_cps[i][q].ptr() == ptr_mut_from_data::<u8>(PtrData::<u8> {
+                    addr: (cg[i] + q) as usize,
+                    provenance: cbase@.provenance,
+                    metadata: (),
+                }))
+}
+
+/// The spare pages handed over make a `SlicePageSource` with its invariant
+/// (taken out of `collect_minor`, whose long body made this step depend on
+/// solver luck: review of the sweep proof, F5). The spare clause is
+/// `entry_scav_ok`'s, word for word.
+proof fn lemma_slice_src_inv(src: SlicePageSource, c: Ctx, cbase: *mut u8, nspares: int,
+                             bg: Seq<usize>, cg: Seq<usize>,
+                             sp_b_p: Map<int, PointsTo<usize>>, sp_c_p: Map<int, PointsTo<usize>>,
+                             sp_bases: *mut usize, sp_cards: *mut usize,
+                             sp_ops: Map<int, Map<int, PointsTo<usize>>>, sp_cps: Map<int, Map<int, PointsTo<u8>>>)
+    requires
+        c.pw >= 4, c.pw % CARD_WORDS == 0, c.pw * W < usize::MAX,
+        src.bases@.len() == nspares, src.cards@.len() == nspares, src.taken == 0,
+        src.ops@ == sp_ops, src.cps@ == sp_cps,
+        bg.len() == nspares, cg.len() == nspares,
+        forall|k: int| 0 <= k < nspares ==> #[trigger] src.bases[k] == bg[k],
+        forall|k: int| 0 <= k < nspares ==> #[trigger] src.cards[k] == cg[k],
+        spares_ok(c, cbase, nspares, sp_b_p, sp_c_p, sp_bases, sp_cards, bg, cg, sp_ops, sp_cps),
+    ensures
+        src.src_inv(c.base, cbase, c.pw as int),
+{
+    assert forall|k: int| 0 <= k < nspares implies
+        (#[trigger] src.bases[k]) % W == 0
+        && src.bases[k] + c.pw * W < usize::MAX
+        && src.cards[k] + (c.pw as int) / (CARD_WORDS as int) <= usize::MAX
+        && src.ops@.contains_key(k) && src.cps@.contains_key(k) by {
+        assert(wperm_ok(sp_b_p, k, sp_bases, k));
+        assert(src.bases[k] == bg[k] && src.cards[k] == cg[k]);
+    }
+    assert forall|k: int, w: int| 0 <= k < nspares && 0 <= w < c.pw implies
+        #[trigger] src.ops@[k].contains_key(w)
+        && src.ops@[k][w].ptr() == at(c.base.with_addr(src.bases[k]), w) by {
+        assert(wperm_ok(sp_b_p, k, sp_bases, k));
+        assert(src.bases[k] == bg[k]);
+        assert(sp_ops[k].contains_key(w));
+    }
+    assert forall|k: int, q: int| 0 <= k < nspares && 0 <= q < (c.pw as int) / (CARD_WORDS as int) implies
+        #[trigger] src.cps@[k].contains_key(q)
+        && src.cps@[k][q].ptr() == ptr_mut_from_data::<u8>(PtrData::<u8> {
+            addr: (src.cards[k] + q) as usize,
+            provenance: cbase@.provenance,
+            metadata: (),
+        }) by {
+        assert(wperm_ok(sp_b_p, k, sp_bases, k));
+        assert(src.cards[k] == cg[k]);
+        assert(sp_cps[k].contains_key(q));
+    }
+}
+
+/// The old-space tables' permissions (one word per page, `0..ocap`); opaque
+/// so that `collect_minor`'s long body carries it as one fact.
+#[verifier::opaque]
+pub open spec fn old_tabs_ok(otab_p: Map<int, PointsTo<usize>>, oused_p: Map<int, PointsTo<usize>>,
+                             cdtab_p: Map<int, PointsTo<usize>>, otab: *mut usize, oused: *mut usize,
+                             cdtab: *mut usize, ocap: int) -> bool {
+    forall|k: int| 0 <= k < ocap ==> #[trigger] wperm_ok(otab_p, k, otab, k)
+        && wperm_ok(oused_p, k, oused, k) && wperm_ok(cdtab_p, k, cdtab, k)
+}
+
+/// Loads the FreeRuns `runs_io[0..load_n]` that pass the checks the entry
+/// can afford (D4 of the review of 2026-12-29), before the scavenge's first
+/// write: on an old page `< no`, at least `MIN_REUSE_WORDS` long, below the
+/// page's top, a `FreeListRegion` of exactly its length (words
+/// `[free_region_word, len * W, 0]`), and disjoint from every run loaded
+/// before. The others are dropped (their space stays a free region; it is
+/// not reused). All of this is proved (the ensures). That the loaded runs
+/// hold no live object is not checked (the placeholder `scav_runs_dead`
+/// names its shape).
+pub fn load_runs(base: *mut usize, pw: usize, ob: &[usize; MAX_OLD_PAGES], ou: &[usize; MAX_OLD_PAGES], no: usize,
+             runs_io: *mut usize, runs_cap: usize, load_n: usize,
+             runs_buf: &mut [FreeRun; MAX_FREE_RUNS],
+             Tracked(op): Tracked<&Map<(int, int), PointsTo<usize>>>,
+             Tracked(runs_p): Tracked<&Map<int, PointsTo<usize>>>) -> (nruns: usize)
+    requires
+        no <= MAX_OLD_PAGES,
+        op_init(base, ob@, no as int, pw as int, *op),
+        forall|i: int| 0 <= i < no ==> #[trigger] ou[i] <= pw - 1,
+        load_n <= runs_cap, runs_cap <= MAX_FREE_RUNS,
+        runs_cap > 0 ==> runs_io@.addr + 3 * runs_cap * W <= usize::MAX
+            && forall|k: int| 0 <= k < 3 * runs_cap ==> #[trigger] wperm_ok(*runs_p, k, runs_io, k) && runs_p[k].is_init(),
+    ensures
+        runs_ok(final(runs_buf)@, nruns as int, ou@, no as int),
+        // Each loaded run is a FreeListRegion of its length, as read
+        // (`[free_region_word, len * W, 0]`), and the loaded runs are pairwise
+        // disjoint (review of gc/scavenger-fixes, 3(a)).
+        runs_regions(*op, final(runs_buf)@.subrange(0, nruns as int)),
+        forall|i: int, k: int| 0 <= i < nruns && 0 <= k < nruns && i != k ==>
+            runs_disjoint(#[trigger] final(runs_buf)[i], #[trigger] final(runs_buf)[k]),
+{
+    proof { lemma_w(); }
+    let mut nruns: usize = 0;
+    let mut ri: usize = 0;
+    while ri < load_n
+        invariant
+            ri <= load_n, load_n <= runs_cap, runs_cap <= MAX_FREE_RUNS,
+            nruns <= ri, no <= MAX_OLD_PAGES,
+            op_init(base, ob@, no as int, pw as int, *op),
+            forall|i: int| 0 <= i < no ==> #[trigger] ou[i] <= pw - 1,
+            runs_cap > 0 ==> runs_io@.addr + 3 * runs_cap * W <= usize::MAX
+                && forall|k: int| 0 <= k < 3 * runs_cap ==> #[trigger] wperm_ok(*runs_p, k, runs_io, k) && runs_p[k].is_init(),
+            runs_ok(runs_buf@, nruns as int, ou@, no as int),
+            runs_regions(*op, runs_buf@.subrange(0, nruns as int)),
+            forall|i: int, k: int| 0 <= i < nruns && 0 <= k < nruns && i != k ==>
+                runs_disjoint(#[trigger] runs_buf[i], #[trigger] runs_buf[k]),
+        decreases load_n - ri,
+    {
+        let idx = 3 * ri;
+        proof {
+            assert((idx + 2) * W < 3 * runs_cap * W) by (nonlinear_arith)
+                requires idx == 3 * ri, ri < runs_cap, W > 0;
+            assert(wperm_ok(*runs_p, idx as int, runs_io, idx as int));
+            assert(wperm_ok(*runs_p, (idx + 1) as int, runs_io, (idx + 1) as int));
+            assert(wperm_ok(*runs_p, (idx + 2) as int, runs_io, (idx + 2) as int));
+        }
+        let rp_i = rd(runs_io, idx, Ghost(idx as int), Tracked(runs_p));
+        let ro_i = rd(runs_io, idx + 1, Ghost((idx + 1) as int), Tracked(runs_p));
+        let rl_i = rd(runs_io, idx + 2, Ghost((idx + 2) as int), Tracked(runs_p));
+        if rp_i < no && nruns < MAX_FREE_RUNS && rl_i >= MIN_REUSE_WORDS && ro_i <= ou[rp_i] && rl_i <= ou[rp_i] - ro_i {
+            // The run starts with a FreeListRegion header of its length.
+            let page = base.with_addr(ob[rp_i]);
+            proof {
+                assert(ro_i + 1 < pw);
+                assert(ro_i * W <= pw * W) by (nonlinear_arith) requires ro_i <= pw, W > 0;
+                assert((ro_i + 1) * W <= pw * W) by (nonlinear_arith) requires ro_i + 1 <= pw, W > 0;
+                assert(wperm_ok(*op, (rp_i as int, ro_i as int), page, ro_i as int));
+                assert(wperm_ok(*op, (rp_i as int, ro_i + 1), page, ro_i + 1));
+                assert((ro_i + 2) * W <= pw * W) by (nonlinear_arith) requires ro_i + 2 <= pw, W > 0;
+                assert(wperm_ok(*op, (rp_i as int, ro_i + 2), page, ro_i + 2));
+                assert(rl_i * W <= pw * W) by (nonlinear_arith) requires rl_i <= pw, W > 0;
+            }
+            let h0 = rd(page, ro_i, Ghost((rp_i as int, ro_i as int)), Tracked(op));
+            let h1 = rd(page, ro_i + 1, Ghost((rp_i as int, ro_i + 1)), Tracked(op));
+            let h2 = rd(page, ro_i + 2, Ghost((rp_i as int, ro_i + 2)), Tracked(op));
+            let frw: usize = usize::MAX - 45;
+            let mut ok = h0 == frw && h1 == rl_i * W && h2 == 0;
+            let ghost nr = FreeRun { page: rp_i, off: ro_i, len: rl_i };
+            // Disjoint from the runs loaded so far.
+            let mut j: usize = 0;
+            while j < nruns && ok
+                invariant
+                    j <= nruns, nruns < MAX_FREE_RUNS, no <= MAX_OLD_PAGES,
+                    rp_i < no, ro_i <= ou[rp_i as int], rl_i <= ou[rp_i as int] - ro_i,
+                    runs_ok(runs_buf@, nruns as int, ou@, no as int),
+                    forall|i: int| 0 <= i < no ==> #[trigger] ou[i] <= pw - 1,
+                    ok ==> forall|jj: int| 0 <= jj < j ==> runs_disjoint(#[trigger] runs_buf[jj], nr),
+                    runs_regions(*op, runs_buf@.subrange(0, nruns as int)),
+                    forall|i: int, k: int| 0 <= i < nruns && 0 <= k < nruns && i != k ==>
+                        runs_disjoint(#[trigger] runs_buf[i], #[trigger] runs_buf[k]),
+                    ok ==> h0 == frw && h1 == rl_i * W && h2 == 0,
+                    nr == (FreeRun { page: rp_i, off: ro_i, len: rl_i }),
+                decreases nruns - j,
+            {
+                let r = runs_buf[j];
+                if r.page == rp_i && ro_i < r.off + r.len && r.off < ro_i + rl_i {
+                    ok = false;
+                }
+                proof {
+                    assert(r == runs_buf[j as int]);
+                    if ok { assert(runs_disjoint(runs_buf[j as int], nr)); }
+                }
+                j = j + 1;
+            }
+            if ok {
+                let ghost rb0 = runs_buf@;
+                proof {
+                    assert(free_region(*op, rp_i as int, ro_i as int, rl_i as int));
+                }
+                runs_buf[nruns] = FreeRun { page: rp_i, off: ro_i, len: rl_i };
+                proof {
+                    assert(runs_buf@.subrange(0, nruns + 1) =~= rb0.subrange(0, nruns as int).push(nr));
+                    assert forall|i: int, k: int| 0 <= i < nruns + 1 && 0 <= k < nruns + 1 && i != k implies
+                        runs_disjoint(#[trigger] runs_buf[i], #[trigger] runs_buf[k]) by {
+                        if i < nruns && k < nruns { assert(runs_buf[i] == rb0[i] && runs_buf[k] == rb0[k]); }
+                        else if i < nruns { assert(runs_disjoint(rb0[i], nr)); }
+                        else { assert(runs_disjoint(rb0[k], nr)); }
+                    }
+                }
+                nruns = nruns + 1;
+            }
+        }
+        ri = ri + 1;
+    }
+    nruns
 }
 
 /// TRUSTED (derivation point 2 of 2): hands over a generational heap split
-/// into young pages (`ftab[0..nf]`), old pages (`otab[0..no]`, `rtiled`),
-/// swept `FreeRun`s, and pre-reserved spare old pages (`sp_bases[0..nspares]`).
+/// into young pages (`ftab[0..nf]`), old pages (`otab[0..no]`), the free-run
+/// table (`runs_io`), and pre-reserved spare old pages (`sp_bases[0..nspares]`),
+/// as `entry_scav_ok` states: permissions and layout of every page, table,
+/// root and node word, and the four placeholders of `scav_heap_model`, which
+/// are not yet tied to the pages' words and constrain the real heap only as
+/// their section lists (the handed-over runs are disjoint FreeListRegions
+/// below their pages' tops; root and node words into young pages point at
+/// distinct positions below the sentinel).
 #[verifier::external_body]
 fn derive_scavenge(
     base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize, null: usize,
@@ -458,8 +873,16 @@ fn derive_scavenge(
 ///   to `otab`/`oused`/`cdtab` (`new_no - no` spares consumed from `sp_bases`),
 ///   updated `runs_io`/`nruns_io`/`tail_pg_io`, all old cards cleared, and ALL
 ///   `nf` young pages empty and immediately reclaimable.
-/// - `MINOR_RESULT_FULL`: capacity bound exceeded or out of pre-reserved spares.
+/// - `MINOR_RESULT_FULL`: a table bound exceeded, or the capacity pre-check
+///   refused (`ScavOutcome::Refused`): nothing was written (the old tables, the
+///   runs and the tail cursor are written back only on `Done`).
+/// - `MINOR_RESULT_ABORT`: an entry assumption was violated after the first
+///   write (`ScavOutcome::Abort`); the caller must stop.
 /// - `0`: `ftab` failed `check_ftab` (nothing written).
+///
+/// The statements about the heap are proved for `collect_minor_derived`, on
+/// the permissions `derive_scavenge` hands over: this C-facing function has no
+/// permissions in its signature, so its own ensures can speak only of `r`.
 pub fn collect_minor(
     base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize, null: usize,
     map_cid: usize, list_cid: usize, tomb_cid: usize, large_cid: usize,
@@ -469,7 +892,7 @@ pub fn collect_minor(
     runs_io: *mut usize, runs_cap: usize, nruns_io: *mut usize, tail_pg_io: *mut usize,
     sp_bases: *mut usize, sp_cards: *mut usize, nspares: usize,
 ) -> (r: usize)
-    ensures r == 0 || r == MINOR_RESULT_FULL || (1 <= r && r - 1 <= ocap),
+    ensures r == 0 || r == MINOR_RESULT_FULL || r == MINOR_RESULT_ABORT || (1 <= r && r - 1 <= ocap),
 {
     if nf == 0 || ocap > MAX_OLD_PAGES || nspares > MAX_SPARES || no > ocap || nspares > ocap - no || runs_cap > MAX_FREE_RUNS {
         return MINOR_RESULT_FULL;
@@ -477,6 +900,118 @@ pub fn collect_minor(
     let ds = derive_scavenge(base, ftab, nf, pw, ctab, ncls, sw, null, map_cid, list_cid, tomb_cid, large_cid,
                              rptr, rlen, nptr, ncb, nn, otab, oused, cdtab, ocap, no, cbase,
                              runs_io, runs_cap, nruns_io, tail_pg_io, sp_bases, sp_cards, nspares);
+    let (r, Ghost(_fin)) = collect_minor_derived(ds, pw, rptr, rlen, nptr, ncb, nn, otab, oused, cdtab, ocap, no, cbase,
+                                                 run_p, run_o, runs_io, runs_cap, nruns_io, tail_pg_io,
+                                                 sp_bases, sp_cards, nspares);
+    r
+}
+
+/// The permissions a minor collection leaves (`collect_minor_derived`): the
+/// young and old page words, the card bytes, the roots, the finalizer nodes,
+/// the old tables, the run table, the run count and the tail cursor.
+pub struct MinorFinal {
+    pub fp: Map<(int, int), PointsTo<usize>>,
+    pub op: Map<(int, int), PointsTo<usize>>,
+    pub cp: Map<(int, int), PointsTo<u8>>,
+    pub rp: Map<int, PointsTo<usize>>,
+    pub np: Map<int, PointsTo<usize>>,
+    pub otab_p: Map<int, PointsTo<usize>>,
+    pub oused_p: Map<int, PointsTo<usize>>,
+    pub cdtab_p: Map<int, PointsTo<usize>>,
+    pub runs_p: Map<int, PointsTo<usize>>,
+    pub nruns_p: Map<int, PointsTo<usize>>,
+    pub tail_p: Map<int, PointsTo<usize>>,
+}
+
+/// Nothing the minor collection can write was changed: every young- and
+/// old-page word, card byte, root, node word, old-table entry, run-table
+/// word, the run count and the tail cursor are as `derive_scavenge` handed
+/// them over.
+pub open spec fn minor_unchanged(ds: DerivedScavenge, f: MinorFinal) -> bool {
+    &&& f.fp == ds.fp@ && f.op == ds.op@ && f.cp == ds.cp@ && f.rp == ds.rp@ && f.np == ds.np@
+    &&& f.otab_p == ds.otab_p@ && f.oused_p == ds.oused_p@ && f.cdtab_p == ds.cdtab_p@
+    &&& f.runs_p == ds.runs_p@ && f.nruns_p == ds.nruns_p@ && f.tail_p == ds.tail_p@
+}
+
+/// The first `n` values of a table.
+pub open spec fn tab_vals(t: Map<int, PointsTo<usize>>, n: int) -> Seq<usize> {
+    Seq::new(n as nat, |i: int| t[i].value())
+}
+
+/// A completed minor collection with `n` old pages: the old tables were
+/// written (entries `0..n`, at least the `no` handed over), they describe
+/// the pages and card bytes the permissions cover, every old page's used
+/// words are below its last word, every card byte of every old page is 0,
+/// and the run count written is at most the run table's capacity.
+pub open spec fn minor_done(ds: DerivedScavenge, f: MinorFinal, n: int, cbase: *mut u8, runs_cap: usize) -> bool {
+    &&& ds.ob_g@.len() <= n
+    &&& forall|i: int| 0 <= i < n ==> (#[trigger] f.otab_p[i]).is_init() && f.oused_p[i].is_init()
+            && f.cdtab_p[i].is_init() && f.oused_p[i].value() <= ds.c.pw - 1
+    &&& op_init(ds.c.base, tab_vals(f.otab_p, n), n, ds.c.pw as int, f.op)
+    &&& old_cards_shape(cbase, tab_vals(f.cdtab_p, n), n, ds.c.pw as int, f.cp)
+    &&& forall|p: int, q: int| 0 <= p < n && 0 <= q < (ds.c.pw / CARD_WORDS) as int ==>
+            #[trigger] f.cp[(p, q)].value() == 0u8
+    &&& f.nruns_p[0].is_init() && f.nruns_p[0].value() <= runs_cap
+}
+
+/// `op_init` and `old_cards_shape` read the tables only at `0..n`.
+proof fn lemma_tabs_ext(base: *mut usize, cbase: *mut u8, b1: Seq<usize>, b2: Seq<usize>, c1: Seq<usize>, c2: Seq<usize>,
+                        n: int, pw: int, op: Map<(int, int), PointsTo<usize>>, cp: Map<(int, int), PointsTo<u8>>)
+    requires
+        op_init(base, b1, n, pw, op), old_cards_shape(cbase, c1, n, pw, cp),
+        b2.len() == n, c2.len() == n,
+        forall|i: int| 0 <= i < n ==> #[trigger] b2[i] == b1[i],
+        forall|i: int| 0 <= i < n ==> #[trigger] c2[i] == c1[i],
+    ensures
+        op_init(base, b2, n, pw, op), old_cards_shape(cbase, c2, n, pw, cp),
+{
+    assert forall|p: int| 0 <= p < n implies #[trigger] b2[p] % W == 0 && b2[p] + pw * W < usize::MAX by {
+        assert(b1[p] % W == 0 && b1[p] + pw * W < usize::MAX);
+    }
+    assert forall|p: int, k: int| 0 <= p < n && 0 <= k < pw implies
+        #[trigger] wperm_ok(op, (p, k), base.with_addr(b2[p]), k) by {
+        assert(b2[p] == b1[p]);
+        assert(wperm_ok(op, (p, k), base.with_addr(b1[p]), k));
+    }
+    assert forall|p: int| 0 <= p < n implies #[trigger] c2[p] + pw / (CARD_WORDS as int) <= usize::MAX by {
+        assert(c1[p] + pw / (CARD_WORDS as int) <= usize::MAX);
+    }
+    assert forall|p: int, q: int| 0 <= p < n && 0 <= q < pw / (CARD_WORDS as int) implies
+        #[trigger] cp.contains_key((p, q))
+        && cp[(p, q)].ptr() == ptr_mut_from_data::<u8>(PtrData::<u8> {
+            addr: (c2[p] + q) as usize,
+            provenance: cbase@.provenance,
+            metadata: (),
+        }) by {
+        assert(c2[p] == c1[p]);
+    }
+}
+
+/// The minor collection on the heap `derive_scavenge` handed over. Proved:
+/// on `0` and `MINOR_RESULT_FULL` nothing was changed (`minor_unchanged`);
+/// on `Done` (`1 <= r <= ocap + 1`) the tables were written and every old
+/// card byte is 0 (`minor_done`). On `MINOR_RESULT_ABORT` nothing is stated
+/// (the heap is partly scavenged; the caller stops).
+pub fn collect_minor_derived(
+    ds: DerivedScavenge, pw: usize,
+    rptr: *mut usize, rlen: usize, nptr: *mut usize, ncb: usize, nn: usize,
+    otab: *mut usize, oused: *mut usize, cdtab: *mut usize, ocap: usize, no: usize, cbase: *mut u8,
+    run_p: usize, run_o: usize,
+    runs_io: *mut usize, runs_cap: usize, nruns_io: *mut usize, tail_pg_io: *mut usize,
+    sp_bases: *mut usize, sp_cards: *mut usize, nspares: usize,
+) -> (res: (usize, Ghost<MinorFinal>))
+    requires
+        ds.c.nf != 0, ocap <= MAX_OLD_PAGES, nspares <= MAX_SPARES, no <= ocap, nspares <= ocap - no,
+        runs_cap <= MAX_FREE_RUNS, ds.c.pw == pw,
+        ds.c.fused == core::ptr::null_mut::<usize>(), !ds.c.tail, ds.c.smin == usize::MAX,
+        entry_scav_ok(ds, cbase, rptr, rlen, nptr, ncb, nn, otab, oused, cdtab, ocap, no,
+                      runs_io, runs_cap, nruns_io, tail_pg_io, sp_bases, sp_cards, nspares),
+    ensures
+        res.0 == 0 || res.0 == MINOR_RESULT_FULL || res.0 == MINOR_RESULT_ABORT || (1 <= res.0 && res.0 - 1 <= ocap),
+        (res.0 == 0 || res.0 == MINOR_RESULT_FULL) ==> minor_unchanged(ds, res.1@),
+        (1 <= res.0 && res.0 - 1 <= ocap) ==> minor_done(ds, res.1@, res.0 - 1, cbase, runs_cap),
+{
+    let ghost ds0 = ds;
     let Tracked(ro) = ds.ro;
     let Tracked(mut fp) = ds.fp;
     let Tracked(mut op) = ds.op;
@@ -493,7 +1028,7 @@ pub fn collect_minor(
     let Tracked(sp_c_p) = ds.sp_c_p;
 
     if !check_ftab(&ds.c, Tracked(&ro.ftp)) {
-        return 0;
+        return (0, Ghost(MinorFinal { fp, op, cp, rp, np, otab_p, oused_p, cdtab_p, runs_p, nruns_p, tail_p }));
     }
 
     proof { lemma_w(); }
@@ -536,6 +1071,10 @@ pub fn collect_minor(
         orig_snap[i] = u;
         i = i + 1;
     }
+    proof {
+        reveal(old_tabs_ok);
+        assert(old_tabs_ok(otab_p, oused_p, cdtab_p, otab, oused, cdtab, ocap as int));
+    }
 
     let mut sp_b_buf: [usize; MAX_SPARES] = [0; MAX_SPARES];
     let mut sp_c_buf: [usize; MAX_SPARES] = [0; MAX_SPARES];
@@ -561,40 +1100,12 @@ pub fn collect_minor(
         si = si + 1;
     }
 
-    // Load reusable FreeRuns defensively (filtering to `runs_ok`).
+    // Reusable FreeRuns: loaded with checks (`load_runs`) once `op_init` is known.
     let mut runs_buf: [FreeRun; MAX_FREE_RUNS] = [FreeRun { page: 0, off: 0, len: 0 }; MAX_FREE_RUNS];
-    let mut nruns: usize = 0;
     proof { assert(wperm_ok(nruns_p, 0, nruns_io, 0)); assert(wperm_ok(tail_p, 0, tail_pg_io, 0)); }
     let in_nruns = rd(nruns_io, 0, Ghost(0int), Tracked(&nruns_p));
     let mut tail_pg = rd(tail_pg_io, 0, Ghost(0int), Tracked(&tail_p));
     let load_n = if in_nruns <= runs_cap { in_nruns } else { runs_cap };
-    let mut ri: usize = 0;
-    while ri < load_n
-        invariant
-            ri <= load_n, load_n <= runs_cap, runs_cap <= MAX_FREE_RUNS,
-            nruns <= ri, no <= MAX_OLD_PAGES,
-            runs_cap > 0 ==> runs_io@.addr + 3 * runs_cap * W <= usize::MAX
-                && forall|k: int| 0 <= k < 3 * runs_cap ==> #[trigger] wperm_ok(runs_p, k, runs_io, k) && runs_p[k].is_init(),
-            runs_ok(runs_buf@, nruns as int, ou_buf@, no as int),
-        decreases load_n - ri,
-    {
-        let idx = 3 * ri;
-        proof {
-            assert((idx + 2) * W < 3 * runs_cap * W) by (nonlinear_arith)
-                requires idx == 3 * ri, ri < runs_cap, W > 0;
-            assert(wperm_ok(runs_p, idx as int, runs_io, idx as int));
-            assert(wperm_ok(runs_p, (idx + 1) as int, runs_io, (idx + 1) as int));
-            assert(wperm_ok(runs_p, (idx + 2) as int, runs_io, (idx + 2) as int));
-        }
-        let rp_i = rd(runs_io, idx, Ghost(idx as int), Tracked(&runs_p));
-        let ro_i = rd(runs_io, idx + 1, Ghost((idx + 1) as int), Tracked(&runs_p));
-        let rl_i = rd(runs_io, idx + 2, Ghost((idx + 2) as int), Tracked(&runs_p));
-        if rp_i < no && rp_i < MAX_OLD_PAGES && nruns < MAX_FREE_RUNS && rl_i >= MIN_REUSE_WORDS && ro_i <= ou_buf[rp_i] && rl_i <= ou_buf[rp_i] - ro_i {
-            runs_buf[nruns] = FreeRun { page: rp_i, off: ro_i, len: rl_i };
-            nruns = nruns + 1;
-        }
-        ri = ri + 1;
-    }
 
     let mut cur_no = no;
     let sp_len = if nspares <= MAX_SPARES { nspares } else { MAX_SPARES };
@@ -636,31 +1147,23 @@ pub fn collect_minor(
                 assert(cp.contains_key((p, q)));
             }
         }
-        assert(src.src_inv(ds.c.base, cbase, ds.c.pw as int)) by {
-            assert forall|k: int| 0 <= k < nspares implies
-                (#[trigger] src.bases[k]) % W == 0
-                && src.bases[k] + ds.c.pw * W < usize::MAX
-                && src.cards[k] + (ds.c.pw as int) / (CARD_WORDS as int) <= usize::MAX
-                && src.ops@.contains_key(k) && src.cps@.contains_key(k)
-                && (forall|w: int| 0 <= w < ds.c.pw ==>
-                        #[trigger] src.ops@[k].contains_key(w)
-                        && src.ops@[k][w].ptr() == at(ds.c.base.with_addr(src.bases[k]), w))
-                && (forall|q: int| 0 <= q < (ds.c.pw as int) / (CARD_WORDS as int) ==>
-                        #[trigger] src.cps@[k].contains_key(q)
-                        && src.cps@[k][q].ptr() == ptr_mut_from_data::<u8>(PtrData::<u8> {
-                            addr: (src.cards[k] + q) as usize,
-                            provenance: cbase@.provenance,
-                            metadata: (),
-                        })) by {
-                assert(wperm_ok(sp_b_p, k, sp_bases, k));
-                assert(src.bases[k] == ds.sp_b_g@[k]);
-                assert(src.cards[k] == ds.sp_c_g@[k]);
-            }
+        assert forall|k: int| 0 <= k < nspares implies #[trigger] src.bases[k] == ds.sp_b_g@[k] by {
+            assert(sp_b_buf[k] == ds.sp_b_g@[k]);
         }
+        assert forall|k: int| 0 <= k < nspares implies #[trigger] src.cards[k] == ds.sp_c_g@[k] by {
+            assert(sp_c_buf[k] == ds.sp_c_g@[k]);
+        }
+        lemma_slice_src_inv(src, ds.c, cbase, nspares as int, ds.sp_b_g@, ds.sp_c_g@, ds.sp_b_p@, ds.sp_c_p@,
+                            sp_bases, sp_cards, ds.sp_ops@, ds.sp_cps@);
     }
 
-    // Dirty the running stack's old card before scanning old pages.
-    mark_old_card(cbase, &oc_buf, cur_no, pw, run_p, run_o, Tracked(&mut cp));
+    proof {
+        assert forall|i: int| 0 <= i < cur_no implies #[trigger] ou_buf[i] <= ds.c.pw - 1 by {
+            assert(ou_buf[i] == ds.ou_g@[i]);
+        }
+    }
+    let mut nruns = load_runs(ds.c.base, pw, &ob_buf, &ou_buf, cur_no, runs_io, runs_cap, load_n, &mut runs_buf,
+                              Tracked(&op), Tracked(&runs_p));
 
     let oc_len = if ocap <= MAX_OLD_PAGES { ocap } else { MAX_OLD_PAGES };
     let res = scavenge_minor(
@@ -668,11 +1171,17 @@ pub fn collect_minor(
         &mut ob_buf[..oc_len], &mut ou_buf[..oc_len], &mut oc_buf[..oc_len], &mut cur_no,
         &orig_snap[..oc_len],
         &mut runs_buf, &mut nruns, &mut tail_pg,
-        &mut src,
+        &mut src, run_p, run_o,
         Tracked(&ro), Tracked(&mut fp), Tracked(&mut op), Tracked(&mut cp), Tracked(&mut rp), Tracked(&mut np),
     );
     match res {
-        ScavOutcome::OutOfOldSpace => MINOR_RESULT_FULL,
+        ScavOutcome::Refused => {
+            proof {
+                assert(op == ds0.op@ && cp == ds0.cp@ && fp == ds0.fp@);
+            }
+            (MINOR_RESULT_FULL, Ghost(MinorFinal { fp, op, cp, rp, np, otab_p, oused_p, cdtab_p, runs_p, nruns_p, tail_p }))
+        }
+        ScavOutcome::Abort => (MINOR_RESULT_ABORT, Ghost(MinorFinal { fp, op, cp, rp, np, otab_p, oused_p, cdtab_p, runs_p, nruns_p, tail_p })),
         ScavOutcome::Done => {
             // Write updated old tables back to C++.
             let mut wi: usize = 0;
@@ -682,11 +1191,14 @@ pub fn collect_minor(
                     otab@.addr + ocap * W <= usize::MAX,
                     oused@.addr + ocap * W <= usize::MAX,
                     cdtab@.addr + ocap * W <= usize::MAX,
-                    forall|k: int| 0 <= k < ocap ==> #[trigger] wperm_ok(otab_p, k, otab, k)
-                        && wperm_ok(oused_p, k, oused, k) && wperm_ok(cdtab_p, k, cdtab, k),
+                    old_tabs_ok(otab_p, oused_p, cdtab_p, otab, oused, cdtab, ocap as int),
+                    forall|k: int| 0 <= k < wi ==> (#[trigger] otab_p[k]).is_init() && otab_p[k].value() == ob_buf[k]
+                        && oused_p[k].is_init() && oused_p[k].value() == ou_buf[k]
+                        && cdtab_p[k].is_init() && cdtab_p[k].value() == oc_buf[k],
                 decreases cur_no - wi,
             {
                 proof {
+                    reveal(old_tabs_ok);
                     assert(wi * W <= ocap * W) by (nonlinear_arith) requires wi <= ocap, W > 0;
                     assert(wperm_ok(otab_p, wi as int, otab, wi as int));
                 }
@@ -698,6 +1210,13 @@ pub fn collect_minor(
                     assert forall|k: int| 0 <= k < ocap implies #[trigger] wperm_ok(otab_p, k, otab, k)
                         && wperm_ok(oused_p, k, oused, k) && wperm_ok(cdtab_p, k, cdtab, k) by {
                         assert(wperm_ok(obp0, k, otab, k));
+                    }
+                    reveal(old_tabs_ok);
+                    assert(old_tabs_ok(otab_p, oused_p, cdtab_p, otab, oused, cdtab, ocap as int));
+                    assert forall|k: int| 0 <= k < wi + 1 implies (#[trigger] otab_p[k]).is_init() && otab_p[k].value() == ob_buf[k]
+                        && oused_p[k].is_init() && oused_p[k].value() == ou_buf[k]
+                        && cdtab_p[k].is_init() && cdtab_p[k].value() == oc_buf[k] by {
+                        if k < wi { assert(obp0[k] == otab_p[k] && oup0[k] == oused_p[k] && ocp0[k] == cdtab_p[k]); }
                     }
                 }
                 wi = wi + 1;
@@ -734,7 +1253,25 @@ pub fn collect_minor(
             proof { assert(wperm_ok(nruns_p, 0, nruns_io, 0)); assert(wperm_ok(tail_p, 0, tail_pg_io, 0)); }
             wr(nruns_io, 0, out_runs, Ghost(0int), Tracked(&mut nruns_p));
             wr(tail_pg_io, 0, tail_pg, Ghost(0int), Tracked(&mut tail_p));
-            cur_no + 1
+            let ghost fin = MinorFinal { fp, op, cp, rp, np, otab_p, oused_p, cdtab_p, runs_p, nruns_p, tail_p };
+            proof {
+                let n = cur_no as int;
+                assert(op_init(ds0.c.base, ob_buf@.subrange(0, oc_len as int), n, pw as int, op));
+                assert(old_cards_shape(cbase, oc_buf@.subrange(0, oc_len as int), n, pw as int, cp));
+                assert(wi == cur_no);
+                assert(tab_vals(otab_p, n).len() == n && tab_vals(cdtab_p, n).len() == n);
+                assert forall|i: int| 0 <= i < n implies #[trigger] tab_vals(otab_p, n)[i] == ob_buf@.subrange(0, oc_len as int)[i] by {
+                    assert(otab_p[i].value() == ob_buf[i]);
+                }
+                assert forall|i: int| 0 <= i < n implies #[trigger] tab_vals(cdtab_p, n)[i] == oc_buf@.subrange(0, oc_len as int)[i] by {
+                    assert(otab_p[i].is_init());
+                    assert(cdtab_p[i].value() == oc_buf[i]);
+                }
+                lemma_tabs_ext(ds0.c.base, cbase, ob_buf@.subrange(0, oc_len as int), tab_vals(otab_p, n),
+                               oc_buf@.subrange(0, oc_len as int), tab_vals(cdtab_p, n), n, pw as int, op, cp);
+                assert(minor_done(ds0, fin, n, cbase, runs_cap));
+            }
+            (cur_no + 1, Ghost(fin))
         }
     }
 }

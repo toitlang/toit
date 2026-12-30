@@ -19,22 +19,24 @@
 //! with object-granular evacuation of surviving young objects directly into:
 //! 1. Reusable swept `FreeRun`s (`freelist.rs`, `>= MIN_REUSE_WORDS` words)
 //!    inside existing old pages, updating any remainder in place with an O(1)
-//!    `FreeListRegion` or 1–2 `filler_word()`s so `rtiled` stays invariant.
+//!    `FreeListRegion` or 1–2 `filler_word()`s so the page stays tiled (by design; not proved).
 //! 2. Open tails of existing old pages (`old_used[p] .. pw - 1`).
-//! 3. Fresh old pages from `OldPageSource` only when free runs and tails are
-//!    exhausted.
+//! 3. Pre-reserved spare pages from `OldPageSource`, filled in order (a fresh
+//!    one only when the object does not fit the last), never exhausted after
+//!    `scav_run::minor_capacity_ok` passed (`cap_ok`, `lemma_cap_take`).
+//! Runs and tails are used while the segment queue has a slot (or the copy
+//! extends the last segment); the spares are scanned by their own cursor.
 //!
-//! Dirty old cards are scanned directly in place using `rtiled` (jumping over
+//! Dirty old cards are scanned directly in place over the tiled old pages (jumping over
 //! `FreeListRegion`s in O(1)) and forwarding young references immediately,
 //! eliminating the fixed-size `sbuf`/`rcap` overflow buffer and `MINOR_FULL`
 //! aborts. During card scanning of page `p`, free runs on pages `>= p` are
 //! held back until page `p` finishes scanning so newly promoted objects never
 //! interfere with the linear card walk.
 //!
-//! Every surviving young object is copied to old space, every young nursery
-//! page is 100% evacuated and reclaimed empty, and finalizer nodes use
-//! generational `fin::fate_gen` (`is_old`) with zero `KIND_TOIT_QUEUED`
-//! spoofing.
+//! Every surviving young object is copied to old space and every young page
+//! is left empty (that the old pages stay tiled is not proved; the placeholder
+//! `entry::scav_heap_wf` names the shape of the assumption). The finalizer pass is `scav_run::scav_fin_pass`.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;
@@ -71,6 +73,14 @@ pub struct Seg {
 pub trait OldPageSource {
     spec fn src_inv(&self, base: *mut usize, cbase: *mut u8, pw: int) -> bool;
 
+    /// The number of pages the source still hands out: `take_old` succeeds
+    /// while it is positive (the minor scavenger's capacity pre-check counts
+    /// on it, `scav_run::minor_capacity_ok`).
+    spec fn avail(&self) -> int;
+
+    fn remaining(&self) -> (r: usize)
+        ensures r as int == self.avail();
+
     fn take_old(&mut self, base: *mut usize, cbase: *mut u8, pw: usize,
                 Ghost(next_p): Ghost<int>) -> (r: Option<(usize, usize,
                     Tracked<Map<(int, int), PointsTo<usize>>>,
@@ -81,6 +91,8 @@ pub trait OldPageSource {
             pw * W < usize::MAX,
         ensures
             final(self).src_inv(base, cbase, pw as int),
+            old(self).avail() > 0 ==> r is Some,
+            r is Some ==> final(self).avail() == old(self).avail() - 1,
             match r {
                 Some((addr, caddr, op, cp)) =>
                     addr % W == 0 && addr + pw * W < usize::MAX
@@ -299,6 +311,55 @@ pub open spec fn runs_ok(runs: Seq<FreeRun>, nruns: int, old_used: Seq<usize>, n
             && (runs[i].off as int) + (runs[i].len as int) <= old_used[runs[i].page as int]
 }
 
+/// Capacity accounting of a minor scavenge (D1 of the review of 2026-12-29):
+/// the old pages `lo..no` are the spare pages taken so far, filled in
+/// order (a new one is taken only when an object does not fit the last
+/// one), `avail` more can be taken, `nsp` were handed over, and `charged`
+/// of the copy budget `bud` (words) is used. With `nsp * pw > 2 * bud` the
+/// spares never run out while the budget holds: two consecutive spare
+/// pages hold more than `pw - 1` words together, so `t` taken spares hold
+/// more than `(t - 1) * pw / 2` words, all of them charged
+/// (`old_alloc` keeps this, `lemma_cap_take` uses it).
+pub open spec fn cap_ok(no: int, lo: int, old_used: Seq<usize>, avail: int, nsp: int, pw: int,
+                        charged: int, bud: int, oblen: int) -> bool {
+    &&& 0 <= lo <= no
+    &&& avail >= 0 && (no - lo) + avail == nsp
+    &&& oblen >= lo + nsp
+    &&& nsp * pw > 2 * bud
+    &&& 0 <= charged <= bud
+    &&& (no > lo ==> (no - lo - 1) * pw + old_used[no - 1] <= 2 * charged)
+}
+
+/// When an object of `sz` words, already charged, does not fit the last
+/// spare page (or no spare was taken yet), a spare is still available,
+/// there is room in the page table, and taking one keeps `cap_ok`.
+proof fn lemma_cap_take(no: int, lo: int, old_used: Seq<usize>, avail: int, nsp: int, pw: int,
+                        charged: int, bud: int, oblen: int, sz: usize)
+    requires
+        cap_ok(no, lo, old_used, avail, nsp, pw, charged - sz, bud, oblen),
+        1 <= sz <= charged <= bud, pw >= 4, 0 <= no, old_used.len() == oblen,
+        no == lo || old_used[no - 1] + sz > pw - 1,
+    ensures
+        avail > 0, no < oblen,
+        cap_ok(no + 1, lo, old_used.update(no, sz), avail - 1, nsp, pw, charged, bud, oblen),
+{
+    let t = no - lo;
+    if t >= 1 {
+        assert((t - 1) * pw + pw == t * pw) by (nonlinear_arith);
+        assert(t * pw + sz <= 2 * charged);
+    } else {
+        assert(t * pw == 0) by (nonlinear_arith) requires t == 0;
+    }
+    assert(t * pw + sz <= 2 * charged);
+    if t >= nsp {
+        assert(t * pw >= nsp * pw) by (nonlinear_arith) requires t >= nsp, pw >= 0;
+        assert(false);
+    }
+    let ou2 = old_used.update(no, sz);
+    assert(ou2[no] == sz);
+    assert((no + 1 - lo - 1) * pw == t * pw);
+}
+
 /// Monotonic segment queue growth: existing segments keep their `page` and
 /// `off`, and their `end` only grows (through coalescing).
 pub open spec fn segs_grows(s0: Seq<Seg>, cnt0: int, s1: Seq<Seg>, cnt1: int) -> bool {
@@ -360,22 +421,30 @@ fn push_seg(segs: &mut [Seg; MAX_SEGS], seg_cnt: &mut usize, scan_seg: usize,
 /// Object-granular destination allocator for minor scavenging:
 /// 1. First tries a reusable swept `FreeRun` on a page `< unlock_page` (so
 ///    card-scan never walks over a newly promoted object in a free run!).
-/// 2. Next tries the open tail of an existing old page (`old_used[p] + sz <= pw - 1`).
-/// 3. Finally requests a fresh old page from `src: &mut S`.
+/// 2. Next tries the open tail of an old page that existed when the
+///    scavenge started (`p < spare_lo`, `old_used[p] + sz <= pw - 1`).
+///    Both queue a segment for the Cheney scan; they are skipped when the
+///    queue is full (and the allocation does not extend its last segment).
+/// 3. Otherwise the spare chain: the last spare page taken (`no - 1 >=
+///    spare_lo`) if the object fits, else a fresh spare from `src`. The
+///    spare chain is scanned by its own cursor (`scav_run::Ctl`), not
+///    through the segment queue, and is filled in order.
 ///
-/// Guarantees that the returned `(pg, off)` is strictly inside `[0, pw - 1]`
-/// of old page `pg < *no`, `old_shape` and `runs_ok` and `segs_ok` are
-/// preserved, and any split free run writes a valid `FreeListRegion` or
-/// 1–2 `filler_word()`s!
+/// It never fails: the object's words are charged to the copy budget
+/// before the call (`charged`), and `cap_ok` (checked once before the
+/// scavenge's first write, `scav_run::minor_capacity_ok`) guarantees a
+/// spare whenever step 3 needs one (`lemma_cap_take`). A split free run
+/// gets a valid `FreeListRegion` or 1–2 `filler_word()`s for its remainder.
 pub fn old_alloc<S: OldPageSource>(
-    base: *mut usize, cbase: *mut u8, pw: usize, sz: usize, unlock_page: usize,
+    base: *mut usize, cbase: *mut u8, pw: usize, sz: usize, unlock_page: usize, spare_lo: usize,
     old_bases: &mut [usize], old_used: &mut [usize], old_cards: &mut [usize], no: &mut usize,
     runs: &mut [FreeRun], nruns: &mut usize, tail_pg: &mut usize,
     segs: &mut [Seg; MAX_SEGS], seg_cnt: &mut usize, scan_seg: usize,
     src: &mut S,
+    Ghost(charged): Ghost<int>, Ghost(bud): Ghost<int>, Ghost(nsp): Ghost<int>,
     Tracked(op): Tracked<&mut Map<(int, int), PointsTo<usize>>>,
     Tracked(cp): Tracked<&mut Map<(int, int), PointsTo<u8>>>,
-) -> (r: Option<(usize, usize)>)
+) -> (r: (usize, usize))
     requires
         old_shape(base, old(old_bases)@, *old(no) as int, pw as int, *old(op)),
         old_cards_shape(cbase, old(old_cards)@, *old(no) as int, pw as int, *old(cp)),
@@ -387,6 +456,9 @@ pub fn old_alloc<S: OldPageSource>(
         segs_ok(old(segs)@, *old(seg_cnt) as int, scan_seg as int, old(old_used)@, *old(no) as int, pw as int),
         old(src).src_inv(base, cbase, pw as int),
         1 <= sz <= pw - 1,
+        sz <= charged <= bud,
+        cap_ok(*old(no) as int, spare_lo as int, old(old_used)@, old(src).avail(), nsp, pw as int,
+               charged - sz, bud, old(old_bases).len() as int),
     ensures
         old_shape(base, final(old_bases)@, *final(no) as int, pw as int, *final(op)),
         old_cards_shape(cbase, final(old_cards)@, *final(no) as int, pw as int, *final(cp)),
@@ -402,16 +474,13 @@ pub fn old_alloc<S: OldPageSource>(
         segs_ok(final(segs)@, *final(seg_cnt) as int, scan_seg as int, final(old_used)@, *final(no) as int, pw as int),
         segs_grows(old(segs)@, *old(seg_cnt) as int, final(segs)@, *final(seg_cnt) as int),
         final(src).src_inv(base, cbase, pw as int),
-        r is None ==> *final(no) == *old(no),
         *final(no) <= *old(no) + 1,
         forall|p: int, k: int| 0 <= p < *old(no) && 0 <= k < pw && old(op)[(p, k)].is_init() ==>
             #[trigger] final(op)[(p, k)].is_init(),
-        match r {
-            Some((pg, off)) =>
-                pg < *final(no) && off + sz <= final(old_used)[pg as int]
-                && (pg < *old(no) && off < old(old_used)[pg as int] ==> pg < unlock_page),
-            None => true,
-        },
+        cap_ok(*final(no) as int, spare_lo as int, final(old_used)@, final(src).avail(), nsp, pw as int,
+               charged, bud, final(old_bases).len() as int),
+        r.0 < *final(no) && r.1 + sz <= final(old_used)[r.0 as int]
+            && (r.0 < *old(no) && r.1 < old(old_used)[r.0 as int] ==> r.0 < unlock_page),
 {
     proof { lemma_w(); }
     let n0 = *no;
@@ -421,11 +490,11 @@ pub fn old_alloc<S: OldPageSource>(
     let ghost op0 = *op;
     let ghost segs0 = segs@;
     let ghost seg_cnt0 = *seg_cnt as int;
+    let ghost av0 = src.avail();
 
-    // 1. Try a reusable swept FreeRun on an already-unlocked page (< unlock_page),
-    //    reserving 68 segment slots (>= MAX_SPARES = 64) for coalescing tails and
-    //    fresh spare pages so `segs` can never overflow mid-scavenge.
-    if *seg_cnt + 68 < MAX_SEGS {
+    // 1. Try a reusable swept FreeRun on an already-unlocked page (< unlock_page)
+    //    while the segment queue has room.
+    if *seg_cnt < MAX_SEGS {
         let mut ri: usize = 0;
         let nr = if *nruns <= runs.len() { *nruns } else { runs.len() };
         while ri < nr
@@ -442,8 +511,10 @@ pub fn old_alloc<S: OldPageSource>(
                 forall|p: int| 0 <= p < *no ==> #[trigger] old_used[p] <= pw - 1,
                 runs_ok(runs@, *nruns as int, old_used@, *no as int),
                 segs_ok(segs@, *seg_cnt as int, scan_seg as int, old_used@, *no as int, pw as int),
-                src.src_inv(base, cbase, pw as int),
-                *seg_cnt + 68 < MAX_SEGS, 1 <= sz <= pw - 1,
+                src.src_inv(base, cbase, pw as int), src.avail() == av0, av0 == old(src).avail(),
+                sz <= charged <= bud, old_bases.len() == old(old_bases).len(),
+                cap_ok(*no as int, spare_lo as int, old_used@, src.avail(), nsp, pw as int, charged - sz, bud, old_bases.len() as int),
+                *seg_cnt < MAX_SEGS, 1 <= sz <= pw - 1,
             decreases nr - ri,
         {
             let run = runs[ri];
@@ -464,19 +535,20 @@ pub fn old_alloc<S: OldPageSource>(
                 }
                 let ok = push_seg(segs, seg_cnt, scan_seg, pg, off, sz, Ghost(old_used@), Ghost(*no as int), Ghost(pw as int));
                 proof { assert(ok); }
-                return Some((pg, off));
+                return (pg, off);
             }
             ri = ri + 1;
         }
     }
-
-    // 2. Try open tail of an existing old page (starting at `tail_pg`).
-    if n0 > 0 {
-        let start_p = if *tail_pg < n0 { *tail_pg } else { 0 };
+    // 2. Try the open tail of an old page that existed when the scavenge
+    //    started (pages `< spare_lo`, starting at `tail_pg`).
+    if spare_lo > 0 && spare_lo <= n0 {
+        let lim = spare_lo;
+        let start_p = if *tail_pg < lim { *tail_pg } else { 0 };
         let mut step: usize = 0;
-        while step < n0
+        while step < lim
             invariant
-                n0 == *no, *no == *old(no), n0 > 0, start_p < n0, step <= n0,
+                n0 == *no, *no == *old(no), 0 < lim, lim == spare_lo, lim <= n0, start_p < lim, step <= lim,
                 *no <= old_bases.len(), old_used.len() == old_bases.len(), old_cards.len() == old_bases.len(),
                 ob0 == old(old_bases)@, ou0 == old(old_used)@, oc0 == old(old_cards)@, op0 == *old(op),
                 segs0 == old(segs)@, seg_cnt0 == *old(seg_cnt),
@@ -487,13 +559,16 @@ pub fn old_alloc<S: OldPageSource>(
                 forall|p: int| 0 <= p < *no ==> #[trigger] old_used[p] <= pw - 1,
                 runs_ok(runs@, *nruns as int, old_used@, *no as int),
                 segs_ok(segs@, *seg_cnt as int, scan_seg as int, old_used@, *no as int, pw as int),
-                src.src_inv(base, cbase, pw as int),
+                src.src_inv(base, cbase, pw as int), src.avail() == av0, av0 == old(src).avail(),
+                sz <= charged <= bud, old_bases.len() == old(old_bases).len(),
+                cap_ok(*no as int, spare_lo as int, old_used@, src.avail(), nsp, pw as int, charged - sz, bud, old_bases.len() as int),
                 1 <= sz <= pw - 1,
-            decreases n0 - step,
+            decreases lim - step,
         {
-            let pg = if step < n0 - start_p { start_p + step } else { step - (n0 - start_p) };
+            let pg = if step < lim - start_p { start_p + step } else { step - (lim - start_p) };
             if pg >= old_used.len() || pg >= old_bases.len() {
-                return None;
+                proof { assert(false); }  // pg < lim <= no: no bounds check for rustc.
+                return (0, 0);
             }
             let u = old_used[pg];
             if u <= pw - 1 - sz {
@@ -506,7 +581,7 @@ pub fn old_alloc<S: OldPageSource>(
                 } else {
                     false
                 };
-                if can_coalesce || *seg_cnt + 68 < MAX_SEGS {
+                if can_coalesce || *seg_cnt < MAX_SEGS {
                     let new_u = u + sz;
                     let s = old_bases[pg];
                     let page = base.with_addr(s);
@@ -527,25 +602,80 @@ pub fn old_alloc<S: OldPageSource>(
                             #[trigger] op[(i, k)].is_init() by {
                             if !(i == pg as int && k == new_u as int) { assert(op[(i, k)] == op1[(i, k)]); }
                         }
+                        if n0 > spare_lo {
+                            assert(old_used@[n0 - 1] == ou0[n0 - 1]);
+                        }
                     }
                     let ok = push_seg(segs, seg_cnt, scan_seg, pg, u, sz, Ghost(old_used@), Ghost(*no as int), Ghost(pw as int));
                     proof { assert(ok); }
-                    return Some((pg, u));
+                    return (pg, u);
                 }
             }
             step = step + 1;
         }
     }
 
-    // 3. Allocate a fresh old page from `src` (only if descriptor table and segs have room).
-    if n0 >= old_bases.len() || n0 >= old_used.len() || n0 >= old_cards.len() || *seg_cnt >= MAX_SEGS {
-        return None;
+    // 3. The spare chain: the last spare page taken, if the object fits.
+    if n0 > spare_lo && n0 - 1 < old_used.len() && n0 - 1 < old_bases.len() {
+        let cur = n0 - 1;
+        let u = old_used[cur];
+        if u <= pw - 1 - sz {
+            let new_u = u + sz;
+            let s = old_bases[cur];
+            let page = base.with_addr(s);
+            proof {
+                assert(new_u * W <= pw * W) by (nonlinear_arith) requires new_u <= pw, W > 0;
+                assert(wperm_ok(*op, (cur as int, new_u as int), page, new_u as int));
+            }
+            let ghost op1 = *op;
+            wr(page, new_u, 0usize, Ghost((cur as int, new_u as int)), Tracked(op));
+            old_used[cur] = new_u;
+            proof {
+                assert forall|i: int, k: int| 0 <= i < *no && 0 <= k < pw implies
+                    #[trigger] wperm_ok(*op, (i, k), base.with_addr(old_bases[i]), k) by {
+                    assert(wperm_ok(op1, (i, k), base.with_addr(old_bases[i]), k));
+                }
+                assert forall|i: int, k: int| 0 <= i < n0 && 0 <= k < pw && op1[(i, k)].is_init() implies
+                    #[trigger] op[(i, k)].is_init() by {
+                    if !(i == cur as int && k == new_u as int) { assert(op[(i, k)] == op1[(i, k)]); }
+                }
+                assert(segs_ok(segs@, *seg_cnt as int, scan_seg as int, old_used@, *no as int, pw as int)) by {
+                    assert forall|i: int| 0 <= i < *seg_cnt implies
+                        (#[trigger] segs[i]).page < *no
+                        && segs[i].off <= segs[i].end <= old_used[segs[i].page as int]
+                        && old_used[segs[i].page as int] <= pw - 1 by {
+                        assert(old_used[segs[i].page as int] >= ou0[segs[i].page as int]);
+                    }
+                }
+                assert(runs_ok(runs@, *nruns as int, old_used@, *no as int)) by {
+                    assert forall|i: int| 0 <= i < *nruns implies
+                        (#[trigger] runs[i]).page < *no
+                        && runs[i].len >= MIN_REUSE_WORDS
+                        && (runs[i].off as int) + (runs[i].len as int) <= old_used[runs[i].page as int] by {
+                        assert(old_used[runs[i].page as int] >= ou0[runs[i].page as int]);
+                    }
+                }
+            }
+            return (cur, u);
+        }
+    }
+
+    // 4. A fresh spare page from `src`: one is left (`lemma_cap_take`).
+    proof {
+        lemma_cap_take(n0 as int, spare_lo as int, ou0, av0, nsp, pw as int, charged, bud, old_bases.len() as int, sz);
     }
     let taken = src.take_old(base, cbase, pw, Ghost(n0 as int));
     match taken {
-        None => None,
+        None => {
+            proof { assert(false); }
+            (0, 0)
+        },
         Some((addr, caddr, new_op_t, new_cp_t)) => {
             let pg = n0;
+            if pg >= old_bases.len() || pg >= old_used.len() || pg >= old_cards.len() {
+                proof { assert(false); }  // `lemma_cap_take`: no < oblen.
+                return (0, 0);
+            }
             old_bases[pg] = addr;
             old_used[pg] = sz;
             old_cards[pg] = caddr;
@@ -675,9 +805,28 @@ pub fn old_alloc<S: OldPageSource>(
                     assert(op2[(i, k)] == op0[(i, k)]);
                 }
             }
-            let ok = push_seg(segs, seg_cnt, scan_seg, pg, 0, sz, Ghost(old_used@), Ghost(*no as int), Ghost(pw as int));
-            proof { assert(ok); }
-            Some((pg, 0))
+            proof {
+                assert(segs_ok(segs@, *seg_cnt as int, scan_seg as int, old_used@, *no as int, pw as int)) by {
+                    assert forall|i: int| 0 <= i < *seg_cnt implies
+                        (#[trigger] segs[i]).page < *no
+                        && segs[i].off <= segs[i].end <= old_used[segs[i].page as int]
+                        && old_used[segs[i].page as int] <= pw - 1 by {
+                        assert(segs[i].page < n0);
+                        assert(old_used[segs[i].page as int] == ou0[segs[i].page as int]);
+                    }
+                }
+                assert(runs_ok(runs@, *nruns as int, old_used@, *no as int)) by {
+                    assert forall|i: int| 0 <= i < *nruns implies
+                        (#[trigger] runs[i]).page < *no
+                        && runs[i].len >= MIN_REUSE_WORDS
+                        && (runs[i].off as int) + (runs[i].len as int) <= old_used[runs[i].page as int] by {
+                        assert(runs[i].page < n0);
+                        assert(old_used[runs[i].page as int] == ou0[runs[i].page as int]);
+                    }
+                }
+                assert(old_used@ == ou0.update(n0 as int, sz));
+            }
+            (pg, 0)
         }
     }
 }
@@ -922,6 +1071,14 @@ impl<'a> OldPageSource for SlicePageSource<'a> {
                             provenance: cbase@.provenance,
                             metadata: (),
                         })))
+    }
+
+    open spec fn avail(&self) -> int {
+        if self.taken <= self.bases.len() { self.bases.len() - self.taken } else { 0 }
+    }
+
+    fn remaining(&self) -> (r: usize) {
+        if self.taken <= self.bases.len() { self.bases.len() - self.taken } else { 0 }
     }
 
     fn take_old(&mut self, base: *mut usize, cbase: *mut u8, pw: usize,
