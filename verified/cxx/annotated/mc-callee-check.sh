@@ -69,8 +69,12 @@ CLANG="${CLANG:-clang}"
 mkdir -p "$WORK" && WORK=$(cd "$WORK" && pwd)
 start=$(date +%s)
 if [ -z "$LISTING" ]; then
+  # The listing's inputs (the extractions, the mutants' copies of src/) in a
+  # work directory of this check's own, WORK/work/list: the check compiles
+  # them after the listing, while another check of the gate may list anew
+  # (run.sh --list empties ACXX_WORK/list first).
   LISTING="$WORK/jobs.tsv"
-  "$ANNOTATED_DIR/run.sh" --list > "$LISTING" 2> "$WORK/list.log" || { echo "FAIL  run.sh --list (see $WORK/list.log)"; exit 1; }
+  ACXX_WORK="$WORK/work" "$ANNOTATED_DIR/run.sh" --list > "$LISTING" 2> "$WORK/list.log" || { echo "FAIL  run.sh --list (see $WORK/list.log)"; exit 1; }
 fi
 # ESBMC's intrinsics as declarations, for compiling the harnesses with Clang.
 cat > "$WORK/esbmc_intrinsics.h" <<'EOF'

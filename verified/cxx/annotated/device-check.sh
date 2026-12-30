@@ -800,10 +800,14 @@ sdkconfig_check() {
 sdkconfig_check || status=1
 # The model-checker jobs and the renderings under the device configuration
 # (device-mc-check.sh: the configuration-sensitive families need a device run
-# or an entry of device-coverage.txt).
+# or an entry of device-coverage.txt). It lists the jobs (run.sh --list) and
+# compiles their inputs afterwards, so with a work directory of its own,
+# MC_WORK/work: the inputs of a listing in ACXX_WORK/list are removed when
+# another check of the gate lists anew (mc-callee-check.sh, mutation-check.sh).
 mc_args=()
 [ $SELF_TEST = 1 ] && mc_args+=(--self-test)
-"$ANNOTATED_DIR/device-mc-check.sh" --targets "$LAYOUT_TARGETS" --work "$MC_WORK" "${mc_args[@]}" || status=1
+mkdir -p "$MC_WORK/work"
+ACXX_WORK="$(cd "$MC_WORK/work" && pwd)" "$ANNOTATED_DIR/device-mc-check.sh" --targets "$LAYOUT_TARGETS" --work "$MC_WORK" "${mc_args[@]}" || status=1
 # The struct layouts of the code those jobs use, the abi facts and the
 # rendered functions in the devices' ABI (layouts above).
 for t in $LAYOUT_TARGETS; do
