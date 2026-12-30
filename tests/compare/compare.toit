@@ -36,6 +36,7 @@ ARGUMENTS ::= ["foo", "bar", "gee"]
 /** These depend on how they are compiled, or on servers on the internet. */
 SKIPPED-TESTS ::= {
   "bytes-allocated-test.toit",         // Optimized code allocates less.
+  "max-heap-size-test.toit",           // Prints how much fits in a small heap.
   "message-encoding-size-test.toit",   // Prints timings.
   "mixin-object-methods-test.toit",    // Prints the id of a class.
   "monitor-oom-test.toit",             // Prints how often it ran out of stack.
