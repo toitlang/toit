@@ -6,6 +6,7 @@
 // to snapshots, running them, and patching the bytecodes of a snapshot.
 
 import crypto.sha256
+import encoding.base64
 import host.directory
 import host.file
 import host.pipe
@@ -33,6 +34,21 @@ class RunResult:
   */
   lines -> List:
     return (output.split "\n").map: without-sandbox-prefix it
+
+/**
+Returns $output followed by the trace messages in it, each decoded from
+  base64 and as text: the system prints a sandbox's stack trace as a device
+  does, on a "jag decode <base64>" line (trace-using-print in
+  system/containers.toit), never decoded. The exception's text is in the
+  trace message as the program wrote it.
+*/
+with-traces output/string -> string:
+  result := output
+  (output.split "\n").do: | line/string |
+    index := line.index-of "jag decode "
+    if index >= 0:
+      result += "\n" + (base64.decode line[index + "jag decode ".size..]).to-string-non-throwing
+  return result
 
 /**
 The $line without the "[sandbox <gid>] " prefix the system process puts
