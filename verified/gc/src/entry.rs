@@ -74,8 +74,8 @@ pub const MAX_SPARES: usize = 64;
 /// pre-reserved old space): the caller runs a full collection.
 pub const MINOR_RESULT_FULL: usize = usize::MAX;
 
-/// Result of a minor collection that found an entry assumption violated after
-/// its first write (`scav_run::ScavOutcome::Abort`): the heap is partly
+/// Result of a minor collection that found an entry assumption violated possibly
+/// after writes (`scav_run::ScavOutcome::Abort`): the heap is partly
 /// scavenged, and the caller must stop (the glue: FATAL), never run a full
 /// collection on it.
 pub const MINOR_RESULT_ABORT: usize = usize::MAX - 1;
@@ -406,8 +406,9 @@ pub open spec fn entry_scav_ok(
     &&& sp_bases@.addr + nspares * W <= usize::MAX &&& sp_cards@.addr + nspares * W <= usize::MAX
     &&& spares_ok(c, cbase, nspares as int, ds.sp_b_p@, ds.sp_c_p@, sp_bases, sp_cards, ds.sp_b_g@, ds.sp_c_g@,
                   ds.sp_ops@, ds.sp_cps@)
-    // (S6) Assumed, not checked: the heap is well formed, the remembered set
-    // and the roots are complete, the free runs are dead (see below).
+    // (S6) Placeholders, tied to no page word or card byte (see their section
+    // below): not yet the statements that the heap is well formed, the
+    // remembered set and the roots complete and the free runs dead.
     &&& scav_heap_model(c, ds.op@, ds.cp@, ds.ob_g@, ds.ou_g@, ds.rp@, rptr, rlen, ds.np@, nn,
                         runs_in(ds.runs_p@, runs_cap, ds.nruns_p@))
 }
@@ -530,7 +531,7 @@ pub open spec fn scav_heap_model(c: Ctx, op: Map<(int, int), PointsTo<usize>>, c
         && scav_roots_complete(c, h, rp, rptr, rlen, np, nn)
 }
 
-/// THE PLACEHOLDER IS SATISFIABLE BY ANY HEAP: for ANY old-page words `op`
+/// THE PLACEHOLDER CONSTRAINS NO OLD-PAGE WORD AND NO CARD BYTE: for ANY old-page words `op`
 /// and ANY card bytes `cp` (so also for a heap whose only old object holds a
 /// young reference on a clean card), one old page with 3 used words, no
 /// roots, no nodes and no runs satisfy `scav_heap_model`. So it is not
@@ -876,8 +877,8 @@ fn derive_scavenge(
 /// - `MINOR_RESULT_FULL`: a table bound exceeded, or the capacity pre-check
 ///   refused (`ScavOutcome::Refused`): nothing was written (the old tables, the
 ///   runs and the tail cursor are written back only on `Done`).
-/// - `MINOR_RESULT_ABORT`: an entry assumption was violated after the first
-///   write (`ScavOutcome::Abort`); the caller must stop.
+/// - `MINOR_RESULT_ABORT`: an entry assumption was violated possibly after
+///   writes (`ScavOutcome::Abort`); the caller must stop.
 /// - `0`: `ftab` failed `check_ftab` (nothing written).
 ///
 /// The statements about the heap are proved for `collect_minor_derived`, on
@@ -926,7 +927,8 @@ pub struct MinorFinal {
 /// Nothing the minor collection can write was changed: every young- and
 /// old-page word, card byte, root, node word, old-table entry, run-table
 /// word, the run count and the tail cursor are as `derive_scavenge` handed
-/// them over.
+/// them over. (The spare pages are not in it; on `Refused` `scavenge_minor`
+/// leaves its spare source unchanged, and the glue frees the spares.)
 pub open spec fn minor_unchanged(ds: DerivedScavenge, f: MinorFinal) -> bool {
     &&& f.fp == ds.fp@ && f.op == ds.op@ && f.cp == ds.cp@ && f.rp == ds.rp@ && f.np == ds.np@
     &&& f.otab_p == ds.otab_p@ && f.oused_p == ds.oused_p@ && f.cdtab_p == ds.cdtab_p@

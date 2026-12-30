@@ -55,7 +55,7 @@ pub enum ScavOutcome {
     /// write: nothing was changed (`scavenge_minor`'s ensures), and the
     /// caller runs a full collection on the heap as it was.
     Refused,
-    /// An entry assumption was found violated after the first write (an
+    /// An entry assumption was found violated possibly after writes (an
     /// object that does not decode, a bad free region, the copy budget or
     /// the drain's fuel used up with work left, a forwarded finalizer key
     /// whose copy is not on an old page, a finalizer key on neither the young
@@ -1601,7 +1601,7 @@ pub fn scav_weak_pass<S: OldPageSource>(
 ///   otherwise; without the bit `DELETE`. A young key
 ///   that does not decode, or a forwarded one whose copy is not on an old
 ///   page, aborts (`false`).
-/// - Program-heap keys get `DELETE` (or `KEEP` + forwarded lambda for `KIND_TOIT_QUEUED`).
+/// - A queued Toit finalizer (`KIND_TOIT_QUEUED`, a callback node) gets `KEEP` with its key and lambda forwarded, whatever its key; any other key on neither the young nor the old pages, or not a heap reference, aborts (`false`).
 pub fn scav_fin_pass<S: OldPageSource>(
     c: &Ctx, cbase: *mut u8, nptr: *mut usize, ncb: usize, nn: usize,
     old_bases: &mut [usize], old_used: &mut [usize], old_cards: &mut [usize], no: &mut usize,
