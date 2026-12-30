@@ -59,17 +59,30 @@ pub open spec fn word_size_contract(p: Program2, args: Seq<Value>,
 // ---------------------------------------------------------------------------
 // Float arithmetic.
 
+/// The bits of `x + y` (op 0), `x - y` (1), `x * y` (2), `x / y` (3) or
+/// `fmod(x, y)` (4) for the receiver's bits `x` and the argument's bits
+/// `y`: uninterpreted. TRUSTED through the ensures of `fp::binop`
+/// (verified/core/src/prims/fp.rs): the result is a function of (op, x, y)
+/// only and is the IEEE-754 binary64 result of that operation (round to
+/// nearest even; fmod for op 4); when both operands are NaN the result is a
+/// NaN whose PAYLOAD is not specified (on i686 the C++ keeps the
+/// receiver's payload and the port the argument's; xtensa/riscv32 differ
+/// too). Deliberately not identified with `spec_helpers::double_add` etc.
+/// (the bytecodes' operations).
+pub uninterp spec fn float_arith_bits(op: u8, x: u64, y: u64) -> u64;
+
 /// `float_add` (op 0), `float_subtract` (1), `float_multiply` (2),
 /// `float_divide` (3), `float_mod` (4): `ARGS(double, receiver, double,
 /// arg)`, so WRONG_OBJECT_TYPE unless both arguments are doubles (an
-/// integer argument is not converted); else a freshly boxed double or the
-/// allocation failure with the heap unchanged.
+/// integer argument is not converted); else a freshly boxed double holding
+/// `float_arith_bits(op, receiver, arg)`, or the allocation failure with
+/// the heap unchanged.
 pub open spec fn float_arith_contract(p: Program2, op: u8, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
     args.len() == 2 ==> match (double_val(h, args[0]), double_val(h, args[1])) {
-        (Some(x), Some(y)) => exists|bits: u64|
-            #[trigger] boxed_result(p, h, h2, r, crate::spec_common::DOUBLE_CLASS, Body::Double(bits)),
+        (Some(x), Some(y)) => boxed_result(p, h, h2, r, crate::spec_common::DOUBLE_CLASS,
+            Body::Double(float_arith_bits(op, x, y))),
         _ => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
     }
 }

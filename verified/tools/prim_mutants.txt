@@ -26,6 +26,12 @@ blob-slice-length	src/prims/blob.rs	prims::blob	len = (t - f) as usize;	len = (t
 # (prim_core_misc::misc_contract; the deleted word-size-*, string-from-rune-*).
 word-size-value	src/prims/ints.rs	prims::ints	smi_res(heap, WORD_SIZE as i64)	smi_res(heap, 4)
 float-binop-second-error	src/prims/float.rs	prims::float	        None => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),\n    };\n    double_res(heap, c, fp::binop(op, x, y))	        None => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),\n    };\n    double_res(heap, c, fp::binop(op, x, y))
+# The operation (float_arith_bits(op, receiver, arg), the trusted ensures of
+# fp::binop): the review's rv-float-binop-swap (operands swapped), add and
+# subtract swapped inside float_binop and in the dispatch table.
+rv-float-binop-swap	src/prims/float.rs	prims::float	double_res(heap, c, fp::binop(op, x, y))	double_res(heap, c, fp::binop(op, y, x))
+float-binop-add-sub-swap	src/prims/float.rs	prims::float	double_res(heap, c, fp::binop(op, x, y))	double_res(heap, c, fp::binop(if op <= 1 { 1 - op } else { op }, x, y))
+float-dispatch-add-as-sub	src/prims/float.rs	prims::float	ix::FLOAT_ADD if n == 2 => float_binop(0, a, heap, c),	ix::FLOAT_ADD if n == 2 => float_binop(1, a, heap, c),
 # float_sqrt (misc_contract's float_sqrt_contract): decoding and a boxed
 # double only. The review's rv-float-sqrt-identity SURVIVES by design (the
 # value is not stated; prim_mutants.sh reports it as not killed).

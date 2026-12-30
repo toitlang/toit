@@ -21,9 +21,18 @@ use vstd::prelude::*;
 
 verus! {
 
+/// TRUSTED (the ensures): `fp::binop` is deterministic and computes
+/// `prim_core_misc::float_arith_bits(op, x, y)`: the result is a function
+/// of (op, x, y) only and is the IEEE-754 binary64 result of that
+/// operation (round to nearest even; fmod for op 4); when both operands
+/// are NaN the result is a NaN whose PAYLOAD is not specified (on i686 the
+/// C++ keeps the receiver's payload and the port the argument's;
+/// xtensa/riscv32 differ too).
 #[verifier::external_body]
 #[inline(always)]
-pub fn binop(op: u8, x: u64, y: u64) -> u64 {
+pub fn binop(op: u8, x: u64, y: u64) -> (r: u64)
+    ensures r == toit_spec::v2::prim_core_misc::float_arith_bits(op, x, y),
+{
     let (a, b) = (f64::from_bits(x), f64::from_bits(y));
     // Two NaN operands: x86 returns the first operand of the instruction,
     // quieted. IEEE leaves the payload open, and the compilers commute the
