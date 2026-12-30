@@ -18,6 +18,7 @@
 #ifdef TOIT_ESP32
 
 #include <driver/gpio.h>
+#include <esp_private/esp_gpio_reserve.h>
 #include <hal/gpio_hal.h>
 
 #include <freertos/FreeRTOS.h>
@@ -152,6 +153,9 @@ static void reset_pin(int num) {
   // Clear all state associated with the GPIO pin.
   // NOTE: Don't use gpio_reset_pin - it will put on an internal pull-up that's
   // kept during deep sleep.
+  // Revoke ESP-IDF's GPIO reservation before reconfiguring to disabled,
+  // matching gpio_reset_pin() without enabling the internal pull-up.
+  esp_gpio_revoke(BIT64(num));
   gpio_config_t cfg = {};
   cfg.pin_bit_mask = 1ULL << num;
   cfg.mode = GPIO_MODE_DISABLE;
@@ -464,6 +468,12 @@ PRIMITIVE(config) {
       esp_err_t err = gpio_set_level((gpio_num_t)num, value);
       if (err != ESP_OK) return Primitive::os_error(err, process);
     }
+  }
+
+  if ((resource->config_flags() & GPIO_CONFIG_OUTPUT) != 0) {
+    // Release this pin's previous output reservation in ESP-IDF so reconfiguring
+    // (or switching to input/disabled) doesn't leak or warn about self-conflict.
+    esp_gpio_revoke(BIT64(num));
   }
 
   esp_err_t err = gpio_config(&cfg);
