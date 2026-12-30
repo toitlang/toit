@@ -413,7 +413,11 @@ class ContainerImageWriter extends ServiceResourceProxy:
   With $untrusted the image is verified now (with the shipped
     certificate), and its containers always run sandboxed. A firmware
     built without sandbox support (Kconfig TOIT_SANDBOX) refuses the
-    image with the error "SANDBOX_NOT_SUPPORTED".
+    image with the error "SANDBOX_NOT_SUPPORTED", after the id check
+    below. One case is not refused there: an identical untrusted image
+    that is already installed (by an earlier firmware with sandbox
+    support) is not written again, and the commit returns its id; its
+    containers cannot start ("SANDBOX_NOT_SUPPORTED").
 
   The id of an untrusted image must be its content id (see
     `ContainerIdentity`; `toit tool snapshot-to-image` writes it into an
