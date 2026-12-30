@@ -28,6 +28,7 @@ set(TOOL_TESTS
   "tests/sandbox/loop-forms-opt-test.toit"
   "tests/sandbox/untrusted-compile-test.toit"
   "tests/sandbox/stdlib-iot-test.toit"
+  "tests/sandbox/console-rate-limit-test.toit"
   "tests/sandbox/sandbox-identity-claim-test.toit"
   "tests/sandbox/sandbox-storage-identity-test.toit"
 )

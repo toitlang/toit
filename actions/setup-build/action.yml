@@ -132,17 +132,26 @@ runs:
       if: inputs.esp32 == 'false' && inputs.ec618 == 'false'
       shell: bash
       run: |
+        # The rustup that GitHub's runner images ship (no `curl | sh`), and
+        # the toolchain the repository's own checks use: the `toolchain` of
+        # verified/VERUS-PIN (verified/tools/verus_pinned.sh), not "stable".
         if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "::error::rustup is not installed on this runner (GitHub's images have it)"
+          exit 1
         fi
+        TOOLCHAIN="$(sed -n 's/^toolchain = \([0-9][0-9.]*\)-.*/\1/p' "${{ inputs.toit-dir }}/verified/VERUS-PIN")"
+        if [[ -z "$TOOLCHAIN" ]]; then
+          echo "::error::no toolchain in ${{ inputs.toit-dir }}/verified/VERUS-PIN"
+          exit 1
+        fi
+        rustup toolchain install "$TOOLCHAIN" --profile minimal
+        rustup default "$TOOLCHAIN"
         if [[ "${{ runner.os }}" == "Linux" ]]; then
-          rustup target add i686-unknown-linux-gnu
+          rustup target add --toolchain "$TOOLCHAIN" i686-unknown-linux-gnu
         elif [[ "${{ runner.os }}" == "macOS" ]]; then
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          rustup target add --toolchain "$TOOLCHAIN" x86_64-apple-darwin aarch64-apple-darwin
         elif [[ "${{ runner.os }}" == "Windows" ]]; then
-          rustup target add x86_64-pc-windows-gnu
+          rustup target add --toolchain "$TOOLCHAIN" x86_64-pc-windows-gnu
         fi
         rustc --version
         cargo --version

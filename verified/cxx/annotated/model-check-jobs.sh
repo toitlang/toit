@@ -214,8 +214,27 @@ slow encoder-collections/LP64                    4  1800
 # the program snapshot is most of it (83 s without, run alone).
 slow encode-trace-instance/LP64                  6  1800
 # 2026-11-30: 368 s CPU in run.sh --slow, peak 3.0 GB virtual (ILP32: 43 s, fast); the
-# inductive step mailbox-quota-step/LP64 (about 30 s) stays fast.
+# inductive step mailbox-quota-step/LP64 (about 30 s then) stayed fast.
 slow mailbox-quota-run/LP64                      5  1800
+# 2026-12-30 (fix/hardening-dec26 round 2): the base case with three
+# operations (round 1 of that branch cut the fast job to two: at three it ran
+# out of the 4 GB). LP64 run once, stopped without a verdict after 2370 s of
+# CPU in the solver (Bitwuzla; peak 2.8 GB resident, 3.74 GB virtual);
+# ILP32 not run. The timeout is a guess; the cap 1.5 times that peak.
+slow mailbox-quota-run3/LP64                     6  7200
+slow mailbox-quota-run3/ILP32                    6  7200
+# 2026-12-30 (fix/hardening-dec26 round 2): the inductive step with the
+# shares (two groups, both orders) and the aggregate over further groups,
+# CPU with run.sh --quick, one job at a time (the machine otherwise
+# loaded): LP64 2317 s (peak 1.3 GB, virtual 1.9 GB); before the shares
+# (4ba75b7be) 42 to 56 s. In the fast tier it cannot finish even on the
+# 1200 s retry. ABOVE THE 150 s RULE BUT LEFT FAST, so that the gate still
+# checks the unmutated invariant (they pass within 600 s): the step's
+# ILP32 211 s, ILP32-abi 226 s, ILP32-esp32 356 s; mailbox-quota-notice/LP64
+# 241 s; mailbox-quota-run/ILP32* 380 to 470 s under load (round 1 of the
+# branch: 234 to 494 s of wall time). The way back under the rule: split
+# the step job by operation (the harness's `operation`).
+slow mailbox-quota-step/LP64                     3  9300
 # 2026-12-01 (branch proofs/heap-accounting), CPU alone (build/tmp/mc.sh,
 # the same ESBMC command): the heap accounting jobs above 150 s. Fast:
 # grow ILP32 48 s, external ILP32 100 s, refund 5-11 s, limit 6-25 s,

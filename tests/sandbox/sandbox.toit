@@ -185,13 +185,12 @@ run-attack arguments/Map [attack] -> none:
       or exception == expected
       or (expected is List and expected.contains exception)
   if not matches:
-    err := catch: print "UNEXPECTED EXCEPTION: $exception (expected $expected)"
-    if err != null and err != "QUOTA_EXCEEDED": throw err
+    print "UNEXPECTED EXCEPTION: $exception (expected $expected)"
     exit EXIT-WRONG-ERROR
-  // An attack that filled its own outbound mailbox budget cannot send a
-  // diagnostic console RPC while the target is still holding its messages.
-  print-error := catch: print "attack failed as expected: $exception"
-  if print-error != null and print-error != "QUOTA_EXCEEDED": throw print-error
+  // The print goes to the system process: the attack's messages to its
+  // target don't take its share of the system process's mailbox (see
+  // "Mailbox shares" in docs/sandbox-policy.md), so it must not fail.
+  print "attack failed as expected: $exception"
   exit EXIT-ATTACK-FAILED
 
 run-driver --error/any --exit/int --refused/string? --quotas/Map? --trusted/bool --provide-services/bool --services/List --busy-sibling-ms/int? --prepare/Lambda? --during/Lambda? -> none:

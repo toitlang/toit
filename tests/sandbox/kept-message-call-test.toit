@@ -133,4 +133,4 @@ main args:
   print "kept-message-call-test OK"
 
 lines-of output/string -> List:
-  return (output.split "\n").filter: it.starts-with "client: " or it.starts-with "exit: "
+  return ((output.split "\n").map: without-sandbox-prefix it).filter: it.starts-with "client: " or it.starts-with "exit: "

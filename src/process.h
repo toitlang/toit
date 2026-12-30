@@ -62,6 +62,17 @@ typedef LinkedFifo<Process, 2> ProcessListFromScheduler;
 // lib/system/containers.toit.
 static const int SANDBOX_EXIT_REPLY_LOST = 244;
 
+// The messages one messaging-restricted sender group has queued in one
+// mailbox: its share of that mailbox. A mailbox has a share for each such
+// group with messages in it (Process::shares_), created with the group's
+// first queued message and freed with its last, under the process mutex.
+struct SenderShare {
+  SenderShare* next;
+  int gid;
+  word count;
+  word bytes;
+};
+
 class Process : public ProcessListFromProcessGroup::Element,
                 public ProcessListFromScheduler::Element {
  public:
@@ -514,6 +525,10 @@ class Process : public ProcessListFromProcessGroup::Element,
   // receiver's group permission to reply if the message is accepted.
   bool _append_message(SystemMessage* message, int reply_to = -1);
   bool append_system_message_locked(SystemMessage* message, int reply_to);
+  // The share of the messaging-restricted sender group [gid] in this
+  // mailbox: the link that points to it, or to null when the group has no
+  // message queued here (then the share would be added there).
+  SenderShare** find_share_locked(int gid);
 
   // The memory of a message is charged to the sandbox heap floor if the
   // message is queued at a sandbox or comes from one (messaging-restricted
@@ -560,7 +575,12 @@ class Process : public ProcessListFromProcessGroup::Element,
   // Mailbox accounting (system messages only), guarded by the process mutex.
   word mailbox_count_ = 0;
   word mailbox_bytes_ = 0;
-  // The part of the mailbox that was sent by messaging-restricted senders.
+  // The parts of the mailbox that messaging-restricted senders sent, one
+  // share per sender group (SenderShare), linked in no particular order.
+  SenderShare* shares_ = null;
+  // All messaging-restricted senders' messages together. At a receiver
+  // with mailbox quotas they get at most (RECEIVER_FACTOR - 1) times them,
+  // so that a part of the mailbox always remains for trusted senders.
   word restricted_count_ = 0;
   word restricted_bytes_ = 0;
 

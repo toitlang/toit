@@ -81,7 +81,7 @@ run toit-run/string source/string flags/List -> List:
   print result.output
   expect-equals 0 result.exit-code
   results := []
-  result.output.split "\n": | line/string |
+  result.lines.do: | line/string |
     if line.starts-with "grown: ": results.add (int.parse line[7..])
     if line.starts-with "external: ": results.add line[10..]
   expect-equals 4 results.size

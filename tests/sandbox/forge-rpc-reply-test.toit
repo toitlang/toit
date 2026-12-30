@@ -70,12 +70,11 @@ class ForgeProvider extends ServiceProvider implements ForgeService ServiceHandl
           process-send_ sibling SYSTEM-RPC-CANCEL_ [id]
           forged++
       yield
-    // The forged messages the driver hasn't handled yet count against this
-    // sandbox's outbound mailbox budget, which also bounds its print
-    // requests to the system process: the report is best effort (as in
-    // run-attack of sandbox.toit).
-    print-error := catch: print "sandbox: sent $forged rounds of forged messages"
-    if print-error != null and print-error != "QUOTA_EXCEEDED": throw print-error
+    // The forged messages the driver hasn't handled yet fill only this
+    // sandbox's share of the driver's mailbox, not its share of the system
+    // process's (see "Mailbox shares" in docs/sandbox-policy.md): the
+    // report must not fail.
+    print "sandbox: sent $forged rounds of forged messages"
     done = true
 
 probe client/SiblingClient -> none:
