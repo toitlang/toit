@@ -13,7 +13,9 @@
 # Each case runs on the normal and the ASan/UBSan build:
 #   --untrusted: the verdict must be the expected one: `reject` (the
 #     install-time verifier: "untrusted program rejected") or the exact
-#     output of an accepted, well-typed program;
+#     output of an accepted, well-typed program (without the console
+#     prefix of a sandbox, "[sandbox N] "; a line without it is marked
+#     and does not match: ../sandbox-console.sh);
 #   trusted on the checked loop (no flag, TOIT_TRUSTED_CHECKED_LOOP=1: no
 #     verification, the core checks every step): any outcome but a crash,
 #     a sanitizer report, an assertion or a hang (a forged token is stuck
@@ -28,6 +30,7 @@
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../round4/battery-env.sh"
+source "$HERE/../sandbox-console.sh"
 if [ ! -x "$ASANRUN" ]; then echo "SKIP line T: no ASan build at $ASANRUN"; exit 0; fi
 ASM="$HOSTRUN --project-root tools tools/asm.toit"
 BASE="$WORK/tryfin.snapshot"
@@ -62,8 +65,8 @@ case_ () {
     STATUS=1; return
   fi
   local hu au ht at hx ax tx atx
-  hu=$("$HOSTRUN" --untrusted "$snap" $arg 2>&1 | grep -v "$FILT"); hx=${PIPESTATUS[0]}
-  au=$(env $ASAN_ENV "$ASANRUN" --untrusted "$snap" $arg 2>&1 | grep -v "$FILT"); ax=${PIPESTATUS[0]}
+  hu=$("$HOSTRUN" --untrusted "$snap" $arg 2>&1 | untrusted_console | grep -v "$FILT"); hx=${PIPESTATUS[0]}
+  au=$(env $ASAN_ENV "$ASANRUN" --untrusted "$snap" $arg 2>&1 | untrusted_console | grep -v "$FILT"); ax=${PIPESTATUS[0]}
   ht=$(timeout 60 env TOIT_TRUSTED_CHECKED_LOOP=1 "$HOSTRUN" "$snap" $arg 2>&1 | grep -v "$FILT"); tx=${PIPESTATUS[0]}
   at=$(timeout 120 env TOIT_TRUSTED_CHECKED_LOOP=1 $ASAN_ENV "$ASANRUN" "$snap" $arg 2>&1 | grep -v "$FILT"); atx=${PIPESTATUS[0]}
   local vu va vt flag=""
