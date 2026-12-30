@@ -1699,7 +1699,11 @@ never saturates; (D) `O` and `N` are page multiples.
   (`VmFinalizerNode::external_memory`, `free_external_memory(memory,
   size)`), `ByteArray::neuter` and LIMIT (`ObjectHeap::gc`, the collection
   by H-GC-R, `rust_gc_adjust_limit` for trusted heaps, `L = M`); the failed
-  allocation's property as above. RECEIVE runs in the default build only:
+  allocation's property as above, and, since branch
+  fix/copying-used-double-count, a refused GROW leaves the used bytes
+  (`TwoSpaceHeap::new_space_used`, which the statistics read) as they were
+  (property "a refused allocation leaves the used bytes as they were").
+  RECEIVE runs in the default build only:
   its code under test has no branch on these options and reaches no
   allocation. The base case is the default build's (`heap-quota-run`:
   the constructors on the initial page; `enable_copying_gc` changes no
@@ -1712,9 +1716,15 @@ never saturates; (D) `O` and `N` are page multiples.
   the space (`-page-unlisted`), a failed external allocation that keeps
   its charge (`-failed-external-charge`), the copying mode's allocation
   sent to the generational heap, whose old space then grows (`-old-space`),
-  the glue's refund of a string a byte short (`-refund-short`), a trusted
-  heap's limit not capped by the quota (`-trusted-limit`), and the finding of
-  section 7 item 16 put back (`-size-wrap`). Tiers: GROW and
+  the glue's refund of a string a byte short (`-refund-short`), the finding
+  of section 7 item 16 put back (`-size-wrap`), and, since branch
+  fix/copying-used-double-count, a refused page whose current page's used
+  bytes stay added to the closed pages' bytes (`-refused-used`: the
+  statistics counted the page once more per refusal). (The mutant of a
+  trusted heap's limit not capped by the quota, heap-quota-rust-trusted-limit,
+  was removed on 2026-12-26 by ce4e03ced; the cap in
+  `rust_gc_adjust_limit` is checked by the property "the limits stay within
+  the quota" without a mutant of its own.) Tiers: GROW and
   `-step` fast (10 to 37 s); EXTERNAL slow (ILP32 337 s CPU alone); EXTERNAL
   at LP64 is a known no-verdict (no verdict in 3600 s CPU, Bitwuzla): its
   code is the default build's external allocation, verified at LP64 by
