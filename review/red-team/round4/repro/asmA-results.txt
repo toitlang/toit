@@ -1,53 +1,53 @@
-# Line-A assembled-method battery Thu Nov 26 17:10:28 CET 2026
-[good-retnull] x{1/1} ACCEPTED->ran:   
+# Line-A assembled-method battery Wed Dec 30 11:30:55 AM CET 2026
+[good-retnull] x{0/0} ACCEPTED->ran:   
 [good-print] x{0/0} ACCEPTED->ran: 55  
-[twin-104-loadf] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): LOAD_FIELD_U 92: unchecked opcode 104 in a program not in the unchecked mode 
-[twin-105-loadfwide] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): LOAD_FIELD_WIDE_U 0 0: unchecked opcode 105 in a program not in the unchecked mode 
-[twin-106-loadflocal] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): LOAD_FIELD_LOCAL_U 0: unchecked opcode 106 in a program not in the unchecked mode 
-[twin-107-poploadfloc] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): POP_LOAD_FIELD_LOCAL_U 0: unchecked opcode 107 in a program not in the unchecked mode 
-[twin-108-storef] x{0/0} untrusted program rejected: method 22 at bci 291 (+2): STORE_FIELD_U 0: unchecked opcode 108 in a program not in the unchecked mode 
-[twin-109-storefwide] x{0/0} untrusted program rejected: method 22 at bci 291 (+2): STORE_FIELD_WIDE_U 0 0: unchecked opcode 109 in a program not in the unchecked mode 
-[twin-110-storefpop] x{0/0} untrusted program rejected: method 22 at bci 291 (+2): STORE_FIELD_POP_U 0: unchecked opcode 110 in a program not in the unchecked mode 
-[twin-111-ivget] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): INVOKE_VIRTUAL_GET_U 0 0: unchecked opcode 111 in a program not in the unchecked mode 
-[twin-112-ivset] x{0/0} untrusted program rejected: method 22 at bci 291 (+2): INVOKE_VIRTUAL_SET_U 0 0: unchecked opcode 112 in a program not in the unchecked mode 
-[twin-113-storefthis] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): STORE_FIELD_THIS_U 0: unchecked opcode 113 in a program not in the unchecked mode 
-[twin-after-return] x{1/1} ACCEPTED->ran:   
-[twin-branch-reached] x{0/0} untrusted program rejected: method 22 at bci 295 (+6): LOAD_FIELD_U 92: unchecked opcode 104 in a program not in the unchecked mode 
-[twin-first-insn] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): LOAD_FIELD_U 0: unchecked opcode 104 in a program not in the unchecked mode 
-[twin-as-operand-byte] x{1/1} ACCEPTED->ran:   
-[twin-branch-into-twin] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): BRANCH 4 0: successor outside the method 
-[op-119] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): bad opcode 119: invalid opcode 119 
-[op-200] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): bad opcode 200: invalid opcode 200 
-[op-255] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): bad opcode 255: invalid opcode 255 
-[op-119-ctx] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): bad opcode 119: invalid opcode 119 
+[twin-104-loadf] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): LOAD_FIELD_U 92: unchecked opcode 104 in a program not in the unchecked mode 
+[twin-105-loadfwide] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): LOAD_FIELD_WIDE_U 0 0: unchecked opcode 105 in a program not in the unchecked mode 
+[twin-106-loadflocal] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): LOAD_FIELD_LOCAL_U 0: unchecked opcode 106 in a program not in the unchecked mode 
+[twin-107-poploadfloc] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): POP_LOAD_FIELD_LOCAL_U 0: unchecked opcode 107 in a program not in the unchecked mode 
+[twin-108-storef] x{1/1} untrusted program rejected: method 22 at bci 291 (+2): STORE_FIELD_U 0: unchecked opcode 108 in a program not in the unchecked mode 
+[twin-109-storefwide] x{1/1} untrusted program rejected: method 22 at bci 291 (+2): STORE_FIELD_WIDE_U 0 0: unchecked opcode 109 in a program not in the unchecked mode 
+[twin-110-storefpop] x{1/1} untrusted program rejected: method 22 at bci 291 (+2): STORE_FIELD_POP_U 0: unchecked opcode 110 in a program not in the unchecked mode 
+[twin-111-ivget] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): INVOKE_VIRTUAL_GET_U 0 0: unchecked opcode 111 in a program not in the unchecked mode 
+[twin-112-ivset] x{1/1} untrusted program rejected: method 22 at bci 291 (+2): INVOKE_VIRTUAL_SET_U 0 0: unchecked opcode 112 in a program not in the unchecked mode 
+[twin-113-storefthis] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): STORE_FIELD_THIS_U 0: unchecked opcode 113 in a program not in the unchecked mode 
+[twin-after-return] x{0/0} ACCEPTED->ran:   
+[twin-branch-reached] x{1/1} untrusted program rejected: method 22 at bci 295 (+6): LOAD_FIELD_U 92: unchecked opcode 104 in a program not in the unchecked mode 
+[twin-first-insn] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): LOAD_FIELD_U 0: unchecked opcode 104 in a program not in the unchecked mode 
+[twin-as-operand-byte] x{0/0} ACCEPTED->ran:   
+[twin-branch-into-twin] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): BRANCH 4 0: successor outside the method 
+[op-119] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): bad opcode 119: invalid opcode 119 
+[op-200] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): bad opcode 200: invalid opcode 200 
+[op-255] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): bad opcode 255: invalid opcode 255 
+[op-119-ctx] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): bad opcode 119: invalid opcode 119 
 [sbr-good] x{0/0} ACCEPTED->ran: 55 56  
-[sbr-zero] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): BRANCH_S 0: rejected by the checker with kinds [] 
-[sbr-cond-zero] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): BRANCH_IF_FALSE_S 0: incompatible kinds at merge: [Val] and [] 
-[sbr-out] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): BRANCH_S 255: successor outside the method 
-[sbr-into-operand] x{0/0} untrusted program rejected: method 22 at bci 292 (+3): INVOKE_BLOCK 92: INVOKE_BLOCK rejected with kinds [] 
-[sbr-past-end] x{1/1} ACCEPTED->ran:   
-[sbr-back-before] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): BRANCH_BACK_S 5: branch before the method 
-[sbr-back-loop] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): LOAD_SMI_0: incompatible kinds at merge: [] and [Val] 
-[sbr-merge-height] x{0/0} untrusted program rejected: method 22 at bci 293 (+4): RETURN_NULL: incompatible kinds at merge: [] and [Val] 
-[halt-deepsleep] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): HALT 2: HALT rejected with kinds [] 
-[halt-reset] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): HALT 3: HALT rejected with kinds [] 
-[halt-0] x{0/0} untrusted program rejected: method 22 at bci 291 (+2): bad opcode 255: invalid opcode 255 
-[builtin-101-repeat] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): LOOP_REPEAT 0 0 0: LOOP_REPEAT rejected with kinds [] 
-[builtin-102-array] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): LOOP_ARRAY 0 0 0: LOOP_ARRAY rejected with kinds [] 
-[builtin-103-hashfind] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): HASH_FIND 0 0 0 0: HASH_FIND rejected with kinds [] 
-[builtin-101-operands] x{0/0} untrusted program rejected: method 22 at bci 291 (+2): LOOP_REPEAT 255 255 0: LOOP_REPEAT rejected with kinds [Val, Val] 
-[builtin-103-badargs] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): HASH_FIND 255 255 255 255: HASH_FIND rejected with kinds [Val] 
+[sbr-zero] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): BRANCH_S 0: rejected by the checker with kinds [] 
+[sbr-cond-zero] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): BRANCH_IF_FALSE_S 0: incompatible kinds at merge: [Val] and [] 
+[sbr-out] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): BRANCH_S 255: successor outside the method 
+[sbr-into-operand] x{1/1} untrusted program rejected: method 22 at bci 292 (+3): INVOKE_BLOCK 92: INVOKE_BLOCK rejected with kinds [] 
+[sbr-past-end] x{0/0} ACCEPTED->ran:   
+[sbr-back-before] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): BRANCH_BACK_S 5: branch before the method 
+[sbr-back-loop] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): LOAD_SMI_0: incompatible kinds at merge: [] and [Val] 
+[sbr-merge-height] x{1/1} untrusted program rejected: method 22 at bci 293 (+4): RETURN_NULL: incompatible kinds at merge: [] and [Val] 
+[halt-deepsleep] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): HALT 2: HALT rejected with kinds [] 
+[halt-reset] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): HALT 3: HALT rejected with kinds [] 
+[halt-0] x{1/1} untrusted program rejected: method 22 at bci 291 (+2): bad opcode 255: invalid opcode 255 
+[builtin-101-repeat] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): LOOP_REPEAT 0 0 0: LOOP_REPEAT rejected with kinds [] 
+[builtin-102-array] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): LOOP_ARRAY 0 0 0: LOOP_ARRAY rejected with kinds [] 
+[builtin-103-hashfind] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): HASH_FIND 0 0 0 0: HASH_FIND rejected with kinds [] 
+[builtin-101-operands] x{1/1} untrusted program rejected: method 22 at bci 291 (+2): LOOP_REPEAT 255 255 0: LOOP_REPEAT rejected with kinds [Val, Val] 
+[builtin-103-badargs] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): HASH_FIND 255 255 255 255: HASH_FIND rejected with kinds [Val] 
 [prim-spawn] x{0/0} ACCEPTED->ran: PERMISSION_DENIED  
 [prim-stdout-arity0] x{0/0} ACCEPTED->ran: PERMISSION_DENIED  
-[prim-module-oob] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): PRIMITIVE 255 255 255: PRIMITIVE rejected with kinds [] 
-[prim-idx-oob] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): PRIMITIVE 0 255 255: PRIMITIVE rejected with kinds [] 
-[prim-absent-idx-oob] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): PRIMITIVE 2 255 255: PRIMITIVE rejected with kinds [] 
-[mix-checked-twin] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): STORE_FIELD_THIS_U 0: unchecked opcode 113 in a program not in the unchecked mode 
-[twin-105-highop] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): LOAD_FIELD_WIDE_U 255 255: unchecked opcode 105 in a program not in the unchecked mode 
-[twin-111-highsel] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): INVOKE_VIRTUAL_GET_U 255 255: unchecked opcode 111 in a program not in the unchecked mode 
-[table-stale-shorter] x{0/0/0/0} untrusted: format-2 program rejected: bad method kind byte (300); trusted: format-2 program rejected: bad method kind byte (300) 
-[table-stale-longer] x{0/0/0/0} untrusted: format-2 program rejected: bad method kind byte (300); trusted: format-2 program rejected: bad method kind byte (300) 
-[table-stale-by-one] x{0/0/0/0} untrusted: format-2 program rejected: bad method kind byte (300); trusted: format-2 program rejected: bad method kind byte (300) 
+[prim-module-oob] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): PRIMITIVE 255 255 255: PRIMITIVE rejected with kinds [] 
+[prim-idx-oob] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): PRIMITIVE 0 255 255: PRIMITIVE rejected with kinds [] 
+[prim-absent-idx-oob] x{1/1} untrusted program rejected: method 22 at bci 289 (+0): PRIMITIVE 2 255 255: PRIMITIVE rejected with kinds [] 
+[mix-checked-twin] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): STORE_FIELD_THIS_U 0: unchecked opcode 113 in a program not in the unchecked mode 
+[twin-105-highop] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): LOAD_FIELD_WIDE_U 255 255: unchecked opcode 105 in a program not in the unchecked mode 
+[twin-111-highsel] x{1/1} untrusted program rejected: method 22 at bci 290 (+1): INVOKE_VIRTUAL_GET_U 255 255: unchecked opcode 111 in a program not in the unchecked mode 
+[table-stale-shorter] x{1/1/1/1} untrusted: format-2 program rejected: bad method kind byte (300); trusted: format-2 program rejected: bad method kind byte (300) 
+[table-stale-longer] x{1/1/1/1} untrusted: format-2 program rejected: bad method kind byte (300); trusted: format-2 program rejected: bad method kind byte (300) 
+[table-stale-by-one] x{1/1/1/1} untrusted: format-2 program rejected: bad method kind byte (300); trusted: format-2 program rejected: bad method kind byte (300) 
 [table-same-size] x{0/0/0/0} untrusted: ACCEPTED->ran: 55 ; trusted: ran: 55  
 [prims-spawn] x{0/0} ran: spawn: failed PERMISSION_DENIED 
 [prims-stdout] x{0/0} ran: stdout: failed PERMISSION_DENIED 
@@ -61,4 +61,4 @@
 [prims-cert-tcp-absent] x{0/0} ran: tcp: PRIMITIVE_LOOKUP_FAILED 
 [prims-cert-done] x{0/0} ran: done 
 [prims-trusted-spawn] x{0/0} ran: spawn: failed INVALID_ARGUMENT 
-# done Thu Nov 26 17:11:11 CET 2026
+# done Wed Dec 30 11:31:44 AM CET 2026

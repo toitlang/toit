@@ -1,48 +1,48 @@
-# Crafted-heap battery Wed Nov 11 16:42:41 CET 2026
+# Crafted-heap battery Wed Dec 30 12:10:46 PM CET 2026
 [base-noop] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
 [str-embedded-nul] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
-[str-high-bytes] host:{rejected x0} asan:{rejected x0}
-[str-all-ff] host:{rejected x0} asan:{rejected x0}
+[str-high-bytes] host:{rejected x1} asan:{rejected x1}
+[str-all-ff] host:{rejected x1} asan:{rejected x1}
 [str-all-zero] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
-[str-invalid-utf8-lead] host:{rejected x0} asan:{rejected x0}
-[str-utf8-truncated] host:{rejected x0} asan:{rejected x0}
+[str-invalid-utf8-lead] host:{rejected x1} asan:{rejected x1}
+[str-utf8-truncated] host:{rejected x1} asan:{rejected x1}
 [ba-content-ff] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
 [ba-content-mixed] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
-[str-finalizer-bit] host:{rejected x0} asan:{rejected x0}
-[str-class-edge-max] host:{Failed to start x0} asan:{Failed to start x0}
-[str-class-0] host:{Failed to start x0} asan:{Failed to start x0}
-[str-class-oob] host:{Failed to start x0} asan:{Failed to start x0}
-[str-class-50] host:{Failed to start x0} asan:{Failed to start x0}
-[ba-class-oob] host:{Failed to start x0} asan:{Failed to start x0}
-[ba-class-0] host:{Failed to start x0} asan:{Failed to start x0}
-[float-class-oob] host:{Failed to start x0} asan:{Failed to start x0}
-[float-class-largeint] host:{Failed to start x0} asan:{Failed to start x0}
-[float-finalizer] host:{Failed to start x0} asan:{Failed to start x0}
-[lazy-optlen-2] host:{Failed to start x0} asan:{Failed to start x0}
-[lazy-optlen-0] host:{Failed to start x0} asan:{Failed to start x0}
-[lazy-fieldcount-5] host:{Failed to start x0} asan:{Failed to start x0}
-[lazy-fieldcount-0] host:{Failed to start x0} asan:{Failed to start x0}
-[exc-optlen-5] host:{Failed to start x0} asan:{Failed to start x0}
-[exc-fieldcount-0] host:{Failed to start x0} asan:{Failed to start x0}
-[exc-fieldcount-9] host:{Failed to start x0} asan:{Failed to start x0}
-[str-optlen-huge] host:{Failed to start x0} asan:{Failed to start x0}
-[ba-optlen-big] host:{Failed to start x0} asan:{Failed to start x0}
-[lazy-as-mapstringify] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
-[lazy-as-tombstone] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
-[lazy-as-list] host:{Failed to start x0} asan:{Failed to start x0}
-[exc-as-list] host:{rejected x0} asan:{rejected x0}
-[exc-as-largearray] host:{rejected x0} asan:{rejected x0}
-[exc-as-cowbytearray] host:{rejected x0} asan:{rejected x0}
-[exc-as-rpcexception] host:{rejected x0} asan:{rejected x0}
-[exc-as-map] host:{Failed to start x0} asan:{Failed to start x0}
-[exc-as-task] host:{Failed to start x0} asan:{Failed to start x0}
-[exc-as-stack] host:{Failed to start x0} asan:{Failed to start x0}
-[str-as-instance] host:{Failed to start x0} asan:{Failed to start x0}
-[ba-as-list] host:{Failed to start x0} asan:{Failed to start x0}
-[lazy-field0-smi-huge] host:{INVALID x0} asan:{INVALID x0}
-[lazy-field0-smi-neg] host:{INVALID x0} asan:{INVALID x0}
-[lazy-field0-ref-str] host:{Failed to start x0} asan:{Failed to start x0}
-[lazy-field0-ref-odd] host:{Failed to start x0} asan:{Failed to start x0}
+[str-finalizer-bit] host:{rejected x1} asan:{rejected x1}
+[str-class-edge-max] host:{Failed to start x1} asan:{Failed to start x1}
+[str-class-0] host:{Failed to start x1} asan:{Failed to start x1}
+[str-class-oob] host:{Failed to start x1} asan:{Failed to start x1}
+[str-class-50] host:{Failed to start x1} asan:{Failed to start x1}
+[ba-class-oob] host:{Failed to start x1} asan:{Failed to start x1}
+[ba-class-0] host:{Failed to start x1} asan:{Failed to start x1}
+[float-class-oob] host:{Failed to start x1} asan:{Failed to start x1}
+[float-class-largeint] host:{Failed to start x1} asan:{Failed to start x1}
+[float-finalizer] host:{Failed to start x1} asan:{Failed to start x1}
+[lazy-optlen-2] host:{Failed to start x1} asan:{Failed to start x1}
+[lazy-optlen-0] host:{Failed to start x1} asan:{Failed to start x1}
+[lazy-fieldcount-5] host:{Failed to start x1} asan:{Failed to start x1}
+[lazy-fieldcount-0] host:{Failed to start x1} asan:{Failed to start x1}
+[exc-optlen-5] host:{Failed to start x1} asan:{Failed to start x1}
+[exc-fieldcount-0] host:{Failed to start x1} asan:{Failed to start x1}
+[exc-fieldcount-9] host:{Failed to start x1} asan:{Failed to start x1}
+[str-optlen-huge] host:{Failed to start x1} asan:{Failed to start x1}
+[ba-optlen-big] host:{Failed to start x1} asan:{Failed to start x1}
+[lazy-as-mapstringify] host:{(ran, exit 1) x1} asan:{(ran, exit 1) x1}
+[lazy-as-tombstone] host:{(ran, exit 1) x1} asan:{(ran, exit 1) x1}
+[lazy-as-list] host:{Failed to start x1} asan:{Failed to start x1}
+[exc-as-list] host:{rejected x1} asan:{rejected x1}
+[exc-as-largearray] host:{rejected x1} asan:{rejected x1}
+[exc-as-cowbytearray] host:{rejected x1} asan:{rejected x1}
+[exc-as-rpcexception] host:{rejected x1} asan:{rejected x1}
+[exc-as-map] host:{Failed to start x1} asan:{Failed to start x1}
+[exc-as-task] host:{Failed to start x1} asan:{Failed to start x1}
+[exc-as-stack] host:{Failed to start x1} asan:{Failed to start x1}
+[str-as-instance] host:{Failed to start x1} asan:{Failed to start x1}
+[ba-as-list] host:{Failed to start x1} asan:{Failed to start x1}
+[lazy-field0-smi-huge] host:{INVALID x1} asan:{INVALID x1}
+[lazy-field0-smi-neg] host:{INVALID x1} asan:{INVALID x1}
+[lazy-field0-ref-str] host:{Failed to start x1} asan:{Failed to start x1}
+[lazy-field0-ref-odd] host:{Failed to start x1} asan:{Failed to start x1}
 [exc-field0-smi] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
 [exc-field0-ref-odd] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
 [exc-field0-ref-exc] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
@@ -52,12 +52,12 @@
 [exc-field0-ref-self-msg] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
 [exc-share-oddballs] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
 [exc-field0-ref-str-oob] host:{(ran, exit 0) x0} asan:{(ran, exit 0) x0}
-[null-as-true] host:{rejected x0} asan:{rejected x0}
-[null-class-oob] host:{Failed to start x0} asan:{Failed to start x0}
-[null-as-instance] host:{Failed to start x0} asan:{Failed to start x0}
-[true-class-0] host:{Failed to start x0} asan:{Failed to start x0}
-[str-raw-header-0] host:{Failed to start x0} asan:{Failed to start x0}
-[str-raw-header-huge] host:{Failed to start x0} asan:{Failed to start x0}
-[exc-raw-header-huge] host:{Failed to start x0} asan:{Failed to start x0}
-[lazy-raw-header-neg-tag] host:{Failed to start x0} asan:{Failed to start x0}
-# done Wed Nov 11 16:42:52 CET 2026
+[null-as-true] host:{rejected x1} asan:{rejected x1}
+[null-class-oob] host:{Failed to start x1} asan:{Failed to start x1}
+[null-as-instance] host:{Failed to start x1} asan:{Failed to start x1}
+[true-class-0] host:{Failed to start x1} asan:{Failed to start x1}
+[str-raw-header-0] host:{Failed to start x1} asan:{Failed to start x1}
+[str-raw-header-huge] host:{Failed to start x1} asan:{Failed to start x1}
+[exc-raw-header-huge] host:{Failed to start x1} asan:{Failed to start x1}
+[lazy-raw-header-neg-tag] host:{Failed to start x1} asan:{Failed to start x1}
+# done Wed Dec 30 12:11:55 PM CET 2026

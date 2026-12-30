@@ -22,6 +22,7 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../round4/battery-env.sh"
 source "$HERE/../sandbox-console.sh"
+source "$HERE/../run-status.sh"
 if [ ! -x "$ASANRUN" ]; then echo "SKIP line L: no ASan build at $ASANRUN"; exit 0; fi
 ASM="$HOSTRUN --project-root tools tools/asm.toit"
 BASE="$WORK/loops.snapshot"
@@ -55,11 +56,12 @@ case_ () {
     STATUS=1; return
   fi
   local hu au hx ax
-  hu=$(timeout 60 "$HOSTRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); hx=${PIPESTATUS[0]}
-  au=$(timeout 120 env $ASAN_ENV "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); ax=${PIPESTATUS[0]}
+  hu=$(timeout 60 "$HOSTRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); hx=$?
+  au=$(timeout 120 env $ASAN_ENV "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); ax=$?
   local vu va flag=""
   vu=$(verdict "$hu"); va=$(verdict "$au")
   if echo "$hu$au" | grep -qiE "$CRASH"; then flag="$flag  <<< SANITIZER/CRASH"; fi
+  flag="$flag$(signal_flag "$hx" "$ax")"
   [ "$hx" = 124 ] || [ "$ax" = 124 ] && flag="$flag  <<< TIMEOUT"
   [ "$vu" != "$va" ] && flag="$flag  <<< NORMAL/ASAN DIFFER ($va)"
   case "$expect" in

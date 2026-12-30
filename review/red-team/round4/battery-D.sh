@@ -26,11 +26,12 @@ for f in "$HERE"/repro/dcoll/*.toit; do
   name="$(basename "$f" .toit)"; n=$((n+1))
   snap="$WORK/dcoll/$name.snapshot"
   "$TC" compile --untrusted --snapshot -o "$snap" "$f" 2>/dev/null || { echo "[$name] COMPILE-FAIL" | tee -a "$RES"; status=1; continue; }
-  ho=$("$R64" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT" | tr '\n' '|'); hx=${PIPESTATUS[0]}
-  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); ax=${PIPESTATUS[0]}
+  ho=$("$R64" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT" | tr '\n' '|'; exit "${PIPESTATUS[0]}"); hx=$?
+  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); ax=$?
   flag=""
   echo "$ao" | grep -qiE "AddressSanitizer|runtime error:|SUMMARY: (Address|Undef)|assertion|FATAL|SIGSEGV|Segmentation|heap-buffer|stack-buffer|use-after" && { flag="SANITIZER/CRASH"; status=1; }
   [ "$ax" -ge 128 ] && [ "$ax" -ne 134 ] && { flag="${flag} asan-exit:$ax"; status=1; }
+  [ "$hx" -gt 128 ] && { flag="${flag} exit:$hx"; status=1; }
   printf '[%s] x{%s/%s} %s %s\n' "$name" "$hx" "$ax" "$(echo "$ho" | cut -c1-48)" "${flag:+<<< $flag}" | tee -a "$RES"
 done
 echo "# done $(date): $n programs" | tee -a "$RES"

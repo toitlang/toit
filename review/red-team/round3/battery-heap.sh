@@ -13,6 +13,9 @@
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/battery-env.sh"
+source "$HERE/../run-status.sh"
+source "$HERE/../sandbox-console.sh"
+source "$HERE/../sandbox-trace.sh"
 CRAFT="$HOSTRUN --project-root tools tools/heapcraft.toit"
 BASE="$WORK/victim.snapshot"
 battery_compile "$HERE/repro/victim.toit" "$BASE" || exit 2
@@ -40,6 +43,60 @@ verdict () {  # $1 text -> short classification
   echo "$1" | grep -oiE "ERROR: AddressSanitizer|runtime error:|SUMMARY: (Address|Undefined)|Segmentation|signal SIGSEGV|FATAL|\bstuck\b|internal error|Abort|instance size does not match|class id out of range|object tag does not match|non-smi object header|variable-sized object|invalid object tag|too many table objects|object length exceeds|back reference to an object|objects nested too deeply|program heap exhausted|verification failed|rejected|INVALID|Failed to start|Out of memory|STACK_OVERFLOW|WRONG_OBJECT_TYPE|OUT_OF_BOUNDS|OUT_OF_RANGE|PERMISSION_DENIED|ILLEGAL_UTF_8|WRONG_BYTES_TYPE" | head -1
 }
 
+# The decoded trace of an untrusted run (../sandbox-trace.sh): the system
+# process prints a sandbox's uncaught exception undecoded ("jag decode
+# <base64>"); the verdict reads the console lines (without the base64 line,
+# whose letters could match a pattern by chance) and the decoded trace,
+# "{decoded} "-marked.
+TOIT_CLI="$(sdk_toit "$HOSTRUN")"
+verdict_input () {  # RAW-OUTPUT SNAPSHOT: what verdict reads
+  printf '%s\n' "$1" | grep -v "$FILTER" | grep -v '^jag decode '
+  printf '%s\n' "$1" | untrusted_trace "$TOIT_CLI" "$2"
+}
+
+# Cases that fail by design, pinned: the complete output both builds must
+# print untrusted (unfiltered, so no sanitizer or other line may be added),
+# with exit status 1, and the output of the same snapshot run trusted.
+#   Untrusted: the sandbox's lines without their console prefix
+#   (../sandbox-console.sh), then the system's four fixed lines and the
+#   base64 line, marked "{no prefix} " (the base64 replaced by <base64>: it
+#   carries the SDK version), then the decoded trace, "{decoded} "-marked.
+#   No decoded text may be on the console: the system process does not
+#   decode a sandbox's trace (fix/host-trace-console).
+#   Trusted: the same lines without a prefix and the trace decoded by the
+#   system process, as before; no base64 line.
+#   The trace frame is compared without the directory of victim.toit.
+#   lazy-as-*: the class of the first LazyInitializer_, the initializer of
+#   the global BA, is replaced by another class of the same size and tag
+#   (loader-accepted, see ATTEMPTS.txt). Reading BA returns the object as
+#   it is (it is no longer an initializer), `print BA` prints the default
+#   stringify (the class id only), and `BA[2]` is refused by dynamic
+#   dispatch: an uncaught lookup error, exit 1. Nothing reads its field.
+pinned_output () {  # NAME untrusted|trusted: the expected output, or nothing
+  case "$1" in
+    lazy-as-mapstringify) confused_ba_output "$2" "$CID_MAPSTRINGIFY" MapStringify_ ;;
+    lazy-as-tombstone)    confused_ba_output "$2" "$CID_TOMBSTONE" Tombstone_ ;;
+  esac
+}
+confused_ba_output () {  # untrusted|trusted CLASS-ID CLASS-NAME
+  printf '%s\n' ABCDEFGHIJKLMNOP DEFGHI 65 16 "an instance with class-id $2"
+  if [ "$1" = untrusted ]; then
+    printf '{no prefix} %s\n' "----" \
+      "Received a Toit system message. Executing the command below will" \
+      "make it human readable:" "----" "jag decode <base64>"
+    printf '{decoded} %s\n' "Class '$3' does not have any method '[]'." "  0: main victim.toit:18:11"
+  else
+    printf '%s\n' "Class '$3' does not have any method '[]'." "  0: main victim.toit:18:11"
+  fi
+}
+frame_form () {  # stdin -> the trace frames without the directory of victim.toit
+  sed -E 's#^((\{[a-z ]+\} )?  [0-9]+: [^ ]+) +.*/(victim\.toit:[0-9]+:[0-9]+)$#\1 \3#'
+}
+pinned_form () {  # RAW-OUTPUT SNAPSHOT: an untrusted run as pinned_output has it
+  { printf '%s\n' "$1" | untrusted_console | sed -E 's#^\{no prefix\} jag decode .*#{no prefix} jag decode <base64>#'
+    printf '%s\n' "$1" | untrusted_trace "$TOIT_CLI" "$2"; } | frame_form
+}
+
 run_heap () {
   local name="$1"; shift
   local snap="$OUT/$name.snapshot"
@@ -47,15 +104,34 @@ run_heap () {
     echo "[$name] CRAFT-ERROR: $(head -1 "$OUT/$name.crafterr")" | tee -a "$RES"
     return
   fi
-  local ho ao hv av hx ax
-  ho=$("$HOSTRUN" --untrusted "$snap" 2>&1 | grep -v "$FILTER"); hx=${PIPESTATUS[0]}
-  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$ASANRUN" --untrusted "$snap" 2>&1 | grep -v "$FILTER"); ax=${PIPESTATUS[0]}
-  hv=$(verdict "$ho"); av=$(verdict "$ao")
+  local ho ao hin ain hv av hx ax hraw araw
+  # hx, ax: the exit status of the run itself (captured before the filter).
+  hraw=$("$HOSTRUN" --untrusted "$snap" 2>&1); hx=$?
+  araw=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$ASANRUN" --untrusted "$snap" 2>&1); ax=$?
+  ho=$(printf '%s\n' "$hraw" | grep -v "$FILTER")
+  ao=$(printf '%s\n' "$araw" | grep -v "$FILTER")
+  hin=$(verdict_input "$hraw" "$snap"); ain=$(verdict_input "$araw" "$snap")
+  hv=$(verdict "$hin"); av=$(verdict "$ain")
   [ -z "$hv" ] && hv="(ran, exit $hx)"
   [ -z "$av" ] && av="(ran, exit $ax)"
   local flag=""
   echo "$ao" | grep -qiE "AddressSanitizer|runtime error:|SUMMARY: (Address|Undefined)|SEGV|Segmentation" && flag="  <<< SANITIZER"
-  echo "$ho$ao" | grep -qiE "FATAL|internal error|\bstuck\b|Segmentation|SIGSEGV" && flag="$flag  <<< CRASH/INTERNAL"
+  echo "$hin$ain" | grep -qiE "FATAL|internal error|\bstuck\b|Segmentation|SIGSEGV" && flag="$flag  <<< CRASH/INTERNAL"
+  echo "$hin$ain" | grep -q "TRACE-UNDECODABLE" && flag="$flag  <<< TRACE-UNDECODABLE"
+  flag="$flag$(signal_flag "$hx" "$ax")"
+  local want twant traw tx
+  want=$(pinned_output "$name" untrusted)
+  if [ -n "$want" ]; then
+    if [ "$hx" != 1 ] || [ "$ax" != 1 ] || [ "$(pinned_form "$hraw" "$snap")" != "$want" ] \
+        || [ "$(pinned_form "$araw" "$snap")" != "$want" ]; then
+      flag="$flag  <<< UNEXPECTED UNTRUSTED (want exit 1 and the pinned output: $(echo "$want" | grep -m1 '^{decoded}'))"
+    fi
+    twant=$(pinned_output "$name" trusted)
+    traw=$("$HOSTRUN" "$snap" 2>&1); tx=$?
+    if [ "$tx" != 1 ] || [ "$(printf '%s\n' "$traw" | frame_form)" != "$twant" ]; then
+      flag="$flag  <<< UNEXPECTED TRUSTED (want exit 1 and the trace decoded: $(echo "$twant" | sed -n 6p))"
+    fi
+  fi
   printf '[%s] host:{%s x%s} asan:{%s x%s}%s\n' "$name" "$hv" "$hx" "$av" "$ax" "$flag" | tee -a "$RES"
 }
 
