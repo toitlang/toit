@@ -32,9 +32,11 @@
 # (`toit::primitive_<name>`, PORTED in the driver). The trusted run must
 # enter each of them, the untrusted run none (the driver's primitives are
 # all in `prims::never_falls_back`: their C++ never runs for an untrusted
-# program). Without gdb the script fails unless MARKER=0 skips the check.
+# program). Without gdb the check is SKIPPED, loudly: a difference still
+# fails (exit 1), an agreeing campaign exits 77 (SKIPPED, not passed);
+# MARKER=0 skips the check on purpose (exit 0 on agreement).
 #
-# Usage: [BUILD=DIR] [MARKER=0|1] [MARKER_CALLS=N] [NAN2=ignore]
+# Usage: [BUILD=DIR] [MARKER=0|1] [MARKER_CALLS=N] [GDB=gdb] [NAN2=ignore]
 #        prim_diff.sh [SEEDS [ITERATIONS [JOBS [FIRST-SEED]]]]
 #   defaults: 10 seeds, 1,000,000 calls each, 8 jobs, first seed 1;
 #   MARKER=1, MARKER_CALLS=2000.
@@ -55,17 +57,25 @@ JOBS="${3:-8}"
 FIRST="${4:-1}"
 MARKER="${MARKER:-1}"
 MARKER_CALLS="${MARKER_CALLS:-2000}"
+GDB="${GDB:-gdb}"  # The debugger of the implementation check.
 FLAGS=""
 if [ "${NAN2:-}" = ignore ]; then FLAGS="--ignore-two-nan-payloads"; fi
 WRAP=""  # A command (gdb) that runs toit.run.
+SKIPPED=0  # 1: the implementation check did not run (no gdb).
+# A line on stdout and stderr, framed, so a log reader cannot miss it.
+loud() { echo "******** $* ********"; echo "******** $* ********" >&2; }
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/prim-diff.XXXXXX")"
 trap 'rm -rf "$OUT"' EXIT
 
 run() {  # seed rust iterations [trace-from trace-to]
   local seed="$1" rust="$2"; shift 2
   if [ "$rust" = 1 ]; then
+    # The system process prefixes every console line of a sandbox with
+    # "[sandbox <id>] " (system/services.toit); without it the two outputs
+    # compare line by line.
     (cd "$REPO" && env -u TOIT_BYTECODE_FORMAT -u TOIT_VERIFY -u TOIT_TRUSTED_CHECKED_LOOP \
-        $WRAP "$RUN" --untrusted "$DRIVER" $FLAGS "$seed" "$@")
+        $WRAP "$RUN" --untrusted "$DRIVER" $FLAGS "$seed" "$@") | sed -u 's/^\[sandbox [0-9]*\] //'
+    return "${PIPESTATUS[0]}"
   else
     (cd "$REPO" && env -u TOIT_VERIFY TOIT_BYTECODE_FORMAT=2 TOIT_TRUSTED_CHECKED_LOOP=1 \
         $WRAP "$RUN" "$DRIVER" $FLAGS "$seed" "$@")
@@ -92,7 +102,7 @@ cxx_entered() {  # rust
     echo "  continue"
     echo "end"
   } > "$OUT/marker.gdb"
-  WRAP="gdb -q -batch -x $OUT/marker.gdb --args" run "$FIRST" "$rust" "$MARKER_CALLS" \
+  WRAP="$GDB -q -batch -x $OUT/marker.gdb --args" run "$FIRST" "$rust" "$MARKER_CALLS" \
       > "$OUT/marker.$rust" 2>&1
   if ! grep -q "^done $MARKER_CALLS " "$OUT/marker.$rust"; then
     echo "implementation check: the run (untrusted: $rust) under gdb did not complete:" >&2
@@ -113,9 +123,14 @@ marker() {
     echo "implementation check: SKIPPED (MARKER=0)"
     return 0
   fi
-  if ! command -v gdb > /dev/null; then
-    echo "implementation check: gdb not found (MARKER=0 skips the check)" >&2
-    return 1
+  if ! command -v "$GDB" > /dev/null; then
+    # Not a pass: without the check both runs might take the same
+    # implementation and agree trivially. The campaign still runs (a
+    # difference still fails), but an agreeing campaign ends SKIPPED
+    # (exit 77, ctest's SKIP_RETURN_CODE), loudly.
+    loud "implementation check: SKIPPED: gdb not found (MARKER=0 skips it on purpose)"
+    SKIPPED=1
+    return 0
   fi
   cxx_entered 0 > "$OUT/marker.cxx.entered" || return 1
   cxx_entered 1 > "$OUT/marker.rust.entered" || return 1
@@ -192,4 +207,8 @@ for seed in $(seq "$FIRST" "$((FIRST + SEEDS - 1))"); do cat "$OUT/report.$seed"
 cat "$OUT/summary"
 failures=$(grep -c ': DIFFERENT' "$OUT/summary")
 echo "$((SEEDS - failures))/$SEEDS seeds identical, $((SEEDS * ITERATIONS)) calls per run"
-[ "$failures" = 0 ]
+[ "$failures" = 0 ] || exit 1
+if [ "$SKIPPED" = 1 ]; then
+  loud "prim_diff.sh: SKIPPED (exit 77): the campaign agreed, but without gdb it is not known that the two runs took different implementations"
+  exit 77
+fi

@@ -86,6 +86,20 @@ foreach(file ${SANDBOX_TESTS})
   endif()
 endforeach()
 
+# The random differential test of the Rust ports against the C++ primitives
+# (verified/core/tests/prim_diff.sh), short: 2 seeds of 20,000 calls (the
+# campaigns use 3 x 200,000 and more). Two-NaN payloads are ignored (they
+# differ on 32-bit hosts, docs/sandbox-policy.md). Without gdb its check
+# that the two runs take different implementations cannot run: then it
+# exits 77 and ctest reports the test as skipped, not passed.
+add_test(
+  NAME verified/core/tests/prim_diff.sh
+  COMMAND bash ${TOIT_SDK_SOURCE_DIR}/verified/core/tests/prim_diff.sh 2 20000 2
+  WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
+  )
+set_tests_properties(verified/core/tests/prim_diff.sh PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77
+    ENVIRONMENT "BUILD=${CMAKE_BINARY_DIR};NAN2=ignore")
+
 # The proved in-place collector (CMake TOIT_SANDBOX_RUST_GC): its tests are
 # in rust-gc/, registered only when it is linked.
 if (TOIT_SANDBOX_RUST_GC_ENABLED)
