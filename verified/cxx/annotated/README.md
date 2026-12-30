@@ -2759,7 +2759,14 @@ renderings of the bodies over raw memory, `heap/alloc_model.render` and
 proved by renderings of the allocators of src/sandbox_gc.cc and
 src/third_party/dartino/two_space_heap.cc; those allocators were rewritten
 on 2026-12-26, and none of that is on this line.) `block_given_back` is
-proved in `decoder/external_blocks.h` from `lends_block`'s definition.
+proved in `decoder/given_back.c` against `lends_block`'s definition, which
+only that file has (by review); `decoder/external_blocks.h` declares the
+predicate abstract and the lemma's contract, which VeriFast checks the
+proof against (its prototype check), so a proof that includes only the
+header can neither open the predicate nor have VeriFast open it (negative
+tests `lent-block-opened` and `lent-block-auto-opened`,
+`decoder/negative_open_lent.c`; both verified while the definition was in
+the header).
 Negative tests: `block-given-back-*` (`decoder/given_back.c`: the object put
 back into the heap after it, which is the contradiction; its bytes used
 twice; the bit not cleared; `false`), `receive-finalizer-kept` (the setter's

@@ -225,14 +225,26 @@ is the C++ card of the object's header is
 `published_card_address`) together with the layout check of
 `CARD_SIZE_LOG_2`.
 
-**`Heap::set_byte`** (external_body, no contract; only the checked loop
-calls it: INVOKE_AT_PUT's fast path on a byte array, after its bounds and
-read-only checks) makes the same implicit claim, `Heap::inv` of the heap
-after it, which also grew with `rs_held`. It holds without a new text: the
-store changes one content byte of a byte array (inline or external), which
-`rs_held` does not read (`obj_vals` has no blob bytes; the card bytes,
-`young_base` and `running` are untouched), and the rest of `Heap::inv` is
-as before stage D. No verified code calls it either.
+**`Heap::set_byte`** (external_body; only the checked loop calls it,
+through `Machine::bytes_at`: INVOKE_AT_PUT's fast path on a byte array, or
+on the byte array under a `ByteArraySlice_`, a writable `CowByteArray_`
+or a slice of one, after its bounds and read-only checks) has a TRUSTED contract since integration
+round 5 (carried over from branch core/store-frame-3): its requires name a
+writable byte array of the model at `obj` and a content index of it whose
+byte is at `view::byte_target(obj, address, offset)`; its ensures say that
+the model's byte at that index becomes `v` and nothing else of the model
+changes, that of the memory the heap view holds (`held_words`,
+`held_bwords`, `held_halves`, `held_bytes`, `held_cards`) exactly that
+content byte changes, and that the counters, addresses, class table,
+content pointers, young boundary, running stack, bias and the blobs'
+layout words stay. The contract's quote and each clause's justification
+are NOT yet in force (`verified/core/TRUSTED-PENDING.txt`: `Heap::set_byte
+missing`). The requires are the checked loop's own unverified integrity,
+as for `set_word`. The implicit claim `Heap::inv` of the heap after it
+holds: the store changes one content byte of a byte array (inline or
+external), which `rs_held` does not read (`obj_vals` has no blob bytes;
+the card bytes, `young_base` and `running` are untouched), and the rest
+of `Heap::inv` is as before stage D. No verified code calls it.
 
 ### 2. `Heap::new` and the calls that may GC (derivation points, V2): no change
 
