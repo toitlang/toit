@@ -110,9 +110,9 @@ reinstalled. (Since d5a355134, 2026-12-26, a firmware keeps the
 certificate of an untrusted image it installs, and a later firmware with
 another epoch verifies the image again with it at its first start instead;
 since 2026-12-29 it records that verdict in the certificate block's
-verdict log when the image has one, and otherwise verifies the image again
-at the first start of every boot, verified/spec/format/18-shipped-certificate.md,
-step 5.)
+verdict log when the image has one with a free slot, and otherwise (or
+when that write fails) verifies the image again at the first start of
+every boot, verified/spec/format/18-shipped-certificate.md, step 5.)
 The commit of 2026-12-26 (ce4e03ced, "Proved GC redesign", on the line
 of 4ba75b7be) replaced the minor and the sweeping collections, removed the
 evacuating one, aging, split promotion, the tails and bound-rule knobs,
