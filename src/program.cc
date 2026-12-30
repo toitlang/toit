@@ -23,6 +23,30 @@ int Program::absolute_bci_from_bcp(uint8* bcp) const {
   return bcp - bytecodes.data();
 }
 
+const String* Program::sdk_version_of_image(const void* image, word size) {
+  if (size < static_cast<word>(sizeof(Program))) return null;
+  uword start = reinterpret_cast<uword>(image);
+  uword end = start + size;
+  const Program* program = reinterpret_cast<const Program*>(image);
+  const Object* root = program->roots_[app_sdk_version_INDEX];
+  if (!is_heap_object(root)) return null;
+  uword address = reinterpret_cast<uword>(root) - HeapObject::HEAP_TAG;
+  if (!Utils::is_aligned(address, WORD_SIZE)) return null;
+  // Every string takes at least two words.
+  if (address < start || address >= end || end - address < 2 * WORD_SIZE) return null;
+  if (!is_smi(*reinterpret_cast<Object* const*>(address))) return null;
+  if (!is_string(root)) return null;
+  const String* version = static_cast<const String*>(root);
+  // Longer strings are stored outside of the object. No version is that long.
+  if (!version->content_on_heap()) return null;
+  word length = version->length();
+  if (length < 0 || length > String::max_internal_size_in_program()) return null;
+  if (static_cast<uword>(String::internal_allocation_size(length)) > end - address) return null;
+  String::Bytes content(version);
+  if (!Utils::is_valid_utf_8(content.address(), length)) return null;
+  return version;
+}
+
 #ifndef TOIT_EMBEDDED
 
 void Program::write(SnapshotWriter* st) {

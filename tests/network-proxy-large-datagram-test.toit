@@ -43,7 +43,9 @@ main:
   expect-throw "DATAGRAM_TOO_LARGE": socket.write ("x" * 2049)
 
   // Sending datagrams with an address doesn't have this limit.
-  socket.send (udp.Datagram data address)
+  unconnected := network.udp-open
+  unconnected.send (udp.Datagram data address)
+  unconnected.close
   expect-equals data (receive receiver)
 
   // Nothing was sent by the calls that threw, and the socket still works.

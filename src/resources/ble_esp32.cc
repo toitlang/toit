@@ -382,6 +382,14 @@ class ToitCallback {
 
   bool needs_value() const { return state_ == WAITING_FOR_VALUE; }
 
+  /// The Toit code starts to handle the current request.
+  /// Returns false if there is none. For example, because it has timed out already.
+  bool start_request() {
+    if (state_ != WAITING_FOR_HANDLER) return false;
+    state_ = WAITING_FOR_VALUE;
+    return true;
+  }
+
   int call_toit(BleCallbackScope& scope,
                 BleReadWriteElement* element,
                 word request_kind,
@@ -398,6 +406,9 @@ class ToitCallback {
   enum State {
     // No callback in progress.
     NO_CALLBACK,
+    // Callback in progress. The Toit code hasn't started to handle the request yet. If it
+    // produces a value now, then that is the late answer to an earlier request.
+    WAITING_FOR_HANDLER,
     // Callback in progress. No value yet.
     WAITING_FOR_VALUE,
     // Callback in progress. Value has been set by the Toit callback.
@@ -501,6 +512,7 @@ class BleReadWriteElement : public BleCallbackResource {
     return static_cast<BleReadWriteElement*>(resource)->_on_access(scope, ctxt);
   }
 
+  bool toit_callback_start(bool for_read);
   bool toit_callback_needs_value(bool for_read) const;
   bool toit_callback_init(int timeout_ms, bool for_read);
   void toit_callback_deinit(bool for_read);
@@ -1792,11 +1804,16 @@ BleServiceResource::_on_characteristic_discovered(const BleCallbackScope& scope,
         set_characteristics_discovered(true);
         BleEventSource::instance()->on_event(this, kBleCharacteristicsDiscovered);
       } else {
-        ble_gattc_disc_all_dscs(device()->handle(),
-                                start_handle(),
-                                end_handle(),
-                                BleServiceResource::on_descriptor_discovered,
-                                token());
+        int err = ble_gattc_disc_all_dscs(device()->handle(),
+                                          start_handle(),
+                                          end_handle(),
+                                          BleServiceResource::on_descriptor_discovered,
+                                          token());
+        if (err != BLE_ERR_SUCCESS) {
+          // There won't be any callback.
+          set_error(err);
+          BleEventSource::instance()->on_event(this, kBleDiscoverOperationFailed);
+        }
       }
       break;
     default:
@@ -2088,19 +2105,23 @@ int ToitCallback::call_toit(BleCallbackScope& scope,
   ASSERT(state_ == NO_CALLBACK);
   // Signal a pending handler (if one exists) that it should produce data.
   BleEventSource::instance()->on_event(element, request_kind);
-  state_ = WAITING_FOR_VALUE;
+  state_ = WAITING_FOR_HANDLER;
   { Unlocker unlocker(scope.locker);
     Locker locker(mutex_);
     // Wait for the value, or the timeout.
     // Due to the unlocker other BLE calls are allowed, but they might
     // be blocked by us (the NimBLE thread) being stuck here. Due to the timeout,
     // this can only be temporary.
-    OS::wait_us(condition_, 1000 * timeout_ms_);
+    // The Toit code could have been faster than us.
+    if (state_ == WAITING_FOR_HANDLER || state_ == WAITING_FOR_VALUE) {
+      OS::wait_us(condition_, 1000 * timeout_ms_);
+    }
   }
   int result = BLE_ERR_SUCCESS;
   switch (state_) {
     case NO_CALLBACK:
       UNREACHABLE();
+    case WAITING_FOR_HANDLER:
     case WAITING_FOR_VALUE:
       // The timeout triggered without any value.
       result = BLE_ERR_OPERATION_CANCELLED;
@@ -2120,6 +2141,8 @@ int ToitCallback::call_toit(BleCallbackScope& scope,
       result = BLE_ERR_OPERATION_CANCELLED;
       break;
   }
+  // From now on nobody waits for a value, and the NimBLE thread doesn't use this object.
+  state_ = NO_CALLBACK;
   if (pending_deletion_) {
     delete this;
   }
@@ -2132,6 +2155,7 @@ void ToitCallback::delete_or_mark_for_deletion() {
     case NO_CALLBACK:
       delete this;
       return;
+    case WAITING_FOR_HANDLER:
     case WAITING_FOR_VALUE:
       // Since a request is in progress, we can't delete the mutex and condition variable yet.
       // We have to let the NimBLE thread do that. We need to wake the thread, though.
@@ -2158,6 +2182,11 @@ void ToitCallback::handle_reply(uint8* new_value, uint16 new_value_length) {
   state_ = VALUE_PENDING;
   Locker callback_locker(mutex_);
   OS::signal_all(condition_);
+}
+
+bool BleReadWriteElement::toit_callback_start(bool for_read) {
+  auto handler = for_read ? read_handler_ : write_handler_;
+  return handler != null && handler->start_request();
 }
 
 bool BleReadWriteElement::toit_callback_needs_value(bool for_read) const {
@@ -2372,7 +2401,8 @@ BleServiceResource::_on_descriptor_discovered(const BleCallbackScope& scope,
         if (called_from_notify) {
           BleEventSource::instance()->on_event(this, kBleSubscriptionOperationFailed);
         } else {
-          BleEventSource::instance()->on_event(this, kBleDescriptorsDiscovered);
+          // The descriptors are discovered as part of the discovery of the characteristics.
+          BleEventSource::instance()->on_event(this, kBleDiscoverOperationFailed);
         }
         break;
       }
@@ -2684,7 +2714,12 @@ PRIMITIVE(scan_start) {
   // Drop any stale advertisements left over from a previous scan.
   central_manager->clear_discovered_peripherals();
 
-  int32 duration_ms = duration_us < 0 ? BLE_HS_FOREVER : static_cast<int>(duration_us / 1000);
+  int32 duration_ms = BLE_HS_FOREVER;
+  if (duration_us >= 0) {
+    // NimBLE takes 32 bits, and replaces 0 with a default of 10 seconds.
+    int64 rounded_up_ms = duration_us / 1000 + (duration_us % 1000 == 0 ? 0 : 1);
+    duration_ms = static_cast<int32>(Utils::max<int64>(1, Utils::min<int64>(rounded_up_ms, BLE_HS_FOREVER)));
+  }
 
   uint8_t own_addr_type;
 
@@ -2781,6 +2816,9 @@ PRIMITIVE(connect) {
   ARGS(BleCentralManagerResource, central_manager, Blob, address, bool, secure_connection)
 
   Locker locker(central_manager->group()->mutex());
+
+  // The address consists of the type and 6 bytes.
+  if (address.length() != 7) FAIL(INVALID_ARGUMENT);
 
   if (!central_manager->group()->token_resource_map.reserve_space()) FAIL(ALLOCATION_FAILED);
 
@@ -3646,15 +3684,24 @@ PRIMITIVE(toit_callback_deinit) {
   return process->null_object();
 }
 
+PRIMITIVE(toit_callback_start) {
+  ARGS(BleCharacteristicResource, characteristic, bool, for_read)
+
+  Locker locker(characteristic->group()->mutex());
+
+  return BOOL(characteristic->toit_callback_start(for_read));
+}
+
 PRIMITIVE(toit_callback_reply) {
   ARGS(BleCharacteristicResource, characteristic, Object, value, bool, for_read)
 
   Locker locker(characteristic->group()->mutex());
 
-  // We might throw if the callback is too late.
-  if (!characteristic->toit_callback_needs_value(for_read)) FAIL(INVALID_STATE);
-
   if (!for_read && value != process->null_object()) FAIL(INVALID_ARGUMENT);
+
+  // If the callback is too late, then the request has already been answered with an error.
+  // The program should continue to handle requests, so it isn't an error here.
+  if (!characteristic->toit_callback_needs_value(for_read)) return process->null_object();
 
   uint8* value_buffer = null;
   uint16 value_length = 0;
@@ -3672,8 +3719,13 @@ PRIMITIVE(get_bonded_peers) {
   Locker locker(central_manager->group()->mutex());
 
   ble_addr_t bonds[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
-  int num_peers;
-  ble_store_util_bonded_peers(bonds, &num_peers, MYNEWT_VAL(BLE_STORE_MAX_BONDS));
+  int num_peers = 0;
+  int err = ble_store_util_bonded_peers(bonds, &num_peers, MYNEWT_VAL(BLE_STORE_MAX_BONDS));
+  // Without a peripheral that uses bonding or secure connections there is no
+  // store, and thus no bonded peers.
+  if (err != BLE_ERR_SUCCESS && err != BLE_HS_ENOTSUP) {
+    return nimble_stack_error(process, err);
+  }
 
   Array* result = process->object_heap()->allocate_array(num_peers, process->null_object());
   for (int i = 0; i < num_peers; i++) {
