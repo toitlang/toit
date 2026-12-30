@@ -64,6 +64,13 @@ enum {
   PHY_CHIP_DP83848  = 3,
 };
 
+// Keep in sync with the definitions in ethernet.toit.
+enum {
+  CLOCK_MODE_DEFAULT = 0,
+  CLOCK_MODE_IN      = 1,
+  CLOCK_MODE_OUT     = 2,
+};
+
 const int kInvalidEthernet = -1;
 
 // Starting the driver waits this long for the negotiation of the link, and
@@ -252,11 +259,38 @@ MODULE_IMPLEMENTATION(ethernet, MODULE_ETHERNET)
 
 PRIMITIVE(init) {
   ARGS(int, mac_chip, int, phy_chip, int, phy_addr, int, phy_reset_num, int, mdc_num, int, mdio_num,
-       int, clock_out_num)
+       int, clock_mode, int, clock_pin)
 
 #if (!CONFIG_IDF_TARGET_ESP32) || (!defined(CONFIG_ETH_USE_ESP32_EMAC) && !defined(CONFIG_ETH_USE_OPENETH))
   return Primitive::os_error(ESP_FAIL, process);
 #else
+  int resolved_clock_mode = clock_mode;
+  int resolved_clock_pin = clock_pin;
+  if (mac_chip == MAC_CHIP_ESP32) {
+    if (resolved_clock_mode == CLOCK_MODE_DEFAULT) {
+#if defined(CONFIG_TOIT_ETHERNET_CLOCK_OUT_GPIO) && CONFIG_TOIT_ETHERNET_CLOCK_OUT_GPIO >= 0
+      resolved_clock_mode = CLOCK_MODE_OUT;
+      resolved_clock_pin = CONFIG_TOIT_ETHERNET_CLOCK_OUT_GPIO;
+#else
+      resolved_clock_mode = CLOCK_MODE_IN;
+      resolved_clock_pin = 0;
+#endif
+    }
+    if (resolved_clock_mode == CLOCK_MODE_OUT) {
+      // The ESP32 can only output the clock on these pins.
+      if (resolved_clock_pin != 0 && resolved_clock_pin != 16 && resolved_clock_pin != 17) {
+        FAIL(INVALID_ARGUMENT);
+      }
+    } else if (resolved_clock_mode == CLOCK_MODE_IN) {
+      // The ESP32 can only receive an external clock on GPIO 0.
+      if (resolved_clock_pin != 0) {
+        FAIL(INVALID_ARGUMENT);
+      }
+    } else {
+      FAIL(INVALID_ARGUMENT);
+    }
+  }
+
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
 
@@ -267,16 +301,10 @@ PRIMITIVE(init) {
   int phy_reset = reserver.decode_and_take(phy_reset_num, &reserve_ok);
   int mdc = reserver.decode_and_take(mdc_num, &reserve_ok);
   int mdio = reserver.decode_and_take(mdio_num, &reserve_ok);
-  int clock_out = reserver.decode_and_take(clock_out_num, &reserve_ok);
-  if (!reserve_ok) FAIL(ALREADY_IN_USE);
-#ifdef CONFIG_TOIT_ETHERNET_CLOCK_OUT_GPIO
-  // The program didn't choose a pin. Use the one of the firmware, if it has one.
-  if (clock_out == -1) clock_out = CONFIG_TOIT_ETHERNET_CLOCK_OUT_GPIO;
-#endif
-  // The ESP32 can only output the clock on these pins.
-  if (clock_out != -1 && clock_out != 0 && clock_out != 16 && clock_out != 17) {
-    FAIL(INVALID_ARGUMENT);
+  if (mac_chip == MAC_CHIP_ESP32) {
+    reserver.decode_and_take(resolved_clock_pin, &reserve_ok);
   }
+  if (!reserve_ok) FAIL(ALREADY_IN_USE);
 
   int id = ethernet_pool.any();
   if (id == kInvalidEthernet) FAIL(ALREADY_IN_USE);
@@ -302,10 +330,9 @@ PRIMITIVE(init) {
     eth_esp32_emac_config_t emac_config = ETH_ESP32_EMAC_DEFAULT_CONFIG();
     emac_config.smi_gpio.mdc_num = mdc;
     emac_config.smi_gpio.mdio_num = mdio;
-    if (clock_out != -1) {
-      emac_config.clock_config.rmii.clock_mode = EMAC_CLK_OUT;
-      emac_config.clock_config.rmii.clock_gpio = clock_out;
-    }
+    emac_config.clock_config.rmii.clock_mode =
+        (resolved_clock_mode == CLOCK_MODE_OUT) ? EMAC_CLK_OUT : EMAC_CLK_EXT_IN;
+    emac_config.clock_config.rmii.clock_gpio = resolved_clock_pin;
     mac = esp_eth_mac_new_esp32(&emac_config, &mac_config);
 #endif
   } else if (mac_chip == MAC_CHIP_OPENETH) {

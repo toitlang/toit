@@ -39,6 +39,11 @@ OWN-ADDRESS-INDEX_        ::= 0
 MAIN-DNS-ADDRESS-INDEX_   ::= 1
 BACKUP-DNS-ADDRESS-INDEX_ ::= 2
 
+// Keep in sync with the definitions in ethernet_esp32.cc.
+CLOCK-MODE-DEFAULT_ ::= 0
+CLOCK-MODE-IN_      ::= 1
+CLOCK-MODE-OUT_     ::= 2
+
 // The private base class is used only for sharing parts of the
 // construction code, so the constructors in the subclass are
 // kept small without turning them into factory constructors.
@@ -98,9 +103,14 @@ The MAC of the ESP32 and the Ethernet PHY share a 50MHz clock (RMII). By default
   `--mac-clock-out` to $EthernetServiceProvider.mac-esp32. The ESP32 can output
   the clock on GPIO 0, 16, or 17.
 
-Without `--mac-clock-out`, the firmware decides. The envelopes with `eth-clk-out`
-  in their name output the clock, as they set the option
-  `CONFIG_TOIT_ETHERNET_CLOCK_OUT_GPIO`. All others use an external clock.
+To explicitly select an external clock (overriding a firmware default), pass
+  `--mac-clock-in=0` to $EthernetServiceProvider.mac-esp32.
+
+Without `--mac-clock-out` or `--mac-clock-in`, the firmware decides. The
+  envelopes with `eth-clk-out` in their name output the clock, as they set the
+  option `CONFIG_TOIT_ETHERNET_CLOCK_OUT_GPIO`. All others use an external clock
+  on GPIO 0. In all cases, the selected clock GPIO is reserved while Ethernet is
+  open.
 
 # Olimex Ethernet boards
 The Olimex Ethernet boards (Gateway and ESP32-POE) need the clock on
@@ -150,6 +160,7 @@ class EthernetServiceProvider extends EthernetServiceProviderBase_:
           gpio.to-pin-num_ phy-reset
           gpio.to-pin-num_ mac-mdc
           gpio.to-pin-num_ mac-mdio
+          CLOCK-MODE-DEFAULT_
           -1
 
   /**
@@ -157,10 +168,8 @@ class EthernetServiceProvider extends EthernetServiceProviderBase_:
 
   The $phy-reset, $mac-mdc, and $mac-mdio are GPIO numbers.
 
-  If $mac-clock-out is given, then the ESP32 generates the clock for the PHY, and
-    outputs it on that GPIO, which must be 0, 16, or 17. Otherwise, the
-    configuration of the firmware decides. By default, it expects an external
-    clock on GPIO 0. See $EthernetServiceProvider.
+  Uses the clock configuration of the firmware. By default, it expects an
+    external clock on GPIO 0. See $EthernetServiceProvider.
 
   Passing a $gpio.Pin is deprecated; provide the integer GPIO number instead.
     The $gpio.Pin form will be removed in a future release.
@@ -176,8 +185,7 @@ class EthernetServiceProvider extends EthernetServiceProviderBase_:
       --phy-address/int=-1
       --phy-reset/any=null
       --mac-mdc/any=null
-      --mac-mdio/any=null
-      --mac-clock-out/int?=null:
+      --mac-mdio/any=null:
     super::
       ethernet-init_
           MAC-CHIP-ESP32
@@ -186,7 +194,71 @@ class EthernetServiceProvider extends EthernetServiceProviderBase_:
           gpio.to-pin-num_ phy-reset
           gpio.to-pin-num_ mac-mdc
           gpio.to-pin-num_ mac-mdio
-          gpio.to-pin-num_ mac-clock-out
+          CLOCK-MODE-DEFAULT_
+          -1
+
+  /**
+  Variant of $EthernetServiceProvider.mac-esp32 that outputs the RMII clock
+    from the ESP32 on the GPIO $mac-clock-out.
+
+  The $mac-clock-out must be 0, 16, or 17.
+  */
+  // __TYPE-MIGRATION__ phy-reset: gpio.Pin. Deprecated. Provide an integer instead.
+  // __TYPE-MIGRATION__ phy-reset: int?
+  // __TYPE-MIGRATION__ mac-mdc: gpio.Pin. Deprecated. Provide an integer instead.
+  // __TYPE-MIGRATION__ mac-mdc: int?
+  // __TYPE-MIGRATION__ mac-mdio: gpio.Pin. Deprecated. Provide an integer instead.
+  // __TYPE-MIGRATION__ mac-mdio: int?
+  constructor.mac-esp32
+      --phy-chip/int
+      --phy-address/int=-1
+      --phy-reset/any=null
+      --mac-mdc/any=null
+      --mac-mdio/any=null
+      --mac-clock-out/int:
+    super::
+      ethernet-init_
+          MAC-CHIP-ESP32
+          phy-chip
+          phy-address
+          gpio.to-pin-num_ phy-reset
+          gpio.to-pin-num_ mac-mdc
+          gpio.to-pin-num_ mac-mdio
+          CLOCK-MODE-OUT_
+          mac-clock-out
+
+  /**
+  Variant of $EthernetServiceProvider.mac-esp32 that uses an external RMII
+    clock on the GPIO $mac-clock-in.
+
+  The $mac-clock-in must be 0.
+
+  Overrides any firmware clock-output configuration
+    (`CONFIG_TOIT_ETHERNET_CLOCK_OUT_GPIO`).
+  */
+  // __TYPE-MIGRATION__ phy-reset: gpio.Pin. Deprecated. Provide an integer instead.
+  // __TYPE-MIGRATION__ phy-reset: int?
+  // __TYPE-MIGRATION__ mac-mdc: gpio.Pin. Deprecated. Provide an integer instead.
+  // __TYPE-MIGRATION__ mac-mdc: int?
+  // __TYPE-MIGRATION__ mac-mdio: gpio.Pin. Deprecated. Provide an integer instead.
+  // __TYPE-MIGRATION__ mac-mdio: int?
+  constructor.mac-esp32
+      --phy-chip/int
+      --phy-address/int=-1
+      --phy-reset/any=null
+      --mac-mdc/any=null
+      --mac-mdio/any=null
+      --mac-clock-in/int:
+    super::
+      ethernet-init_
+          MAC-CHIP-ESP32
+          phy-chip
+          phy-address
+          gpio.to-pin-num_ phy-reset
+          gpio.to-pin-num_ mac-mdc
+          gpio.to-pin-num_ mac-mdio
+          CLOCK-MODE-IN_
+          mac-clock-in
 
   /**
   The $phy-chip must be one of $PHY-CHIP-IP101, $PHY-CHIP-LAN8720, or $PHY-CHIP-DP83848.
@@ -210,6 +282,7 @@ class EthernetServiceProvider extends EthernetServiceProviderBase_:
           gpio.to-pin-num_ phy-reset
           -1
           -1
+          CLOCK-MODE-DEFAULT_
           -1
 
   /**
@@ -425,7 +498,7 @@ class EthernetModule_ implements NetworkModule udp.Interface:
         address_ = net.IpAddress ip
         configure-dns_ resource-group
 
-ethernet-init_ mac-chip/int phy-chip/int phy-addr/int phy-reset-num/int mac-mdc-num/int mac-mdio-num/int mac-clock-out-num/int:
+ethernet-init_ mac-chip/int phy-chip/int phy-addr/int phy-reset-num/int mac-mdc-num/int mac-mdio-num/int clock-mode/int clock-pin/int:
   #primitive.ethernet.init
 
 ethernet-init-spi_ mac-chip/int spi frequency/int cs-num/int int-num/int:

@@ -234,9 +234,10 @@ menu "Toit"
 
                 With -1, the ESP32 expects an external clock on GPIO 0.
 
-                Programs can choose the pin themselves, with the
-                '--mac-clock-out' argument of the Ethernet service provider.
-                This option is only the default.
+                Programs can choose the clock mode and pin themselves with the
+                '--mac-clock-out' or '--mac-clock-in' argument of
+                EthernetServiceProvider.mac-esp32. This option is only the
+                default.
 
         config TOIT_ENABLE_WIFI
             boolean "Enable WIFI on ESP32"
