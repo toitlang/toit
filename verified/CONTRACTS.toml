@@ -877,7 +877,7 @@ name = "allocated"
 bridge = "heap"
 verus = ""
 verifast = "[f]process(p, prog, ids) &*& allocated(objs, H, p, result, ?objs2, ?H2) &*& (result == 0 ? msg_block(memory, length, true) : has_tag(H2, result, STRING_TAG) == true &*& blob_len(H2, result) == length &*& is_external(H2, result) == true &*& blob_base(H2, result) == memory &*& lends_block(result, memory, length, true))"
-note = "Since integration round 5 (b37631629) the ensures also state is_external and blob_base == memory (String::_set_external_length writes the internal length's SENTINEL, _set_external_address the address word); lends_block is abstract to its users (the C library's block and its bytes past the content and terminator; defined only in decoder/given_back.c, where block_given_back, which requires the finalizer bit clear, is proved against it)."
+note = "Since integration round 5 (b37631629) the ensures also state is_external and blob_base == memory (String::_set_external_length writes the internal length's SENTINEL, _set_external_address the address word); lends_block is defined (the C library's block and its bytes past the content and terminator), so the caller holds malloc_block(memory, _): sound only because the one lemma that opens it, block_given_back, requires the finalizer bit clear."
 
 [[contract]]
 name = "allocate_external_byte_array"
@@ -902,7 +902,7 @@ name = "allocated"
 bridge = "heap"
 verus = ""
 verifast = "[f]process(p, prog, ids) &*& allocated(objs, H, p, result, ?objs2, ?H2) &*& (result == 0 ? msg_block(memory, length, false) : has_tag(H2, result, BYTE_ARRAY_TAG) == true &*& blob_len(H2, result) == length &*& is_external(H2, result) == true &*& blob_base(H2, result) == memory &*& blob_ok(H2, result, STRINGS_OR_BYTE_ARRAYS) == true &*& lends_block(result, memory, length, false))"
-note = "Since integration round 5 the ensures also state is_external (raw length -1 - length), blob_base == memory and, for a block, the tag RawByteTag (ByteArray::_initialize_external_memory); msg_block carries p != 0, so the block's tag is always RawByteTag (the code's null branch, NullStructTag, is not reached from the decoder)."
+note = "Since integration round 5 the ensures also state is_external (raw length -1 - length), blob_base == memory and, for a block, the tag RawByteTag (ByteArray::_initialize_external_memory); the null branch is never taken (msg_block holds a malloc_block, never at 0)."
 
 [[contract]]
 name = "array_at_put"
