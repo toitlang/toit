@@ -293,7 +293,7 @@ program. A value of 0 means unlimited. Defaults of the untrusted policy:
 | heap per process (`max_heap_bytes`) | 64 MB | 128 KB | `Process` constructor; `set_max_heap_size` is denied, and for trusted policies with a cap it can't raise the cap |
 | messages a sender group may have queued in one mailbox, its share of that mailbox (`max_mailbox_messages`; at a receiver with its own quota at most that, see "Mailbox shares" below) | 256 | 64 | `Process::_append_message` |
 | bytes a sender group may have queued in one mailbox (`max_mailbox_bytes`; likewise) | 1 MB | 16 KB | `Process::_append_message` |
-| total mailbox of an untrusted process | 4 x the two above, and the sandbox heap floor | 4 x the two above, and the floor | `Process::_append_message` |
+| total mailbox of an untrusted process | 4 x the two above, and the sandbox heap floor | 4 x the two above, and the floor (ESP32, EC618; a Zephyr build has none) | `Process::_append_message` |
 | message size (`max_message_bytes`) | 256 KB | 8 KB | `process_send` |
 | live timers per process (`max_timers`) | 64 | 64 | `timer.create` |
 | live processes per group (`max_processes`) | 1 | 1 | `Scheduler::spawn` |
@@ -312,7 +312,7 @@ is dropped if it can never fit, and a program whose arguments can never fit
 does not start (`QUOTA_EXCEEDED`). Uncaught, the exception ends the program
 like any uncaught exception (exit value 1;
 tests/sandbox/quota-heap-uncaught-test.toit, on hosts). Other containers
-are not affected; with a heap floor (devices) the program's own next
+are not affected; with a heap floor (the ESP32, the EC618) the program's own next
 sandboxed start is delayed (`SandboxRestartDamper`, below).
 A program at its quota must therefore not allocate outside a `catch` until
 it has released memory: whether a small object still fits there depends on
@@ -740,14 +740,15 @@ admitted only if
 At a receiver without mailbox quotas (the system process, and every
 trusted process launched without quotas) there is no bound on the
 sandboxed messages of all groups together: each group is bounded by its
-own quotas only, and the sandbox heap floor bounds them all (an aggregate
-there is exactly the lockout described below). An untrusted sender gets
+own quotas only, and on the ESP32 and the EC618 the sandbox heap floor
+bounds them all (a Zephyr build has no floor; an aggregate there is
+exactly the lockout described below). An untrusted sender gets
 `QUOTA_EXCEEDED`; for a trusted sender a message to a full mailbox is
 dropped (`process_send` returns false), so a sandbox can't make the system
 process throw (an RPC reply to a sandbox is replaced by an error reply,
 see below; a reply to a full trusted mailbox is lost and the caller waits
-for its own timeout). The sandbox heap floor bounds these messages
-further (see "Quotas").
+for its own timeout). On the ESP32 and the EC618 the sandbox heap floor
+bounds these messages further (see "Quotas"; a Zephyr build has none).
 
 What a message costs: its byte count is its encoded size and out-of-line
 data plus a fixed overhead for the memory around it that the encoding
@@ -798,15 +799,16 @@ What this gives:
   sandboxes. With the device defaults (16 KB, 64 messages) G = 2, T = 3
   gives 128 KB of sandboxed messages, more than a classic ESP32 has free:
   there the sandbox heap floor is the bound that holds, nothing sandboxed
-  takes the last 16 KB.
+  takes the last 16 KB (the ESP32 and the EC618 have the floor; a Zephyr
+  build has none, so there only the quotas bound these messages).
 
 What a hostile sandbox can still do:
 
 - Queue its quota in every receiver it may send to that doesn't keep up
   (with one budget per sandbox over all receivers it was one quota in
   all; that budget let any receiver that doesn't process its messages
-  take away everything the sandbox could send, see below). On a device
-  that reaches the floor first: below it every message to or from a
+  take away everything the sandbox could send, see below). On an ESP32
+  or an EC618 that reaches the floor first (a Zephyr build has no floor): below it every message to or from a
   sandbox is refused, the other sandboxes' messages (and prints) too,
   until memory comes back (the refused send collects the idle processes,
   see "Quotas"). The floor is one pool for all sandboxes.
@@ -818,7 +820,7 @@ What a hostile sandbox can still do:
 - At a receiver without mailbox quotas (the system process, or a trusted
   provider launched without quotas) that doesn't keep up, every group
   queues its full quota: nothing bounds the groups together there but the
-  floor.
+  floor, on the ESP32 and the EC618 (on a Zephyr build nothing).
 - Leave its messages behind (accepted and documented, not fixed: review of
   fix/hardening-dec26, O2): when a group ends, its messages stay queued in
   the mailboxes of receivers that haven't processed them, with their
@@ -2097,7 +2099,8 @@ Previously open questions now closed in implementation and regression tests:
   quotas for all sandboxed groups together (a quarter of the mailbox for
   trusted senders); at receivers without quotas it is gone. The amplification
   across receivers remains (a quota per receiver a sandbox may send to);
-  on devices the floor bounds it. The single budget per sender over all
+  on the ESP32 and the EC618 the floor bounds it (a Zephyr build has no
+  floor). The single budget per sender over all
   receivers of 8d4f22061 removed the amplification but let any stuck
   receiver take away all of a sandbox's messaging.
 - **Discovery's `watch` is now grant-gated** (`watch-pid-probe`):
@@ -2125,7 +2128,7 @@ and must be updated when the gap is closed.
 | Use, close, or close resources of another process' service clients (known client ids, guessed handles) | `SERVICE_CLIENT_NOT_OWNED` | `forge-client-id` | holds | |
 | Malformed `SYSTEM_RPC_REQUEST`, `_CANCEL` or `SYSTEM_TRACE` payload (null, byte array, empty list, non-integer id or name) to the system process or a provider | dropped | `forge-rpc-request-malformed` | fixed: a single message killed the receiver (the system process and with it the VM, exit code 1) | |
 | Flood one mailbox | `QUOTA_EXCEEDED` at the sender group's share | `flood-system`, `mailbox-flood-provider`, `mailbox-*-flood-self`, `message-too-large` | holds | |
-| Flood every receiver it may send to | memory bounded per sandbox | `mailbox-quota-scope` | gap: one share per receiver a sandbox may send to, so G sandbox groups and T trusted processes hold up to G x (T + 1) x `max_mailbox_bytes`, where G counts every group, alive or exited, that still has messages queued (a container restarted k times while a receiver is stuck counts k times; see "Mailbox shares"); on devices the floor stops it at 16 KB free, for all sandboxes alike. The single budget over all receivers (8d4f22061) bounded this at one quota per sandbox but let a stuck receiver take a sandbox's messaging away (next rows) | accepted: the floor bounds the device; a per-sandbox total would bring back the next rows |
+| Flood every receiver it may send to | memory bounded per sandbox | `mailbox-quota-scope` | gap: one share per receiver a sandbox may send to, so G sandbox groups and T trusted processes hold up to G x (T + 1) x `max_mailbox_bytes`, where G counts every group, alive or exited, that still has messages queued (a container restarted k times while a receiver is stuck counts k times; see "Mailbox shares"); on the ESP32 and the EC618 the floor stops it at 16 KB free, for all sandboxes alike (a Zephyr build has no floor). The single budget over all receivers (8d4f22061) bounded this at one quota per sandbox but let a stuck receiver take a sandbox's messaging away (next rows) | accepted: the floor bounds the ESP32 and the EC618 (not a Zephyr build); a per-sandbox total would bring back the next rows |
 | Make a sandbox unable to reach the system process or other providers: a receiver (a stuck provider, a client) that doesn't process its messages | the sandbox still prints, discovers and serves its other clients | `mailbox-quota-scope`, `mailbox-stuck-client` | fixed: with one outbound budget per sandbox (8d4f22061) the stuck receiver held all of it (print and discovery threw `QUOTA_EXCEEDED`; a sandboxed provider replied to no one); now shares per receiver | |
 | Lock other sandboxes out of a receiver | each sandbox has its own quota at a receiver | `mailbox-quota-scope`, `rpc-reply-full-mailbox` | fixed: before 8d4f22061 one count per receiver over all sandboxed senders (one sandbox locked the others out); now a share per sender group, at most a quarter of a receiver with its own mailbox quotas, and all groups together at most three quarters there (three groups can fill that part and refuse a fourth; trusted senders keep a quarter: `mailbox-receiver-aggregate`); no bound over all groups at a receiver without quotas | |
 | Fill the system process' RPC queue (requests without waiting for replies) | other containers' requests to the system process succeed | `rpc-queue-flood-system` | fixed: about 2% of a trusted client's requests failed with "Cannot enqueue more requests"; the test failed in 1 to 6% of runs on an idle machine: its sandbox processed its mailbox only when a send failed, so when the system process kept up with the flood, more than 1024 replies arrived unprocessed and the VM ended the sandbox (244, as specified; the sandbox now counts its unanswered requests). In one such run the driver's request failed with "Cannot enqueue more requests": the requests of the ended sandbox still in the system process' mailbox were taken without the per-process limit (fixed, see the limits of service providers above) | |

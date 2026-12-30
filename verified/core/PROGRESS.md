@@ -242,8 +242,9 @@ H3 dropped since queue_reply_notice_locked checks the counters),
 mutants `mailbox-quota-restricted-room` and `mailbox-quota-refund`.
 Since the shares (2026-12-29/30, fix/hardening-dec26): the base case runs
 two operations, three in the slow-tier job `mailbox-quota-run3`; the
-inductive step's LP64 job is in the slow tier (2317 s), its other jobs and
-its mutants in the fast one.
+inductive step's LP64 job is in the slow tier, without a verdict on this
+code yet (stopped without one after 3564 s of CPU), its other jobs and its
+mutants in the fast one.
 
 Heap (verified/cxx, branch proofs/heap-accounting): the C++ heap
 accounting as an inductive invariant (docs/sandbox-guarantee.md clause 10,
