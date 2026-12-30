@@ -177,6 +177,9 @@ Process::~Process() {
   while (has_messages()) {
     remove_first_message();
   }
+  // Each share went with its group's last message (a share left behind
+  // would leak).
+  ASSERT(shares_ == null && restricted_count_ == 0 && restricted_bytes_ == 0);
 
   Locker locker(OS::tls_mutex());
   while (auto certificate = root_certificates_.remove_first()) {

@@ -11,9 +11,9 @@ A sandbox that waits for a provider (`open --timeout`) while its
 The system process grants a waiting sandbox the new provider when it
   registers (`SystemServiceManager.listen`). With the set full that grant
   fails; the waiting client is notified anyway, discovers again, and the
-  discovery's own grant throws QUOTA_EXCEEDED to it. Before, the failure
-  was dropped silently (any exception of the grant was caught); the
-  client's own discovery still reported it, which this test pins down.
+  discovery's own grant throws QUOTA_EXCEEDED to it. The failure of the
+  first grant is still caught there (any exception of the grant is); the
+  client's own discovery reports it, which this test pins down.
 */
 
 import expect show *
