@@ -707,7 +707,8 @@ Interpreter::Result Interpreter::run() {
 
   OPCODE_BEGIN_WITH_WIDE(INVOKE_VIRTUAL, stack_offset);
     Object* receiver = STACK_AT(stack_offset);
-    word selector_offset = Utils::read_unaligned_uint16(bcp + 2);
+    // The wide variant has a bigger operand before the selector.
+    word selector_offset = Utils::read_unaligned_uint16(bcp + _length_ - 2);
     Method target = program->find_method(receiver, selector_offset);
     if (!target.is_valid()) {
       PUSH(receiver);
