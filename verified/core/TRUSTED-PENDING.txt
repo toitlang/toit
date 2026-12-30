@@ -38,11 +38,20 @@ Allocator::byte_array missing opentoit-sandbox-artifacts/core-store-frame-2/TEXT
 # VM) and with it its pin: 29 functions.
 
 # Integration round 5 (onto the 2026-12-26 line, 4ba75b7be): three of the
-# pinned C++ bodies changed under the Allocator frame there and are
-# re-pinned FOR REVIEW: ObjectHeap::allocate_internal_string and
-# Process::allocate_string(word) now zero a new string's content bytes
-# (8d4f22061, T1.1), TwoSpaceHeap::copying_allocate_slow was rewritten with
-# the collector (ce4e03ced, T3.1). Whether view::cxx_allocated still holds
-# of them, and the texts that say a new string's bytes are not written by
-# the call: opentoit-sandbox-artifacts/integrate-round-5/TEXT-CHANGE.md,
-# items S1 and S2.
+# pinned C++ bodies changed under the Allocator frame there and were
+# re-pinned: ObjectHeap::allocate_internal_string and
+# Process::allocate_string(word) zero a new string's content bytes
+# (8d4f22061, T1.1: the new object's own bytes, or the malloced memory that
+# becomes its external content), TwoSpaceHeap::copying_allocate_slow was
+# rewritten with the collector (ce4e03ced, T3.1: it bumps in a fresh page,
+# in the stress window of the current page, in the tail the last
+# collection left (rust_tail_chunk_/rust_tail_top_) or in the last old
+# page's tail, and writes the sentinel at the new top; no card byte, no
+# held word; a failure leaves the heap view and its page counters as they
+# were). Read against view::cxx_allocated and the Allocator ensures in
+# opentoit-sandbox-artifacts/review-integrate-round-5 (point 2): all three
+# satisfy them, given the collector's claim that the memory past a tail
+# top is free (the collector's review). The texts that said a new string's
+# bytes are not written by the call: TRUSTED.toml (corrected by
+# texts/collector-truth-v2), ffi.rs (corrected), view.rs `Heap::new`
+# (pending text, still to correct: review-integrate-round-5 C5).

@@ -5,7 +5,7 @@
 // what its address converts back to. The heap keeps a block's address in a
 // word of the external object and converts it back to reach the bytes
 // (String::as_external, the finalizer). An assumption about the C library
-// and the compiler (README, "Assumed contracts"), here once for the message
+// and the compiler (README, "What a message holds"), here once for the message
 // encoder, the C API sender and the allocators; free is VeriFast's.
 #ifndef TOIT_C_MALLOC_H
 #define TOIT_C_MALLOC_H
