@@ -119,6 +119,23 @@ Named loader checks observed (src/snapshot.cc SnapshotReader::read_object):
   so no confusion turned into a memory access. The initializer field is the one
   such field the victim DOES use: lazy-field0-smi-huge/-neg are accepted by the
   loader but raise INVALID_PROGRAM at use (see "closest misses").
+  2026-12-30 correction (fix/redteam-exit-codes): for lazy-as-mapstringify
+  and lazy-as-tombstone the confused root IS reached. The battery finds $LAZY
+  by name (heapcraft find inst:LazyInitializer_): it is the initializer of
+  the global BA in repro/victim.toit. With its class replaced by
+  MapStringify_ / Tombstone_ (same size and tag, loader-accepted), reading
+  BA returns the object as it is (LOAD_GLOBAL_VAR_LAZY pushes a value that
+  is not an initializer, verified/core/src/globals.rs), `print BA` prints
+  the default stringify "an instance with class-id N" (lib/core/
+  objects.toit: the class id only), and `BA[2]` is refused by dynamic
+  dispatch: "Class 'MapStringify_' (or 'Tombstone_') does not have any
+  method '[]'.", an ordinary uncaught lookup error, exit 1 on the normal and
+  the ASan build, no sanitizer line. Safe because nothing reads the object's
+  field: the only operations are a class-id read and a call that the lookup
+  refuses; a method of the confused class that did run would read its field
+  under the run-time field-access check of (b) below. The battery pins this
+  output (battery-heap.sh, pinned_output). Until 2026-12-30 the recorded
+  "(ran, exit 0)" was grep's status, not the run's.
 
 ================================================================
 DELIVERABLE 2 -- ASSEMBLED METHODS (review/red-team/round3/battery-asm.sh)
@@ -225,6 +242,13 @@ CLOSEST MISSES (accepted by the verifier/loader, then stopped)
    instance to a C++ primitive as the confused type: Toit builds List_/Map/slice
    objects at run time (never as literals), and their backings are either
    runtime objects or self-consistent literal strings/byte-arrays.
+   2026-12-30 correction: (a) does not hold for lazy-as-mapstringify and
+   lazy-as-tombstone: the confused object is the initializer of the global
+   BA, which the victim reads, prints (default stringify, the class id only)
+   and indexes (`BA[2]`); dynamic dispatch refuses `[]` with an uncaught
+   lookup error (exit 1). No field of the object is read, so no access is
+   made with the wrong shape; see the correction under "Named loader checks"
+   above.
 3. RETURN with a tall stack / THROW of a smi (asm return-highstack, throw-smi):
    accepted and safe -- RETURN discards the frame; THROW of an unhandled value
    becomes a normal uncaught error.

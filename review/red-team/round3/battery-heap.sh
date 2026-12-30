@@ -14,6 +14,7 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/battery-env.sh"
 source "$HERE/../run-status.sh"
+source "$HERE/../sandbox-console.sh"
 CRAFT="$HOSTRUN --project-root tools tools/heapcraft.toit"
 BASE="$WORK/victim.snapshot"
 battery_compile "$HERE/repro/victim.toit" "$BASE" || exit 2
@@ -41,6 +42,33 @@ verdict () {  # $1 text -> short classification
   echo "$1" | grep -oiE "ERROR: AddressSanitizer|runtime error:|SUMMARY: (Address|Undefined)|Segmentation|signal SIGSEGV|FATAL|\bstuck\b|internal error|Abort|instance size does not match|class id out of range|object tag does not match|non-smi object header|variable-sized object|invalid object tag|too many table objects|object length exceeds|back reference to an object|objects nested too deeply|program heap exhausted|verification failed|rejected|INVALID|Failed to start|Out of memory|STACK_OVERFLOW|WRONG_OBJECT_TYPE|OUT_OF_BOUNDS|OUT_OF_RANGE|PERMISSION_DENIED|ILLEGAL_UTF_8|WRONG_BYTES_TYPE" | head -1
 }
 
+# Cases that fail by design, pinned: the complete output both builds must
+# print (unfiltered, so no sanitizer or other line may be added), with exit
+# status 1. The sandbox's lines are compared without their console prefix,
+# the lines from outside the sandbox (the decoded trace) with the marker
+# "{no prefix} " (../sandbox-console.sh), the trace frame without the
+# directory of victim.toit.
+#   lazy-as-*: the class of the first LazyInitializer_, the initializer of
+#   the global BA, is replaced by another class of the same size and tag
+#   (loader-accepted, see ATTEMPTS.txt). Reading BA returns the object as
+#   it is (it is no longer an initializer), `print BA` prints the default
+#   stringify (the class id only), and `BA[2]` is refused by dynamic
+#   dispatch: an uncaught lookup error, exit 1. Nothing reads its field.
+pinned_output () {  # NAME: the expected output, or nothing
+  case "$1" in
+    lazy-as-mapstringify) confused_ba_output "$CID_MAPSTRINGIFY" MapStringify_ ;;
+    lazy-as-tombstone)    confused_ba_output "$CID_TOMBSTONE" Tombstone_ ;;
+  esac
+}
+confused_ba_output () {  # CLASS-ID CLASS-NAME
+  printf '%s\n' ABCDEFGHIJKLMNOP DEFGHI 65 16 "an instance with class-id $1" \
+    "{no prefix} Class '$2' does not have any method '[]'." \
+    "{no prefix}   0: main victim.toit:18:11"
+}
+pinned_form () {  # stdin: a run's raw output -> the form pinned_output compares
+  untrusted_console | sed -E 's#^(\{no prefix\}   [0-9]+: [^ ]+) +.*/(victim\.toit:[0-9]+:[0-9]+)$#\1 \2#'
+}
+
 run_heap () {
   local name="$1"; shift
   local snap="$OUT/$name.snapshot"
@@ -48,11 +76,12 @@ run_heap () {
     echo "[$name] CRAFT-ERROR: $(head -1 "$OUT/$name.crafterr")" | tee -a "$RES"
     return
   fi
-  local ho ao hv av hx ax
-  # hx, ax: the exit status of the run itself (the subshell exits with
-  # it), not of the filter.
-  ho=$("$HOSTRUN" --untrusted "$snap" 2>&1 | grep -v "$FILTER"; exit "${PIPESTATUS[0]}"); hx=$?
-  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$ASANRUN" --untrusted "$snap" 2>&1 | grep -v "$FILTER"; exit "${PIPESTATUS[0]}"); ax=$?
+  local ho ao hv av hx ax hraw araw
+  # hx, ax: the exit status of the run itself (captured before the filter).
+  hraw=$("$HOSTRUN" --untrusted "$snap" 2>&1); hx=$?
+  araw=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$ASANRUN" --untrusted "$snap" 2>&1); ax=$?
+  ho=$(printf '%s\n' "$hraw" | grep -v "$FILTER")
+  ao=$(printf '%s\n' "$araw" | grep -v "$FILTER")
   hv=$(verdict "$ho"); av=$(verdict "$ao")
   [ -z "$hv" ] && hv="(ran, exit $hx)"
   [ -z "$av" ] && av="(ran, exit $ax)"
@@ -60,6 +89,14 @@ run_heap () {
   echo "$ao" | grep -qiE "AddressSanitizer|runtime error:|SUMMARY: (Address|Undefined)|SEGV|Segmentation" && flag="  <<< SANITIZER"
   echo "$ho$ao" | grep -qiE "FATAL|internal error|\bstuck\b|Segmentation|SIGSEGV" && flag="$flag  <<< CRASH/INTERNAL"
   flag="$flag$(signal_flag "$hx" "$ax")"
+  local want
+  want=$(pinned_output "$name")
+  if [ -n "$want" ]; then
+    if [ "$hx" != 1 ] || [ "$ax" != 1 ] || [ "$(printf '%s\n' "$hraw" | pinned_form)" != "$want" ] \
+        || [ "$(printf '%s\n' "$araw" | pinned_form)" != "$want" ]; then
+      flag="$flag  <<< UNEXPECTED (want exit 1 and the pinned output: $(echo "$want" | sed -n 6p))"
+    fi
+  fi
   printf '[%s] host:{%s x%s} asan:{%s x%s}%s\n' "$name" "$hv" "$hx" "$av" "$ax" "$flag" | tee -a "$RES"
 }
 
