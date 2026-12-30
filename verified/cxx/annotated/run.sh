@@ -2087,40 +2087,49 @@ spawn cpp_equivalence mailbox-removal LP64 64 mailbox_removal
 spawn cpp_equivalence mailbox-removal ILP32 32 mailbox_removal
 spawn cpp_equivalence mailbox-sender-budget LP64 64 mailbox_sender_budget --unwind 4 --memory-leak-check
 spawn cpp_equivalence mailbox-sender-budget ILP32 32 mailbox_sender_budget --unwind 4 --memory-leak-check
+# The same with a last step: a sender group's message after its share was
+# freed gets a new share (a stale pointer or a double free would show).
+spawn cpp_equivalence mailbox-sender-budget-again LP64 64 mailbox_sender_budget -DCXXV_SEND_AFTER_FREE --unwind 4 --memory-leak-check
+spawn cpp_equivalence mailbox-sender-budget-again ILP32 32 mailbox_sender_budget -DCXXV_SEND_AFTER_FREE --unwind 4 --memory-leak-check
 # The mailbox quotas over every sequence of operations (docs/sandbox-
 # guarantee.md, "Messages: bounded mailbox"): the inductive step of the
 # invariant (mailbox_quota.h) for the three public operations, the
 # refused reply's error reply under its hypothesis (CXXV_REPLY_NOTICE),
-# and the first three operations of a new process (the base case).
+# and the first two operations of a new process (the base case).
 spawn cpp_equivalence mailbox-quota-step LP64 64 mailbox_quota_step --unwind 4
 spawn cpp_equivalence mailbox-quota-step ILP32 32 mailbox_quota_step --unwind 4
 spawn cpp_equivalence mailbox-quota-notice LP64 64 mailbox_quota_step -DCXXV_REPLY_NOTICE --unwind 4
 spawn cpp_equivalence mailbox-quota-notice ILP32 32 mailbox_quota_step -DCXXV_REPLY_NOTICE --unwind 4
 spawn cpp_equivalence mailbox-quota-run LP64 64 mailbox_quota_run --unwind 5
 spawn cpp_equivalence mailbox-quota-run ILP32 32 mailbox_quota_run --unwind 5
+# The base case with three operations (append, remove, append: a share
+# freed and created again from a new process), slow tier: in the fast
+# tier's 4 GB the solver ran out of memory at three steps.
+spawn cpp_equivalence mailbox-quota-run3 LP64 64 mailbox_quota_run -DCXXV_RUN_STEPS=3 --unwind 5
+spawn cpp_equivalence mailbox-quota-run3 ILP32 32 mailbox_quota_run -DCXXV_RUN_STEPS=3 --unwind 5
 # Mutants: a restricted sender admitted one message beyond its quota, and
 # a removal that does not refund the restricted bytes.
 spawn cpp_violation mailbox-quota-restricted-room LP64 64 mailbox_quota_step process.cc \
   "the restricted senders' messages stay within the restricted quotas" \
-  "mailbox_has_room(restricted_count_, 1," "mailbox_has_room(restricted_count_, 0," --unwind 4
+  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0," --unwind 4
 spawn cpp_violation mailbox-quota-restricted-room ILP32 32 mailbox_quota_step process.cc \
   "the restricted senders' messages stay within the restricted quotas" \
-  "mailbox_has_room(restricted_count_, 1," "mailbox_has_room(restricted_count_, 0," --unwind 4
+  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0," --unwind 4
 spawn cpp_violation mailbox-quota-refund LP64 64 mailbox_quota_step process.cc \
   "the counters are the charges of the queued messages" \
-  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" --unwind 4
+  "share->bytes -= size;" "share->bytes -= 0;" --unwind 4
 spawn cpp_violation mailbox-quota-refund ILP32 32 mailbox_quota_step process.cc \
   "the counters are the charges of the queued messages" \
-  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" --unwind 4
+  "share->bytes -= size;" "share->bytes -= 0;" --unwind 4
 # In the ESP32 configuration (device_esp32 in model-check-jobs.sh): the
 # refund mutant for the step and the base case, and the error replies'
 # count allowance taken out for the notice.
 spawn cpp_violation mailbox-quota-refund ILP32-esp32 32 mailbox_quota_step process.cc \
   "the counters are the charges of the queued messages" \
-  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" "${ESP32_CONFIG[@]}" --unwind 4
+  "share->bytes -= size;" "share->bytes -= 0;" "${ESP32_CONFIG[@]}" --unwind 4
 spawn cpp_violation mailbox-quota-run-refund ILP32-esp32 32 mailbox_quota_run process.cc \
   "the counters are the charges of the queued messages" \
-  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" "${ESP32_CONFIG[@]}" --unwind 5
+  "share->count--;" "share->count -= 0;" "${ESP32_CONFIG[@]}" --unwind 5
 spawn cpp_violation mailbox-quota-notice-allowance ILP32-esp32 32 mailbox_quota_step process.cc \
   "the mailbox stays within the receiver's quotas and the error replies' allowance" \
   "mailbox_count_ >= count_quota * factor + REPLY_NOTICE_ALLOWANCE) {" "false) {" \
@@ -4005,6 +4014,10 @@ mutant ffi-exception-leak-buffer ffi/interpreter_v2.render src/interpreter_v2.cc
 # Exception allocation: storing the trace in slot 0 violates value preservation.
 mutant ffi-exception-wrong-slot ffi/interpreter_v2.render src/interpreter_v2.cc "Cannot prove o2 ==|Cannot prove condition|nth.*o_words" "$FFI_OPTS" \
   "  instance->at_put(0, *value_root.slot());" "  instance->at_put(0, *trace_root.slot());"
+# Exception allocation: the trace copied one byte beyond the byte array
+# (v2_copy_byte_array_content, proved since fix/hardening-dec26).
+mutant ffi-exception-copy-overrun ffi/interpreter_v2.render src/interpreter_v2.cc "Pointer may be out of bounds|No matching heap chunks" "$FFI_OPTS" \
+  "  memcpy(content.address(), source, size);" "  memcpy(content.address() + 1, source, size);"
 # The core's string allocation with wave 6's check (lengths up to
 # INTPTR_MAX, at which Process::allocate_string's `length + 1` overflowed):
 # the check's own conversion fails first (a length above INTPTR_MAX as a

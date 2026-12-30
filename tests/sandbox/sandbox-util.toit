@@ -27,6 +27,23 @@ class RunResult:
   exit-code -> int?: return pipe.exit-code exit-value
   exit-signal -> int?: return pipe.exit-signal exit-value
 
+  /**
+  The lines of the output, each without the "[sandbox <gid>] " prefix the
+    system process puts before every line a sandbox prints.
+  */
+  lines -> List:
+    return (output.split "\n").map: without-sandbox-prefix it
+
+/**
+The $line without the "[sandbox <gid>] " prefix the system process puts
+  before every line a sandbox prints, if it has one.
+*/
+without-sandbox-prefix line/string -> string:
+  if not line.starts-with "[sandbox ": return line
+  end := line.index-of "] "
+  if end < 0: return line
+  return line[end + 2..]
+
 /**
 Runs $args, capturing merged stdout+stderr. If $timeout-ms is given and the
   process does not exit in time, it is killed (and the result signal is set).

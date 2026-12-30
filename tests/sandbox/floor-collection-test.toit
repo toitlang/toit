@@ -152,7 +152,7 @@ main args:
         --timeout-ms=60_000
     print result.output
     expect-equals 0 result.exit-code
-    lines := (result.output.split "\n").filter: it.starts-with "holder: " or it.starts-with "client: "
+    lines := result.lines.filter: it.starts-with "holder: " or it.starts-with "client: "
     expect-equals 2 lines.size
     expect-equals "holder: $HOLDER-KB KB" lines[0]
     expect (lines[1].starts-with "client: sent after ")

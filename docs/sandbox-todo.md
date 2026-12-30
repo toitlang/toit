@@ -128,6 +128,13 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     `tests/sandbox/watch-pid-probe-test.toit`.
   - **Verified:** 64-bit and 32-bit `console-rate-limit-test`,
     `watch-pid-probe-test`, and full `tests/sandbox/` suite **PASSED**.
+  - **Corrected (2026-12-29, branch fix/hardening-dec26):** the sanitizer
+    missed embedded newlines (`print "ok\n[system] forged"` wrote an
+    unattributed line) and C1 controls; every line is now prefixed and every
+    control character but tab and invalid UTF-8 written as `?`, and the test
+    now fails without the sanitizer or the rate limit. The delayed-discovery
+    grant still catches a failed grant; the client is woken and its own
+    discovery reports the error (`discovery-wait-grant-full-test`).
 
 - [x] **T1.5 — Reclaim dead PIDs when `grant_send` hits `max_send_grants`**
   - **Problem:** `ProcessGroup::grant_send_to` never evicted dead provider PIDs,
@@ -397,6 +404,16 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     64-bit/32-bit `mailbox-quota-scope-test.toit`,
     `mailbox-flood-provider-test.toit`, and `rpc-reply-full-mailbox-test.toit`
     all **PASSED**.
+  - **Superseded (2026-12-29, branch fix/hardening-dec26):** the budget over
+    all receivers let a receiver that never drains take away everything a
+    sandbox could send (its prints, its service discovery, a provider's
+    replies to other clients). Replaced by one share per sender group and
+    receiver inside the receiver's bound (`SenderShare`,
+    docs/sandbox-policy.md, "Mailbox shares").
+    Since 2026-12-30 (round 2, review of the branch) also, at a receiver
+    with mailbox quotas, all sandboxed groups together within 3 x its
+    quotas (a quarter stays for trusted senders); a message counts a fixed
+    overhead in its bytes; devices default to 16 KB and 64 messages.
 
 - [x] **T2.5 — Verify `toit_v2_allocate_exception` in VeriFast (closing the last unrendered FFI contract)**
   - **Problem:** `gc_allocate_exception` (`src/interpreter_v2.cc`,
@@ -423,6 +440,13 @@ verification-epoch bump or slow-tier ESBMC re-runs.
     `551 statements verified`, `0 failures`), `check.sh --only contracts`
     (`gc_allocate_exception: verified (VeriFast, LP64 and ILP32)`), and
     `mutation-check.sh --self-test` all **PASSED**.
+  - **Corrected (2026-12-29, branch fix/hardening-dec26):** the two extracted
+    helpers were `@render ... trusted` without an entry in the trusted lists,
+    and the encoder's precondition did not cover the message words it
+    dereferences. `v2_copy_byte_array_content` is now proved;
+    `v2_encode_exception_trace` stays trusted with `msg_words_good` in its
+    precondition (and in `toit_v2_allocate_exception`'s, CONTRACTS.toml);
+    the trusted-list entries are proposals (fix-hardening-dec26/TEXT-CHANGE.md).
 
 ---
 

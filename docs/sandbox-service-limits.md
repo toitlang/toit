@@ -22,9 +22,10 @@ Memory and queue bounds, enforced by the VM (`src/primitive_policy.h`,
 | message size (`max_message_bytes`, including external byte arrays) | 256 KB / 8 KB | per message |
 | message types | RPC request, reply, cancel, resource notification, trace (to the system process only), user types >= 64 | per message |
 | allowed targets (`max_send_grants`) | 64 pids | per group; granted by discovery and by incoming RPC requests |
-| messages a sender may have queued in one mailbox (`max_mailbox_messages`) | 256 | per receiver, summed over all sandboxed senders |
-| bytes a sender may have queued in one mailbox (`max_mailbox_bytes`) | 1 MB / 32 KB | per receiver, summed over all sandboxed senders |
-| total mailbox of a sandboxed receiver | 4 x the two above | per receiver |
+| messages a sender group may have queued in one mailbox (`max_mailbox_messages`) | 256 / 64 | per sender group and receiver (its share); at a receiver with mailbox quotas at most that receiver's quota |
+| bytes a sender group may have queued in one mailbox (`max_mailbox_bytes`; each message counts its size plus a fixed overhead, 64 bytes on 32-bit targets) | 1 MB / 16 KB | likewise |
+| all sandboxed senders together at a receiver with mailbox quotas | 3 x the receiver's quotas | per receiver (none at receivers without quotas, the system process included) |
+| total mailbox of a receiver with mailbox quotas (sandboxes, trusted containers launched with quotas) | 4 x its quotas | per receiver |
 | run time, CPU budget | 2 s / unlimited | per process |
 
 A sandboxed sender that hits a mailbox quota gets `QUOTA_EXCEEDED`; a

@@ -340,19 +340,28 @@ static void build_partial_table(PrimitiveEntry* table,
   }
 }
 
-#ifdef TOIT_FREERTOS
+// Devices (FreeRTOS: ESP32, EC618; Zephyr: nRF5340, the same RAM class)
+// and hosts. A device's mailbox defaults keep a share small next to the
+// classic ESP32's free RAM: 16 KB holds one message of the 8 KB maximum,
+// or two of up to 8 KB less SYSTEM_MESSAGE_OVERHEAD (a message counts its
+// contents and that overhead), and 64 messages
+// are more than sandboxed RPC traffic queues (one call at a time per task,
+// at most 8 queued requests per process at a provider).
+#ifdef TOIT_EMBEDDED
 static const word UNTRUSTED_MAX_HEAP_BYTES = 128 * KB;
-static const word UNTRUSTED_MAX_MAILBOX_BYTES = 32 * KB;
+static const word UNTRUSTED_MAX_MAILBOX_MESSAGES = 64;
+static const word UNTRUSTED_MAX_MAILBOX_BYTES = 16 * KB;
 static const word UNTRUSTED_MAX_MESSAGE_BYTES = 8 * KB;
 #else
 static const word UNTRUSTED_MAX_HEAP_BYTES = 64 * MB;
+static const word UNTRUSTED_MAX_MAILBOX_MESSAGES = 256;
 static const word UNTRUSTED_MAX_MAILBOX_BYTES = 1 * MB;
 static const word UNTRUSTED_MAX_MESSAGE_BYTES = 256 * KB;
 #endif
 
 static const PolicyQuotas UNTRUSTED_QUOTAS = {
   UNTRUSTED_MAX_HEAP_BYTES,     // max_heap_bytes.
-  256,                          // max_mailbox_messages.
+  UNTRUSTED_MAX_MAILBOX_MESSAGES,  // max_mailbox_messages.
   UNTRUSTED_MAX_MAILBOX_BYTES,  // max_mailbox_bytes.
   UNTRUSTED_MAX_MESSAGE_BYTES,  // max_message_bytes.
   64,                           // max_timers.

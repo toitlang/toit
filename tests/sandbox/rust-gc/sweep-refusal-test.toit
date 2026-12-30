@@ -137,7 +137,7 @@ steps-reached toit-run/string source/string path/string steps/int env/Map --refu
   environment := {"TOIT_BYTECODE_FORMAT": "2", "TOIT_V2_UNCHECKED": "0", "TOIT_SANDBOX_GC_VERIFY": "1"}
   env.do: | key value | environment[key] = value
   result := run-process [toit-run, source, path, "$steps"] --timeout-ms=300_000 --environment=environment
-  lines := (result.output.split "\n").filter: it.starts-with "path $path "
+  lines := result.lines.filter: it.starts-with "path $path "
   if result.exit-code != 0 or lines.size != 1: print result.output
   else: print lines[0]
   expect-equals 0 result.exit-code

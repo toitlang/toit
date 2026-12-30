@@ -74,9 +74,6 @@ struct MessageEncoder {
 };
 typedef struct MessageEncoder MessageEncoder;
 
-struct MailboxBudget;
-typedef struct MailboxBudget MailboxBudget;
-
 struct SystemMessage {
   int type_;
   int gid_;
@@ -86,7 +83,6 @@ struct SystemMessage {
   bool restricted_;
   word restricted_max_count_;
   word restricted_max_bytes_;
-  MailboxBudget *sender_budget_;
 };
 typedef struct SystemMessage SystemMessage;
 // The base class Message is the message itself here (one struct).
@@ -220,8 +216,7 @@ predicate ext_encoder_taken(MessageEncoder *e; int n) =
 // lemma msg_made of ../model/message_format.h.
 predicate sys_msg(SystemMessage *m, uint8 *b) =
   m->type_ |-> _ &*& m->gid_ |-> _ &*& m->pid_ |-> _ &*& m->data_ |-> b &*& m->size_ |-> _ &*&
-  m->restricted_ |-> _ &*& m->restricted_max_count_ |-> _ &*& m->restricted_max_bytes_ |-> _ &*&
-  m->sender_budget_ |-> _;
+  m->restricted_ |-> _ &*& m->restricted_max_count_ |-> _ &*& m->restricted_max_bytes_ |-> _;
 predicate sys_data(uint8 *b, list<unsigned char> bs, list<eblock> xs) =
   malloc_block(b, ?msz) &*& ebuf(b, msz - msg_offset(length(xs)), bs, xs) &*& fmt_at(bs, map(ekind, xs), m_tag) == true;
 
@@ -300,7 +295,6 @@ SystemMessage *SystemMessage_new_nothrow(void);
 /*@ ensures result == 0 ? true :
             result->type_ |-> _ &*& result->gid_ |-> _ &*& result->pid_ |-> _ &*& result->data_ |-> _ &*& result->size_ |-> _ &*&
             result->restricted_ |-> _ &*& result->restricted_max_count_ |-> _ &*& result->restricted_max_bytes_ |-> _ &*&
-            result->sender_budget_ |-> _ &*&
             message_base_(result); @*/
 // Deleting a message frees its buffer and every block its encoding
 // references (free_data_and_externals); the handlers delete only messages
@@ -674,7 +668,6 @@ void SystemMessage_free_data_but_keep_externals(SystemMessage *self);
 void SystemMessage_ctor__int_int_int_MessageEncoderp(SystemMessage *self, int type, int gid, int pid, MessageEncoder *encoder);
 /*@ requires self->type_ |-> _ &*& self->gid_ |-> _ &*& self->pid_ |-> _ &*& self->data_ |-> _ &*& self->size_ |-> _ &*&
              self->restricted_ |-> _ &*& self->restricted_max_count_ |-> _ &*& self->restricted_max_bytes_ |-> _ &*&
-             self->sender_budget_ |-> _ &*&
              message_base_(self) &*& ext_encoder(encoder, ?fin, ?b, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies); @*/
 /*@ ensures sys_msg(self, b) &*& message_base(self) &*& ext_encoder_taken(encoder, length(copies)) &*& foreach(copies, block(l)) &*&
             (b == 0 ? true : ext_msg(fin, b, msz, t, bs, ds, l)); @*/
@@ -1237,7 +1230,6 @@ void SystemMessage_free_data_but_keep_externals(SystemMessage *self)
 void SystemMessage_ctor__int_int_int_MessageEncoderp(SystemMessage *self, int type, int gid, int pid, MessageEncoder *encoder)
 /*@ requires self->type_ |-> _ &*& self->gid_ |-> _ &*& self->pid_ |-> _ &*& self->data_ |-> _ &*& self->size_ |-> _ &*&
              self->restricted_ |-> _ &*& self->restricted_max_count_ |-> _ &*& self->restricted_max_bytes_ |-> _ &*&
-             self->sender_budget_ |-> _ &*&
              message_base_(self) &*& ext_encoder(encoder, ?fin, ?b, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies); @*/
 /*@ ensures sys_msg(self, b) &*& message_base(self) &*& ext_encoder_taken(encoder, length(copies)) &*& foreach(copies, block(l)) &*&
             (b == 0 ? true : ext_msg(fin, b, msz, t, bs, ds, l)); @*/
@@ -1251,7 +1243,6 @@ void SystemMessage_ctor__int_int_int_MessageEncoderp(SystemMessage *self, int ty
   self->restricted_ = false;
   self->restricted_max_count_ = 0;
   self->restricted_max_bytes_ = 0;
-  self->sender_budget_ = 0;
   //@ close sys_msg(self, b);
 }
 

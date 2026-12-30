@@ -238,7 +238,8 @@ run toit-run/string source/string flags/List size/string messages/string -> stri
 
 outcomes output/string -> List:
   result := []
-  output.split "\n": | line/string |
+  (output.split "\n").do: | raw/string |
+    line := without-sandbox-prefix raw
     if line.starts-with "fill: " or line.starts-with "call: " or line.starts-with "next call: ":
       result.add line
   return result

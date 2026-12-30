@@ -504,6 +504,16 @@ predicate exception_alloc_post(Process *p, Program *prog, vmv a, int n, vmv b, i
      in_program_heap(p, r) == false &*&
      nth(0, o_words(v_obj(b, r))) == val &*&
      good(v_objs(b), nth(1, o_words(v_obj(b, r)))) == true);
+// The message words of an exception (toit_v2_allocate_exception): unless
+// they are integers (`integers`: kind TOIT_V2_MESSAGE_PRIMITIVE) each
+// word is a value of the heap: v2_encode_exception_trace's encoder reads
+// them as objects (the Verus side's msg_ok).
+fixpoint bool msg_words_good(list<void *> objs, bool integers, list<uintptr_t> ws) {
+  switch (ws) {
+    case nil: return true;
+    case cons(w, rest): return (integers || good(objs, (void *)w)) && msg_words_good(objs, integers, rest);
+  }
+}
 
 lemma void vm_open_field(Process *p, vmv b, int nb, void *inst, int index)
   requires vm(p, b, nb) &*& mem(inst, v_objs(b)) == true &*& has_tag(v_H(b), inst, INSTANCE_TAG) == true &*&
@@ -1085,6 +1095,15 @@ uword toit_v2_allocate_instance(void* raw_process, uword class_id)
   //@ ensures result == &self->obj_;
   { return &obj_; }
 
+// Trusted (the stack-trace encoder, ProgramOrientedEncoder, is not proved;
+// TEXT-CHANGE proposal of fix/hardening-dec26 for verified/TRUSTED.toml).
+// What the body reads: the process's program and its current task's stack
+// (in vm), `value` and, unless they are integers (kind
+// TOIT_V2_MESSAGE_PRIMITIVE), the message words as heap values (good: the
+// encoder follows them), the words themselves (uintptrs); it mallocs the
+// buffer it returns and writes nothing of the heap or the stack. Not in the
+// contract: it sets the static Stack::v2_frames_skip to 0 and back to 2, its
+// value everywhere else.
 @render src/interpreter_v2.cc v2_encode_exception_trace trusted
 static bool v2_encode_exception_trace(Process* process, Object* value, uword message_kind,
                                       const uword* words, uword count,
@@ -1092,6 +1111,7 @@ static bool v2_encode_exception_trace(Process* process, Object* value, uword mes
 /*@ requires [?fp]process(process, ?prog, ?ids) &*& vm(process, ?a, ?n) &*&
              good(v_objs(a), value) == true &*& count <= 4 &*&
              [?fw]uintptrs((uword *)words, count, ?ws) &*&
+             msg_words_good(v_objs(a), message_kind == TOIT_V2_MESSAGE_PRIMITIVE, ws) == true &*&
              *out_buffer |-> _ &*& *out_size |-> _; @*/
 /*@ ensures [fp]process(process, prog, ids) &*& vm(process, a, n) &*&
             [fw]uintptrs((uword *)words, count, ws) &*&
@@ -1129,7 +1149,7 @@ static bool v2_encode_exception_trace(Process* process, Object* value, uword mes
   return true;
 }
 
-@render src/interpreter_v2.cc v2_copy_byte_array_content trusted
+@render src/interpreter_v2.cc v2_copy_byte_array_content
 static void v2_copy_byte_array_content(ByteArray* array, const uint8* source, word size)
 /*@ requires [?fp]process(?p, ?prog, ?ids) &*& heap(?objs, ?H) &*&
              mem(array, objs) == true &*& has_tag(H, array, BYTE_ARRAY_TAG) == true &*&
@@ -1140,7 +1160,12 @@ static void v2_copy_byte_array_content(ByteArray* array, const uint8* source, wo
             [fs]uchars((uint8 *)source, size, bs); @*/
 {
   ByteArray::Bytes content(array);
+  //@ ro_obj_process(p, array);
+  //@ heap_holes_open();
+  //@ blob_take(array);
   memcpy(content.address(), source, size);
+  //@ blob_give(array);
+  //@ heap_holes_close();
 }
 
 @render src/interpreter_v2.cc v2_allocate lambda=v2_allocate_byte_array
@@ -1221,7 +1246,8 @@ uword toit_v2_allocate_exception(void* raw_process, uword raw_value, uword messa
              class_tag(exception_cid(prog)) == INSTANCE_TAG &*& class_fields(exception_cid(prog)) == 2 &*&
              good(v_objs(a), (Object *)raw_value) == true &*&
              (is_smi_w(raw_value) || in_program_heap((Process *)raw_process, (Object *)raw_value) == true) &*&
-             count <= 4 &*& [?fw]uintptrs((uword *)words, count, ?ws); @*/
+             count <= 4 &*& [?fw]uintptrs((uword *)words, count, ?ws) &*&
+             msg_words_good(v_objs(a), message_kind == TOIT_V2_MESSAGE_PRIMITIVE, ws) == true; @*/
 /*@ ensures [fp]process((Process *)raw_process, prog, ids) &*& [fw]uintptrs((uword *)words, count, ws) &*&
             vm((Process *)raw_process, ?b, ?n2) &*&
             exception_alloc_post((Process *)raw_process, prog, a, n, b, n2, (Object *)raw_value, ?r) &*& result == (uword)r; @*/

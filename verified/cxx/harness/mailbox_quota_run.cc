@@ -38,8 +38,12 @@ void Locker::leave() {}
 
 #include "mailbox_quota.h"
 
+// Two operations since the mailbox shares (2026-12-29): with three, the
+// solver ran out of the jobs' 4 GB (the shares of two sender groups and
+// their allocation in every step); two still create, extend and free a
+// share, and mailbox_quota_step covers every longer sequence.
 #ifndef CXXV_RUN_STEPS
-#define CXXV_RUN_STEPS 3
+#define CXXV_RUN_STEPS 2
 #endif
 
 int main() {
@@ -82,7 +86,7 @@ int main() {
   // The queued messages, in order: queue[first..count).
   Message* queue[CXXV_RUN_STEPS];
   int first = 0, count = 0;
-  CXXV_ASSERT(!receiver.has_messages() && same(counters(receiver), Charges{0, 0, 0, 0}),
+  CXXV_ASSERT(!receiver.has_messages() && receiver.shares_ == nullptr && same(counters(receiver), no_charges()),
               "a new process has an empty mailbox and zero counters");
   for (int i = 0; i < CXXV_RUN_STEPS; i++) {
     MessageFIFO::Element* old_tail = receiver.messages_.tail_;
@@ -107,7 +111,12 @@ int main() {
       if (receiver.messages_.tail_ != old_tail) queue[count++] = static_cast<Message*>(receiver.messages_.tail_);
     }
     CXXV_ASSERT(receiver.has_messages() == (first < count), "the FIFO holds the queued messages");
-    Charges queued = {0, 0, 0, 0};
+    // After every operation, not only before a removal (two operations
+    // show a notification queued at the head).
+    if (first < count) {
+      CXXV_ASSERT(receiver.peek_message() == queue[first], "the FIFO's head is the oldest queued message");
+    }
+    Charges queued = no_charges();
     bool sizes_ok = true;
     for (int j = first; j < count; j++) {
       Charges c = charges_of(queue[j]);
@@ -115,10 +124,15 @@ int main() {
       queued = sum(queued, c);
     }
     CXXV_ASSERT(sizes_ok, "queue only system messages of nonnegative size");
-    CXXV_ASSERT(same(counters(receiver), queued), "the counters are the charges of the queued messages");
-    CXXV_ASSERT(quota_ok(counters(receiver), qc, qb),
+    // Read once: each read walks the share list (a smaller formula).
+    Charges now = counters(receiver);
+    CXXV_ASSERT(shares_ok(receiver) && same(now, queued),
+                "the counters are the charges of the queued messages");
+    CXXV_ASSERT(quota_ok(now, qc, qb, count_quota, bytes_quota),
                 "the restricted senders' messages stay within the restricted quotas");
-    CXXV_ASSERT(total_ok(counters(receiver), count_quota, bytes_quota),
+    CXXV_ASSERT(aggregate_ok(now, count_quota, bytes_quota),
+                "the restricted senders together stay within RECEIVER_FACTOR - 1 times the receiver's quotas");
+    CXXV_ASSERT(total_ok(now, count_quota, bytes_quota),
                 "the mailbox stays within the receiver's quotas and the error replies' allowance");
   }
 }

@@ -263,7 +263,7 @@ run toit-run/string source/string what/string rounds/int env/Map --flags/List=[]
   result := run-process [toit-run] + flags + [source, what, "$rounds", "$DEPTH-PERCENT"] --timeout-ms=300_000 --environment=environment
   if result.exit-code != 0: print result.output
   expect-equals 0 result.exit-code
-  return result.output.split "\n"
+  return result.lines
 
 collections lines/List -> List:
   return lines.filter: it.starts-with "[rust-sweep] "

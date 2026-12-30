@@ -2455,7 +2455,9 @@ PRIMITIVE(process_send) {
   // Takes over the buffer and neutralizes the MessageEncoder.
   SystemMessage* message = _new SystemMessage(type, process->group()->id(), process->id(), &encoder);
   if (message == null) FAIL(MALLOC_FAILED);
-  message->set_size(total_size);
+  // What the message costs its receiver's mailbox: its contents and the
+  // memory around them (SYSTEM_MESSAGE_OVERHEAD).
+  message->set_size(total_size + SYSTEM_MESSAGE_OVERHEAD);
   if (policy->restricts_messaging()) {
     message->set_restricted(quotas.max_mailbox_messages, quotas.max_mailbox_bytes);
   }

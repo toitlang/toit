@@ -28,9 +28,9 @@ qm_removal() {
   spawn cpp_violation "$1" ILP32-esp32 32 mailbox_removal "$2" "$3" "$4" "$5" "${ESP32_CONFIG[@]}"
 }
 qm_delivery() {
-  spawn cpp_violation "$1" LP64 64 mailbox_delivery "$2" "$3" "$4" "$5" --unwind 4
-  spawn cpp_violation "$1" ILP32 32 mailbox_delivery "$2" "$3" "$4" "$5" --unwind 4
-  spawn cpp_violation "$1" ILP32-esp32 32 mailbox_delivery "$2" "$3" "$4" "$5" "${ESP32_CONFIG[@]}" --unwind 4
+  spawn cpp_violation "$1" LP64 64 mailbox_delivery "$2" "$3" "$4" "$5" --unwind 4 "${@:6}"
+  spawn cpp_violation "$1" ILP32 32 mailbox_delivery "$2" "$3" "$4" "$5" --unwind 4 "${@:6}"
+  spawn cpp_violation "$1" ILP32-esp32 32 mailbox_delivery "$2" "$3" "$4" "$5" "${ESP32_CONFIG[@]}" --unwind 4 "${@:6}"
 }
 qm_step() {
   spawn cpp_violation "$1" LP64 64 mailbox_quota_step "$2" "$3" "$4" "$5" --unwind 4
@@ -132,6 +132,19 @@ qm_removal mailbox-removal-delete-unlocked process.cc \
     if (system->is_restricted()) {
       restricted_count_--;
       restricted_bytes_ -= size;
+      // The sender group's share: admission charged the message to it.
+      SenderShare** link = find_share_locked(system->gid());
+      SenderShare* share = *link;
+      ASSERT(share != null && share->count > 0 && share->bytes >= size);
+      if (share != null) {
+        share->count--;
+        share->bytes -= size;
+        // The group's last message here: the share goes with it.
+        if (share->count == 0) {
+          *link = share->next;
+          delete share;
+        }
+      }
     }
   }
   delete message;" \
@@ -150,6 +163,19 @@ qm_removal mailbox-removal-delete-unlocked process.cc \
       if (system->is_restricted()) {
         restricted_count_--;
         restricted_bytes_ -= size;
+        // The sender group's share: admission charged the message to it.
+        SenderShare** link = find_share_locked(system->gid());
+        SenderShare* share = *link;
+        ASSERT(share != null && share->count > 0 && share->bytes >= size);
+        if (share != null) {
+          share->count--;
+          share->bytes -= size;
+          // The group's last message here: the share goes with it.
+          if (share->count == 0) {
+            *link = share->next;
+            delete share;
+          }
+        }
       }
     }
   }
@@ -173,11 +199,16 @@ qm_delivery mailbox-delivery-relock process.cc \
   "enter the process mailbox mutex" \
   "if (!system->is_restricted() && mailbox_count_ == 0) return true;" \
   "if (!system->is_restricted() && !has_messages()) return true;"
-# One message beyond the receiver's count quota admitted.
+# One message beyond the receiver's count quota admitted. The same
+# mutation also lets mailbox_count_ overflow at INTPTR_MAX, which comes
+# first in program order; whether the solver's model shows that or the
+# expected claim changed with the mailbox shares (2026-12-29): judged per
+# claim (--multi-property, mc-verdict.sh).
 qm_delivery mailbox-delivery-count-quota process.cc \
   "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
   "mailbox_has_room(mailbox_count_, 1, quotas.max_mailbox_messages, factor)" \
-  "mailbox_has_room(mailbox_count_, 0, quotas.max_mailbox_messages, factor)"
+  "mailbox_has_room(mailbox_count_, 0, quotas.max_mailbox_messages, factor)" \
+  --multi-property
 # The hosts' floor test of a queued message without its size (the device's
 # test, where the message is allocated already; the ESP32 configuration's
 # mutant is mailbox-delivery-esp32-floor in run.sh). The hosts' branch: LP64,
@@ -214,7 +245,7 @@ qm_delivery mailbox-delivery-grant-slot process_group.cc \
 # A restricted sender's bytes not charged to the restricted counter.
 qm_delivery mailbox-delivery-restricted-uncharged process.cc \
   "charge both counters exactly once for each applicable quota on admission" \
-  "restricted_bytes_ += size;" "restricted_bytes_ += 0;"
+  "share->bytes += size;" "share->bytes += 0;"
 # The FIFO's tail not advanced by an append (src/linked.h).
 qm_delivery mailbox-delivery-tail-stale linked.h \
   "append only the accepted message at the tail, preserving the old head" \
@@ -255,16 +286,19 @@ spawn cpp_violation mailbox-delivery-esp32-caps ILP32-esp32 32 mailbox_delivery 
 # configuration only: here their other configurations.
 spawn cpp_violation mailbox-quota-restricted-room ILP32-esp32 32 mailbox_quota_step process.cc \
   "the restricted senders' messages stay within the restricted quotas" \
-  "mailbox_has_room(restricted_count_, 1," "mailbox_has_room(restricted_count_, 0," --unwind 4 "${ESP32_CONFIG[@]}"
+  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0," --unwind 4 "${ESP32_CONFIG[@]}"
 qm_notice mailbox-quota-notice-allowance process.cc \
   "the mailbox stays within the receiver's quotas and the error replies' allowance" \
   "mailbox_count_ >= count_quota * factor + REPLY_NOTICE_ALLOWANCE) {" "false) {"
+# The base case's refund mutant takes the share's count (two operations
+# free a share before a second removal could show its bytes;
+# mailbox-quota-refund, the inductive step, keeps the bytes).
 spawn cpp_violation mailbox-quota-run-refund LP64 64 mailbox_quota_run process.cc \
   "the counters are the charges of the queued messages" \
-  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" --unwind 5
+  "share->count--;" "share->count -= 0;" --unwind 5
 spawn cpp_violation mailbox-quota-run-refund ILP32 32 mailbox_quota_run process.cc \
   "the counters are the charges of the queued messages" \
-  "restricted_bytes_ -= size;" "restricted_bytes_ -= 0;" --unwind 5
+  "share->count--;" "share->count -= 0;" --unwind 5
 # A message of negative size admitted (mailbox_has_room's check of the
 # addition dropped): the step and the base case.
 qm_step mailbox-quota-step-negative-size process.cc \
@@ -286,31 +320,74 @@ qm_run mailbox-quota-run-bytes-quota-field process.cc \
   "mailbox_has_room(mailbox_bytes_, size, quotas.max_mailbox_messages, factor)"
 
 # ---------------------------------------------------------------------------
-# mailbox-sender-budget (sender-attributed MailboxBudget across receivers +
-# refcounted lifetime after sender ProcessGroup teardown).
-qm_sender_budget mailbox-sender-budget-uncharged messaging.h \
-  "enforce sender outbound budget across all receivers without cross-sender starvation" \
-  "  void charge_and_retain(word size) {
-    refs_++;
-    count_++;
-    bytes_ += size;
-  }" \
-  "  void charge_and_retain(word size) {
-    refs_++;
-  }"
-qm_sender_budget mailbox-sender-budget-unrefunded messaging.h \
-  "refund and release sender budgets as queued messages drain" \
-  "    count_--;
-    bytes_ -= size;" \
-  "    bytes_ -= size;"
-qm_sender_budget mailbox-sender-budget-leak messaging.h \
-  "dereference failure: forgotten memory: dynamic_1_value" \
-  "if (--refs_ == 0) delete this;" \
-  "if (--refs_ < 0) delete this;"
+# mailbox-sender-budget (the shares of messaging-restricted senders, one per
+# sender group and receiver, across two receivers and two sender groups;
+# freed with the group's last queued message).
+# A share not charged with its admitted message.
+qm_sender_budget mailbox-sender-budget-uncharged process.cc \
+  "admit each sender group against its own share of each receiver" \
+  "    share->count++;
+    share->bytes += size;" \
+  "    share->bytes += size;"
+# A share not refunded when its message is removed: it is never freed.
+qm_sender_budget mailbox-sender-budget-unrefunded process.cc \
+  "refund and free the shares as queued messages drain" \
+  "        share->count--;
+        share->bytes -= size;" \
+  "        share->bytes -= size;"
+# A share unlinked but not freed with its group's last message. ESBMC names
+# the leaked object by its allocation; several shares leak, and which one
+# it reports first can change with the harness and the sources (round 1:
+# dynamic_4_value at LP64, dynamic_2_value at 32 bits; with the restricted
+# totals dynamic_4_value at every configuration). --multi-property would
+# judge each claim on its own, but ran out of the 4 GB (tried with the
+# send-after-free step in this harness).
+qm_sender_budget mailbox-sender-budget-leak process.cc \
+  "dereference failure: forgotten memory: dynamic_4_value" \
+  "          *link = share->next;
+          delete share;" \
+  "          *link = share->next;"
+# The share looked up without its group: every sender group uses the last
+# share of a mailbox, so one group's messages take another's room (the
+# lockout of one count over all restricted senders).
+qm_sender_budget mailbox-sender-budget-shared process.cc \
+  "admit each sender group against its own share of each receiver" \
+  "while (*link != null && (*link)->gid != gid) link = &(*link)->next;" \
+  "while (*link != null && (*link)->next != null) link = &(*link)->next;"
+# A share bounded by its sender's quota alone, not also by the receiver's:
+# one sender group could fill a bounded mailbox and lock the others out.
+qm_step mailbox-quota-share-receiver-cap process.cc \
+  "the restricted senders' messages stay within the restricted quotas" \
+  "  if (receiver_quota > 0 && (sender_quota <= 0 || receiver_quota < sender_quota)) return receiver_quota;" ""
+qm_delivery mailbox-delivery-share-receiver-cap process.cc \
+  "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
+  "  if (receiver_quota > 0 && (sender_quota <= 0 || receiver_quota < sender_quota)) return receiver_quota;" ""
+# The restricted senders together bounded by RECEIVER_FACTOR times the
+# receiver's quota, not RECEIVER_FACTOR - 1: groups whose shares are each
+# within the receiver's quota fill the whole mailbox and trusted senders
+# are dropped (the step's rest holds further groups' messages).
+qm_step mailbox-quota-aggregate-factor process.cc \
+  "the restricted senders together stay within RECEIVER_FACTOR - 1 times the receiver's quotas" \
+  "room = room && mailbox_has_room(restricted_count_, 1, quotas.max_mailbox_messages, factor - 1) &&" \
+  "room = room && mailbox_has_room(restricted_count_, 1, quotas.max_mailbox_messages, factor) &&"
+# The restricted senders' bytes not bounded together.
+qm_delivery mailbox-delivery-aggregate-bytes process.cc \
+  "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
+  "        mailbox_has_room(restricted_bytes_, size, quotas.max_mailbox_bytes, factor - 1);" \
+  "        true;"
+# The restricted total not refunded when a restricted message is removed.
+qm_run mailbox-quota-run-aggregate-unrefunded process.cc \
+  "the counters are the charges of the queued messages" \
+  "      restricted_count_--;" ""
+# A failed share allocation admits the message (dead code to every job
+# before the delivery harness made the nothrow allocation fail).
+qm_delivery mailbox-delivery-share-oom-admitted process.cc \
+  "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
+  "    if (added == null) return false;" "    if (added == null) return true;"
 # A restricted sender admitted one message beyond its quota: the base case.
 qm_run mailbox-quota-run-restricted-room process.cc \
   "the restricted senders' messages stay within the restricted quotas" \
-  "mailbox_has_room(restricted_count_, 1," "mailbox_has_room(restricted_count_, 0,"
+  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0,"
 # The error reply's bytes not charged (CXXV_REPLY_NOTICE).
 qm_notice mailbox-quota-notice-uncharged process.cc \
   "the counters are the charges of the queued messages" \

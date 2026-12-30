@@ -125,7 +125,7 @@ message_err_t Scheduler::send_message_from(Process* process, int target, SystemM
   CXXV_ASSERT(this == &scheduler && process == sender && target == pid && publications == 1 && deliveries == 0,
               "deliver the published message once to the requested pid");
   CXXV_ASSERT(message->type() == message_type && message->gid() == sender->group()->id() &&
-              message->pid() == sender->id() && message->data() == buffer_identity && message->size() == bytes + external_bytes,
+              message->pid() == sender->id() && message->data() == buffer_identity && message->size() == bytes + external_bytes + SYSTEM_MESSAGE_OVERHEAD,
               "deliver the sender identity, message type and total mailbox charge");
   CXXV_ASSERT(message->is_restricted() == sender->policy()->restricts_messaging() &&
               (!message->is_restricted() || (message->restricted_max_count() == quotas.max_mailbox_messages &&

@@ -322,9 +322,6 @@ message_err_t Scheduler::send_message_from(Process* sender, int process_id, Syst
     return MESSAGE_PERMISSION_DENIED;
   }
   const PrimitivePolicy* policy = sender->policy();
-  if (policy->restricts_messaging() && message->is_restricted()) {
-    message->set_sender_budget(sender->group()->outbound_budget());
-  }
   if (process_id < 0) {
     message_err_t result = send_system_message(locker, message);
     if (result != MESSAGE_OK) delete message;
