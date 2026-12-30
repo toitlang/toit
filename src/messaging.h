@@ -193,6 +193,28 @@ class SystemMessage : public Message {
   word restricted_max_bytes_ = 0;
 };
 
+// The memory a system message from process_send takes beyond its encoding
+// and out-of-line data (MessageEncoder::total_size()), added to its size
+// (SystemMessage::size(), what the mailbox byte quotas count), so that
+// max_mailbox_bytes bounds the memory queued messages take and not only
+// their contents: the SystemMessage, the message header in front of the
+// encoding (MESSAGING_HEADER_SIZE), and the headers of the two heap blocks
+// (the SystemMessage and the encoded buffer). The devices' allocator
+// (cmpctmalloc, third_party/esp-idf/components/heap/third_party/dartino)
+// gives a block a two-word header and rounds its size up to 8 bytes: on
+// 32-bit targets (a 40-byte SystemMessage) 40 + 8 + 2 x 8 = 64 bytes.
+// Hosts take the same two-word estimate per block and round to 16 bytes:
+// on 64-bit (a 72-byte SystemMessage) 80 + 8 + 2 x 16 = 120 bytes (glibc:
+// a one-word header and 16-byte rounding). Not counted: each
+// out-of-line block's table entry and block header (16 bytes on 32-bit
+// targets, at most MESSAGING_ENCODING_MAX_EXTERNALS per message).
+static const word SYSTEM_MESSAGE_OVERHEAD =
+    static_cast<word>((sizeof(SystemMessage) + 2 * sizeof(word) - 1) & ~(2 * sizeof(word) - 1)) +
+    MESSAGING_HEADER_SIZE + 2 * (2 * static_cast<word>(sizeof(word)));
+// The values docs/sandbox-policy.md ("Mailbox shares") states.
+static_assert(sizeof(word) != 4 || SYSTEM_MESSAGE_OVERHEAD == 64, "the 32-bit overhead");
+static_assert(sizeof(word) != 8 || SYSTEM_MESSAGE_OVERHEAD == 120, "the 64-bit overhead");
+
 class ObjectNotifyMessage : public Message {
  public:
   explicit ObjectNotifyMessage(ObjectNotifier* notifier)
