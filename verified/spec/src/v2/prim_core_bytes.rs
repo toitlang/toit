@@ -275,14 +275,18 @@ pub open spec fn string_write_rest(p: Program2, args: Seq<Value>, h1: Seq<HeapOb
 }
 
 /// `string_write_to_byte_array(source, dest, from, to, dest_index)`: the
-/// source a blob (decoded first: else WRONG_BYTES_TYPE, nothing changed),
-/// then the destination, then the rest.
+/// source a blob (decoded first: else WRONG_BYTES_TYPE, nothing changed;
+/// one that may be a blob outside the model, `blob_maybe_opaque`: that, or
+/// it decodes to the empty blob), then the destination, then the rest.
 pub open spec fn string_write_contract(p: Program2, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
-    args.len() == 5 ==> (
-        (blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) is None && fails(p, h, h2, r, R_WRONG_BYTES_TYPE))
-        || mut_dest_outcome(p, I_STRING_WRITE_TO_BYTE_ARRAY, args, h, h2, r, args[1], args[1]))
+    args.len() == 5 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
+        Some(_) => mut_dest_outcome(p, I_STRING_WRITE_TO_BYTE_ARRAY, args, h, h2, r, args[1], args[1]),
+        None => fails(p, h, h2, r, R_WRONG_BYTES_TYPE)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && mut_dest_outcome(p, I_STRING_WRITE_TO_BYTE_ARRAY, args, h, h2, r, args[1], args[1])),
+    }
 }
 
 // ---------------------------------------------------------------------------
