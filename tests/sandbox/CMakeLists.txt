@@ -128,9 +128,9 @@ if (TOIT_SANDBOX_RUST_GC_ENABLED)
   set_tests_properties(${file} PROPERTIES TIMEOUT 300 ENVIRONMENT
       "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
   # The proved minor collection (CMake TOIT_SANDBOX_RUST_GC_GEN, hosts):
-  # old-to-young references through every store path, the root-buffer-full
-  # fallback (a tiny TOIT_SANDBOX_GC_GEN_ROOM) and minor and full
-  # collections alternating, all in verify mode, with generations on at any
+  # old-to-young references through every store path and minor and full
+  # collections alternating (the minor collection has no root buffer since
+  # the redesign of 2026-12-26, so there is no buffer-full fallback to test), all in verify mode, with generations on at any
   # heap size and a one-page young space.
   if (TOIT_SANDBOX_RUST_GC_GEN_ENABLED)
     set(file "tests/sandbox/rust-gc/minor-test.toit")
