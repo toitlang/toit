@@ -144,7 +144,8 @@ class DeadCodeEliminator : public ReturningVisitor<Node*> {
   }
 
   Node* visit_Nop(Nop* node) {
-    return null;
+    // As a value, the 'nop' produces null.
+    return is_for_effect() ? null : node;
   }
 
   Node* visit_Sequence(Sequence* node) {
@@ -162,7 +163,14 @@ class DeadCodeEliminator : public ReturningVisitor<Node*> {
           ? visit(entry, &terminates)
           : visit_for_effect(entry, &terminates);
       if (visited) expressions[index++] = visited;
-      if (terminates) break;
+      if (terminates) {
+        if (!visited && index > 0 && is_for_value()) {
+          // The remaining expressions were only visited for effect. They
+          // can contain loops, which can't produce the value.
+          expressions[index++] = zone_new<Nop>(entry->range());
+        }
+        break;
+      }
     }
     if (index == 0) {
       node = null;
@@ -207,7 +215,7 @@ class DeadCodeEliminator : public ReturningVisitor<Node*> {
       // just for the effect - and drop the if.
       condition = visit_for_effect(node->condition(), &terminates);
       ASSERT(!terminates);  // Already checked before.
-      return tag(condition, false);
+      return tag(condition, terminates_yes && terminates_no);
     }
 
     node->replace_condition(condition);
@@ -397,9 +405,13 @@ class DeadCodeEliminator : public ReturningVisitor<Node*> {
       }
     } else if (node->type().is_any()) {
       ASSERT(!node->is_as_check());
-      Helper helper(this);
-      helper.visit_for_effect(node->expression());
-      return helper.result(zone_new<LiteralBoolean>(true, node->range()));
+      // The check always succeeds, but the expression must still be evaluated.
+      bool terminates;
+      Expression* effect = visit_for_effect(node->expression(), &terminates);
+      if (terminates || is_for_effect()) return tag(effect, terminates);
+      Expression* value = zone_new<LiteralBoolean>(true, node->range());
+      if (!effect) return value;
+      return zone_new<Sequence>(ListBuilder<Expression*>::build(effect, value), node->range());
     }
 
     Helper helper(this);
