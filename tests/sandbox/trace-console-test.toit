@@ -24,6 +24,9 @@ The test runs, each in its own VM:
 3. The program run trusted: its trace is decoded and printed as before.
 4. tests/sandbox/cli/uncaught-main.toit (a denied primitive, uncaught) run
   untrusted: the error's name is in the base64 trace, not on the console.
+5. A trusted container that a trusted program starts: its trace is decoded
+  (only traces of the system process and of known containers that aren't
+  sandboxed are; a group without a container gets the device's format).
 */
 
 import expect show *
@@ -43,8 +46,12 @@ import system.containers
 
 main args:
   if args is Map:
-    print "sandbox before"
+    print (args.contains "trusted" ? "trusted before" : "sandbox before")
     throw "$FORGED-SOURCE"
+  if args.contains "trusted":
+    container := containers.start containers.current {"trusted": true}
+    container.wait
+    return
   container := containers.start containers.current {"sandbox": true} --untrusted
   print "sandbox exit: \$(container.wait)"
 """
@@ -95,6 +102,15 @@ main args:
     expect-equals 1 result.exit-code
     expect-not (result.output.contains "PERMISSION_DENIED")
     expect ((with-traces result.output).contains "PERMISSION_DENIED")
+
+    // 5. A trusted container started by a trusted program: decoded. (Its
+    //    image, the program's, is run-critical: its failure ends the
+    //    system with exit code 1.)
+    result = run-process [toit-run, launcher, "trusted"] --timeout-ms=60_000
+    print result.output
+    expect-equals 1 result.exit-code
+    expect (result.output.contains "trusted before\nEXCEPTION error. \n$FORGED\n")
+    expect-not (result.output.contains "jag decode ")
 
 /**
 Checks the output of a VM in which a sandbox threw $FORGED: every line is
