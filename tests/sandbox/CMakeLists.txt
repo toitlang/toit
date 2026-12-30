@@ -32,6 +32,7 @@ set(TOOL_TESTS
   "tests/sandbox/sandbox-identity-claim-test.toit"
   "tests/sandbox/sandbox-storage-identity-test.toit"
   "tests/sandbox/prim-reference-diff-test.toit"
+  "tests/sandbox/list-add-byte-array-backing-test.toit"
 )
 # Tool tests that need more than the 120 s of the others, with their cap.
 # verify-reject-test: 1500 single-byte mutations of a program, each verified
