@@ -1244,7 +1244,7 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
     ensures
         exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
             #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
-            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st)
+            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st) && words_encode(ap, cb, c, s, h, hf, st)
             && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
             && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
             && (sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs) ==> sw_fl_words(c, h, hf, st, mk, runs)),
@@ -1273,7 +1273,7 @@ pub proof fn lemma_ip_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
     ensures
         exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
             #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
-            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st)
+            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st) && words_encode(ap, cb, c, s, h, hf, st)
             && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn)
             && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
             && crate::tiling::kept_dense(hf, st, tn),

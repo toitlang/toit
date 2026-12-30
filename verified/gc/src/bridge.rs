@@ -1427,6 +1427,131 @@ pub proof fn lemma_fin_rep_w(ap: Program2, cb: Seq<u16>, s: State2, c: Ctx, h: H
 }
 
 
+/// Every new id is the rank of a live old id (as the core's private
+/// `gcbridge::lemma_rank_onto`).
+proof fn lemma_rank_onto_gc(live: Seq<bool>, n: int, k: int)
+    requires 0 <= n <= live.len(), 0 <= k < gcbridge::rank(live, n),
+    ensures exists|i: int| 0 <= i < n && live[i] && gcbridge::rank(live, i) == k,
+    decreases n,
+{
+    if n <= 0 {
+        assert(gcbridge::rank(live, n) == 0);
+    } else if k < gcbridge::rank(live, n - 1) {
+        lemma_rank_onto_gc(live, n - 1, k);
+        let i = choose|i: int| 0 <= i < n - 1 && live[i] && gcbridge::rank(live, i) == k;
+        assert(0 <= i < n && live[i] && gcbridge::rank(live, i) == k);
+    } else {
+        assert(live[n - 1] && gcbridge::rank(live, n - 1) == k);
+    }
+}
+
+/// Ranks are not negative.
+proof fn lemma_rank_nonneg_gc(live: Seq<bool>, i: int)
+    ensures gcbridge::rank(live, i) >= 0,
+    decreases i,
+{
+    if i > 0 { lemma_rank_nonneg_gc(live, i - 1); }
+}
+
+/// The old id of a new one is a live old id.
+pub proof fn lemma_back_live(live: Seq<bool>, k: int)
+    requires 0 <= k < gcbridge::back_of(live).len(),
+    ensures ({ let j = gcbridge::back_of(live)[k]; 0 <= j < live.len() && live[j] }),
+{
+    lemma_rank_nonneg_gc(live, live.len() as int);
+    lemma_rank_onto_gc(live, live.len() as int, k);
+}
+
+/// THE WORDS ENCODE THE SPEC HEAP: for the spec state `s2` of the bridge's
+/// conclusion (the state after the weak step, `s1`, renumbered to the
+/// survivors, at the addresses `a2`), every word the core models of every
+/// object `k` (`view::is_word`) is the encoding of that spec word: the
+/// word of the survivor `j = back[k]` in the heap `hf` under the
+/// collector's address map `st.addr2`; and if `j` was copied (moved or
+/// kept in place in a page the collector owns), the word in the collector's
+/// page memory at its place. A survivor outside from-space (the program's
+/// read-only objects) keeps its address and words outside the pages: only
+/// the model clause speaks of it. A stack object's only modelled word is
+/// its header (`is_word`), which shrinking keeps (`shrink::lemma_cimg_word`).
+pub open spec fn words_encode(ap: Program2, cb: Seq<u16>, c: Ctx, s: State2, h: H, hf: H, st: St) -> bool {
+    let s1 = fin_state_w(ap, c, saved(s), h, hf);
+    let lv = live_seq(hf, st);
+    let back = gcbridge::back_of(lv);
+    let s2 = renamed(s1, gcbridge::ren_of(lv), back);
+    let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+    forall|k: int, w: int| 0 <= k < s2.heap.len() && #[trigger] is_word(s2.heap[k], w) ==> {
+        let j = back[k];
+        &&& 0 <= j < hf.objs.len() && live(hf, st, j)
+        &&& (copied(st, j) <==> from(hf, j))
+        &&& 0 <= w < hf.objs[j].words.len()
+        &&& word_val(s2.heap[k], cb, a2, w, wval(obj(hf, j), st.addr2, w))
+        &&& copied(st, j) ==> 0 <= w < size(hf, j)
+                && st.tp[(cpg(st, j), coff(st, j) + w)].is_init()
+                && st.tp[(cpg(st, j), coff(st, j) + w)].value() == wval(cimg(c, obj(hf, j)), st.addr2, w)
+                && word_val(s2.heap[k], cb, a2, w, st.tp[(cpg(st, j), coff(st, j) + w)].value())
+    }
+}
+
+/// `words_encode` from its parts: `rep` of the weak step's state by `hf`,
+/// the copies' words (`collected_objs`), the bridge's word fact for `s1`
+/// (`lemma_bridge`) and the core's renaming fact (`gcbridge::lemma_collected`).
+pub proof fn lemma_words_encode(ap: Program2, cb: Seq<u16>, c: Ctx, s: State2, h: H, hf: H, st: St,
+                                rptr: *mut usize, rv: Seq<AVal>, rvp: Seq<AVal>, tn: int)
+    requires
+        heap_ok(c, hf),
+        collected_objs(c, hf, st, rptr, rv, rvp, tn),
+        ({
+            let s1 = fin_state_w(ap, c, saved(s), h, hf);
+            let lv = live_seq(hf, st);
+            let back = gcbridge::back_of(lv);
+            let s2 = renamed(s1, gcbridge::ren_of(lv), back);
+            let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+            &&& rep(s1.heap, hf, cb)
+            &&& forall|i: int, k: int| 0 <= i < s1.heap.len() && copied(st, i) && #[trigger] is_word(s1.heap[i], k) ==>
+                    0 <= k < size(hf, i)
+                    && word_val(s1.heap[i], cb, st.addr2, k, st.tp[(cpg(st, i), coff(st, i) + k)].value())
+            &&& forall|k: int, j: int, w: usize| 0 <= k < s2.heap.len() && is_word(s1.heap[back[k]], j) ==>
+                    (#[trigger] word_val(s2.heap[k], cb, a2, j, w) <==> word_val(s1.heap[back[k]], cb, st.addr2, j, w))
+        }),
+    ensures words_encode(ap, cb, c, s, h, hf, st),
+{
+    let s1 = fin_state_w(ap, c, saved(s), h, hf);
+    let lv = live_seq(hf, st);
+    let ren = gcbridge::ren_of(lv);
+    let back = gcbridge::back_of(lv);
+    let s2 = renamed(s1, ren, back);
+    let a2 = Seq::new(back.len(), |k: int| st.addr2[back[k]]);
+    let n = hf.objs.len() as int;
+    assert forall|k: int, w: int| 0 <= k < s2.heap.len() && #[trigger] is_word(s2.heap[k], w) implies {
+        let j = back[k];
+        &&& 0 <= j < hf.objs.len() && live(hf, st, j)
+        &&& (copied(st, j) <==> from(hf, j))
+        &&& 0 <= w < hf.objs[j].words.len()
+        &&& word_val(s2.heap[k], cb, a2, w, wval(obj(hf, j), st.addr2, w))
+        &&& copied(st, j) ==> 0 <= w < size(hf, j)
+                && st.tp[(cpg(st, j), coff(st, j) + w)].is_init()
+                && st.tp[(cpg(st, j), coff(st, j) + w)].value() == wval(cimg(c, obj(hf, j)), st.addr2, w)
+                && word_val(s2.heap[k], cb, a2, w, st.tp[(cpg(st, j), coff(st, j) + w)].value())
+    } by {
+        lemma_back_live(lv, k);
+        let j = back[k];
+        assert(lv[j]);
+        assert(s2.heap[k] == toit_spec::v2::gc::ren_obj(ren, s1.heap[j]));
+        assert(is_word(s1.heap[j], w));
+        assert(obj_rep(s1.heap[j], hf.objs[j], cb, n));
+        assert(0 <= w < hf.objs[j].words.len() && word_rep(s1.heap[j], hf.objs[j], cb, n, w));
+        assert(st.addr2.len() == n);
+        let x = wval(obj(hf, j), st.addr2, w);
+        assert(word_val(s1.heap[j], cb, st.addr2, w, x));
+        assert(word_val(s2.heap[k], cb, a2, w, x));
+        if copied(st, j) {
+            let y = st.tp[(cpg(st, j), coff(st, j) + w)].value();
+            assert(0 <= w < size(hf, j) && word_val(s1.heap[j], cb, st.addr2, w, y));
+            assert(word_val(s2.heap[k], cb, a2, w, y));
+        }
+    }
+}
+
 /// THE BRIDGE (collections with hidden weak maps, the weak pass and the
 /// finalizer pass; `statement::collect`'s result): for the core's state `s`
 /// at a collection point, with the C++ roots starting with the running task
@@ -1473,6 +1598,7 @@ pub proof fn lemma_spec_collection_core_w(ap: Program2, cb: Seq<u16>, s: State2,
         &&& heap_model_ok(s2.heap, a2, cb)
         &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
         &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+        &&& words_encode(ap, cb, c, s, h, hf, st)
     }),
 {
     let s0 = saved(s);
@@ -1509,6 +1635,7 @@ pub proof fn lemma_spec_collection_core_w(ap: Program2, cb: Seq<u16>, s: State2,
     }
     lemma_bridge(ap, cb, s1, n0, c, hf, st, rptr, rv, fin_roots(rv, nodesw), ttab, tused, w);
     gcbridge::lemma_collected(ap, cb, s0, s1, live_seq(hf, st), st.addr2, n0);
+    lemma_words_encode(ap, cb, c, s, h, hf, st, rptr, rv, fin_roots(rv, nodesw), w.pages as int);
 }
 
 
@@ -1553,6 +1680,7 @@ pub proof fn lemma_spec_collection_core_ip_w(ap: Program2, cb: Seq<u16>, s: Stat
         &&& heap_model_ok(s2.heap, a2, cb)
         &&& enc_seq(a2, s2.stack) == enc_seq(st.addr2, s.stack)
         &&& enc_seq(a2, s2.globals) == enc_seq(st.addr2, s.globals)
+        &&& words_encode(ap, cb, c, s, h, hf, st)
     }),
 {
     let w = Window { pages: tn as usize, top: 0 };

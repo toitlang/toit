@@ -86,9 +86,9 @@ pub open spec fn sw_fl_words(c: Ctx, h: H, hf: H, st: St, mk: Mk, runs: Seq<crat
 /// also carries the statement's word clauses for it (`ip_collected`: the
 /// survivors' and the roots' words; `fin_done`: the node words; for the
 /// free-list sweep `sw_fl_words`: the old addresses, the region-swept
-/// pages, the dead runs). With `sw_spec`'s `rep`, the memory and the spec
-/// state the conclusion names are related through that same `hf` (a
-/// single predicate "the words encode `s2`" is not stated).
+/// pages, the dead runs), and `bridge::words_encode`: every word the core
+/// models of every object of the spec state the conclusion names is the
+/// encoding of that spec word, in the page memory for the copies.
 pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
                            rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
                            tused: *mut usize, mk: Mk, lw: int, runs: Seq<crate::freelist::FreeRun>)
@@ -113,7 +113,7 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
     ensures
         exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
             #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
-            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st)
+            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st) && words_encode(ap, cb, c, s, h, hf, st)
             && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, c.nf as int)
             && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
             && (sw_fl_done(c, h, st, rptr, rv, nodes, nm, ncb, nn, tused, mk, lw, runs) ==> sw_fl_words(c, h, hf, st, mk, runs)),
@@ -166,7 +166,11 @@ pub proof fn lemma_sw_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
 /// spec-side hypotheses of `bridge::lemma_spec_collection_core_ip_w`, there
 /// is ONE heap `hf` of which both the bridge's conclusion (`sw_spec`) and
 /// the statement's word clauses (`ip_collected`: the pages' and roots'
-/// words; `fin_done`: the node words; `tiling::kept_dense`) hold.
+/// words; `fin_done`: the node words; `tiling::kept_dense`) hold, with
+/// `bridge::words_encode` (the copies' words are `cimg`'s: a shrunk stack
+/// differs in its length and top words and from its new top on, where the
+/// object stack moved down and fillers fill the words given up; the core
+/// models none of these: a stack object's only modelled word is its header).
 pub proof fn lemma_ip_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ctx, h: H, st: St, rptr: *mut usize,
                            rv: Seq<AVal>, nodes: Seq<Node>, nm: Map<int, PointsTo<usize>>, ncb: int, nn: int,
                            tused: *mut usize, tn: int)
@@ -190,7 +194,7 @@ pub proof fn lemma_ip_spec(ap: Program2, cb: Seq<u16>, s: State2, n0: int, c: Ct
     ensures
         exists|hf: H, nodesw: Seq<Node>, hw: H, main: Set<int>|
             #![trigger fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)]
-            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st)
+            heap_ok(c, hf) && sw_spec(ap, cb, c, s, h, hf, st) && words_encode(ap, cb, c, s, h, hf, st)
             && ip_collected(c, hf, st, rptr, rv, fin_roots(rv, nodesw), tused, tn)
             && fin_done(c, hw, hf, st, rv, nodesw, nm, ncb, nn, main)
             && crate::tiling::kept_dense(hf, st, tn),
