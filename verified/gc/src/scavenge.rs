@@ -35,8 +35,8 @@
 //! interfere with the linear card walk.
 //!
 //! Every surviving young object is copied to old space and every young page
-//! is left empty (the tiling of the old pages is assumed, `scav_heap_wf`, and
-//! not proved to be kept). The finalizer pass is `scav_run::scav_fin_pass`.
+//! is left empty (that the old pages stay tiled is not proved; the placeholder
+//! `entry::scav_heap_wf` names the shape of the assumption). The finalizer pass is `scav_run::scav_fin_pass`.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::*;

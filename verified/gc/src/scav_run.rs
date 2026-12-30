@@ -61,9 +61,9 @@ pub enum ScavOutcome {
     /// that is not on an old page, a VM finalizer key that is not a byte
     /// array or string). The heap is partly scavenged; neither this
     /// collection nor a full one can continue from it, and the caller stops
-    /// (the glue: FATAL). With a well-formed heap (entry.rs,
-    /// `scav_heap_wf`) none of these paths is taken; that is argued, not
-    /// proved.
+    /// (the glue: FATAL). With a well-formed heap (whose shape the placeholder
+    /// `entry::scav_heap_wf` names) none of these paths is taken; that is
+    /// argued, not proved (stage S2: decoder totality, fuel sufficiency).
     Abort,
 }
 

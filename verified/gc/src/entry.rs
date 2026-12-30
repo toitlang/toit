@@ -27,7 +27,8 @@
 //!   keys KEEP, promoted keys KEEP, the others by kind), every young page
 //!   left empty. Proved: memory safety, no panic, the refusal's "no change",
 //!   cards cleared on success; not proved: that the result is a collection
-//!   (the named assumptions of `entry_scav_ok` are what such a proof needs).
+//!   (`entry_scav_ok`'s placeholders `scav_heap_model` give the shape of what
+//!   such a proof needs; they are not yet tied to the heap).
 //!
 //! The crate's trusted items are those of verified/TRUSTED.toml (checked by
 //! `verified/gc/check.sh audit`): the two derivation points `derive` and
@@ -355,9 +356,10 @@ pub struct DerivedScavenge {
 /// - Old-generation pages `0..no` (`op_init`, `old_cards_shape`, `otab`/`oused`/`cdtab` perms for `0..ocap`)
 /// - Reusable `FreeRun` I/O buffer (`runs_io`, `nruns_io`, `tail_pg_io`)
 /// - Pre-reserved spare old pages `0..nspares` (`sp_bases`, `sp_cards`, `sp_ops`, `sp_cps`)
-/// - (S6) the named, unchecked assumptions `scav_heap_wf`, `scav_cards_complete`,
-///   `scav_runs_dead` and `scav_roots_complete`, over one heap model
-///   (`scav_heap_model`)
+/// - (S6) the placeholders `scav_heap_wf`, `scav_cards_complete`, `scav_runs_dead`
+///   and `scav_roots_complete` over one heap model (`scav_heap_model`): the
+///   shape of the functional proof's assumptions, not yet tied to the pages
+///   (see their section)
 pub open spec fn entry_scav_ok(
     ds: DerivedScavenge, cbase: *mut u8,
     rptr: *mut usize, rlen: usize,
@@ -411,13 +413,31 @@ pub open spec fn entry_scav_ok(
 }
 
 // ---------------------------------------------------------------------------
-// Entry assumptions of the minor collection that its code relies on but does
-// not check (review of 2026-12-29, D2 to D5), stated over one heap model of
-// the handed-over heap (`scav_heap_model`), part of `entry_scav_ok`, so that
-// `derive_scavenge` hands them over. No proof uses them yet: the functional
-// proof of the scavenger (stages S1 to S6 of the review's plan) is to use
-// them, and the glue's side is to establish them. Each says what a violation
-// costs.
+// PLACEHOLDERS for the minor collection's entry assumptions (review of
+// 2026-12-29, D2 to D5; review of gc/scavenger-fixes, point 4). They give the
+// SHAPE of what the scavenger's functional proof (stages S1 to S6 of the
+// review's plan) will need of the handed-over heap, over one heap model
+// (`scav_heap_model`, part of `entry_scav_ok`, so `derive_scavenge` hands it
+// over). They are NOT yet statements about the real heap: no clause ties the
+// model `h` to the old pages' words or addresses, or to the young pages, and
+// no proof uses them. `lemma_scav_placeholder_constrains_no_words_or_cards`
+// proves that they hold for any old-page words and any card bytes. What they
+// constrain in real memory today is only this:
+// - every handed-over run (`runs_in`, before `load_runs` filters) lies on a
+//   page `< no`, is at least `MIN_REUSE_WORDS` long and below its page's top,
+//   is a 3-word `FreeListRegion` of its length (word 2 = 0), and the runs are
+//   pairwise disjoint;
+// - root and node words that point into young pages point at distinct
+//   positions with room below the sentinel;
+// - the class table has a class that can serve as the null object.
+// Before they mean what their names say, three changes are needed (the
+// first step of stage S1, on its own branch and review): tie `h` to the
+// pages (`gscan::old_ok`, `gscan::owords_ok`, the young pages' words); make
+// the card exemption the object at `ol` location `(run_p, run_o)` (the
+// running stack; none when `run_p >= no`) instead of "some old object";
+// state `scav_runs_dead` over `load_runs`' output instead of the raw runs.
+// Then the satisfiability witness has to be redone: the lemma below fails
+// once the predicate is tied, by design.
 
 /// The runs handed over: words `3 * k .. 3 * k + 3` of `runs_io` for the
 /// first `min(*nruns_io, runs_cap)` runs, as `(page, off, len)`.
@@ -428,14 +448,14 @@ pub open spec fn runs_in(runs_p: Map<int, PointsTo<usize>>, runs_cap: usize, nru
     })
 }
 
-/// (D2) The heap is well formed: a minor collection's heap model
-/// (`gen::mheap_ok`: every object well formed, every reference slot an object
-/// of the model, the young objects disjoint objects of the young pages) in
-/// which the old pages `0..no` are tiled over their used words by the old
-/// objects `ol`, fillers and `FreeListRegion`s (`freelist::rtiled`). Not yet
-/// tied to the model: the young pages' words (stage S1). Violated, the
-/// scavenger aborts where it notices (`ScavOutcome::Abort`) and its result
-/// is otherwise unspecified (memory safety does not depend on it).
+/// PLACEHOLDER (for D2: a well-formed heap). The shape: a minor collection's
+/// heap model (`gen::mheap_ok`) whose old objects `ol` tile the old pages
+/// over their used words together with fillers and `FreeListRegion`s
+/// (`freelist::rtiled`). Untied: `rtiled` reads the page words only at
+/// fillers and regions, and `h`'s objects, addresses and words are chosen
+/// freely, so any page can be tiled. The real assumption (decodable pages,
+/// disjoint young objects, references to object starts) is what makes
+/// `ScavOutcome::Abort` unreachable; that is argued, not proved (stage S2).
 pub open spec fn scav_heap_wf(c: Ctx, oc: crate::gscan::OCtx, h: H, ol: Map<int, (int, int)>,
                               op: Map<(int, int), PointsTo<usize>>) -> bool {
     &&& crate::gen::mheap_ok(c, h)
@@ -443,52 +463,53 @@ pub open spec fn scav_heap_wf(c: Ctx, oc: crate::gscan::OCtx, h: H, ol: Map<int,
     &&& forall|j: int| #[trigger] ol.contains_key(j) ==> crate::gen::old_obj(h, j)
 }
 
-/// (D5) The remembered set is complete: every old object that holds a
-/// reference to a young object has a non-zero card byte at the card of its
-/// header word, except one object (the running stack, whose card the
-/// scavenger dirties itself). Established by the write barrier
-/// (`GcMetadata::insert_into_remembered_set` after every store of a heap
-/// reference into an object, in the verified core and in the C++) and kept by
-/// the collections (every card cleared after a full collection, when no
-/// young page exists, and after a completed minor one, when no young object
-/// is left). Violated, a young object reachable only through a clean card is
-/// not promoted: the old slot dangles once the young pages are freed, and a
-/// finalizer key reachable only that way gets a verdict for a dead key.
+/// PLACEHOLDER (for D5: the remembered set). The shape: in the model, every
+/// old object with a reference to a young object has a non-zero card byte at
+/// the card of its header word, one object excepted. Untied, it says nothing
+/// about the real card bytes: the model's objects need not have the real
+/// words (an old object holding a young reference on a clean card satisfies
+/// it), and the exception is "some old object" (the null object qualifies),
+/// not the running stack. The real invariant is established by the write
+/// barrier (`GcMetadata::insert_into_remembered_set`; the verified core's
+/// marked stores) and the collections' card clearing; verify mode checks it
+/// on the real heap before every minor collection (hosts). Violated, a young
+/// object reachable only through a clean card is not promoted and the old
+/// slot dangles (no abort).
 pub open spec fn scav_cards_complete(h: H, ol: Map<int, (int, int)>, cp: Map<(int, int), PointsTo<u8>>) -> bool {
     exists|x: int| #![trigger crate::gen::old_obj(h, x)] crate::gen::old_obj(h, x) && crate::gen::rs_ok(h, |j: int| j == x || (ol.contains_key(j)
         && cp[(ol[j].0, ol[j].1 / (CARD_WORDS as int))].value() != 0u8))
 }
 
-/// (D4) The free runs are free, in the vocabulary of the sweep's proof: the
-/// runs handed over are `freelist::runs_free` (on an old page, at least
-/// `MIN_REUSE_WORDS` long, below the page's top, no old object overlapping,
-/// pairwise disjoint) and `runs_regions` (each one `FreeListRegion` of its
-/// length) in the model. The entry checks what `load_runs` can afford
-/// (bounds, the region header and length, disjointness). Backing, link by
-/// link: (1) a sweep records only dead gaps (`sweepst::lemma_sw_fl_old`
-/// derives this from `sw_fl_done`: proved); (2) the glue remaps the sweep's
-/// runs to the kept pages (`rust_gen_after_full`, src/sandbox_gc.cc: C++,
-/// unchecked there; the kept-page map is increasing and every run's page is
-/// kept); (3) no allocation lands in a run before a minor collection uses it
-/// (every allocation window starts at or above an old page's recorded top,
-/// `copying_allocate_slow` never reads the runs, and an allocation in an old
-/// page's tail sets `rust_gen_full_next_`: C++, unchecked); (4) runs one
-/// minor collection passes to the next stay free (not proved: the
-/// scavenger's functional proof). Violated, a promoted object overwrites a
-/// live one.
+/// PLACEHOLDER (for D4: dead runs). The shape, in the sweep proof's
+/// vocabulary: the runs are `freelist::runs_free` (no model object overlaps
+/// them, pairwise disjoint) and `runs_regions` (each a `FreeListRegion` of
+/// its length in the real words). Only `runs_regions` reads real memory; it
+/// ranges over the raw handed-over runs, not over `load_runs`' output.
+/// Backing of the real assumption, link by link: (1) a sweep records only
+/// dead gaps (`sweepst::lemma_sw_fl_old`: proved); (2) the remap in
+/// `rust_gen_after_full` (C++; it keeps a run only in order and with its
+/// header words intact); (3) nothing writes into a run before the minor
+/// collection uses it (C++; `SandboxRustCollector::collect_minor` checks the
+/// current allocation top against the recorded tops); (4) runs one minor
+/// collection passes to the next stay free (not proved). `load_runs` proves
+/// the bounds of the runs it loads; its header, length and disjointness
+/// checks are tested; nothing checks that a run's interior is dead. Violated, a promoted object overwrites a live
+/// one.
 pub open spec fn scav_runs_dead(oc: crate::gscan::OCtx, h: H, ol: Map<int, (int, int)>,
                                 op: Map<(int, int), PointsTo<usize>>, runs: Seq<FreeRun>) -> bool {
     &&& runs_free(oc, h, ol, runs)
     &&& runs_regions(op, runs)
 }
 
-/// (D3) The roots are complete: the roots `rptr[0..rlen]` and the finalizer
-/// nodes `0..nn` are values and nodes of the model (`roots_in`, `fin::node_in`),
-/// which holds every object the process can still reach (the model's
-/// objects are those of the heap; the root argument of gc/TRUSTED.md section
-/// 5). With `scav_cards_complete`, a young key that is not promoted is
-/// unreachable, so `FREE` frees memory no one uses; that a VM node's key is a
-/// byte array or string the scavenger checks (and aborts otherwise).
+/// PLACEHOLDER (for D3: complete roots). The shape: the roots
+/// `rptr[0..rlen]` and the finalizer nodes `0..nn` are values and nodes of
+/// the model (`roots_in`, `fin::node_in`). Untied, it says only that root and
+/// node words into young pages point at distinct positions below the
+/// sentinel (a word that is not a young pointer can be `Raw`); it does not
+/// say that the model holds every reachable object. The real assumption
+/// (with the remembered set) makes an unpromoted young key unreachable, so
+/// that `FREE` frees memory no one uses; a VM node's key being a byte array
+/// or string is checked (abort otherwise).
 pub open spec fn scav_roots_complete(c: Ctx, h: H, rp: Map<int, PointsTo<usize>>, rptr: *mut usize, rlen: usize,
                                      np: Map<int, PointsTo<usize>>, nn: usize) -> bool {
     exists|rv: Seq<AVal>, nodes: Seq<Node>| #![trigger roots_in(c, h, rp, rptr, rv), nodes.len()]
@@ -496,7 +517,8 @@ pub open spec fn scav_roots_complete(c: Ctx, h: H, rp: Map<int, PointsTo<usize>>
         && forall|i: int| 0 <= i < nn ==> #[trigger] node_in(np, h, nodes[i], i)
 }
 
-/// The heap model the four assumptions share: old-page tables `ob`, `ou`.
+/// The one heap model the four placeholders share (old-page tables `ob`,
+/// `ou`). Untied to the pages: see the section comment above.
 pub open spec fn scav_heap_model(c: Ctx, op: Map<(int, int), PointsTo<usize>>, cp: Map<(int, int), PointsTo<u8>>,
                                  ob: Seq<usize>, ou: Seq<usize>, rp: Map<int, PointsTo<usize>>, rptr: *mut usize,
                                  rlen: usize, np: Map<int, PointsTo<usize>>, nn: usize, runs: Seq<FreeRun>) -> bool {
@@ -506,6 +528,79 @@ pub open spec fn scav_heap_model(c: Ctx, op: Map<(int, int), PointsTo<usize>>, c
         && scav_cards_complete(h, ol, cp)
         && scav_runs_dead(oc, h, ol, op, runs)
         && scav_roots_complete(c, h, rp, rptr, rlen, np, nn)
+}
+
+/// THE PLACEHOLDER IS SATISFIABLE BY ANY HEAP: for ANY old-page words `op`
+/// and ANY card bytes `cp` (so also for a heap whose only old object holds a
+/// young reference on a clean card), one old page with 3 used words, no
+/// roots, no nodes and no runs satisfy `scav_heap_model`. So it is not
+/// vacuous, and it constrains nothing about the old pages' words or the
+/// cards. (The witness of the review of gc/scavenger-fixes, point 4.) Once
+/// `scav_heap_model` is tied to the pages (stage S1) this lemma fails: replace
+/// it then by a witness for the tied predicate.
+pub proof fn lemma_scav_placeholder_constrains_no_words_or_cards(
+    c: Ctx, op: Map<(int, int), PointsTo<usize>>, cp: Map<(int, int), PointsTo<u8>>,
+    s0: usize, rp: Map<int, PointsTo<usize>>, rptr: *mut usize, np: Map<int, PointsTo<usize>>,
+    otab: *mut usize, cbase: *mut u8, hn: usize, ha: usize, a1: usize)
+    requires
+        c.nullid@ == 0, c.null % 4 == 1, !in_from(c, c.null),
+        a1 % 4 == 1, a1 != c.null, !in_from(c, a1),
+        // The null object: an oddball of a class with at least one word.
+        htag(hn) == ODDBALL_TAG, hn % 2 == 0, (hcid(hn) as int) < c.ncls, c.cbs@.len() == c.ncls,
+        isize_bits(c.cbs@[hcid(hn) as int]) >= 1,
+        // An array header.
+        htag(ha) == ARRAY_TAG, ha % 2 == 0, (hcid(ha) as int) < c.ncls,
+        rptr@.addr <= usize::MAX,
+    ensures
+        scav_heap_model(c, op, cp, seq![s0], seq![3usize], rp, rptr, 0, np, 0, Seq::<FreeRun>::empty()),
+{
+    let sn = isize_bits(c.cbs@[hcid(hn) as int]);
+    let nobj = AObj { words: Seq::new(sn as nat, |k: int| AVal::Raw(if k == 0 { hn } else { 0usize })),
+                      cbits: c.cbs@[hcid(hn) as int], sw: c.sw as int };
+    let arr = AObj { words: seq![AVal::Raw(ha), AVal::Raw(1usize), AVal::Ref(0)],
+                     cbits: c.cbs@[hcid(ha) as int], sw: c.sw as int };
+    let h = H { objs: seq![nobj, arr], addr: seq![c.null, a1], loc: Map::empty() };
+    let ol: Map<int, (int, int)> = Map::empty().insert(1int, (0int, 0int));
+    let oc = crate::gscan::OCtx { otab: otab, oused: otab, cdtab: otab, no: 1, cbase: cbase,
+                                  oss: Ghost(seq![s0]), ous: Ghost(seq![3usize]), cds: Ghost(seq![0usize]) };
+    assert(lay(nobj).size == sn);
+    assert(obj_ok(nobj));
+    assert(lay(arr).size == 3);
+    assert(obj_ok(arr));
+    assert(crate::gen::mheap_ok(c, h)) by {
+        assert(forall|j: int| !from(h, j));
+        assert forall|j: int| 0 <= j < 2 implies #[trigger] slots_ok(c, h, j) by {
+            if j == 1 { assert(slot_ok(c, 2, arr.words[2])); }
+        }
+        assert forall|j: int| 0 <= j < 2 implies #[trigger] obj_ok(obj(h, j)) by {}
+        assert forall|j: int| 0 <= j < 2 implies #[trigger] cls_ok(c, obj(h, j)) by {}
+    }
+    assert(crate::gscan::oend(oc, 0) == 3);
+    assert(size(h, 1) == 3);
+    assert(rtiled_from(oc, h, ol, op, 0, 3));
+    assert(crate::gscan::oobj_at(ol, 0, 0)) by { assert(ol.contains_key(1) && crate::gscan::opg(ol, 1) == 0 && crate::gscan::ooff(ol, 1) == 0); }
+    assert(rtiled_from(oc, h, ol, op, 0, 0)) by {
+        assert(ol.contains_key(1) && crate::gscan::opg(ol, 1) == 0 && crate::gscan::ooff(ol, 1) == 0
+            && 1 <= size(h, 1) && 0 + size(h, 1) <= crate::gscan::oend(oc, 0)
+            && rtiled_from(oc, h, ol, op, 0, 0 + size(h, 1)));
+    }
+    assert(rtiled(c, oc, h, ol, op));
+    assert(scav_heap_wf(c, oc, h, ol, op)) by {
+        assert forall|j: int| #[trigger] ol.contains_key(j) implies crate::gen::old_obj(h, j) by {}
+    }
+    assert(crate::gen::old_obj(h, 0));
+    assert(crate::gen::rs_ok(h, |j: int| j == 0 || (ol.contains_key(j)
+        && cp[(ol[j].0, ol[j].1 / (CARD_WORDS as int))].value() != 0u8))) by {
+        assert(forall|v: AVal| !#[trigger] crate::gen::yref(h, v));
+    }
+    assert(scav_cards_complete(h, ol, cp));
+    assert(scav_runs_dead(oc, h, ol, op, Seq::<FreeRun>::empty()));
+    let rv = Seq::<AVal>::empty();
+    let nodes = Seq::<Node>::empty();
+    assert(roots_in(c, h, rp, rptr, rv));
+    assert(nodes.len() == 0);
+    assert(scav_roots_complete(c, h, rp, rptr, 0, np, 0));
+    assert(oc.no as int == seq![s0].len() && oc.oss@ == seq![s0] && oc.ous@ == seq![3usize]);
 }
 
 /// The spare pages handed over (`entry_scav_ok`, S5): per spare `i`, its
@@ -685,10 +780,11 @@ pub fn load_runs(base: *mut usize, pw: usize, ob: &[usize; MAX_OLD_PAGES], ou: &
 /// into young pages (`ftab[0..nf]`), old pages (`otab[0..no]`), the free-run
 /// table (`runs_io`), and pre-reserved spare old pages (`sp_bases[0..nspares]`),
 /// as `entry_scav_ok` states: permissions and layout of every page, table,
-/// root and node word, and the four named, unchecked assumptions over one
-/// heap model (`scav_heap_model`: `scav_heap_wf`, which includes the old
-/// pages' tiling `rtiled`, `scav_cards_complete`, `scav_runs_dead`,
-/// `scav_roots_complete`).
+/// root and node word, and the four placeholders of `scav_heap_model`, which
+/// are not yet tied to the pages' words and constrain the real heap only as
+/// their section lists (the handed-over runs are disjoint FreeListRegions
+/// below their pages' tops; root and node words into young pages point at
+/// distinct positions below the sentinel).
 #[verifier::external_body]
 fn derive_scavenge(
     base: *mut usize, ftab: *mut usize, nf: usize, pw: usize, ctab: *mut u16, ncls: usize, sw: usize, null: usize,
