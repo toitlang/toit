@@ -165,13 +165,13 @@ fn d1_too_few_spares_is_refused_and_changes_nothing() {
     let (mut h, _y1, _y2) = d1_heap(1);
     let mem0 = h.mem.clone();
     let cards0 = h.cards.clone();
-    let r = scavenge(&mut h, &[63], vec![0], vec![0; 6], 0);
+    let r = scavenge(&mut h, &[63], vec![0], vec![], 0);
     assert_eq!(r.out, ScavOutcome::Refused);
     assert_eq!(r.taken, 0, "no spare taken");
     assert_eq!(r.no, 1);
     assert_eq!(r.ou[0], 63);
     assert_eq!(r.roots, vec![0]);
-    assert_eq!(r.nodes, vec![0; 6]);
+    assert!(r.nodes.is_empty());
     assert!(h.mem == mem0, "no heap word changed");
     assert!(h.cards == cards0, "no card byte changed");
 }
@@ -180,7 +180,7 @@ fn d1_too_few_spares_is_refused_and_changes_nothing() {
 fn d1_enough_spares_completes() {
     // 2 young pages: the budget is 2 * 63 words; 4 spares of 64 words hold it.
     let (mut h, y1, y2) = d1_heap(4);
-    let r = scavenge(&mut h, &[63], vec![0], vec![0; 6], 0);
+    let r = scavenge(&mut h, &[63], vec![0], vec![], 0);
     assert_eq!(r.out, ScavOutcome::Done);
     let old = h.old(0);
     let a0 = h.rd(old + 2 * W);
@@ -205,7 +205,7 @@ fn d2_undecodable_young_reference_aborts() {
     h.wr(old + 2 * W, y + 1);
     h.fill_to_top(old, 3);
     h.cards[0] = 1;
-    let r = scavenge(&mut h, &[63], vec![0], vec![0; 6], 0);
+    let r = scavenge(&mut h, &[63], vec![0], vec![], 0);
     // Before the fix: Done, with the slot still pointing into the young page.
     assert_eq!(r.out, ScavOutcome::Abort);
 }
@@ -216,7 +216,7 @@ fn d2_undecodable_old_page_aborts() {
     let old = h.old(0);
     h.wr(old, hdr(0, 10)); // tag 10 on a dirty card: the page does not parse
     h.cards[0] = 1;
-    let r = scavenge(&mut h, &[63], vec![0], vec![0; 6], 0);
+    let r = scavenge(&mut h, &[63], vec![0], vec![], 0);
     // Before the fix: the rest of the page was skipped and the result Done.
     assert_eq!(r.out, ScavOutcome::Abort);
 }
@@ -232,7 +232,7 @@ fn d2_overlapping_young_objects_exhaust_the_budget_and_abort() {
     h.wr(old + W, 61);
     for k in 0..61 { h.wr(old + (2 + k) * W, y + k * W + 1); }
     h.cards[0] = 1;
-    let r = scavenge(&mut h, &[63], vec![0], vec![0; 6], 0);
+    let r = scavenge(&mut h, &[63], vec![0], vec![], 0);
     // Before the fix: the spares ran out mid-way (`OutOfOldSpace`, the D1 state).
     assert_eq!(r.out, ScavOutcome::Abort);
     assert!(r.taken <= 2);
@@ -395,4 +395,60 @@ fn entry_aborted_minor_is_abort_not_full() {
     let mut roots = vec![0usize];
     let (r, _t) = collect_entry(&mut h, &[63], &mut roots, vec![0usize; 3], 0);
     assert_eq!(r, toit_gc::entry::MINOR_RESULT_ABORT);
+}
+
+/// Review of gc/scavenger-fixes, mutant M05: a run whose header word is
+/// right but whose length word is not, and one whose third word is not 0,
+/// are dropped (no overlap with any other run, so only those checks can
+/// drop them).
+#[test]
+fn d4_wrong_length_word_or_third_word_is_dropped() {
+    const FRW: usize = usize::MAX - 45;
+    let mut mem = vec![0usize; PW];
+    let page = mem.as_mut_ptr() as usize;
+    mem[10] = FRW;
+    mem[11] = 9 * W; // the run below says 10 words
+    mem[30] = FRW;
+    mem[31] = 10 * W;
+    mem[32] = 7; // not a FreeListRegion's third word
+    mem[45] = FRW;
+    mem[46] = 10 * W;
+    let mut ob = [0usize; toit_gc::entry::MAX_OLD_PAGES];
+    let mut ou = [0usize; toit_gc::entry::MAX_OLD_PAGES];
+    ob[0] = page;
+    ou[0] = 60;
+    let mut io: Vec<usize> = vec![0, 10, 10, 0, 30, 10, 0, 45, 10];
+    let mut buf = [FreeRun { page: 0, off: 0, len: 0 }; toit_gc::heap::MAX_FREE_RUNS];
+    let n = load_runs(mem.as_mut_ptr(), PW, &ob, &ou, 1, io.as_mut_ptr(), 3, 3, &mut buf,
+                      Tracked::assume_new(), Tracked::assume_new());
+    assert_eq!(n, 1);
+    assert_eq!((buf[0].page, buf[0].off, buf[0].len), (0, 45, 10));
+}
+
+/// Review of gc/scavenger-fixes, mutant M15: a VM finalizer node whose young
+/// key is "forwarded" to an address on no old page aborts (before: the key
+/// was taken as inactive and the node deleted).
+#[test]
+fn d3_forwarded_key_off_the_old_pages_aborts() {
+    let mut h = Heap::new(1, 1, 2);
+    let (old, y) = (h.old(0), h.young(0));
+    h.fill_to_top(old, 0);
+    h.wr(y, y + 20 * W + 1); // a forwarding header into the young page itself
+    let nodes = vec![4, y + 1, 0, 0, 0, 0]; // KIND_VM
+    let r = scavenge(&mut h, &[63], vec![0], nodes, 0);
+    assert_eq!(r.out, ScavOutcome::Abort);
+}
+
+/// A finalizer key on neither the young nor the old pages, or one that is
+/// not a heap reference, aborts (before: a silent DELETE).
+#[test]
+fn d3_key_on_neither_space_aborts() {
+    for key in [0x40usize, 0x41usize] {
+        let mut h = Heap::new(1, 1, 2);
+        let old = h.old(0);
+        h.fill_to_top(old, 0);
+        let nodes = vec![4, key, 0, 0, 0, 0]; // KIND_VM
+        let r = scavenge(&mut h, &[63], vec![0], nodes, 0);
+        assert_eq!(r.out, ScavOutcome::Abort, "key {:#x}", key);
+    }
 }

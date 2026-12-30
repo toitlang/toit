@@ -57,9 +57,14 @@ pub enum ScavOutcome {
     Refused,
     /// An entry assumption was found violated after the first write (an
     /// object that does not decode, a bad free region, the copy budget or
-    /// the drain's fuel used up with work left, a forwarded object or key
-    /// that is not on an old page, a VM finalizer key that is not a byte
-    /// array or string). The heap is partly scavenged; neither this
+    /// the drain's fuel used up with work left, a forwarded finalizer key
+    /// whose copy is not on an old page, a finalizer key on neither the young
+    /// nor the old pages or not a heap reference, a VM finalizer key that is
+    /// not a byte array or string). A forwarded OBJECT's target is not
+    /// checked (`scav_forward` returns the forwarding header as the new
+    /// address): checking it would cost a search of the old pages
+    /// (`find_old_page`, linear in their number) per reference to a forwarded
+    /// object. Forwarding headers are written only by this collection. The heap is partly scavenged; neither this
     /// collection nor a full one can continue from it, and the caller stops
     /// (the glue: FATAL). With a well-formed heap (whose shape the placeholder
     /// `entry::scav_heap_wf` names) none of these paths is taken; that is
@@ -901,6 +906,9 @@ pub fn scav_drain<S: OldPageSource>(
         final(src).src_inv(c.base, cbase, c.pw as int),
         ctl_ok(*final(ctl), *final(no) as int, final(old_used)@, final(src).avail(), c.pw as int, final(old_bases).len() as int),
         ok ==> *final(scan_seg) == 0 && *final(seg_cnt) == 0,
+        // No silent exit (review of gc/scavenger-fixes, mutant M14): a drain
+        // that succeeds has scanned the whole spare chain.
+        ok ==> chain_done(*final(ctl), *final(no) as int, final(old_used)@),
 {
     proof { lemma_w(); }
     let ghost n0 = *no as int;
@@ -926,7 +934,7 @@ pub fn scav_drain<S: OldPageSource>(
             segs_ok(segs@, *seg_cnt as int, *scan_seg as int, old_used@, *no as int, c.pw as int),
             src.src_inv(c.base, cbase, c.pw as int),
             ctl_ok(*ctl, *no as int, old_used@, src.avail(), c.pw as int, old_bases.len() as int),
-            idle ==> *scan_seg == *seg_cnt,
+            idle ==> *scan_seg == *seg_cnt && chain_done(*ctl, *no as int, old_used@),
         decreases fuel,
     {
         fuel = fuel - 1;
@@ -1050,6 +1058,12 @@ pub fn scav_drain<S: OldPageSource>(
     *scan_seg = 0;
     *seg_cnt = 0;
     true
+}
+
+/// The spare chain is scanned: its cursor is past the last old page's used
+/// words (or on no old page).
+pub open spec fn chain_done(ctl: Ctl, no: int, used: Seq<usize>) -> bool {
+    !(ctl.ch_pg < no && ((ctl.ch_off as int) < used[ctl.ch_pg as int] || ctl.ch_pg + 1 < no))
 }
 
 /// Helper: hides the index (word 3) and backing (word 4) fields of young
@@ -1813,7 +1827,14 @@ pub fn scav_fin_pass<S: OldPageSource>(
                         }
                     }
                 }
+            } else {
+                // A key on neither the young nor the old pages: abort (the VM
+                // registers only keys in the process heap; no silent DELETE).
+                return false;
             }
+        } else {
+            // A key that is not a heap reference: abort.
+            return false;
         }
 
         let ghost np1 = *np;

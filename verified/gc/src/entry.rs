@@ -491,9 +491,9 @@ pub open spec fn scav_cards_complete(h: H, ol: Map<int, (int, int)>, cp: Map<(in
 /// header words intact); (3) nothing writes into a run before the minor
 /// collection uses it (C++; `SandboxRustCollector::collect_minor` checks the
 /// current allocation top against the recorded tops); (4) runs one minor
-/// collection passes to the next stay free (not proved). `load_runs` proves
-/// the bounds of the runs it loads; its header, length and disjointness
-/// checks are tested; nothing checks that a run's interior is dead. Violated, a promoted object overwrites a live
+/// collection passes to the next stay free (not proved). `load_runs` proves of
+/// the runs it loads: the bounds, the three region words as read, pairwise
+/// disjointness; nothing checks that a run's interior is dead. Violated, a promoted object overwrites a live
 /// one.
 pub open spec fn scav_runs_dead(oc: crate::gscan::OCtx, h: H, ol: Map<int, (int, int)>,
                                 op: Map<(int, int), PointsTo<usize>>, runs: Seq<FreeRun>) -> bool {
@@ -690,11 +690,12 @@ pub open spec fn old_tabs_ok(otab_p: Map<int, PointsTo<usize>>, oused_p: Map<int
 /// Loads the FreeRuns `runs_io[0..load_n]` that pass the checks the entry
 /// can afford (D4 of the review of 2026-12-29), before the scavenge's first
 /// write: on an old page `< no`, at least `MIN_REUSE_WORDS` long, below the
-/// page's top, starting with a `FreeListRegion` header of exactly its
-/// length, and disjoint from every run loaded before. The others are
-/// dropped (their space stays a free region; it is not reused). That the
-/// loaded runs hold no live object is the entry assumption
-/// `scav_runs_dead`.
+/// page's top, a `FreeListRegion` of exactly its length (words
+/// `[free_region_word, len * W, 0]`), and disjoint from every run loaded
+/// before. The others are dropped (their space stays a free region; it is
+/// not reused). All of this is proved (the ensures). That the loaded runs
+/// hold no live object is not checked (the placeholder `scav_runs_dead`
+/// names its shape).
 pub fn load_runs(base: *mut usize, pw: usize, ob: &[usize; MAX_OLD_PAGES], ou: &[usize; MAX_OLD_PAGES], no: usize,
              runs_io: *mut usize, runs_cap: usize, load_n: usize,
              runs_buf: &mut [FreeRun; MAX_FREE_RUNS],
@@ -709,6 +710,12 @@ pub fn load_runs(base: *mut usize, pw: usize, ob: &[usize; MAX_OLD_PAGES], ou: &
             && forall|k: int| 0 <= k < 3 * runs_cap ==> #[trigger] wperm_ok(*runs_p, k, runs_io, k) && runs_p[k].is_init(),
     ensures
         runs_ok(final(runs_buf)@, nruns as int, ou@, no as int),
+        // Each loaded run is a FreeListRegion of its length, as read
+        // (`[free_region_word, len * W, 0]`), and the loaded runs are pairwise
+        // disjoint (review of gc/scavenger-fixes, 3(a)).
+        runs_regions(*op, final(runs_buf)@.subrange(0, nruns as int)),
+        forall|i: int, k: int| 0 <= i < nruns && 0 <= k < nruns && i != k ==>
+            runs_disjoint(#[trigger] final(runs_buf)[i], #[trigger] final(runs_buf)[k]),
 {
     proof { lemma_w(); }
     let mut nruns: usize = 0;
@@ -722,6 +729,9 @@ pub fn load_runs(base: *mut usize, pw: usize, ob: &[usize; MAX_OLD_PAGES], ou: &
             runs_cap > 0 ==> runs_io@.addr + 3 * runs_cap * W <= usize::MAX
                 && forall|k: int| 0 <= k < 3 * runs_cap ==> #[trigger] wperm_ok(*runs_p, k, runs_io, k) && runs_p[k].is_init(),
             runs_ok(runs_buf@, nruns as int, ou@, no as int),
+            runs_regions(*op, runs_buf@.subrange(0, nruns as int)),
+            forall|i: int, k: int| 0 <= i < nruns && 0 <= k < nruns && i != k ==>
+                runs_disjoint(#[trigger] runs_buf[i], #[trigger] runs_buf[k]),
         decreases load_n - ri,
     {
         let idx = 3 * ri;
@@ -744,12 +754,16 @@ pub fn load_runs(base: *mut usize, pw: usize, ob: &[usize; MAX_OLD_PAGES], ou: &
                 assert((ro_i + 1) * W <= pw * W) by (nonlinear_arith) requires ro_i + 1 <= pw, W > 0;
                 assert(wperm_ok(*op, (rp_i as int, ro_i as int), page, ro_i as int));
                 assert(wperm_ok(*op, (rp_i as int, ro_i + 1), page, ro_i + 1));
+                assert((ro_i + 2) * W <= pw * W) by (nonlinear_arith) requires ro_i + 2 <= pw, W > 0;
+                assert(wperm_ok(*op, (rp_i as int, ro_i + 2), page, ro_i + 2));
                 assert(rl_i * W <= pw * W) by (nonlinear_arith) requires rl_i <= pw, W > 0;
             }
             let h0 = rd(page, ro_i, Ghost((rp_i as int, ro_i as int)), Tracked(op));
             let h1 = rd(page, ro_i + 1, Ghost((rp_i as int, ro_i + 1)), Tracked(op));
+            let h2 = rd(page, ro_i + 2, Ghost((rp_i as int, ro_i + 2)), Tracked(op));
             let frw: usize = usize::MAX - 45;
-            let mut ok = h0 == frw && h1 == rl_i * W;
+            let mut ok = h0 == frw && h1 == rl_i * W && h2 == 0;
+            let ghost nr = FreeRun { page: rp_i, off: ro_i, len: rl_i };
             // Disjoint from the runs loaded so far.
             let mut j: usize = 0;
             while j < nruns && ok
@@ -758,16 +772,39 @@ pub fn load_runs(base: *mut usize, pw: usize, ob: &[usize; MAX_OLD_PAGES], ou: &
                     rp_i < no, ro_i <= ou[rp_i as int], rl_i <= ou[rp_i as int] - ro_i,
                     runs_ok(runs_buf@, nruns as int, ou@, no as int),
                     forall|i: int| 0 <= i < no ==> #[trigger] ou[i] <= pw - 1,
+                    ok ==> forall|jj: int| 0 <= jj < j ==> runs_disjoint(#[trigger] runs_buf[jj], nr),
+                    runs_regions(*op, runs_buf@.subrange(0, nruns as int)),
+                    forall|i: int, k: int| 0 <= i < nruns && 0 <= k < nruns && i != k ==>
+                        runs_disjoint(#[trigger] runs_buf[i], #[trigger] runs_buf[k]),
+                    ok ==> h0 == frw && h1 == rl_i * W && h2 == 0,
+                    nr == (FreeRun { page: rp_i, off: ro_i, len: rl_i }),
                 decreases nruns - j,
             {
                 let r = runs_buf[j];
                 if r.page == rp_i && ro_i < r.off + r.len && r.off < ro_i + rl_i {
                     ok = false;
                 }
+                proof {
+                    assert(r == runs_buf[j as int]);
+                    if ok { assert(runs_disjoint(runs_buf[j as int], nr)); }
+                }
                 j = j + 1;
             }
             if ok {
+                let ghost rb0 = runs_buf@;
+                proof {
+                    assert(free_region(*op, rp_i as int, ro_i as int, rl_i as int));
+                }
                 runs_buf[nruns] = FreeRun { page: rp_i, off: ro_i, len: rl_i };
+                proof {
+                    assert(runs_buf@.subrange(0, nruns + 1) =~= rb0.subrange(0, nruns as int).push(nr));
+                    assert forall|i: int, k: int| 0 <= i < nruns + 1 && 0 <= k < nruns + 1 && i != k implies
+                        runs_disjoint(#[trigger] runs_buf[i], #[trigger] runs_buf[k]) by {
+                        if i < nruns && k < nruns { assert(runs_buf[i] == rb0[i] && runs_buf[k] == rb0[k]); }
+                        else if i < nruns { assert(runs_disjoint(rb0[i], nr)); }
+                        else { assert(runs_disjoint(rb0[k], nr)); }
+                    }
+                }
                 nruns = nruns + 1;
             }
         }
