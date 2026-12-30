@@ -416,8 +416,9 @@ class ContainerImageWriter extends ServiceResourceProxy:
     image with the error "SANDBOX_NOT_SUPPORTED", after the id check
     below. One case is not refused there: an identical untrusted image
     that is already installed (by an earlier firmware with sandbox
-    support) is not written again, and the commit returns its id; its
-    containers cannot start ("SANDBOX_NOT_SUPPORTED").
+    support) and is committed with the same flags and data is not written
+    again, and the commit returns its id; its containers cannot start
+    ("SANDBOX_NOT_SUPPORTED").
 
   The id of an untrusted image must be its content id (see
     `ContainerIdentity`; `toit tool snapshot-to-image` writes it into an
