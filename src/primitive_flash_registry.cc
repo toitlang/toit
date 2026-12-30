@@ -295,11 +295,14 @@ PRIMITIVE(allocate) {
         if (message == null) FAIL(ALLOCATION_FAILED);
         return Error::from(message);
       }
-      // Retain the TCB1 certificate block for untrusted programs (for lazy
-      // post-OTA re-verification); drop any remaining pages of the reservation.
+      // As in image.writer-commit: keep the certificate block (and its
+      // verdict log) of a program verified with it; drop the rest of the
+      // reservation.
       word kept_size = allocation_size;
       if ((meta[0] & FlashAllocation::Header::FLAGS_PROGRAM_HAS_CERTIFICATE_MASK) != 0) {
-        kept_size += Utils::round_up(certificate_length + 2 * static_cast<word>(sizeof(uint32)), FLASH_PAGE_SIZE);
+        kept_size += FlashAllocation::kept_certificate_block_size(
+            reinterpret_cast<const uint8*>(memory) + allocation_size, certificate_length,
+            reinterpret_cast<const void*>(reservation_end), meta);
       }
       word tail = reservation->size() - kept_size;
       if (tail > 0 && !FlashRegistry::erase_chunk(offset + kept_size, tail)) FAIL(HARDWARE_ERROR);
@@ -493,7 +496,12 @@ PRIMITIVE(region_write) {
     uword region = offset - 1;
     uword destination = region + from;
     const uint8* source = bytes.address();
-    if (esp_flash_write(NULL, source, destination, size) != ESP_OK) {
+    // The partition may be the flash registry's: no verdict of the bytes
+    // before the write may stay in the cache (FlashRegistry::is_verified).
+    FlashRegistry::clear_verified_flash_range(destination, size);
+    esp_err_t result = esp_flash_write(NULL, source, destination, size);
+    FlashRegistry::clear_verified_flash_range(destination, size);
+    if (result != ESP_OK) {
       FAIL(HARDWARE_ERROR);
     }
 #else
@@ -558,7 +566,11 @@ PRIMITIVE(region_erase) {
 #ifdef TOIT_ESP32
     uword region = offset - 1;
     uword destination = region + from;
-    if (esp_flash_erase_region(NULL, destination, size) != ESP_OK) {
+    // As in region_write.
+    FlashRegistry::clear_verified_flash_range(destination, size);
+    esp_err_t result = esp_flash_erase_region(NULL, destination, size);
+    FlashRegistry::clear_verified_flash_range(destination, size);
+    if (result != ESP_OK) {
       FAIL(HARDWARE_ERROR);
     }
 #else

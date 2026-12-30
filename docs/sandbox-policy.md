@@ -19,8 +19,12 @@ There are three kinds of policies:
 the old per-process privilege bit is gone. Only the system process gets the
 system policy. Launching programs (`snapshot.launch`), starting and
 killing flash containers (`programs_registry.spawn`, `kill`,
-`next_group_id`) and issuing messaging grants (`core.process_grant_send`)
-are `PRIVILEGED`.
+`next_group_id`), issuing messaging grants (`core.process_grant_send`),
+the flash registry's primitives (`flash_registry.*`, except the
+`region_*` ones a granted partition is used with) and writing images
+(`image.writer_create`, `writer_write`, `writer_commit`, `writer_close`,
+since 2026-12-30: they erase registry pages and commit images, flag bit 3
+included) are `PRIVILEGED`.
 
 ## Primitive gating
 
@@ -1786,7 +1790,19 @@ host and for install time on the device. The device verifies an image once,
 when it is installed, and keeps the verdict in the flash allocation
 metadata, with the verification epoch of the firmware that computed it
 (verified/verification-epoch.cmake): a firmware with other install-time
-checks refuses the image until it is reinstalled. This is implemented:
+checks does not take that verdict. It verifies the image again with the
+certificate the installer kept with it, at the image's first start, and
+records the new verdict in the certificate block's verdict log (one flash
+write per image and epoch), so later boots take it from there; if the
+record cannot be written, the verdict is kept in RAM for this boot only,
+and a failed re-verification is remembered for the boot. An image
+without a kept certificate (installed before d5a355134, 2026-12-26) is
+refused until it is reinstalled, and one without a log (installed from
+d5a355134 up to 2026-12-29, unless its installer set the log's flag bit,
+which those firmwares did not mask: residual D4) is verified again at
+every boot (verified/spec/format/18-shipped-certificate.md, step 5, and
+"The verdict log's bytes" for the conditions a record is trusted under).
+This is implemented:
 untrusted installs in format 2 run on the ESP32-C6, the classic ESP32 and
 the ESP32-S3 with firmware built with the verified core
 (docs/format2-migration.md).
@@ -1838,10 +1854,17 @@ TLS + WiFi + multiple sandboxes onto a no-PSRAM chip:
   core refuses every untrusted container.
 - Untrusted images are verified once at install with the shipped
   certificate and the verdict is recorded with the verification epoch;
-  after a firmware update that changes the install-time checks, installed
-  untrusted containers are refused until they are reinstalled (the
-  certificate is not kept, so the device cannot verify them again). The
-  epoch says which checks ran, not that they are right: a bug in checks
+  after a firmware update that changes the install-time checks, an
+  installed untrusted container is verified again with its kept
+  certificate at its first start and the verdict is recorded in the
+  certificate block's verdict log, or for the boot only if that write
+  fails (images installed before d5a355134 kept no certificate and are
+  refused until they are reinstalled; images installed from d5a355134 up
+  to 2026-12-29 have no log, unless their installer set its flag bit,
+  which those firmwares did not mask (format note 18, residual D4), and
+  are verified again at every boot, 4.0-5.0 s per 55-63 KB image on a
+  classic ESP32).
+  The epoch says which checks ran, not that they are right: a bug in checks
   that did not change survives an update. Untrusted installs run on real
   hardware (see "Format 1 on devices (history)").
 - Untrusted console output (`SandboxPrintServiceProvider.print` and

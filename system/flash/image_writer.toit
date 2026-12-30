@@ -54,8 +54,9 @@ COMMIT-OUT-OF-MEMORY-DELAY-MS_ ::= 250
 class ContainerImageWriter extends ServiceResource:
   reservation_/FlashReservation? := ?
   // The size of the reservation: the pages after the committed allocation
-  // (an image's shipped certificate block) are erased by the commit and go
-  // back to the registry (FlashRegistry.release-tail).
+  // (an image's shipped certificate block, unless the VM keeps it as part of
+  // the allocation) are erased by the commit and go back to the registry
+  // (FlashRegistry.release-tail).
   reserved-size/int
   image_/ByteArray ::= ?
 

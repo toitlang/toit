@@ -35,8 +35,11 @@ flash.
 * Devices build the verifier without the inference (cargo feature
   `infer` off) and reject untrusted programs without a certificate. Hosts
   keep the inference as a fallback.
-* The installer may drop the certificate once the verdict is recorded:
-  it costs no flash at run time.
+* The installer keeps the certificate of an untrusted program it verified
+  with it (since d5a355134, 2026-12-26): a firmware update that changes the
+  verification epoch then verifies the program again with it instead of
+  refusing it until it is reinstalled (see "What the installer does"). It
+  costs the block's pages of flash per installed untrusted program.
 
 ## Alternatives
 
@@ -82,7 +85,7 @@ Header (64 bytes, version 2 since 2026-11-26):
 | 0 | magic `0x54524354` ("TCRT") |
 | 4 | version, 2 |
 | 8 | number of methods (must equal the program's) |
-| 12 | policy: the identity of the primitive table the certificate was made for (`cert::policy_id`: 32-bit FNV-1a over the number of modules and, per module, its number of primitives and their arities, 0xff for a denied and 0xfe for an absent primitive) |
+| 12 | policy: the identity of the primitive table the certificate was made for (`cert::policy_id`: 32-bit FNV-1a over `(module index, primitive index, arity)` of every allowed primitive, in table order; denied (0xff) and absent (0xfe) entries are left out. Since d5a355134, 2026-12-26; before, over the number of modules and, per module, its number of primitives and every arity, 0xff and 0xfe included) |
 | 16 + 8i | section i: offset (from the certificate start), length |
 
 The checker reads the header first (`cert::x_header_error`) and rejects a
@@ -93,6 +96,39 @@ another primitive policy" and so on). The policy is part of the header
 only to reject early with a clear message: the verdict is computed with
 the table the device passes (the one of the program's policy), whatever
 the header says.
+
+What `policy_id` binds, and what it does not (checked against
+`cert::policy_id`, `x_header_error` and `parse_cert`, whose `XGlobal`
+holds the caller's table, and `src/verifier_v2.cc` `v2_input`, which passes
+`PrimitivePolicy::verifier_arities_of(UNTRUSTED)` of the running firmware):
+
+* It is not a soundness binding. A certificate is attacker input to a full
+  check against the running firmware's table; no `policy_id`, matching or
+  not, lets a certificate certify a program the current table rejects.
+* It names the set of allowed primitives, each with its position (module
+  index, index in the module) and arity. It changes when an allowed
+  primitive is added, removed or changes arity, and when a module or a
+  primitive is inserted or removed before an allowed one (the positions
+  after it shift), also a denied or absent one. It does not change when
+  denied or absent entries change without moving an allowed primitive
+  (for example a denied primitive added at the end of a module, or a
+  module added at the end).
+* It does not see what an allowed primitive does: its behaviour, its
+  argument types (same arity), the quotas and limits it enforces, or the
+  authority a container gets through services and grants. Neither does
+  the verification epoch, except for what is written in its inputs
+  (`src/primitive_policy.*`, `src/primitive.h`: the tables and the limits
+  defined there; the primitives' implementations, such as
+  `src/primitive_core.cc`, are not inputs). None of these changes what a
+  verdict means (memory safety of the bytecode against the table), so
+  neither needs to; they change what a container may do, which no part of
+  the verdict machinery tracks.
+* After a firmware update whose `policy_id` differs, an installed
+  certificate fails `HEADER_POLICY` when the program is verified again
+  (step 5 below), so the container is refused until it is reinstalled
+  with a certificate made for the new table. Any change of
+  `src/primitive_policy.*` changes the epoch too, so the program is always
+  verified again then; only a change of `policy_id` makes that fail.
 
 Sections (4-byte aligned in what the encoder writes; the decoder does not
 need alignment):
@@ -187,20 +223,28 @@ compiler output is tested (below), not proven.
       u32 marker 0x31424354 ("TCB1")   u32 length   certificate   padding to 4096
 
   encoded like the assets (relocation words of 0). `--no-certificate`
-  leaves it out. The image id does not cover it.
+  leaves it out. The image id does not cover it. The padding is erased
+  bytes (0xff) and is the block's verdict log: the 16-byte slots from the
+  first 16-byte boundary after the certificate to the end of the block's
+  last page (1 to 255 slots; none when the certificate ends in the last 15
+  bytes of a page: 0.4% of certificate lengths). The log never adds a page
+  (see "The verdict log's bytes" below). Images of toolchains before
+  2026-12-29 pad with zeros: they get no log.
 * **Flash** (installing an image: `ContainerImageWriter`,
   `src/resources/image.cc`): the installer reserves and writes the whole
   image, so the block lands right after the program's allocation:
   `writer_commit` does not count a block that starts with the marker as
   assets. `FlashAllocation::size()` (program pages plus the padded assets)
-  does not include it.
+  includes it only for a program that keeps it (below).
 
 ### What the installer does (coordination with `phase5/portability`)
 
-Implemented (branch device/certificate-and-size): both commit paths
-(`image.writer-commit`, `flash_registry.allocate`) follow the steps below,
-erasing the block before the header is written; verified/vmverify/README.md
-"Where it runs" has the details and the test.
+Implemented (branch device/certificate-and-size; steps 3 and 5 changed by
+d5a355134, 2026-12-26, and fix/epoch-raw-bytes, 2026-12-29): both commit
+paths (`image.writer-commit`, `flash_registry.allocate`) follow the steps
+below; verified/vmverify/README.md "Where it runs" has the details, the
+tests are tests/sandbox/install-verdict-test.toit and
+verdict-epoch-test.toit and tests/ctest/verdict-log-test.cc.
 
 1. Locate: `end = allocation + allocation->size()` (after the assets if the
    allocation has them). If `end + 8` is inside the flash registry
@@ -215,12 +259,18 @@ erasing the block before the header is written; verified/vmverify/README.md
    length)`). The safest place is `writer_commit` before the header is
    written (a rejected program never becomes a valid allocation; the
    program is complete in flash at that point, the header is in RAM).
-3. Record the verdict, then drop the block: erase its pages
-   (`flash.erase`, whole pages from `end` for `round_up(8 + length,
-   4096)`). They become an ordinary hole. Until then the pages are already
-   outside every allocation: a registry rescan treats them as a hole, so
-   the block must not be relied on after the install finishes (verify at
-   install, not at a later spawn), and nothing else needs to free them.
+3. Record the verdict in the header (the verdict bit and the firmware's
+   verification epoch, under the header checksum). For an untrusted
+   program verified with the block (`FLAGS_PROGRAM_HAS_CERTIFICATE_MASK`)
+   keep the block: its pages stay part of the allocation
+   (`FlashAllocation::size()`: `8 + length` bytes rounded up to a page,
+   with or without a log), and if the log at its end (the slots from the
+   first 16-byte boundary after the certificate to the end of the block's
+   last page, at least one) is erased and inside the image, the header gets
+   `FLAGS_PROGRAM_VERDICT_LOG_MASK`
+   (`FlashAllocation::kept_certificate_block_size`). Erase every other page
+   of the reservation (the whole block of other images) before the header
+   is written: those pages become an ordinary hole.
 4. A rescan of a hole accepts any page with a valid allocation header, so
    data left in a hole could pose as an allocation. Freed allocations (and
    their assets) already leave arbitrary data behind (`free` erases only
@@ -229,12 +279,125 @@ erasing the block before the header is written; verified/vmverify/README.md
    (outside this note): erase holes before trusting a header in them, or
    keep verdicts with the allocation.
 
-Spawning from flash never looks for the block (it is gone): images flagged
-untrusted carry the install-time verdict (taken only if it is of the
-running firmware's verification epoch, verified/verification-epoch.cmake;
-else the image is refused until it is reinstalled); others started untrusted are
-verified on spawn, which on hosts infers (`FlashRegistry::is_verified`
-caches the verdict) and on devices rejects.
+5. After a firmware update that changed the verification epoch, the
+   verdict in the header is of another epoch. At the image's next start
+   (`PRIMITIVE(spawn)`), a program that kept its block is verified again
+   with it, by the new firmware's full install-time check
+   (`V2Verifier::verify_installed`). The new verdict is written into the
+   first free slot of the log (`FlashAllocation::record_reverification`:
+   16 bytes, `epoch ~epoch checksum ~checksum`, the checksum being the
+   header's; one write per image and epoch, no erase, outside the bytes the
+   header checksum covers), and later starts and boots take it from there
+   (`program_reverified`). Flash writes only clear bits, so a record whose
+   write was cut short is no record (a word is not its pair's complement)
+   and its slot is skipped: at worst the program is verified again. The
+   log is taken only if the VM found it erased at commit, and only the VM
+   writes the registry's flash, so every record was written by a firmware
+   that verified the program, under the conditions of "The verdict log's
+   bytes" below. Without a log (older images), with a full
+   log (more epochs than slots) or when the write fails, the verdict cache
+   keeps the verdict for the boot (`FlashRegistry::is_verified`) and every
+   boot verifies again: 4.0-5.0 s per 55-63 KB image on a classic ESP32
+   (docs/format2-migration.md, "Install time"). The decision and where the
+   verdict is kept are `FlashAllocation::reverification` and
+   `keep_reverification` (an input of the verification epoch): the
+   generation of the verdict cache is taken before the verification, and
+   if the registry's flash was written meanwhile the verdict is kept
+   nowhere (not in the log either); the record's own write is allowed for
+   when the cache keeps the verdict after a failed write. A rejection
+   (not for want of memory) is remembered for the boot too, so further
+   start attempts are refused without verifying again
+   (`reject_reverification`, the verdict cache's rejecting entry; cleared
+   by a write of the image's flash).
+
+### The verdict log's bytes
+
+A record in the log lets a firmware skip verification, so the log must
+hold only bytes written by the commit that found it erased and by VMs
+that verified the program. The invariant: **the log lies inside the
+image's own allocation under every firmware that can run this registry,
+or no firmware after it finds the block.** Where it is enforced, per
+firmware that may run the registry after the commit (an update, or a
+rollback, which ESP-IDF does by itself when a new app fails):
+
+* Firmware from 2026-12-29 on (this note): the block is `8 + length`
+  bytes rounded up to a page, with or without a log, and the log lies in
+  it (`FlashAllocation::certificate_block_size`,
+  `kept_certificate_block_size`); the scan reads only slots in it
+  (`program_reverified`, `record_reverification`).
+* Firmware of d5a355134..2026-12-29: counts the same `8 + length` bytes
+  rounded up to a page for a program with `FLAGS_PROGRAM_HAS_CERTIFICATE_MASK`
+  (image.cc and primitive_flash_registry.cc at 4ba75b7be). The firmware of
+  8236291f9..13f288918 (one day, never released) counted one page more when
+  the certificate ended within 79 bytes of a page end; a firmware from
+  2026-12-29 does not scan that page, and treats it as a hole.
+* Firmware before d5a355134 (it erases the block at commit and counts
+  none of it): after a rollback to it, the block's pages are a hole that
+  starts at the block's first page. Its allocator
+  (`FlashRegistry.reserve`, system/flash/registry.toit, the same in every
+  version since) places a new allocation at the start of a hole and
+  erases the reserved pages first, so the first allocation that takes any
+  page of the block starts at the block's first page and erases the
+  `TCB1` marker there. Every later firmware then finds no block
+  (`program_certificate_size` requires the marker): the program is
+  refused until it is reinstalled, and no record is read. If no
+  allocation takes the first page, none takes a later one either, and the
+  log is still the image's.
+* A future firmware must count the whole block (`certificate_block_size`)
+  for a program with the flag, or count none of it and keep the allocator
+  rule above; anything in between breaks the invariant.
+
+Not covered by the invariant, and accepted (owner decision D4, review of
+2026-12-29): an image committed by a firmware of d5a355134..4ba75b7be
+whose installer passed flag bit 4 (those firmwares neither cleared it nor
+checked the log). From 2026-12-29 on, the system process masks a
+client's flags to the installer's bits 0-2 where they enter
+(system/containers.toit; bit 3 is the system process's, bits 4-7 the
+VM's), and the VM clears bit 4 in `install_verdict` and sets it only
+after the erased check.
+
+Also assumed: the registry's flash is not encrypted (D2). The shipped
+sdkconfig leaves flash encryption off, and ESP-IDF then ignores the
+`encrypted` flag of the `programs` partition (toolchains/esp32/partitions.csv).
+With encryption on, reads decrypt and writes go through
+`esp_flash_write_encrypted` (16-byte aligned; on the classic ESP32 a
+32-byte row, rewriting the other half from its decrypted bytes): "a write
+only clears bits" holds for the stored bytes, not for the bytes the VM
+reads. That is not unsound (a cut-short or overwritten record decrypts to
+16 random bytes, which match a record with probability 2^-128), but the
+log would not work: the image's padding is written as encrypted 0xff, so
+a record written over it decrypts to garbage, and every boot would verify
+again and use up one slot. Making it work needs the erased and free
+checks on the raw bytes (`esp_partition_read_raw`), an image writer that
+leaves the log's bytes unwritten, and 32-byte slots on the classic ESP32.
+
+Checked by the model checker (verified/cxx/harness/verdict_log.cc,
+families verdict-log-scan, verdict-log-start and verdict-log-keep of
+verified/cxx/annotated/run.sh, LP64 and ILP32, with mutants), on the
+device C++ of flash_allocation.cc with a region whose bytes are arbitrary
+and whose writes clear an arbitrary subset of the bits they should: the
+commit grants the log exactly when the block fits the image, has a slot
+and the log is erased; the block is `8 + length` bytes rounded up to a
+page; every read and write stays inside the region; records are written
+only into one slot of that log; the scan, and a start without
+verification, take only a whole record of the running epoch and the
+image's checksum (or the verdict cache's entry); a cut-short record
+matches only its own epoch and checksum; a verdict computed while the
+flash was written is kept nowhere, and otherwise it is kept (in the log
+when the log has a free slot or the record and the write works). Stated
+as the harness's preconditions, not checked: C1 and C3 above, D2, the
+verdict cache (`is_verified`, `set_verified`) and the write counter
+(every write clears the cache once), and the region on one side of the
+address space's signed midpoint. The log of up to 3 slots (2 for keeping
+a verdict) is checked; longer logs repeat the same loop.
+
+Images flagged untrusted carry the install-time verdict (taken if it is of
+the running firmware's verification epoch, verified/verification-epoch.cmake),
+or a record of the running firmware's epoch in their log, or are verified
+again with their kept block (step 5); without a kept block they are refused
+until they are reinstalled. Others started untrusted are verified on spawn,
+which on hosts infers (`FlashRegistry::is_verified` caches the verdict for
+the boot) and on devices rejects.
 
 ## Versioning
 

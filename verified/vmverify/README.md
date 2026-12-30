@@ -177,19 +177,33 @@ Every untrusted launch, before any bytecode runs:
   `-Xrequire_certificate` or `TOIT_REQUIRE_CERTIFICATE=1`. A shipped
   certificate is never replaced by the inference: a wrong one rejects.
   The test above also checks: install with the block (accepted with the
-  shipped certificate, the block's pages erased and no block left in the
-  flash file), install without it (host: inferred; device configuration:
+  shipped certificate, the block kept after the program with an erased
+  verdict log, since d5a355134 and 2026-12-29), install without it (host:
+  inferred, no block left in the flash file; device configuration:
   rejected), install with the block of another program (rejected in both
   configurations), with the device configuration accepting the image
   with its block; 64-bit and 32-bit hosts. Images: `toit tool
   snapshot-to-image` and the host envelope's bundled images (`toit tool
   firmware`, `extract-host`) carry the block; images embedded in device
   firmware (DROM) are trusted and do not.
-- Verdict cache (host only, images without the flag started untrusted):
-  `programs_registry.spawn` remembers accepted flash allocations
-  (`FlashRegistry::is_verified`, 32 entries); every
-  `write_chunk`/`erase_chunk` overlapping an entry clears it. Devices
-  verify such starts every time.
+- Verdict cache (images without the flag started untrusted, and images
+  verified again after a firmware update changed the verification epoch):
+  `programs_registry.spawn` remembers accepted flash allocations for the
+  boot (`FlashRegistry::is_verified`, 32 entries in RAM, on every
+  platform), and rejected re-verifications (`is_rejected`), keyed by the
+  allocation's range and the checksum of its header and program
+  (`FlashAllocation::verdict_checksum`: the header checksum for an image
+  with the verdict bit, a CRC32 of header and program otherwise). Every
+  write or erase of the registry's flash clears the entries it overlaps:
+  `write_chunk`, `erase_chunk`, `erase_flash_registry`, and the ESP32's
+  partition-region primitives, which write any partition by flash address
+  (`clear_verified_flash_range`, before and after the write); a verdict
+  computed while the flash was written is not recorded
+  (`verified_generation`). The clearing is the protection; the checksum
+  is defense in depth. Tests: tests/ctest/verdict-cache-test.cc,
+  verdict-log-attack-test.cc. Devices
+  refuse images without the flag started untrusted (no certificate to
+  verify them with), so there the cache holds only re-verifications.
 - `toit.run --verify` uses the same verifier for format 2;
   `--emit-canonical=FILE` writes the canonical form.
 - The shipped certificate: `snapshot.launch` gets the bundle's

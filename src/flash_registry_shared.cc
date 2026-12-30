@@ -60,16 +60,22 @@ const FlashAllocation* FlashRegistry::allocation(word offset) {
   return result;
 }
 
-// The verdict cache (FlashRegistry::is_verified): [offset, offset + size)
-// of allocations the verifier accepted. Bounded: when full, the oldest
-// entry is dropped (that program is then verified again on its next start).
+// The verdict cache (FlashRegistry::is_verified, is_rejected): [offset,
+// offset + size), the header checksum of allocations the verifier judged,
+// and whether it accepted them. Bounded:
+// when full, the oldest entry is dropped (that program is then verified
+// again on its next start). [verified_generation_counter] counts the calls
+// of clear_verified.
 struct VerifiedAllocation {
   word offset;
   word size;
+  uint32 checksum;
+  bool accepted;
 };
 static const int VERIFIED_CACHE_SIZE = 32;
 static VerifiedAllocation verified_cache[VERIFIED_CACHE_SIZE];
 static int verified_count = 0;
+static uword verified_generation_counter = 0;
 
 static Mutex* verified_lock() {
   static Mutex* mutex = OS::allocate_mutex(0, "flash verdicts");
@@ -86,29 +92,82 @@ bool FlashRegistry::allocation_range(const FlashAllocation* allocation, word* of
   return true;
 }
 
-bool FlashRegistry::is_verified(const FlashAllocation* allocation) {
-  word offset, size;
-  if (!allocation_range(allocation, &offset, &size)) return false;
+// Whether the cache has an entry for [allocation] with [accepted].
+static bool has_entry(word offset, word size, uint32 checksum, bool accepted) {
   Locker locker(verified_lock());
   for (int i = 0; i < verified_count; i++) {
-    if (verified_cache[i].offset == offset && verified_cache[i].size == size) return true;
+    VerifiedAllocation entry = verified_cache[i];
+    if (entry.offset == offset && entry.size == size && entry.checksum == checksum) {
+      return entry.accepted == accepted;
+    }
   }
   return false;
 }
 
-void FlashRegistry::set_verified(const FlashAllocation* allocation) {
+bool FlashRegistry::is_verified(const FlashAllocation* allocation) {
   word offset, size;
-  if (!allocation_range(allocation, &offset, &size)) return;
+  if (!allocation_range(allocation, &offset, &size)) return false;
+  return has_entry(offset, size, allocation->verdict_checksum(), true);
+}
+
+bool FlashRegistry::is_rejected(const FlashAllocation* allocation) {
+  word offset, size;
+  if (!allocation_range(allocation, &offset, &size)) return false;
+  return has_entry(offset, size, allocation->verdict_checksum(), false);
+}
+
+uword FlashRegistry::verified_generation() {
   Locker locker(verified_lock());
+  return verified_generation_counter;
+}
+
+static bool set_entry(word offset, word size, uint32 checksum, bool accepted, uword generation) {
+  Locker locker(verified_lock());
+  // The flash was written while the verdict was computed: it may be of
+  // other bytes.
+  if (generation != verified_generation_counter) return false;
+  // At most one entry per allocation.
+  int kept = 0;
+  for (int i = 0; i < verified_count; i++) {
+    VerifiedAllocation entry = verified_cache[i];
+    if (!(entry.offset == offset && entry.size == size && entry.checksum == checksum)) {
+      verified_cache[kept++] = entry;
+    }
+  }
+  verified_count = kept;
   if (verified_count == VERIFIED_CACHE_SIZE) {
     memmove(&verified_cache[0], &verified_cache[1], (VERIFIED_CACHE_SIZE - 1) * sizeof(VerifiedAllocation));
     verified_count--;
   }
-  verified_cache[verified_count++] = { offset, size };
+  verified_cache[verified_count++] = { offset, size, checksum, accepted };
+  return true;
 }
+
+bool FlashRegistry::set_verified(const FlashAllocation* allocation, uword generation) {
+  word offset, size;
+  if (!allocation_range(allocation, &offset, &size)) return false;
+  return set_entry(offset, size, allocation->verdict_checksum(), true, generation);
+}
+
+bool FlashRegistry::set_rejected(const FlashAllocation* allocation, uword generation) {
+  word offset, size;
+  if (!allocation_range(allocation, &offset, &size)) return false;
+  return set_entry(offset, size, allocation->verdict_checksum(), false, generation);
+}
+
+#ifndef TOIT_ESP32
+void FlashRegistry::clear_verified_flash_range(uword address, uword size) {
+  // No other path writes the registry's flash here: on hosts the
+  // partition-region primitives write memory of their own, and EC618 and
+  // Zephyr have no partitions for them.
+  USE(address);
+  USE(size);
+}
+#endif
 
 void FlashRegistry::clear_verified(word offset, word size) {
   Locker locker(verified_lock());
+  verified_generation_counter++;
   int kept = 0;
   for (int i = 0; i < verified_count; i++) {
     VerifiedAllocation entry = verified_cache[i];

@@ -51,6 +51,10 @@ PRIMITIVE(spawn) {
   if (!allocation) FAIL(OUT_OF_BOUNDS);
   if (allocation->type() != FLASH_ALLOCATION_TYPE_PROGRAM) FAIL(INVALID_ARGUMENT);
   Program* program = const_cast<Program*>(static_cast<const Program*>(allocation));
+  // Taken before the program's bytes are read for a verdict: a verdict is
+  // cached only if no flash write cleared cache entries since
+  // (FlashRegistry::set_verified).
+  uword generation = FlashRegistry::verified_generation();
 
   // A container in a format this VM cannot run is refused here, before
   // anything is allocated. Without the check a format-2 container on a
@@ -94,19 +98,42 @@ PRIMITIVE(spawn) {
   // a refused start takes no memory. When memory is short, every process's
   // garbage is collected first (the sandboxes give their free heap pages
   // back) and the start is tried once more.
+  // Whether this firmware verified the program of an image flagged
+  // untrusted again (below).
+  bool reverified = false;
   if (PrimitivePolicy::describes_untrusted(policy_description)) {
     bool retrying = process->object_heap()->retrying_primitive();
     Process::SandboxStart start = Process::sandbox_start_check(program->id(), retrying);
     if (start == Process::SANDBOX_START_SHORT_OF_MEMORY && !retrying) FAIL(CROSS_PROCESS_GC);
     if (start != Process::SANDBOX_START_ALLOWED) FAIL(QUOTA_EXCEEDED);
 
-    // Lazy post-OTA re-verification: if a firmware update changed the
-    // verification epoch, an untrusted allocation with an install-time verdict
-    // bit and a retained TCB1 certificate block in flash is re-verified once
-    // before any launch allocations and cached in FlashRegistry.
-    if (program->is_format2() && allocation->program_untrusted() && !allocation->program_verified()) {
-      if (allocation->program_has_verdict_bit() && allocation->program_has_certificate() &&
-          !FlashRegistry::is_verified(allocation)) {
+    // After a firmware update that changed the verification epoch: an image
+    // flagged untrusted with a verdict of another epoch and its kept
+    // certificate block is verified again with the certificate, by this
+    // firmware's checks (the full install-time check, verify_installed),
+    // before anything is allocated for the start. The decision and where
+    // the new verdict is kept are FlashAllocation's (reverification,
+    // keep_reverification): in the block's verdict log (one flash write per
+    // image and epoch), so later starts and boots of this firmware take it
+    // from there; for an image without a log, with a full one or when the
+    // write fails, in the verdict cache for this boot; nowhere if the flash
+    // was written during the verification.
+    FlashAllocation::Reverification state = program->is_format2()
+        ? allocation->reverification()
+        : FlashAllocation::REVERIFICATION_NOT_APPLICABLE;
+    if (state == FlashAllocation::REVERIFICATION_ACCEPTED) {
+      reverified = true;
+    } else if (state == FlashAllocation::REVERIFICATION_REJECTED) {
+      // Verified again in this boot and rejected: not again (4-5 s on a
+      // classic ESP32 per attempt) until the image's flash is written.
+      fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: re-verification failed in this boot, reinstall it\n",
+              static_cast<unsigned>(allocation->program_verdict_epoch()),
+              static_cast<unsigned>(FlashAllocation::verification_epoch()));
+      String* error = process->allocate_string("VERIFICATION_FAILED");
+      if (error == null) FAIL(ALLOCATION_FAILED);
+      return Error::from(error);
+    } else if (state == FlashAllocation::REVERIFICATION_NEEDED) {
+      {
         const uint8* cert = null;
         word cert_len = 0;
         if (allocation->program_certificate_size(&cert, &cert_len) == 0 || cert == null) {
@@ -123,6 +150,8 @@ PRIMITIVE(spawn) {
           FAIL(CROSS_PROCESS_GC);
         }
         if (verify_error != null) {
+          // Remembered for the boot, unless the verifier ran out of memory.
+          if (verify_error != V2Verifier::OUT_OF_MEMORY) allocation->reject_reverification(generation);
           fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: re-verification failed (%s), reinstall it\n",
                   static_cast<unsigned>(allocation->program_verdict_epoch()),
                   static_cast<unsigned>(FlashAllocation::verification_epoch()),
@@ -131,7 +160,19 @@ PRIMITIVE(spawn) {
           if (error == null) FAIL(ALLOCATION_FAILED);
           return Error::from(error);
         }
-        FlashRegistry::set_verified(allocation);
+        reverified = true;
+        const char* not_recorded = null;
+        FlashAllocation::ReverificationKept kept = allocation->keep_reverification(generation, &not_recorded);
+        unsigned old_epoch = static_cast<unsigned>(allocation->program_verdict_epoch());
+        unsigned epoch = static_cast<unsigned>(FlashAllocation::verification_epoch());
+        if (kept == FlashAllocation::KEPT_IN_LOG) {
+          fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: verified again with its certificate; verdict recorded\n",
+                  old_epoch, epoch);
+        } else {
+          fprintf(stderr, "untrusted image: verdict of verification epoch %08x, not %08x: verified again with its certificate; not recorded (%s): %s\n",
+                  old_epoch, epoch, not_recorded,
+                  kept == FlashAllocation::KEPT_FOR_BOOT ? "kept for this boot" : "verified again at the next start");
+        }
       }
     }
   }
@@ -195,17 +236,15 @@ PRIMITIVE(spawn) {
     // valid, so its checksum still covers exactly the bytes that were
     // verified, and the verdict is of this VM's verification epoch (a
     // verdict of another epoch, recorded by a firmware with other
-    // install-time checks, is no verdict). An image flagged untrusted
-    // without a verdict never starts; it stays installed until it is
-    // reinstalled or removed. Images without the flag that are started
-    // untrusted (the caller's choice) are verified now; the host remembers
-    // that verdict until the allocation is written again
-    // (FlashRegistry::is_verified).
-    bool recorded = program->is_format2() &&
-        (allocation->program_verified() ||
-         (allocation->program_has_verdict_bit() &&
-          allocation->program_has_certificate() &&
-          FlashRegistry::is_verified(allocation)));
+    // install-time checks, is no verdict), or this firmware verified the
+    // program again with its kept certificate (reverified, above). An image
+    // flagged untrusted without a verdict never starts; it stays installed
+    // until it is reinstalled or removed. Images without the flag that are started
+    // untrusted (the caller's choice) are verified now (hosts only: a
+    // device has no certificate for them and refuses them); the verdict
+    // cache remembers that verdict for this boot until the allocation is
+    // written again (FlashRegistry::is_verified).
+    bool recorded = program->is_format2() && (allocation->program_verified() || reverified);
     if (!recorded && allocation->program_untrusted() && program->is_format2()) {
       delete v2_methods;
       PrimitivePolicy::release(policy);
@@ -229,7 +268,7 @@ PRIMITIVE(spawn) {
       return Error::from(error);
     }
     if (cached) V2Verifier::accept_recorded(v2_methods);
-    if (!cached && program->is_format2()) FlashRegistry::set_verified(allocation);
+    if (!cached && program->is_format2()) FlashRegistry::set_verified(allocation, generation);
   }
 
   // Takes over the policy and the method table, also on failure.
