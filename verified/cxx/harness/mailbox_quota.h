@@ -13,6 +13,14 @@
 // restricted_bytes_), and their shares are left out of the list: the
 // operations on gid 1 and 2 only walk past them (the two orders of two
 // shares cover that walk) and never remove them (they are not the head).
+// What a third group in the list could do that two cannot, and is
+// therefore argued, not checked: be passed over twice by
+// find_share_locked before the share it looks for, and be unlinked from
+// between two others (*link = share->next with link a middle node's
+// next); both are the same statements the two-share lists run with one
+// node fewer. The aggregate bound needs more than two groups to bind (two
+// shares capped at the receiver's quota hold at most 2 x it, the bound is
+// 3 x it): that is why the step's rest holds further groups' messages.
 static const int SHARE_GIDS = 2;
 
 // What a message charges to its receiver's counters: one message and its

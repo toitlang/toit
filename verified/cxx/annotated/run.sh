@@ -2017,6 +2017,10 @@ spawn cpp_equivalence mailbox-removal LP64 64 mailbox_removal
 spawn cpp_equivalence mailbox-removal ILP32 32 mailbox_removal
 spawn cpp_equivalence mailbox-sender-budget LP64 64 mailbox_sender_budget --unwind 4 --memory-leak-check
 spawn cpp_equivalence mailbox-sender-budget ILP32 32 mailbox_sender_budget --unwind 4 --memory-leak-check
+# The same with a last step: a sender group's message after its share was
+# freed gets a new share (a stale pointer or a double free would show).
+spawn cpp_equivalence mailbox-sender-budget-again LP64 64 mailbox_sender_budget -DCXXV_SEND_AFTER_FREE --unwind 4 --memory-leak-check
+spawn cpp_equivalence mailbox-sender-budget-again ILP32 32 mailbox_sender_budget -DCXXV_SEND_AFTER_FREE --unwind 4 --memory-leak-check
 # The mailbox quotas over every sequence of operations (docs/sandbox-
 # guarantee.md, "Messages: bounded mailbox"): the inductive step of the
 # invariant (mailbox_quota.h) for the three public operations, the
@@ -2028,6 +2032,11 @@ spawn cpp_equivalence mailbox-quota-notice LP64 64 mailbox_quota_step -DCXXV_REP
 spawn cpp_equivalence mailbox-quota-notice ILP32 32 mailbox_quota_step -DCXXV_REPLY_NOTICE --unwind 4
 spawn cpp_equivalence mailbox-quota-run LP64 64 mailbox_quota_run --unwind 5
 spawn cpp_equivalence mailbox-quota-run ILP32 32 mailbox_quota_run --unwind 5
+# The base case with three operations (append, remove, append: a share
+# freed and created again from a new process), slow tier: in the fast
+# tier's 4 GB the solver ran out of memory at three steps.
+spawn cpp_equivalence mailbox-quota-run3 LP64 64 mailbox_quota_run -DCXXV_RUN_STEPS=3 --unwind 5
+spawn cpp_equivalence mailbox-quota-run3 ILP32 32 mailbox_quota_run -DCXXV_RUN_STEPS=3 --unwind 5
 # Mutants: a restricted sender admitted one message beyond its quota, and
 # a removal that does not refund the restricted bytes.
 spawn cpp_violation mailbox-quota-restricted-room LP64 64 mailbox_quota_step process.cc \

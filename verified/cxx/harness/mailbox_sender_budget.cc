@@ -9,8 +9,14 @@
 //    r1 against its own share, whatever A has queued there (no lockout).
 //    A second message of A to r1 is admitted against A's share of r1.
 // 2. Every share is freed with its group's last queued message: once the
-//    receivers drained their mailboxes they have no shares
-//    (--memory-leak-check: nothing allocated is left).
+//    receivers drained their mailboxes they have no shares and their
+//    restricted totals are 0.
+// 3. With CXXV_SEND_AFTER_FREE (job mailbox-sender-budget-again): after
+//    that, A's next message to r1 is admitted against a new share, which
+//    is freed with it in turn (a use of the freed share would be flagged).
+//    A job of its own: in this one the leak mutant's first reported leak
+//    stays the same object.
+// --memory-leak-check: nothing allocated is left.
 
 #include "prelude.h"
 #ifdef CXXV_ESP32_CONFIG
@@ -90,9 +96,9 @@ int main() {
   word qb_count = nondet_word(), qb_bytes = nondet_word();
   CXXV_ASSUME(qa_count > 0 && qa_bytes > 0 && qb_count > 0 && qb_bytes > 0);
 
-  word s1 = nondet_word(), s2 = nondet_word(), s3 = nondet_word(), sb = nondet_word();
+  word s1 = nondet_word(), s2 = nondet_word(), s3 = nondet_word(), s4 = nondet_word(), sb = nondet_word();
   CXXV_ASSUME(0 <= s1 && s1 <= 0x0fffffff && 0 <= s2 && s2 <= 0x0fffffff &&
-              0 <= s3 && s3 <= 0x0fffffff && 0 <= sb && sb <= 0x0fffffff);
+              0 <= s3 && s3 <= 0x0fffffff && 0 <= s4 && s4 <= 0x0fffffff && 0 <= sb && sb <= 0x0fffffff);
 
   // Sender A (gid 1) to r1.
   SystemMessage* m1 = make_restricted(1, 11, s1, qa_count, qa_bytes);
@@ -138,6 +144,24 @@ int main() {
   if (ok3) r1.remove_first_message();
   if (ok2) r2.remove_first_message();
 
-  CXXV_ASSERT(!r1.has_messages() && !r2.has_messages() && r1.shares_ == nullptr && r2.shares_ == nullptr,
+  CXXV_ASSERT(!r1.has_messages() && !r2.has_messages() && r1.shares_ == nullptr && r2.shares_ == nullptr &&
+              r1.restricted_count_ == 0 && r1.restricted_bytes_ == 0 &&
+              r2.restricted_count_ == 0 && r2.restricted_bytes_ == 0,
               "refund and free the shares as queued messages drain");
+
+#ifdef CXXV_SEND_AFTER_FREE
+  // Sender A to r1 once more, after its share there was freed: admitted
+  // against a new, empty share (a freed share is neither reused nor read).
+  SystemMessage* m4 = make_restricted(1, 11, s4, qa_count, qa_bytes);
+  bool ok4 = r1._append_message(m4, -1);
+  bool exp4 = fits_sender(0, 1, qa_count) && fits_sender(0, s4, qa_bytes);
+  if (!ok4) delete m4;
+  SenderShare* a4 = share_of(r1, 1);
+  CXXV_ASSERT(ok4 == exp4 && (ok4 ? a4 != nullptr && a4->count == 1 && a4->bytes == s4 && a4->next == nullptr
+                                 : r1.shares_ == nullptr),
+              "admit a sender group again with a new share after its last one was freed");
+  if (ok4) r1.remove_first_message();
+  CXXV_ASSERT(!r1.has_messages() && r1.shares_ == nullptr && r1.restricted_count_ == 0,
+              "free the new share with its message");
+#endif
 }

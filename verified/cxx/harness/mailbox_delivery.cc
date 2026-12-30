@@ -4,9 +4,23 @@
 #ifdef CXXV_ESP32_CONFIG
 #include "device_esp32.h"
 #endif
+// ESBMC's nothrow `new` never returns null. The allocation of a new share
+// (the only `_new` this job reaches: the error reply's needs reply data,
+// which these messages lack) fails nondeterministically instead, and the
+// expected outcome is computed from that choice.
+static bool share_oom;
+static unsigned share_requests;
+static bool refuse_share() {
+  ++share_requests;
+  return share_oom;
+}
 #define private public
 #define protected public
+#undef _new
+#define _new refuse_share() ? nullptr : new (std::nothrow)
 #include "process.cc"
+#undef _new
+#define _new new (std::nothrow)
 #include "process_group.cc"
 #undef protected
 #undef private
@@ -130,6 +144,7 @@ int main() {
   word restricted_count = nondet_word(), restricted_bytes = nondet_word();
   receiver.restricted_count_ = restricted_count;
   receiver.restricted_bytes_ = restricted_bytes;
+  share_oom = nondet_bool();
   // The shares of the mailbox: maybe one of another sender group (gid 2),
   // then maybe the sender's (gid 1), with any counters.
   SenderShare other_share = {nullptr, 2, nondet_word(), nondet_word()};
@@ -208,14 +223,15 @@ int main() {
 #endif
   bool needs_grant = reply_to >= 0 && !had_grant;
   // The sender's first message here needs a new share: without the
-  // memory for it the message is refused (the allocation's outcome is
-  // observed: a new share is linked exactly when the message is admitted).
+  // memory for it (share_oom) the message is refused.
   SenderShare* share_after = sender_share(&receiver);
   bool new_share = restricted && !has_share;
   bool expected = room && floor_room && (!needs_grant || (grants < capacity && group->grants_ != nullptr)) &&
-                  (!new_share || share_after != nullptr);
+                  (!new_share || !share_oom);
   CXXV_ASSERT(admitted == expected && !held && acquisitions == 1 && released == nullptr,
               "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection");
+  CXXV_ASSERT(share_requests == (new_share && room && floor_room ? 1u : 0u),
+              "allocate a share only for a sender group's first message that the quotas and the floor admit");
   CXXV_ASSERT(tail_at_lock == tail_before && count_at_lock == count && bytes_at_lock == bytes &&
               shares_at_lock == shares_before &&
               (!has_share || (share_count_at_lock == share_count && share_bytes_at_lock == share_bytes)) &&

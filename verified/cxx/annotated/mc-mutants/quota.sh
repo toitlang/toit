@@ -336,22 +336,17 @@ qm_sender_budget mailbox-sender-budget-unrefunded process.cc \
         share->bytes -= size;" \
   "        share->bytes -= size;"
 # A share unlinked but not freed with its group's last message. ESBMC names
-# the leaked object by its allocation (LP64 allocates two objects more
-# before it than the 32-bit configurations do).
-for qm_abi in LP64 ILP32 ILP32-abi ILP32-esp32; do
-  case $qm_abi in
-    LP64) qm_bits=64; qm_leaked=dynamic_4_value; qm_flags=() ;;
-    ILP32) qm_bits=32; qm_leaked=dynamic_2_value; qm_flags=() ;;
-    ILP32-abi) qm_bits=32; qm_leaked=dynamic_2_value; qm_flags=("${DEVICE_ABI_FLAGS[@]}") ;;
-    ILP32-esp32) qm_bits=32; qm_leaked=dynamic_2_value; qm_flags=("${ESP32_CONFIG[@]}") ;;
-  esac
-  spawn cpp_violation mailbox-sender-budget-leak $qm_abi $qm_bits mailbox_sender_budget process.cc \
-    "dereference failure: forgotten memory: $qm_leaked" \
-    "          *link = share->next;
+# the leaked object by its allocation; several shares leak, and which one
+# it reports first can change with the harness and the sources (round 1:
+# dynamic_4_value at LP64, dynamic_2_value at 32 bits; with the restricted
+# totals dynamic_4_value at every configuration). --multi-property would
+# judge each claim on its own, but ran out of the 4 GB (tried with the
+# send-after-free step in this harness).
+qm_sender_budget mailbox-sender-budget-leak process.cc \
+  "dereference failure: forgotten memory: dynamic_4_value" \
+  "          *link = share->next;
           delete share;" \
-    "          *link = share->next;" \
-    --unwind 4 --memory-leak-check "${qm_flags[@]}"
-done
+  "          *link = share->next;"
 # The share looked up without its group: every sender group uses the last
 # share of a mailbox, so one group's messages take another's room (the
 # lockout of one count over all restricted senders).
@@ -384,6 +379,11 @@ qm_delivery mailbox-delivery-aggregate-bytes process.cc \
 qm_run mailbox-quota-run-aggregate-unrefunded process.cc \
   "the counters are the charges of the queued messages" \
   "      restricted_count_--;" ""
+# A failed share allocation admits the message (dead code to every job
+# before the delivery harness made the nothrow allocation fail).
+qm_delivery mailbox-delivery-share-oom-admitted process.cc \
+  "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
+  "    if (added == null) return false;" "    if (added == null) return true;"
 # A restricted sender admitted one message beyond its quota: the base case.
 qm_run mailbox-quota-run-restricted-room process.cc \
   "the restricted senders' messages stay within the restricted quotas" \

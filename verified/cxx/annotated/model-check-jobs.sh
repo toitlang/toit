@@ -216,6 +216,10 @@ slow encode-trace-instance/LP64                  6  1800
 # 2026-11-30: 368 s CPU in run.sh --slow, peak 3.0 GB virtual (ILP32: 43 s, fast); the
 # inductive step mailbox-quota-step/LP64 (about 30 s) stays fast.
 slow mailbox-quota-run/LP64                      5  1800
+# 2026-12-30 (fix/hardening-dec26 round 2): the base case with three
+# operations; two operations ran out of 4 GB at three steps in round 1.
+slow mailbox-quota-run3/LP64                     16  7200
+slow mailbox-quota-run3/ILP32                    16  7200
 # 2026-12-01 (branch proofs/heap-accounting), CPU alone (build/tmp/mc.sh,
 # the same ESBMC command): the heap accounting jobs above 150 s. Fast:
 # grow ILP32 48 s, external ILP32 100 s, refund 5-11 s, limit 6-25 s,
