@@ -140,6 +140,22 @@ PRIMITIVE(writer_commit) {
   return process->null_object();
 }
 
+// Returns the version of the SDK that built the written image, or null if the
+// image doesn't have a readable version.
+PRIMITIVE(writer_sdk_version) {
+  ARGS(ImageOutputStream, output);
+  ProgramImage image = output->image();
+  if (!image.is_valid() || output->cursor() != image.end()) FAIL(OUT_OF_BOUNDS);
+  // The assets after the program don't matter here.
+  // The program size comes from the image and can't be trusted.
+  uword program_size = output->program_size();
+  if (program_size == 0 || program_size > static_cast<uword>(image.byte_size())) FAIL(OUT_OF_BOUNDS);
+  const String* version = Program::sdk_version_of_image(image.begin(), program_size);
+  if (!version) return process->null_object();
+  String::Bytes content(version);
+  return process->allocate_string_or_error(char_cast(content.address()), content.length());
+}
+
 PRIMITIVE(writer_close) {
   ARGS(ImageOutputStream, output);
   delete output;
