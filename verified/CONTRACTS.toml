@@ -855,6 +855,56 @@ verus = ""
 verifast = "[f]process(p, prog, ids) &*& allocated(objs, H, p, result, ?objs2, ?H2) &*& (result == 0 ? true : has_tag(H2, result, LARGE_INTEGER_TAG) == true &*& o_number(H2(result)) == value)"
 
 [[contract]]
+name = "allocate_external_string"
+verus_file = ""
+verus_fn = ""
+cxx_fn = "ObjectHeap_allocate_external_string"
+rendering = "cxx/annotated/decoder/external_blocks.h"
+status = "contract only (the allocator, by reading of src/heap.cc, objects.h; bodies pinned in verified/core/TRUSTED-CXX-BODIES.txt); used by the message decoder"
+
+[[clause]]
+contract = "allocate_external_string"
+side = "requires"
+name = "block"
+bridge = "heap"
+verus = ""
+verifast = "[_]object_heap(self, ?p) &*& [?f]process(p, ?prog, ?ids) &*& heap(?objs, ?H) &*& msg_block(memory, length, true) &*& dispose == true &*& 0 <= length &*& length < MESSAGING_ENCODING_MAX_SIZE"
+
+[[clause]]
+contract = "allocate_external_string"
+side = "ensures"
+name = "allocated"
+bridge = "heap"
+verus = ""
+verifast = "[f]process(p, prog, ids) &*& allocated(objs, H, p, result, ?objs2, ?H2) &*& (result == 0 ? msg_block(memory, length, true) : has_tag(H2, result, STRING_TAG) == true &*& blob_len(H2, result) == length &*& is_external(H2, result) == true &*& blob_base(H2, result) == memory &*& lends_block(result, memory, length, true))"
+note = "Since integration round 5 (b37631629) the ensures also state is_external and blob_base == memory (String::_set_external_length writes the internal length's SENTINEL, _set_external_address the address word); lends_block is abstract to its users (the C library's block and its bytes past the content and terminator; defined only in decoder/given_back.c, where block_given_back, which requires the finalizer bit clear, is proved against it)."
+
+[[contract]]
+name = "allocate_external_byte_array"
+verus_file = ""
+verus_fn = ""
+cxx_fn = "ObjectHeap_allocate_external_byte_array"
+rendering = "cxx/annotated/decoder/external_blocks.h"
+status = "contract only (the allocator, by reading of src/heap.cc, objects.h; bodies pinned in verified/core/TRUSTED-CXX-BODIES.txt); used by the message decoder"
+
+[[clause]]
+contract = "allocate_external_byte_array"
+side = "requires"
+name = "block"
+bridge = "heap"
+verus = ""
+verifast = "[_]object_heap(self, ?p) &*& [?f]process(p, ?prog, ?ids) &*& heap(?objs, ?H) &*& msg_block(memory, length, false) &*& dispose == true &*& clear_content == false &*& 0 <= length &*& length < MESSAGING_ENCODING_MAX_SIZE"
+
+[[clause]]
+contract = "allocate_external_byte_array"
+side = "ensures"
+name = "allocated"
+bridge = "heap"
+verus = ""
+verifast = "[f]process(p, prog, ids) &*& allocated(objs, H, p, result, ?objs2, ?H2) &*& (result == 0 ? msg_block(memory, length, false) : has_tag(H2, result, BYTE_ARRAY_TAG) == true &*& blob_len(H2, result) == length &*& is_external(H2, result) == true &*& blob_base(H2, result) == memory &*& blob_ok(H2, result, STRINGS_OR_BYTE_ARRAYS) == true &*& lends_block(result, memory, length, false))"
+note = "Since integration round 5 the ensures also state is_external (raw length -1 - length), blob_base == memory and, for a block, the tag RawByteTag (ByteArray::_initialize_external_memory); msg_block carries p != 0, so the block's tag is always RawByteTag (the code's null branch, NullStructTag, is not reached from the decoder)."
+
+[[contract]]
 name = "array_at_put"
 verus_file = ""
 verus_fn = ""
