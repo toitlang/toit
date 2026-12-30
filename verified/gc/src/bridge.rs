@@ -1482,6 +1482,7 @@ pub open spec fn words_encode(ap: Program2, cb: Seq<u16>, c: Ctx, s: State2, h: 
     forall|k: int, w: int| 0 <= k < s2.heap.len() && #[trigger] is_word(s2.heap[k], w) ==> {
         let j = back[k];
         &&& 0 <= j < hf.objs.len() && live(hf, st, j)
+        &&& (copied(st, j) <==> from(hf, j))
         &&& 0 <= w < hf.objs[j].words.len()
         &&& word_val(s2.heap[k], cb, a2, w, wval(obj(hf, j), st.addr2, w))
         &&& copied(st, j) ==> 0 <= w < size(hf, j)
@@ -1524,6 +1525,7 @@ pub proof fn lemma_words_encode(ap: Program2, cb: Seq<u16>, c: Ctx, s: State2, h
     assert forall|k: int, w: int| 0 <= k < s2.heap.len() && #[trigger] is_word(s2.heap[k], w) implies {
         let j = back[k];
         &&& 0 <= j < hf.objs.len() && live(hf, st, j)
+        &&& (copied(st, j) <==> from(hf, j))
         &&& 0 <= w < hf.objs[j].words.len()
         &&& word_val(s2.heap[k], cb, a2, w, wval(obj(hf, j), st.addr2, w))
         &&& copied(st, j) ==> 0 <= w < size(hf, j)
