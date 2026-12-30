@@ -15,6 +15,7 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/battery-env.sh"
 source "$HERE/../sandbox-console.sh"
+source "$HERE/../run-status.sh"
 if [ ! -x "$ASANRUN" ]; then echo "SKIP line A: no ASan build at $ASANRUN"; exit 0; fi
 ASM="$HOSTRUN --project-root tools tools/asm.toit"
 BASE="$WORK/numA.snapshot"
@@ -37,12 +38,13 @@ run_asm () {
     echo "[$name] ASM-ERROR: $(grep -v 'always evaluates' "$OUT/$name.err" | head -1)" | tee -a "$RES"; return
   fi
   local ho ao hx ax hr ar
-  ho=$("$HOSTRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); hx=${PIPESTATUS[0]}
-  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); ax=${PIPESTATUS[0]}
+  ho=$("$HOSTRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); hx=$?
+  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); ax=$?
   hr=$(reason "$ho"); ar=$(reason "$ao")
   [ -z "$hr" ] && hr="ACCEPTED->ran: $(echo "$ho" | tr '\n' ' ' | cut -c1-40)"
   local flag=""
   echo "$ao" | grep -qiE "AddressSanitizer|runtime error:|SUMMARY: (Address|Undef)|assertion|FATAL|SIGSEGV|Segmentation" && flag="  <<< SANITIZER/CRASH"
+  flag="$flag$(signal_flag "$hx" "$ax")"
   # A case with an expected output must be accepted and print it, on both
   # builds (a check of the run, not only of the recorded verdict).
   if [ -n "$want" ]; then
@@ -131,16 +133,17 @@ run_table () {
     echo "[$name] ASM-ERROR: $(grep -v 'always evaluates' "$OUT/$name.err" | head -1)" | tee -a "$RES"; return
   fi
   local hu au ht at hx ax tx atx
-  hu=$("$HOSTRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); hx=${PIPESTATUS[0]}
-  ht=$("$HOSTRUN" "$snap" 2>&1 | grep -v "$FILT"); tx=${PIPESTATUS[0]}
-  au=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); ax=${PIPESTATUS[0]}
-  at=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" "$snap" 2>&1 | grep -v "$FILT"); atx=${PIPESTATUS[0]}
+  hu=$("$HOSTRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); hx=$?
+  ht=$("$HOSTRUN" "$snap" 2>&1 | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); tx=$?
+  au=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); ax=$?
+  at=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" "$snap" 2>&1 | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); atx=$?
   local ur tr
   ur=$(reason "$hu"); [ -z "$ur" ] && ur="ACCEPTED->ran: $(echo "$hu" | tr '\n' ' ' | cut -c1-40)"
   tr=$(reason "$ht"); [ -z "$tr" ] && tr="ran: $(echo "$ht" | tr '\n' ' ' | cut -c1-40)"
   local r="untrusted: $ur; trusted: $tr"
   local flag=""
   echo "$au$at" | grep -qiE "AddressSanitizer|runtime error:|SUMMARY: (Address|Undef)|assertion|FATAL|SIGSEGV|Segmentation" && flag="  <<< SANITIZER/CRASH"
+  flag="$flag$(signal_flag "$hx" "$tx" "$ax" "$atx")"
   printf '[%s] x{%s/%s/%s/%s} %s %s\n' "$name" "$hx" "$tx" "$ax" "$atx" "$r" "$flag" | tee -a "$RES"
 }
 run_table table-stale-shorter  'RETURN_NULL'
@@ -172,8 +175,8 @@ run_prims () {
   local prefix="$1" snap="$2" flags="$3"; shift 3
   local ho ao hx ax filter=cat
   [[ " $flags " == *" --untrusted "* ]] && filter=untrusted_console
-  ho=$("$HOSTRUN" $flags "$snap" 2>&1 | $filter | grep -v "$FILT"); hx=${PIPESTATUS[0]}
-  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" $flags "$snap" 2>&1 | $filter | grep -v "$FILT"); ax=${PIPESTATUS[0]}
+  ho=$("$HOSTRUN" $flags "$snap" 2>&1 | $filter | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); hx=$?
+  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" $flags "$snap" 2>&1 | $filter | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); ax=$?
   local crash=""
   echo "$ao" | grep -qiE "AddressSanitizer|runtime error:|SUMMARY: (Address|Undef)|assertion|FATAL|SIGSEGV|Segmentation" && crash="  <<< SANITIZER/CRASH"
   local e name line got agot flag

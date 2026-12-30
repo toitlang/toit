@@ -82,8 +82,8 @@ echo "# Line-B pathological verification cost" | tee -a "$RES"
 for p in many-methods wide-method deep-nest big-literal many-classes; do
   src="$HERE/repro/pathological/$p.toit"; snap="$WORK/B/path-$p.snapshot"
   if ! "$TC" compile --untrusted --snapshot -o "$snap" "$src" 2>/dev/null; then echo "[path-$p] COMPILE-FAIL" | tee -a "$RES"; continue; fi
-  line=$(timeout 60 env TOIT_VERIFY_TIME=1 "$R" --verify --no-certificate "$snap" 2>&1 | grep -E "^verifier:|method body too large" | head -1)
-  tx=$?
+  vout=$(timeout 60 env TOIT_VERIFY_TIME=1 "$R" --verify --no-certificate "$snap" 2>&1); tx=$?
+  line=$(echo "$vout" | grep -E "^verifier:|method body too large" | head -1)
   [ $tx -eq 124 ] && { echo "[path-$p] <<< VERIFY TIMEOUT (possible DoS)" | tee -a "$RES"; status=1; continue; }
   printf '[path-%s] %s\n' "$p" "$(echo "$line" | sed -E 's/, [0-9]+ objects.*peak/ ... peak/')" | tee -a "$RES"
 done

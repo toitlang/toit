@@ -13,6 +13,7 @@
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/battery-env.sh"
+source "$HERE/../run-status.sh"
 CRAFT="$HOSTRUN --project-root tools tools/heapcraft.toit"
 BASE="$WORK/victim.snapshot"
 battery_compile "$HERE/repro/victim.toit" "$BASE" || exit 2
@@ -48,14 +49,17 @@ run_heap () {
     return
   fi
   local ho ao hv av hx ax
-  ho=$("$HOSTRUN" --untrusted "$snap" 2>&1 | grep -v "$FILTER"); hx=${PIPESTATUS[0]}
-  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$ASANRUN" --untrusted "$snap" 2>&1 | grep -v "$FILTER"); ax=${PIPESTATUS[0]}
+  # hx, ax: the exit status of the run itself (the subshell exits with
+  # it), not of the filter.
+  ho=$("$HOSTRUN" --untrusted "$snap" 2>&1 | grep -v "$FILTER"; exit "${PIPESTATUS[0]}"); hx=$?
+  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$ASANRUN" --untrusted "$snap" 2>&1 | grep -v "$FILTER"; exit "${PIPESTATUS[0]}"); ax=$?
   hv=$(verdict "$ho"); av=$(verdict "$ao")
   [ -z "$hv" ] && hv="(ran, exit $hx)"
   [ -z "$av" ] && av="(ran, exit $ax)"
   local flag=""
   echo "$ao" | grep -qiE "AddressSanitizer|runtime error:|SUMMARY: (Address|Undefined)|SEGV|Segmentation" && flag="  <<< SANITIZER"
   echo "$ho$ao" | grep -qiE "FATAL|internal error|\bstuck\b|Segmentation|SIGSEGV" && flag="$flag  <<< CRASH/INTERNAL"
+  flag="$flag$(signal_flag "$hx" "$ax")"
   printf '[%s] host:{%s x%s} asan:{%s x%s}%s\n' "$name" "$hv" "$hx" "$av" "$ax" "$flag" | tee -a "$RES"
 }
 

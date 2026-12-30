@@ -22,8 +22,11 @@
 #     in the spec: the checked loop must stop it). A trusted program runs
 #     on the verified loop by default (we trust the compiler for
 #     first-party code), where an ill-typed one is outside the claim.
+# Every run has a timeout (60 s on the normal build, 120 s on the ASan
+# build); x{..} are the four runs' exit statuses (124: timed out).
 # The verdicts are written to $RES; the battery exits non-zero on an
-# unexpected verdict or a crash. repro/T-results.txt is a recorded run.
+# unexpected verdict, a crash or a hang. repro/T-results.txt is a recorded
+# run.
 #   %victim, %victim-throw: the method-table index of the method's try
 #   block (asm.toit). The block is bound to its method and slot: any other
 #   use is rejected (try-foreign-block, nested-reuse).
@@ -31,6 +34,7 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../round4/battery-env.sh"
 source "$HERE/../sandbox-console.sh"
+source "$HERE/../run-status.sh"
 if [ ! -x "$ASANRUN" ]; then echo "SKIP line T: no ASan build at $ASANRUN"; exit 0; fi
 ASM="$HOSTRUN --project-root tools tools/asm.toit"
 BASE="$WORK/tryfin.snapshot"
@@ -65,14 +69,15 @@ case_ () {
     STATUS=1; return
   fi
   local hu au ht at hx ax tx atx
-  hu=$("$HOSTRUN" --untrusted "$snap" $arg 2>&1 | untrusted_console | grep -v "$FILT"); hx=${PIPESTATUS[0]}
-  au=$(env $ASAN_ENV "$ASANRUN" --untrusted "$snap" $arg 2>&1 | untrusted_console | grep -v "$FILT"); ax=${PIPESTATUS[0]}
-  ht=$(timeout 60 env TOIT_TRUSTED_CHECKED_LOOP=1 "$HOSTRUN" "$snap" $arg 2>&1 | grep -v "$FILT"); tx=${PIPESTATUS[0]}
-  at=$(timeout 120 env TOIT_TRUSTED_CHECKED_LOOP=1 $ASAN_ENV "$ASANRUN" "$snap" $arg 2>&1 | grep -v "$FILT"); atx=${PIPESTATUS[0]}
+  hu=$(timeout 60 "$HOSTRUN" --untrusted "$snap" $arg 2>&1 | untrusted_console | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); hx=$?
+  au=$(timeout 120 env $ASAN_ENV "$ASANRUN" --untrusted "$snap" $arg 2>&1 | untrusted_console | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); ax=$?
+  ht=$(timeout 60 env TOIT_TRUSTED_CHECKED_LOOP=1 "$HOSTRUN" "$snap" $arg 2>&1 | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); tx=$?
+  at=$(timeout 120 env TOIT_TRUSTED_CHECKED_LOOP=1 $ASAN_ENV "$ASANRUN" "$snap" $arg 2>&1 | grep -v "$FILT"; exit "${PIPESTATUS[0]}"); atx=$?
   local vu va vt flag=""
   vu=$(verdict "$hu"); va=$(verdict "$au"); vt=$(verdict "$ht")
   if echo "$au$at" | grep -qiE "$CRASH" || echo "$hu$ht" | grep -qiE "$CRASH"; then flag="$flag  <<< SANITIZER/CRASH"; fi
-  [ "$tx" = 124 ] || [ "$atx" = 124 ] && flag="$flag  <<< TIMEOUT"
+  flag="$flag$(signal_flag "$hx" "$ax" "$tx" "$atx")"
+  local code; for code in "$hx" "$ax" "$tx" "$atx"; do [ "$code" = 124 ] && { flag="$flag  <<< TIMEOUT"; break; }; done
   [ "$vu" != "$va" ] && flag="$flag  <<< NORMAL/ASAN DIFFER ($va)"
   case "$expect" in
     reject) [[ "$vu" == reject:* ]] || flag="$flag  <<< UNEXPECTED (want reject)" ;;
