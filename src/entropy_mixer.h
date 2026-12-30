@@ -115,6 +115,11 @@ class EntropyMixer {
     while (offset < size) {
       size_t chunk = Utils::min(size - offset, static_cast<size_t>(MBEDTLS_ENTROPY_BLOCK_SIZE));
       if (mbedtls_entropy_func(&context_, data + offset, chunk) != 0) {
+        // If MbedTLS runs out of memory it leaves an unusable context behind, and
+        // the next use would crash. Start again. The hardware sources are always
+        // polled before the entropy is used.
+        mbedtls_entropy_free(&context_);
+        mbedtls_entropy_init(&context_);
         return false;
       }
       offset += chunk;

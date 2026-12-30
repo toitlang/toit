@@ -1061,12 +1061,15 @@ class ConstructorVisitor : protected SuperCallVisitor {
             arguments[i] = zone_new<ir::ReferenceBlock>(block_ref->target(),
                                                    block_depth,
                                                    arg->range());
-          } else {
+            continue;
+          }
+          if (ref->target()->is_effectively_final()) {
             arguments[i] = zone_new<ir::ReferenceLocal>(ref->target(),
                                                    block_depth,
                                                    ref->range());
+            continue;
           }
-          continue;
+          // The evaluation of a later argument could change the variable.
         }
         // Hoist the argument.
         auto hoisted = zone_new<ir::Local>(Symbol::synthetic("<hoisted-super-arg>"),

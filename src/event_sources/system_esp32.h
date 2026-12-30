@@ -73,13 +73,14 @@ class SystemEventSource : public EventSource {
   static void on_run_event(void* arg, esp_event_base_t base, int32_t id, void* event_data);
   static void on_resource_event(void* arg, esp_event_base_t base, int32_t id, void* event_data);
 
-  void on_run_event(void* event_data);
+  void on_run_event();
   void on_event(SystemResource* system_resource, esp_event_base_t base, int32_t id, void* event_data);
 
   ConditionVariable* run_cond_;
   bool in_run_;
   bool is_run_done_;
   esp_event_handler_instance_t run_handler_instance_;
+  const std::function<void ()>* run_function_ = null;
 
   static SystemEventSource* instance_;
 };
