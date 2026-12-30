@@ -142,7 +142,8 @@ main args:
       expect (output.contains "hostile-1 pin 5: PERMISSION_DENIED")
       output = boot.call "e.registry" ["run", id-v]
       expect-not (output.contains "hostile-1 sees")
-      expect (output.contains "PERMISSION_DENIED")
+      // In the sandbox's stack trace (printed in base64).
+      expect ((with-traces output).contains "PERMISSION_DENIED")
       boot.call "e.registry" ["uninstall", id-v]
 
     // The hostile author writes V's id into H2's header.

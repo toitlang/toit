@@ -2045,17 +2045,25 @@ flash outside its image, or the hardware.
   per instruction set; the target compilers are trusted.
 * The default ESP-IDF configuration does **not** enable the verified
   core (`TOIT_VERIFIED_CORE` defaults to `n` in
-  `toolchains/idf/components/toit/Kconfig`); such firmware refuses
-  untrusted installs. The claim is about firmware built with it.
+  `toolchains/idf/components/toit/Kconfig`); such firmware has no
+  sandbox support either and treats untrusted launches and installs as
+  the next item says. The claim is about firmware built with it.
 * Sandboxes are a build option: Kconfig `TOIT_SANDBOX` (needs the core,
   default `n`), CMake `TOIT_SANDBOX` (default ON for hosts). The claim is
   about firmware **with** it; that configuration is the one proved, and
   the option changes none of its code (no theorem, trusted item or
   contract depends on it; no Rust feature differs). A firmware **without**
   it claims nothing about untrusted code because it runs none: every
-  untrusted install (`V2Verifier::install_verdict`) and every untrusted
-  launch or start (`PrimitivePolicy::from_description`) is refused with
-  `SANDBOX_NOT_SUPPORTED` before anything is written or allocated, the
+  untrusted launch or start is refused with `SANDBOX_NOT_SUPPORTED`
+  (`PrimitivePolicy::from_description`) before anything is allocated;
+  every untrusted install that reaches the VM is refused with it
+  (`V2Verifier::install_verdict`) before the image's header is written,
+  and the system process refuses earlier, with `INVALID_IMAGE_ID`, an
+  image whose id is not its content id; a commit of an image identical
+  to an untrusted one already installed by an earlier firmware with
+  sandbox support is not refused but writes nothing and returns that
+  image's id, whose containers cannot start (docs/sandbox-policy.md,
+  "Firmware without sandboxes"); the
   untrusted policy does not exist, and the verifier is not linked. What
   is still proved there is what holds for trusted programs on the same
   core: its theorems are stated for accepted programs, and trusted

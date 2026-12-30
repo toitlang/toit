@@ -29,6 +29,7 @@ set(TOOL_TESTS
   "tests/sandbox/untrusted-compile-test.toit"
   "tests/sandbox/stdlib-iot-test.toit"
   "tests/sandbox/console-rate-limit-test.toit"
+  "tests/sandbox/trace-console-test.toit"
   "tests/sandbox/sandbox-identity-claim-test.toit"
   "tests/sandbox/sandbox-storage-identity-test.toit"
   "tests/sandbox/prim-reference-diff-test.toit"
@@ -41,6 +42,16 @@ set(TOOL_TESTS
 # where it timed out twice at 120 s.
 set(SLOW_TOOL_TESTS
   "tests/sandbox/verify-reject-test.toit|300"
+)
+# Other tests that need more than the 40 s of the others, with their cap.
+# try-finally-resource-test: an attempt at every depth and word offset
+# around the stack overflow and at every depth with the heap at its quota.
+# On the 32-bit host build with 32 kB pages and the default collector it
+# took 33.8 s in the gate on 4b3d3b7fb and timed out at 40 s in the gate
+# on 1b2cb5a36 (10.7-16.7 s with the proved collectors there, 4.0 s with
+# 4 kB pages).
+set(SLOW_TESTS
+  "tests/sandbox/try-finally-resource-test.toit|120"
 )
 # The devices' 4 kB pages (TOIT_HOST_SMALL_PAGES, the 32-bit host build):
 # a task's stack is at most one page, about 140 frames of a simple
@@ -82,7 +93,15 @@ foreach(file ${SANDBOX_TESTS})
       COMMAND $<TARGET_FILE:toit.run> ${file}
       WORKING_DIRECTORY ${TOIT_SDK_SOURCE_DIR}
       )
-    set_tests_properties(${file} PROPERTIES TIMEOUT 40 ENVIRONMENT "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
+    set(timeout 40)
+    foreach(entry ${SLOW_TESTS})
+      string(REPLACE "|" ";" fields "${entry}")
+      list(GET fields 0 slow_file)
+      if("${slow_file}" STREQUAL "${file}")
+        list(GET fields 1 timeout)
+      endif()
+    endforeach()
+    set_tests_properties(${file} PROPERTIES TIMEOUT ${timeout} ENVIRONMENT "TOIT_BYTECODE_FORMAT=2;TOIT_V2_UNCHECKED=0")
   endif()
 endforeach()
 
@@ -267,7 +286,9 @@ set(UNTRUSTED_RUN_TESTS
   # Large byte arrays work (external backing store, charged to the heap); the
   # explicit external and off-heap constructors are denied.
   "large-byte-array|large-byte-array-main.toit|0|100: size=100 zero=true last=42 filled=7.*10000: size=10000 zero=true last=42 filled=7.*1000000: size=1000000 zero=true last=42 filled=7.*buffer: hello.*external: PERMISSION_DENIED.*off-heap: PERMISSION_DENIED"
-  "uncaught|uncaught-main.toit|1|PERMISSION_DENIED"
+  # The system prints a sandbox's stack trace as a device does, in base64
+  # (trace-console-test decodes this one and finds PERMISSION_DENIED).
+  "uncaught|uncaught-main.toit|1|jag decode [A-Za-z0-9+/]+"
   # Pending unwindings (format 3: the token slots of the finally code, no
   # heap objects) across calls, stack growth, GC and task switches.
   "finally-records|finally-records-main.toit|0|0: 2000 boom.*2: 2000 boom.*r=1 \\[inner\\].*loop=100000.*finally records done"
