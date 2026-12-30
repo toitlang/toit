@@ -10,7 +10,9 @@
 // prim-reference-diff-test runs it on the C++ primitives (format 1, and
 // format 2 on the checked loop) and on the Rust ports (--untrusted) and
 // compares the lines. With --paced the output stays under the console
-// budget of an untrusted program.
+// budget of an untrusted program (system/services.toit: 16 KB, refilled at
+// 4 KB/s, charged with the "[sandbox <id>] " prefix of every line): at
+// most 8,000 bytes per 3.1 s.
 
 hex x/ByteArray -> string:
   r := ""
@@ -27,7 +29,7 @@ paced_ := false
 printed_ := 0
 out line/string:
   printed_ += line.size + 1
-  if paced_ and printed_ > 12_000:
+  if paced_ and printed_ > 8_000:
     sleep --ms=3_100
     printed_ = line.size + 1
   print line

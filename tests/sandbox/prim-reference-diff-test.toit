@@ -36,13 +36,16 @@ main args:
     ok
   print "$format1.size cases: C++ and ports agree ($tolerated two-NaN payload differences tolerated)"
 
-/// The output lines of $run with $arguments in $environment; it must exit with 0.
+/// The output lines of $run with $arguments in $environment, without the
+/// console prefix of a sandbox; it must exit with 0.
 lines run/string arguments/List environment/Map -> List:
   result := run-process [run] + arguments --environment=environment --timeout-ms=110_000
   if result.exit-code != 0: print result.output
   expect-equals 0 result.exit-code
   output := result.output.trim
-  return output.split "\n"
+  // A sandbox's console lines start with "[sandbox <id>] " (system/services.toit).
+  return (output.split "\n").map: | line/string |
+    line.starts-with "[sandbox " ? line[(line.index-of "] ") + 2..] : line
 
 /**
 Compares two runs line by line; a differing line "<name> => <value>" is
