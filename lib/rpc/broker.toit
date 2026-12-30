@@ -16,8 +16,20 @@
 import rpc show RpcSerializable
 
 class RpcBroker implements SystemMessageHandler_:
-  static MAX-TASKS/int     ::= 16
+  // Tasks are only started when there are requests for them, and end when idle.
+  static MAX-TASKS/int     ::= 32
+  // Many requests block for a long time, like reading from a socket or waiting
+  // for an event. A single process can't take all tasks for them.
+  static MAX-TASKS-PER-PROCESS/int ::= 24
+  // The last tasks are only for processes that don't use any task yet. Otherwise two
+  // processes together could prevent all others from using the broker.
+  static RESERVED-TASKS/int ::= 4
   static MAX-REQUESTS/int? ::= 64
+  // The limit for the requests of a single process, processed or enqueued. Otherwise a
+  // process with many blocked requests could prevent all others from using the broker.
+  static MAX-REQUESTS-PER-PROCESS/int ::= 48
+  // The last entries are only for processes that don't have any requests yet.
+  static RESERVED-REQUESTS/int ::= 8
 
   /** The exception a caller gets if there are already too many unfinished requests. */
   static TOO-MANY-REQUESTS-ERROR ::= "Cannot enqueue more requests"
@@ -123,6 +135,7 @@ class RpcRequest_:
 
 monitor RpcRequestQueue_:
   static IDLE-TIME-MS ::= 1_000
+  static UNRESERVED-TASKS_ ::= RpcBroker.MAX-TASKS - RpcBroker.RESERVED-TASKS
 
   // We keep track of the current requests being processed in two parallel lists: One
   // containing the request being processed and one containing the processing task.
@@ -142,7 +155,7 @@ monitor RpcRequestQueue_:
     processing-tasks_ = List max-tasks
 
   add request/RpcRequest_ -> bool:
-    if unprocessed_ >= RpcBroker.MAX-REQUESTS:
+    if unprocessed_ >= RpcBroker.MAX-REQUESTS or not may-enqueue_ request.pid:
       // It should not be necessary to ask for more processing tasks here,
       // but we do it (defensively) anyway to guard against issues in the
       // bookkeeping of unprocessed requests and processing tasks.
@@ -172,17 +185,25 @@ monitor RpcRequestQueue_:
 
   remove-first task-index/int -> RpcRequest_?:
     while true:
+      // Find the first request of a process that may use another task.
+      previous/RpcRequest_? := null
       request := first_
+      while request and not may-process_ request.pid:
+        previous = request
+        request = request.next
       if not request:
         deadline := Time.monotonic-us + (IDLE-TIME-MS * 1_000)
-        if not (try-await --deadline=deadline: first_ != null):
+        if not (try-await --deadline=deadline: has-processable-request_):
           return null
         continue
 
-      // Dequeue the first request from the linked list.
+      // Dequeue the request from the linked list.
       next := request.next
-      if identical last_ request: last_ = next
-      first_ = next
+      if identical last_ request: last_ = previous
+      if previous: previous.next = next
+      else: first_ = next
+      // Don't keep later requests alive while this one is processed.
+      request.next = null
 
       // Mark the request as being processed by the task with the
       // given index while still holding the monitor lock. This
@@ -190,6 +211,69 @@ monitor RpcRequestQueue_:
       // though it isn't in the linked list anymore.
       processing-requests_[task-index] = request
       return request
+
+  has-processable-request_ -> bool:
+    request := first_
+    while request:
+      if may-process_ request.pid: return true
+      request = request.next
+    return false
+
+  may-enqueue_ pid/int -> bool:
+    // Counting is only necessary if the process could be at its limit.
+    if unprocessed_ < RpcBroker.MAX-REQUESTS-PER-PROCESS: return true
+    count := processing-count_ pid
+    request := first_
+    while request:
+      if request.pid == pid: count++
+      request = request.next
+    if count == 0: return true
+    return count < RpcBroker.MAX-REQUESTS-PER-PROCESS
+        and unprocessed_ < RpcBroker.MAX-REQUESTS - RpcBroker.RESERVED-REQUESTS
+
+  may-process_ pid/int -> bool:
+    // Counting is only necessary if the process could be at its limit. This is
+    // called several times for each request.
+    if tasks_ < RpcBroker.MAX-TASKS-PER-PROCESS: return true
+    // Idle tasks don't count, as they can still process requests.
+    active := 0
+    count := 0
+    processing-requests_.do: | request/RpcRequest_? |
+      if request:
+        active++
+        if request.pid == pid: count++
+    if count == 0: return true
+    return count < RpcBroker.MAX-TASKS-PER-PROCESS and active < UNRESERVED-TASKS_
+
+  processing-count_ pid/int -> int:
+    count := 0
+    processing-requests_.do: | request/RpcRequest_? |
+      if request and request.pid == pid: count++
+    return count
+
+  // Whether another task could do something. Requests of processes that already use all
+  // their tasks have to wait. A new task would just be idle, terminate, and be replaced.
+  needs-task_ -> bool:
+    if unprocessed_ <= tasks_: return false
+    if tasks_ < RpcBroker.MAX-TASKS-PER-PROCESS: return true
+    wanted := 0
+    processing-requests_.do: if it: wanted++
+    request := first_
+    while request:
+      if may-process_ request.pid:
+        // Only one request of a process can get one of the reserved tasks.
+        if wanted < UNRESERVED-TASKS_ or not has-earlier-request_ request: wanted++
+      request = request.next
+    return wanted > tasks_
+
+  // Whether the process of the $request has an active request, or one that is
+  // in front of the given one in the queue.
+  has-earlier-request_ request/RpcRequest_ -> bool:
+    earlier := first_
+    while earlier and not identical earlier request:
+      if earlier.pid == request.pid: return true
+      earlier = earlier.next
+    return (processing-count_ request.pid) > 0
 
   cancel [predicate] -> none:
     // First we get rid of any unprocessed request where the 'predicate' block
@@ -222,7 +306,7 @@ monitor RpcRequestQueue_:
     // If there are requests that could be processed by spawning more tasks,
     // we do that now. To avoid spending too much memory on tasks, we prefer
     // to keep some requests unprocessed and enqueued.
-    while unprocessed_ > tasks_ and tasks_ < processing-tasks_.size:
+    while tasks_ < processing-tasks_.size and needs-task_:
       task-index := processing-tasks_.index-of null
       processing-tasks_[task-index] = task --name="RPC processing task" --background::
         // The task code runs outside the monitor, so the monitor
