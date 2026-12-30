@@ -70,10 +70,27 @@ If an exception is thrown during the $block call, then unwinding continues if
   the $unwind is true.
 */
 catch --trace/bool=false --unwind/bool=false [block]:
-  return catch
-    --trace=: trace
-    --unwind=: unwind
-    block
+  // This is the most common variant. It doesn't call the one with blocks, as that
+  // would need more stack.
+  try:
+    block.call
+    return null
+  finally: | is-exception exception |
+    if is-exception:
+      value ::= exception.value
+      // If the task is unwinding due to cancelation, don't catch the exception and
+      // don't print a stack trace; just unwind.
+      self := Task_.current
+      if not (self.is-canceled and identical value CANCELED-ERROR):
+        if trace:
+          stack ::= exception.trace
+          if stack:
+            exception.trace = null  // Avoid reporting the same stack trace multiple times.
+            send-trace-message stack
+        if not unwind:
+          deadline := self.deadline
+          if deadline and Time.monotonic-us >= deadline: throw DEADLINE-EXCEEDED-ERROR
+          return value
 
 /**
 Variant of $(catch [--trace] [--unwind] [block]).
@@ -132,7 +149,8 @@ catch [--trace] [--unwind] [block]:
       self := Task_.current
       // Loading CANCELED-ERROR can allocate in unoptimized code. Avoid doing
       // that while handling an out-of-memory exception in a non-canceled task.
-      is-canceled-unwind := self.is-canceled and value == CANCELED-ERROR
+      // Without '==', as the exception can be an object with its own operator.
+      is-canceled-unwind := self.is-canceled and identical value CANCELED-ERROR
       if not is-canceled-unwind:
         if stack and trace.call value stack:
           exception.trace = null  // Avoid reporting the same stack trace multiple times.

@@ -1696,7 +1696,9 @@ void NativeGenerator::emit_operation(uint8* bcp, uint8* next, Opcode opcode) {
     program_->smi_class_id(), program_->large_integer_class_id(), program_->double_class_id()
   };
   if (opcode == INVOKE_AT || opcode == INVOKE_AT_PUT || opcode == INVOKE_SIZE) {
-    // These are the classes in Interpreter::fast_at and Interpreter::fast_size.
+    // These are the classes in Interpreter::fast_at and Interpreter::fast_size,
+    // except for list slices. Their methods are faster when they are called
+    // directly, which is possible if we know that the receiver is a slice.
     built_in = {
       program_->list_class_id(), program_->array_class_id(), program_->large_array_class_id(),
       program_->byte_array_class_id(), program_->byte_array_slice_class_id(), program_->byte_array_cow_class_id()
