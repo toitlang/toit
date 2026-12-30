@@ -164,6 +164,7 @@ enum Precedence {
   IN(__invoke_initializer__, "__invoke-initializer__")                   \
   IN(__store_global_with_id__, "__store-global-with-id__")               \
   IN(__load_global_with_id__, "__load-global-with-id__")                 \
+  IN(__reserve_stack__, "__reserve-stack__")                             \
   I(Object)                                                              \
   I(Interface_)                                                          \
   I(Mixin_)                                                              \
