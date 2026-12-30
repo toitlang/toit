@@ -45,6 +45,23 @@
 // the VM's encoder) or ends the sandbox (lose_reply_locked). The sizes
 // and quotas are symbolic; the receiver's policy (trusted or a sandbox),
 // quotas, sandbox heap floor and grants as in mailbox_delivery.
+//
+// One job per operation (CXXV_STEP_OPERATION: 0, 1 or 2; run.sh's
+// mailbox-quota-step-append, -notify and -remove): the three jobs together
+// check what one job with a symbolic operation checks. The operation is
+// chosen in one place, `operation` in main, after the mailbox before and
+// all other inputs are chosen; nothing before that line depends on it.
+// After it, `operation` is read only by the branch that runs the operation
+// (== 0, == 1, else) and by the computation of the mailbox after (!= 0 &&
+// != 1, the same partition): every value outside 0 and 1 runs the same
+// path as 2. So the paths of the symbolic job are exactly the union of the
+// paths with operation fixed to 0, 1 and 2, with the same assertions and
+// the same unwinding bound, and a case split on the operation drops none
+// of them. A violation found by the symbolic job has an operation, and the
+// job of that operation finds it. Without CXXV_STEP_OPERATION (and without
+// CXXV_REPLY_NOTICE) the operation is symbolic, as in the one job of
+// before. Each split is smaller for the solver: the other operations'
+// code is not in its formula.
 
 #include "prelude.h"
 #ifdef CXXV_ESP32_CONFIG
@@ -204,7 +221,13 @@ int main() {
 
   // One operation.
   MessageFIFO::Element* old_tail = receiver.messages_.tail_;
+  // The only choice of the operation (the header: the case split).
+#ifdef CXXV_STEP_OPERATION
+  static_assert(0 <= CXXV_STEP_OPERATION && CXXV_STEP_OPERATION <= 2, "an operation: 0, 1 or 2");
+  int operation = CXXV_STEP_OPERATION;
+#else
   int operation = nondet_int();
+#endif
 #ifdef CXXV_REPLY_NOTICE
   operation = 0;
   receiver._append_message(incoming_message(qc, qb), -1);

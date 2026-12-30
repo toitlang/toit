@@ -104,7 +104,9 @@ device_abi heap-quota-rust-gen-grow
 device_abi mailbox-delivery
 device_abi mailbox-quota-notice
 device_abi mailbox-quota-run
-device_abi mailbox-quota-step
+device_abi mailbox-quota-step-append
+device_abi mailbox-quota-step-notify
+device_abi mailbox-quota-step-remove
 device_abi mailbox-sender-budget
 device_abi prepare-process-v2
 device_abi process-send-body
@@ -152,7 +154,9 @@ device_esp32 event-monitor-lifetime
 device_esp32 gc-process-epoch
 device_esp32 mailbox-quota-notice
 device_esp32 mailbox-quota-run
-device_esp32 mailbox-quota-step
+device_esp32 mailbox-quota-step-append
+device_esp32 mailbox-quota-step-notify
+device_esp32 mailbox-quota-step-remove
 device_esp32 mailbox-removal
 device_esp32 mailbox-sender-budget
 device_esp32 process-blob-allocation
@@ -234,26 +238,28 @@ slow mailbox-quota-run/LP64                      5  14400
 # twelve times the CPU already spent without a verdict, for both ABIs.
 slow mailbox-quota-run3/LP64                     6  28800
 slow mailbox-quota-run3/ILP32                    6  28800
-# 2026-12-30 (fix/hardening-dec26 round 2): the inductive step with the
-# shares (two groups, both orders) and the aggregate over further groups.
-# LP64 has NO VERDICT on this code in any kept log: in the fast tier RETRY
-# and then NOVERDICT at 1200 s of CPU (opentoit-sandbox-artifacts/
-# fix-hardening-dec26/logs/r2b-runsh-mailbox.log, r2c-runsh-mailbox-quota.log),
-# and run.sh --slow alone was stopped by the reviewer after 3564 s of CPU
-# (opentoit-sandbox-artifacts/review-hardening-dec26, second pass). Before
-# the shares (4ba75b7be) it took 42 to 56 s. ABOVE THE 150 s RULE BUT LEFT
-# FAST, so that the gate still checks the unmutated invariant: on
-# integrate/hardening-r2 (logs/r3-runsh-mailbox.log of the same artifacts,
-# run.sh mailbox with 6 jobs at once on the loaded machine, WALL seconds)
-# the step's ILP32 624 s, ILP32-abi 476 s, ILP32-esp32 572 s;
-# mailbox-quota-notice/LP64 460 s, its 32-bit jobs 192 to 280 s;
-# mailbox-quota-run/ILP32* 434 to 551 s. The way back under the rule: split
-# the step job by operation (the harness's `operation`). The timeout
-# (raised from 9300 s): before the shares LP64 took about 4 times ILP32
-# (42 to 56 s against 10 to 14 s), which would give about 2500 s now, but
-# 3564 s of CPU did not reach a verdict; 21600 s (6 hours) is six times
-# that. The cap 1.5 times the 1.9 GB virtual seen in the fast tier.
-slow mailbox-quota-step/LP64                     3  21600
+# 2026-12-30 (fix/mailbox-step-split): the inductive step with the shares,
+# one job per operation (CXXV_STEP_OPERATION; the one job before it,
+# mailbox-quota-step/LP64, had no verdict in any kept log: RETRY and then
+# NOVERDICT at 1200 s of CPU in the fast tier, fix-hardening-dec26
+# logs/r2b-runsh-mailbox.log, r2c-runsh-mailbox-quota.log). Each job run
+# alone (RUN_JOBS=1), on the loaded machine; CPU seconds and the 1-minute
+# load at the start and its peak (opentoit-sandbox-artifacts/
+# fix-hardening-dec26/logs/r5-timing-*.tsv and r5-joblogs/):
+#   -append LP64 345 (load 37, peak 54; slow tier: run.sh --slow),
+#           ILP32 128, ILP32-abi 136, ILP32-esp32 187 (load 23 to 28,
+#           peak 48);
+#   -notify LP64 750 (load 41, peak 53; run.sh --slow; in the fast tier
+#           543 at load 27, peak 33), ILP32 139, ILP32-abi 159,
+#           ILP32-esp32 139 (load 29 to 36);
+#   -remove LP64 55, ILP32 30, ILP32-abi 23, ILP32-esp32 28 (load 27 to 34).
+# The 32-bit jobs stay fast: within half the fast tier's 600 s at that
+# load, at the 150 s rule's edge (load inflates CPU time 1.4 to 1.6 times
+# above 16, README "Load and the CPU-time cap"). The two LP64 jobs above
+# 300 s are slow; timeouts five to seven times their CPU time, the cap
+# 2.2 times their peak of 1.4 GB virtual.
+slow mailbox-quota-step-append/LP64              3  2400
+slow mailbox-quota-step-notify/LP64              3  3600
 # 2026-12-01 (branch proofs/heap-accounting), CPU alone (build/tmp/mc.sh,
 # the same ESBMC command): the heap accounting jobs above 150 s. Fast:
 # grow ILP32 48 s, external ILP32 100 s, refund 5-11 s, limit 6-25 s,

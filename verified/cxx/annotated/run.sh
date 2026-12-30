@@ -2093,11 +2093,22 @@ spawn cpp_equivalence mailbox-sender-budget-again LP64 64 mailbox_sender_budget 
 spawn cpp_equivalence mailbox-sender-budget-again ILP32 32 mailbox_sender_budget -DCXXV_SEND_AFTER_FREE --unwind 4 --memory-leak-check
 # The mailbox quotas over every sequence of operations (docs/sandbox-
 # guarantee.md, "Messages: bounded mailbox"): the inductive step of the
-# invariant (mailbox_quota.h) for the three public operations, the
-# refused reply's error reply under its hypothesis (CXXV_REPLY_NOTICE),
-# and the first two operations of a new process (the base case).
-spawn cpp_equivalence mailbox-quota-step LP64 64 mailbox_quota_step --unwind 4
-spawn cpp_equivalence mailbox-quota-step ILP32 32 mailbox_quota_step --unwind 4
+# invariant (mailbox_quota.h), one family per public operation
+# (CXXV_STEP_OPERATION; the harness's header says why the three cover what
+# one job with a symbolic operation covered): -append the system message
+# with a reply grant (Process::_append_message(SystemMessage*, reply_to),
+# its refusals and error replies), -notify an object notification or a
+# system message without a grant (_append_message(Message*)), -remove the
+# head's removal; the refused reply's error reply under its hypothesis
+# (CXXV_REPLY_NOTICE), and the first two operations of a new process (the
+# base case). mc-rows.txt lists each family's rows: a dropped family fails
+# mc-rows-check.sh (verified/check.sh).
+spawn cpp_equivalence mailbox-quota-step-append LP64 64 mailbox_quota_step -DCXXV_STEP_OPERATION=0 --unwind 4
+spawn cpp_equivalence mailbox-quota-step-append ILP32 32 mailbox_quota_step -DCXXV_STEP_OPERATION=0 --unwind 4
+spawn cpp_equivalence mailbox-quota-step-notify LP64 64 mailbox_quota_step -DCXXV_STEP_OPERATION=1 --unwind 4
+spawn cpp_equivalence mailbox-quota-step-notify ILP32 32 mailbox_quota_step -DCXXV_STEP_OPERATION=1 --unwind 4
+spawn cpp_equivalence mailbox-quota-step-remove LP64 64 mailbox_quota_step -DCXXV_STEP_OPERATION=2 --unwind 4
+spawn cpp_equivalence mailbox-quota-step-remove ILP32 32 mailbox_quota_step -DCXXV_STEP_OPERATION=2 --unwind 4
 spawn cpp_equivalence mailbox-quota-notice LP64 64 mailbox_quota_step -DCXXV_REPLY_NOTICE --unwind 4
 spawn cpp_equivalence mailbox-quota-notice ILP32 32 mailbox_quota_step -DCXXV_REPLY_NOTICE --unwind 4
 spawn cpp_equivalence mailbox-quota-run LP64 64 mailbox_quota_run --unwind 5
@@ -2107,26 +2118,28 @@ spawn cpp_equivalence mailbox-quota-run ILP32 32 mailbox_quota_run --unwind 5
 # tier's 4 GB the solver ran out of memory at three steps.
 spawn cpp_equivalence mailbox-quota-run3 LP64 64 mailbox_quota_run -DCXXV_RUN_STEPS=3 --unwind 5
 spawn cpp_equivalence mailbox-quota-run3 ILP32 32 mailbox_quota_run -DCXXV_RUN_STEPS=3 --unwind 5
-# Mutants: a restricted sender admitted one message beyond its quota, and
-# a removal that does not refund the restricted bytes.
+# Mutants: a restricted sender admitted one message beyond its quota (the
+# admission: -append), and a removal that does not refund the restricted
+# bytes (-remove). Each step mutant runs with the operation that reaches
+# its mutation (CXXV_STEP_OPERATION), and so belongs to that family.
 spawn cpp_violation mailbox-quota-restricted-room LP64 64 mailbox_quota_step process.cc \
   "the restricted senders' messages stay within the restricted quotas" \
-  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0," --unwind 4
+  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0," -DCXXV_STEP_OPERATION=0 --unwind 4
 spawn cpp_violation mailbox-quota-restricted-room ILP32 32 mailbox_quota_step process.cc \
   "the restricted senders' messages stay within the restricted quotas" \
-  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0," --unwind 4
+  "mailbox_has_room(used_count, 1," "mailbox_has_room(used_count, 0," -DCXXV_STEP_OPERATION=0 --unwind 4
 spawn cpp_violation mailbox-quota-refund LP64 64 mailbox_quota_step process.cc \
   "the counters are the charges of the queued messages" \
-  "share->bytes -= size;" "share->bytes -= 0;" --unwind 4
+  "share->bytes -= size;" "share->bytes -= 0;" -DCXXV_STEP_OPERATION=2 --unwind 4
 spawn cpp_violation mailbox-quota-refund ILP32 32 mailbox_quota_step process.cc \
   "the counters are the charges of the queued messages" \
-  "share->bytes -= size;" "share->bytes -= 0;" --unwind 4
+  "share->bytes -= size;" "share->bytes -= 0;" -DCXXV_STEP_OPERATION=2 --unwind 4
 # In the ESP32 configuration (device_esp32 in model-check-jobs.sh): the
 # refund mutant for the step and the base case, and the error replies'
 # count allowance taken out for the notice.
 spawn cpp_violation mailbox-quota-refund ILP32-esp32 32 mailbox_quota_step process.cc \
   "the counters are the charges of the queued messages" \
-  "share->bytes -= size;" "share->bytes -= 0;" "${ESP32_CONFIG[@]}" --unwind 4
+  "share->bytes -= size;" "share->bytes -= 0;" "${ESP32_CONFIG[@]}" -DCXXV_STEP_OPERATION=2 --unwind 4
 spawn cpp_violation mailbox-quota-run-refund ILP32-esp32 32 mailbox_quota_run process.cc \
   "the counters are the charges of the queued messages" \
   "share->count--;" "share->count -= 0;" "${ESP32_CONFIG[@]}" --unwind 5
