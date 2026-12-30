@@ -969,6 +969,10 @@ heap-quota-rust-refund-short/ILP32 mutant
 heap-quota-rust-refund-short/ILP32-4k mutant
 heap-quota-rust-refund-short/ILP32-esp32 mutant
 heap-quota-rust-refund-short/LP64 mutant
+heap-quota-rust-refused-used/ILP32 mutant
+heap-quota-rust-refused-used/ILP32-4k mutant
+heap-quota-rust-refused-used/ILP32-esp32 mutant
+heap-quota-rust-refused-used/LP64 mutant
 heap-quota-rust-room/ILP32 mutant
 heap-quota-rust-room/ILP32-4k mutant
 heap-quota-rust-room/ILP32-esp32 mutant

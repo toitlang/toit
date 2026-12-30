@@ -99,8 +99,10 @@ foreach(MODE positive negative)
     endif()
 
     if (exe STREQUAL "finalizer-roots-test" OR exe STREQUAL "stack-gc-roots-test" OR exe STREQUAL "program-error-roots-test"
-        OR exe STREQUAL "program-image-validation-test" OR exe STREQUAL "verdict-epoch-test")
-      # Inspect the native storage and the exact slots passed to the visitor.
+        OR exe STREQUAL "program-image-validation-test" OR exe STREQUAL "verdict-epoch-test"
+        OR exe STREQUAL "copying-refused-page-used-test")
+      # Inspect the native storage and the exact slots passed to the visitor
+      # (copying-refused-page-used-test: the heap's copying-mode counters).
       target_compile_options(${exe} PRIVATE -fno-access-control)
     endif()
     if (exe STREQUAL "v2-load-record-test" AND TOIT_VERIFIED_CORE_ENABLED)

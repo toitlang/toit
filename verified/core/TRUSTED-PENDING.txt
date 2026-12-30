@@ -55,3 +55,12 @@ Allocator::byte_array missing opentoit-sandbox-artifacts/core-store-frame-2/TEXT
 # bytes are not written by the call: TRUSTED.toml (corrected by
 # texts/collector-truth-v2), ffi.rs (corrected), view.rs `Heap::new`
 # (pending text; corrected for C5 of review-integrate-round-5 in integration round 5).
+
+# Branch fix/copying-used-double-count: TwoSpaceHeap::copying_allocate_slow
+# re-pinned. When the page provider refuses the new page and no old page's
+# tail is reopened, the path now takes back the current page's used bytes it
+# had added to copying_closed_used_ before the request (the old page's tail
+# path already did). Only the used-bytes statistics
+# (TwoSpaceHeap::new_space_used) change; the heap view, its page counters and
+# the allocation's result are as before, so view::cxx_allocated and the
+# Allocator ensures read the same (no trusted text changes).
