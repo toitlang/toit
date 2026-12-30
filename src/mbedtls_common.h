@@ -48,4 +48,29 @@ void tagging_mbedtls_free(void* address);
 // Used by the crypto primitives and the TLS code.
 int32_t ensure_psa_crypto_initialized();  // Returns a psa_status_t.
 
+// Detects that an allocation of MbedTLS failed on this thread since this object
+// was created. Failures on other threads don't count, as the errors of this
+// thread have nothing to do with them.
+//
+// The error codes of MbedTLS don't tell reliably. For example, parsing a key
+// tries several formats and reports an invalid key if none of them succeeds,
+// whatever the reason was. A primitive that reports a failed allocation as
+// such is run again after a garbage collection of its own process, which the
+// allocator itself can't do.
+//
+// Only sees allocations with the allocator that $ensure_psa_crypto_initialized
+// installs.
+class MbedTlsAllocationCheck {
+ public:
+  MbedTlsAllocationCheck();
+
+  bool has_failed() const;
+
+  // Like mbedtls_error, but MALLOC_FAILED if an allocation failed.
+  Object* error(Process* process, int err) const;
+
+ private:
+  uint32 failures_at_start_;
+};
+
 }  // namespace toit

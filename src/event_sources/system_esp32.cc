@@ -58,18 +58,23 @@ void SystemEventSource::run(const std::function<void ()>& func) {
   }
   in_run_ = true;
   is_run_done_ = false;
+  // The event has no data, so posting it doesn't need to allocate memory.
+  run_function_ = &func;
   { // The call to post an event must be done without holding
     // the lock, because we will wait if the queue is full and
     // we need the lock to handle and thus consume events.
     Unlocker unlock(locker);
     TickType_t ticks = RUN_MAX_DELAY_MS / portTICK_PERIOD_MS;
-    FATAL_IF_NOT_ESP_OK(esp_event_post(RUN_EVENT, 0, const_cast<void*>(reinterpret_cast<const void*>(&func)), sizeof(func), ticks));
+    FATAL_IF_NOT_ESP_OK(esp_event_post(RUN_EVENT, 0, null, 0, ticks));
   }
   while (!is_run_done_) {
     OS::wait(run_cond_);
   }
+  run_function_ = null;
   in_run_ = false;
-  OS::signal(run_cond_);
+  // The condition is also used by threads that wait for their function to be done.
+  // Waking up only one thread could pick the wrong one.
+  OS::signal_all(run_cond_);
 }
 
 void SystemEventSource::on_register_resource(Locker& locker, Resource* resource) {
@@ -105,15 +110,14 @@ void SystemEventSource::on_unregister_resource(Locker& locker, Resource* resourc
   }
 }
 
-void SystemEventSource::on_run_event(void* event_data) {
+void SystemEventSource::on_run_event() {
   Thread::ensure_system_thread();
   Locker locker(mutex());
 
   HeapTagScope scope(ITERATE_CUSTOM_TAGS + EVENT_SOURCE_MALLOC_TAG);
-  const std::function<void ()>* func = reinterpret_cast<const std::function<void ()>*>(event_data);
-  (*func)();
+  (*run_function_)();
   is_run_done_ = true;
-  OS::signal(run_cond_);
+  OS::signal_all(run_cond_);
 }
 
 void SystemEventSource::on_event(SystemResource* system_resource, esp_event_base_t base, int32_t id, void* event_data) {
@@ -128,7 +132,7 @@ void SystemEventSource::on_event(SystemResource* system_resource, esp_event_base
 }
 
 void SystemEventSource::on_run_event(void* arg, esp_event_base_t base, int32_t id, void* event_data) {
-  unvoid_cast<SystemEventSource*>(arg)->on_run_event(event_data);
+  unvoid_cast<SystemEventSource*>(arg)->on_run_event();
 }
 
 void SystemEventSource::on_resource_event(void* arg, esp_event_base_t base, int32_t id, void* event_data) {
