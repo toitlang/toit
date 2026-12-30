@@ -337,11 +337,19 @@ size (32 or 64 bits):
    which `Stack::shrink_v2_for_gc` does); a primitive's own running time.
 9. **Messages: bounded mailbox** (since 2026-11-30, branch
    proofs/resource-bounds; ESBMC jobs `mailbox-quota-*`, both word
-   sizes, by induction over the operations). In every reachable state of
+   sizes, by induction over the operations; at 64 bits the base case and
+   the inductive step are slow-tier jobs without a verdict on the code
+   of branch fix/hardening-dec26's aggregate bound (5ee007648), see
+   "Mailbox jobs"). In every reachable state of
    a process' mailbox its counters are the charges of the queued
-   messages, the messages from messaging-restricted senders number at
-   most the largest restricted quota any of them carries (count and
-   bytes), and the whole mailbox is within the receiver's quotas times
+   messages, the messages of each messaging-restricted sender group
+   number at most that group's quota and, if the receiver has mailbox
+   quotas, at most the receiver's quota (count and bytes; one share per
+   sender group and receiver, freed with its last message), the
+   restricted messages of all groups together number at most
+   `RECEIVER_FACTOR - 1` (3) times the receiver's quota where it has one
+   (count and bytes, each on its own; at a receiver without quotas
+   nothing bounds them together), and the whole mailbox is within the receiver's quotas times
    `RECEIVER_FACTOR` (4) plus the error replies' allowance (8 replies),
    under hypotheses stated in 1.2.
 10. **Heap: the bound** (since 2026-12-03, branch proofs/heap-bound;
@@ -1228,25 +1236,58 @@ preconditions of `slow` and `leave_exit` fail); `step_c` without `clear_post`
 
 **Mailbox jobs** (`verified/cxx/harness/mailbox_quota_step.cc`,
 `mailbox_quota_run.cc`, `mailbox_quota.h`; run.sh jobs
-`mailbox-quota-step`, `mailbox-quota-notice`, `mailbox-quota-run`, each
-LP64 and ILP32; branch proofs/resource-bounds, 2026-11-30; clause 9).
+`mailbox-quota-step`, `mailbox-quota-notice`, `mailbox-quota-run`;
+branch proofs/resource-bounds, 2026-11-30; clause 9). The configurations
+as `run.sh --list` gives them, with their tier
+(`verified/cxx/annotated/model-check-jobs.sh`; the gate runs the fast tier
+only) and their verdict on the code of branch fix/hardening-dec26 with its
+aggregate bound (5ee007648; the shares came with 70b270c1d):
+`mailbox-quota-step/ILP32`, `/ILP32-abi`, `/ILP32-esp32`,
+`mailbox-quota-notice/LP64`, `/ILP32`, `/ILP32-abi`, `/ILP32-esp32` and
+`mailbox-quota-run/ILP32`, `/ILP32-abi`, `/ILP32-esp32`: fast, each
+passed; `mailbox-quota-step/LP64`: slow tier (since 0f2e32d71), no
+verdict (its last one, before the aggregate, was on the first version of
+the shares; since then in the fast tier out of CPU time at 1200 s, and a
+run in the slow tier stopped after 3564 s of CPU without one);
+`mailbox-quota-run/LP64`: slow tier (since 2026-11-30), not run since the
+shares.
 The invariant of a receiver's mailbox, over the real `src/process.cc`:
 (a) `mailbox_count_`/`mailbox_bytes_` are the number and the summed sizes
-of the queued system messages, `restricted_count_`/`restricted_bytes_`
-those of the messages from messaging-restricted senders, and every queued
-system message has a nonnegative size; (b) `restricted_count_ <= qc` and
-`restricted_bytes_ <= qb`; (c) when the receiver's `max_mailbox_messages`
+of the queued system messages, the receiver's share list `shares_` has
+one node per restricted sender group with queued messages (distinct
+gids, count > 0) holding the number and summed sizes of that group's
+queued messages, `restricted_count_`/`restricted_bytes_` those of all
+restricted messages, and every queued system message has a nonnegative
+size; (b) each share is within the group's quotas qc, qb and, where the
+receiver's quota is positive, within that quota; (b') where the
+receiver's `max_mailbox_messages` `Q` is positive and `Q * 3`
+representable, `restricted_count_ <= Q * 3`, and where
+`max_mailbox_bytes` `B` is positive and `B * 3` representable,
+`restricted_bytes_ <= B * 3`; (c) when the receiver's `max_mailbox_messages`
 `Q` is positive and `Q * 4 + 8` representable, `mailbox_count_ <= Q * 4 +
 8`, and when `max_mailbox_bytes` `B` is positive and `B * 4 + 8 * 48`
 representable, `mailbox_bytes_ <= B * 4 + 8 * RPC_ERROR_REPLY_MAX_SIZE`.
+A message's size is what `process_send` sets: the encoded size and the
+out-of-line data plus `SYSTEM_MESSAGE_OVERHEAD` (src/messaging.h; the
+`SystemMessage`, its header and two heap block headers: 64 bytes on
+32-bit targets, 120 on 64-bit hosts); the jobs take sizes symbolic.
 * Base case (`mailbox-quota-run`): a new process' counters are 0 and its
-  FIFO empty, and after each of three symbolic operations from there the
-  invariant holds, the counters checked against every queued message.
+  FIFO empty, and after each of two symbolic operations from there
+  (enough to create a share and then either extend or free it; the
+  inductive step covers longer sequences from any state that satisfies
+  the invariant) the invariant holds, the counters checked against every
+  queued message. A share created again after it was freed is not
+  covered by this job; it is checked by `mailbox-sender-budget-again`
+  (concrete operations, symbolic sizes and quotas: a group's message
+  after its share was freed is admitted against a new share, which is
+  freed in turn; `--memory-leak-check`). A job with three operations
+  (`mailbox-quota-run3/LP64` and `/ILP32`, slow tier) exists and has not
+  been checked to a verdict (LP64 stopped without one, ILP32 not run).
 * Inductive step (`mailbox-quota-step`): from any mailbox satisfying the
   invariant (a head message and any number of messages after it, summed),
   each public operation keeps it: `Process::_append_message(SystemMessage*,
-  reply_to)` (with its refusal paths: quotas, the restricted quotas, the
-  sandbox heap floor, the reply grant), `Process::_append_message(Message*)`
+  reply_to)` (with its refusal paths: quotas, the group's share, the
+  restricted total, the sandbox heap floor, the reply grant), `Process::_append_message(Message*)`
   and `Process::remove_first_message()`, with symbolic sizes, quotas,
   floor, receiver policy and grants. These are the only code that changes
   the counters or the FIFO. Hence (a) to (c) hold after every sequence of
@@ -1267,16 +1308,43 @@ representable, `mailbox_bytes_ <= B * 4 + 8 * RPC_ERROR_REPLY_MAX_SIZE`.
   ends the sandbox rather than add an error reply whose counters would not
   be representable (an unlimited quota, 0, at `INTPTR_MAX`; section 7,
   item 13, found by this job when it still assumed the mailbox far from
-  `INTPTR_MAX`, its former H3). The locking (one mutex around
+  `INTPTR_MAX`, its former H3). (H3) the jobs model two restricted
+  sender groups (gids 1 and 2): the share list is checked with up to two
+  shares, in both orders; that a third group behaves like the second is
+  argued, not checked (a share passed over twice by `find_share_locked`
+  before the one it looks for, a share unlinked from between two others:
+  the same statements the two-share lists run). In the inductive step
+  the messages behind the head may also come from any number of further
+  groups: they count in the restricted total, and their shares are left
+  out of the list (the operations on gid 1 and 2 only walk past such
+  shares, and never remove them: they are not the head). (H4) none for
+  the share's allocation: `mailbox-delivery` replaces the VM's nothrow
+  allocation of a share by one that fails nondeterministically and checks
+  that the message is then refused before anything changes
+  (`Process::append_system_message_locked`); the other mailbox jobs take
+  ESBMC's nothrow `new`, which never fails. The locking (one mutex around
   each operation) is the subject of `mailbox-delivery` and
   `mailbox-removal`, not repeated here.
-* Mutants: a restricted sender admitted one message beyond its quota
-  (`mailbox-quota-restricted-room`) and a removal that does not refund
-  the restricted bytes (`mailbox-quota-refund`), each killed at both
-  word sizes.
-* Scope: the restricted counters are per receiver over all restricted
-  senders together (docs/sandbox-policy.md, "mailbox quota scope"), not
-  per sender; the bound is the largest quota a restricted sender has.
+* Mutants: a restricted group admitted one message beyond its share
+  (`mailbox-quota-restricted-room`), a share not capped by the receiver's
+  quota (`mailbox-quota-share-receiver-cap`,
+  `mailbox-delivery-share-receiver-cap`), a removal that does not refund
+  the share (`mailbox-quota-refund`, `mailbox-quota-run-refund`), a
+  delivery that does not charge it (`mailbox-delivery-restricted-uncharged`);
+  the restricted total bounded by 4 instead of 3 times the receiver's
+  quota (`mailbox-quota-aggregate-factor`), its bytes not bounded
+  (`mailbox-delivery-aggregate-bytes`), not refunded
+  (`mailbox-quota-run-aggregate-unrefunded`); a failed share allocation
+  that admits the message (`mailbox-delivery-share-oom-admitted`);
+  `mailbox-sender-budget`: a share shared between groups (`-shared`), not
+  charged (`-uncharged`), not refunded (`-unrefunded`), not freed
+  (`-leak`); each killed at both word sizes.
+* Scope: per (sender group, receiver) pair, inside the receiver's own
+  bound, and at a receiver with quotas all groups together within three
+  quarters of it (docs/sandbox-policy.md, "Mailbox shares", which states
+  the total bound for N containers and what a hostile sandbox can still
+  do) (the number of groups counts exited groups whose messages are still
+  queued).
 
 **Heap jobs** (`verified/cxx/harness/heap_quota.h`, `heap_quota_step.cc`,
 `heap_quota_run.cc`; run.sh jobs `heap-quota-grow`, `-external`,
@@ -1404,7 +1472,7 @@ never saturates; (D) `O` and `N` are page multiples.
 | timers (`timer.create`, `Timer`, 48 bytes) | 56 | `max_timers` 64 | no | no | `timer.delete`, exit | (a) 3.5 KB |
 | timer resource groups (`timer.init`, 24 bytes) | 32 | 64 (`MAX_RESTRICTED_RESOURCE_GROUPS`) | no | no | exit | (a) 2 KB |
 | monitor notifiers and their preallocated messages (`events.register_monitor_notifier`, 20 + 16 bytes) | 56 | one per resource: at most 64 (timers) | no | no | unregister, the resource's deletion, exit | (a) 3.5 KB |
-| messages it sends (`process_send`: buffer at most `max_message_bytes`, `SystemMessage` 40 bytes) | the buffer + 56 | per receiver, `max_mailbox_messages` and `max_mailbox_bytes` (256, 32 KB) | the receiver's mailbox quota | yes, at delivery (`message_floor_allows_locked`, clause 9) | consumed, the receiver's exit | (a) by the mailbox quota; the structs (256 x 56 = 14 KB per receiver) beyond the byte quota |
+| messages it sends (`process_send`: buffer at most `max_message_bytes`, `SystemMessage` 40 bytes on 32-bit targets) | the buffer (its 8-byte header included, rounded up to 8) + 56, and each out-of-line block + 8 | per sender group and receiver, `max_mailbox_messages` and `max_mailbox_bytes` (devices: 64, 16 KB; hosts: 256, 1 MB); at a receiver with mailbox quotas all groups together at most 3 x its quotas | the receiver's mailbox quota, the group's share | yes, at delivery (`message_floor_allows_locked`, clause 9) | consumed, the receiver's exit | (a) by the mailbox quota: the byte count includes `SYSTEM_MESSAGE_OVERHEAD` (64 bytes on 32-bit targets: the struct, the 8-byte header and two block headers), so only the buffer's rounding (at most 7 bytes) and the out-of-line blocks' table entries and block headers (16 bytes each, at most 8 per message) are beyond it |
 | messages queued for it (replies, notices) | as above | its mailbox: 4 x the quotas, 8 reply notices | its mailbox quota | yes | consumed, exit | (a) |
 | transient buffers: `float_parse`'s copy of a substring | the substring's length + 1, up to about M | one, during the primitive | no | no | before the primitive returns | (b) factor 1, transient |
 | transient buffers: `float_to_string` (at most 378), `encode_error` (2 KB), `process_send`'s buffer before delivery (at most 8 KB), FreeRTOS's page probing (`allocate_chunk`'s rejected pages, `take_spare_chunk`'s candidate) | at most 8 KB (probing: pages it frees right away) | one, during the call | no | no | before the call returns | (a), transient |
@@ -2352,7 +2420,7 @@ section at this commit.
 | Scheduler | VeriFast: ready queue, workers, targets; ESBMC (bounded): GC barrier, delivery, teardown, spawn, notify, timer dispatch | `resumed` as a whole; notifier locking and lifetime; locks and the OS modelled at call boundaries |
 | Messages | VeriFast: encoder (every write checks the buffer it is given), decoder (the header bounds every read, for any message; the table every block), receive ownership, sender; since branch core/string-content-2 also what a message holds, encoder to decoder: every out-of-line block has the size its table entry states, one byte more for a string, and is written (before, the assumed contract of `allocate_external_string` took any block, and an object longer than its block would have verified; that a message reaches the decoder as the encoder left it is by reading); since branch ipc/prove-assumptions without the seven IPC assumptions (`two_pass_room`, `ipc_begin`, `ipc_room`, `ipc_pointer`, `ipc_external`, `ipc_length`, `ipc_end`), replaced by a message format with a header and a table of blocks (docs: verified/cxx/annotated/README.md, "The message format") | `gc_owns` (GC-class) and its counterpart: nothing frees the memory of an object whose finalizer bit is clear; the contracts of `ObjectHeap::allocate_external_string` and `allocate_external_byte_array` (`decoder/external_blocks.h`; by reading of their bodies in src/heap.cc, pinned in verified/core/TRUSTED-CXX-BODIES.txt, and of `ByteArray::_initialize_external_memory` and `String::_set_external_address`): the new object is external, its address word is the block it is given, a byte array's external tag is `RawByteTag`, and the C library's block with its bytes past the content is lent to the object (`lends_block`); that a malloced block is named by its address (`model/c_malloc.h`); after a failed decoding the objects made are emptied and their finalizer bits cleared (`disown_external_memory` and `HeapObject::clear_has_active_finalizer`, rendered), they leave the heap of the proof with nothing of the old heap referring to them, and their blocks are the message's again (proved: `block_given_back`, which requires the bit clear, is proved in `decoder/given_back.c` against `lends_block`'s definition, which only that file has (by review), and VeriFast checks that proof against the lemma's contract in `decoder/external_blocks.h`, where the predicate is abstract, so a proof that includes only that header can neither open it nor have VeriFast open it: negative tests `lent-block-opened` and `lent-block-auto-opened`); the mailbox model handing a message (`msg_whole`: buffer, header and table, blocks and what they hold) from sender to receiver; the embedder's data given to `toit_msg_notify` and `toit_msg_request_reply` (include/toit/toit.h): for a non-zero length, non-null data is a `malloc` block of at least that length, all written, and for length 0, non-null data is a `malloc` block (`ext_data`, the requires of `ExternalSystemMessageHandler::send_` and `reply_rpc`; since branch fix/external-empty-message these refuse null data of a non-zero length with `MESSAGE_INVALID_DATA` before anything is encoded, and send data of length 0 as an inline empty byte array without a block, freeing non-null data where a block would have been handed over or freed: proved, mutants `sender-null-data-accepted`, `sender-reply-null-data-accepted`, `sender-empty-as-block`, `sender-empty-freed-on-failure`; that the two C API functions, which are not rendered, call them with `free_on_failure` false and free the data themselves on an error when their own `free_on_failure` is set (otherwise the caller keeps it) is by review); the encoders of `process_send` and spawn (their buffer and hand-over not rendered; their writes are proved to stay in the buffer they give the encoder); the effective type of words written with `memcpy` (`words_typed`) |
 | Install-time checks | VeriFast: `builtin_classes_error`, `has_valid_error_roots`; ESBMC: the builtin-class check on both widths; Frama-C/WP: the record validation loop; Verus: the whole verifier, since format note 24 including the reading of the image (`image::verify_image` accepts only if `image_ok`: the layout of every table, every object decoded in place, no overlapping tables or objects, the builtin roots, `loaded_ok`, `table_ok` and `accepts` by the single-pass `v2::walk`), and the C++ runs the same proven layout check (`toit_vmverify_layout`) before it reads an image | that every untrusted process runs a table that passed `v2_verify` (reviewed); the deleted `builtin_roots_error` (no verdict) and `image_layout_error` (no LP64 verdict) are not needed any more |
-| FFI glue | VeriFast: `interpreter_v2` glue; ESBMC: core entry (bounded) | `gc_allocate_exception` and the exception encoder (not rendered) |
+| FFI glue | VeriFast: `interpreter_v2` glue, `toit_v2_allocate_exception` with `v2_copy_byte_array_content` included (CONTRACTS.toml `gc_allocate_exception`); ESBMC: core entry (bounded) | the exception trace encoder `v2_encode_exception_trace`: a trusted `@render`, its contract assumed (`ffi/interpreter_v2.render`; the `ProgramOrientedEncoder` is not proved) |
 | Primitives (the untrusted set) | Since 2026-12-26 the ported primitives (`prims::never_falls_back`, 117 entries) never run their C++ body for untrusted code: `rust_primitive_r` proves `!(res is Fallback)` for them, a port that needs memory returns `NeedsGc` with the machine unchanged, and the caller collects and runs the port again. Each port is proved in Verus to be memory-safe, to keep read-only objects (`prim_heap_ok`) and the accounting, and to return a well-formed value (`prim_post`, `res_ok`); a port's RESULT is proved only where `core_contract` (`verified/spec/src/v2/prim_core.rs`) has a case for it, 68 of the 117: the smi and large-integer binary operations, comparisons and unary operations, `count_leading_zeros`, `popcount`, `object_class_id`; `float_unary_minus`, `float_ceil`, `float_floor`, `float_trunc`, `float_sign`, `float_is_nan`, `float_is_finite`, `float_to_raw`, `raw_to_float`, `float_to_raw32`, `raw32_to_float`, the five float comparisons, `compare_to`, `min_special_compare_to`, `number_to_float`, `number_to_integer`; `array_new`, `array_expand`, `array_replace`, `array_length`, `array_at`, `array_at_put`; `byte_array_at`, `byte_array_at_put`, `string_length`. For the other 49 `core_contract` is `true` (memory-safe with a well-formed result only) [after core/prim-contracts]: `word_size`; `float_sqrt`, `float_add`, `float_subtract`, `float_multiply`, `float_divide`, `float_mod`; `rebuild_hash_index`, `list_add`; `byte_array_is_raw_bytes`, `byte_array_length`, `byte_array_new`, `byte_array_replace`, `byte_array_is_valid_string_content`, `byte_array_convert_to_string`, `string_hash_code`, `blob_hash_code`, `string_rune_count`, `concat_strings`, `string_at`, `string_raw_at`, `blob_equals`, `string_compare`, `string_add`, `string_slice`, `string_from_rune`, `string_write_to_byte_array`, `string_to_utf_16`, `utf_16_to_string`, `blob_index_of`, `int_vector_equals`, `json_skip_whitespace`, `hash_simple_json_string`, `size_of_json_number`, `compare_simple_json_string`, the four endian reads, the two `put_uint_*` and two `put_float_*` primitives, `int64_to_string`, `uint64_to_string`, `printf_style_int64_to_string`, `smi_to_string_base_10`, `int_parse`, `crc`. The VeriFast renderings of their former C++ fallbacks were deleted. The primitives that are not ported keep their C++ bodies and the VeriFast or ESBMC checks of section 2.4 | UNPROVED: the result of the 49 ports without a `core_contract` case (plan: restore the functional contracts in `core_contract`, branch core/prim-contracts) [after core/prim-contracts]; open parts of proved ones (`process_send`'s graph correspondence) |
 | Read-only objects (`prim_heap_ok` keeps them, since 2026-11-26) | the Rust ports of `prims::never_falls_back` (Verus: every heap update of a port goes through `prims::lemma_post_update`/`lemma_post_content`/`array::lemma_post_set_*`, which require a mutable object, and a writable content view is of a mutable object, `view::content_ok`). Since 2026-11-29 (branch proofs/prims-read-only) the C++ primitives per primitive, for the objects: the postcondition `ro_kept(process, objs, H, H2)` (`model/objects.render`: every object of the heap before the call that lies in the program heap, `Process::on_program_heap`, has the same header, length, fields or elements, auxiliary words and number after it, for every result) in the VeriFast contract of all 97 rendered C++ bodies an untrusted program can reach (stated, or the heap handed back unchanged, or no heap held; the writers derive it from `mutable_byte_content`'s program-heap check, the fills of new arrays from the new object, the finalizer primitives from their keys; 34 mutants `ro-kept-*`, one per rendering, each writing a program-heap object on a success path), and `CXXV_RO_KEPT` snapshot properties in the ESBMC jobs of the 11 bodies VeriFast does not render (process_send, timer.init/create/arm/delete, events.read_state/register_monitor_notifier/unregister_monitor_notifier, task_new, task_transfer, encode_error: the arguments that can be program-heap objects compared word for word on every path; a program-heap object is never a resource proxy, the image check admitting external bytes only tagged RawByteTag; 5 mutants, one per family); the other 42 C++ bodies never run for untrusted code (`prims::never_falls_back`). Machine-checked tally: `contract_check.toit`, CONTRACTS.toml `[prim_readonly]` (objects: 97 verifast, 11 esbmc, 42 unreachable, 0 assumed). Since 2026-11-30 (branch proofs/ro-bytes) the bytes of read-only strings and byte arrays too, which `oinfo` does not hold: VeriFast's heap predicate holds the body of every program-heap string and byte array (its bytes, internal or external, its length, address and hash words) at half (`model/objects.render` `body_share`; the process predicate ties the range to `in_program_heap`), so no rendered body can write it and the half it returns is unchanged on every path (the soundness argument: README "The read-only clause", the bytes); the 9 primitives that write bytes of an existing object (`byte_array_at_put`, `byte_array_replace`, `put_uint_*`, `put_float_*`, `string_write_to_byte_array`, `byte_zap`, `blit`) obtain a whole content chunk only for a destination outside the program heap (`mutable_result`, `byte_array_at_put`'s check), the fills of new strings and byte arrays only for the new object (one ghost step each); 34 mutants `ro-bytes-*` (a program-heap byte written: "Assignment requires full permission"), with a control that verifies after the program-heap check; the 11 ESBMC jobs compare the bytes of every argument that can be a program-heap string or byte array (process_send's int arguments since this branch three words of each kind; mutant ro-bytes-process-send), and timer.arm's deadline (a large integer it only reads) by the job timer-arm-deadline (LP64 in the slow tier). Tally (bytes): 97 verifast, 11 esbmc, 42 unreachable, 0 assumed | the allocators that the primitives call (contract only, TRUSTED.md V2, as for the objects) write no program-heap byte: they receive the heap, and with it half of every program-heap blob's body. And, as for every clause of the primitive contract, the seam: that a C++ primitive's VeriFast contract (over `H` and `in_program_heap`) is the spec's completion (over `h[i]` and `ro`), `gc_call_primitive` (the `heap` bridge of CONTRACTS.toml; `heap_model_ok`: read-only objects are exactly those in the program-heap range). The run-level theorem `theorem_process_program_heap` (clause 7) consumes exactly this clause (`h[i].ro ==> h2[i] == h[i]` of `prim_heap_ok`, with `h.len() <= h2.len()`). Hardening tests: `tests/sandbox/cli/program-heap-write-main.toit` (every writer aimed at program-heap bytes and string literals: refused, unchanged). Before this branch (branch proofs/read-only-theorem's survey): 11 primitives showed it at their write sites, 12 handed the heap back unchanged or held none, about 74 had only `grows` (no constraint on fields), the 11 ESBMC-only ones had no proof of it. |
 | Remembered-set cards (for the generational collection of verified/gc, hosts, TOIT_SANDBOX_RUST_GC_GEN; the proofs since 2026-12-04, branch gc/generational-stage-e; since 2026-12-26 no derivation point consumes them: `entry::derive_scavenge` names a remembered-set clause only as a placeholder tied to no card byte (`entry::scav_cards_complete`), H-CARDS-U is assumed by nobody, and the minor collection's correctness, which needs it, is UNPROVED, section 2.8; [after gc/scavenger-fixes]) | per C++ primitive: after the call every object of the heap before it whose reference words changed has its header's card marked (NEW_SPACE_POINTERS at `(a >> CARD_SIZE_LOG_2) + remembered_set_bias_`, gc_metadata.h) and no card byte was cleared. VeriFast: `refs_kept` (writes no reference: every object keeps its words) for 89 rendered bodies; `card_table` in the requires and `marks_kept` + `carded` in the ensures for the 8 copy-on-write writers (byte_array_replace, put_uint_*, put_float_*, string_write_to_byte_array, byte_zap, blit: Object::mutable_byte_content's Instance::at_put verified with the real barrier body over the card bytes of `model/card_table.h`, tied to the published table by `published_card_address`); ESBMC `card:` groups (since 2026-12-04, branch gc/generational-stage-e2, also for the 10 other model-checker-only bodies: process_send, task_new, encode_error, timer.init/create/arm/delete, events.*, over snapshots of every object their jobs hand in; mutants card-task-new-running-store, card-encode-error-task-store; elsewhere implied by the ro_kept snapshots) and for task_transfer (the stacks it writes and the saved stack carded, card bytes arbitrary at entry; LP64, ILP32, ILP32-abi); 42 unreachable (Rust ports: the core's stores, stage D). Mutants: card-at-put-no-barrier, card-at-put-wrong-card, card-barrier-granularity, card-task-transfer-no-start-barrier, refs-kept-{integers,floats,blobs,arrays,system,finalizers}. Tally: CONTRACTS.toml `[prim_cards]`. No defect found | the hypothesis `covered` (every instance outside the program heap has its card byte in the published table: supplied by the caller like `heap`; review note in verified/cxx/annotated/README.md "The card clause": the table published once by GcMetadata::set_up over the heap range, every chunk admitted into it (jobs gc-host-pages, freertos-chunk-admission; lemma chunk_card), unbacked: objects lie in their heap's chunks (the heap bridge)); the consumer (until 2026-12-26 the derivation clause E7 of T1, `entry::derive_minor`; since then none: section 2.8; [after gc/scavenger-fixes]) |

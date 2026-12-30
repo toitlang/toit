@@ -354,7 +354,7 @@ verus_file = "core/src/raise.rs"
 verus_fn = "gc_allocate_exception"
 cxx_fn = "toit_v2_allocate_exception"
 rendering = "cxx/annotated/ffi/interpreter_v2.gen.c"
-status = "verified (VeriFast, LP64 and ILP32): toit_v2_allocate_exception, v2_allocate_byte_array, and v2_allocate_instance (encode trace before first GC, malloc buffer freed on all paths, value_root and trace_root external-root push/pop discipline across both GC-retrying allocations, 2-field Exception_ initialization with write barrier)"
+status = "verified (VeriFast, LP64 and ILP32): toit_v2_allocate_exception, v2_copy_byte_array_content, v2_allocate_byte_array, and v2_allocate_instance (encode trace before first GC, malloc buffer freed on all paths, value_root and trace_root external-root push/pop discipline across both GC-retrying allocations, 2-field Exception_ initialization with write barrier); the trace encoder v2_encode_exception_trace is a trusted @render (its contract in ffi/interpreter_v2.render: the ProgramOrientedEncoder is not proved)"
 
 [[clause]]
 contract = "gc_allocate_exception"
