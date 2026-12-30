@@ -338,9 +338,8 @@ size (32 or 64 bits):
 9. **Messages: bounded mailbox** (since 2026-11-30, branch
    proofs/resource-bounds; ESBMC jobs `mailbox-quota-*`, both word
    sizes, by induction over the operations; at 64 bits the base case and
-   the inductive step are slow-tier jobs without a verdict on the code
-   of branch fix/hardening-dec26's aggregate bound (5ee007648), see
-   "Mailbox jobs"). In every reachable state of
+   two of the three inductive-step jobs run in the slow tier, which the
+   gate does not run, see "Mailbox jobs"). In every reachable state of
    a process' mailbox its counters are the charges of the queued
    messages, the messages of each messaging-restricted sender group
    number at most that group's quota and, if the receiver has mailbox
@@ -1236,21 +1235,22 @@ preconditions of `slow` and `leave_exit` fail); `step_c` without `clear_post`
 
 **Mailbox jobs** (`verified/cxx/harness/mailbox_quota_step.cc`,
 `mailbox_quota_run.cc`, `mailbox_quota.h`; run.sh jobs
-`mailbox-quota-step`, `mailbox-quota-notice`, `mailbox-quota-run`;
-branch proofs/resource-bounds, 2026-11-30; clause 9). The configurations
-as `run.sh --list` gives them, with their tier
+`mailbox-quota-step-append`, `mailbox-quota-step-notify`,
+`mailbox-quota-step-remove`, `mailbox-quota-notice`, `mailbox-quota-run`;
+branch proofs/resource-bounds, 2026-11-30, the inductive step split by
+operation on branch fix/mailbox-step-split; clause 9). The
+configurations as `run.sh --list` gives them, with their tier
 (`verified/cxx/annotated/model-check-jobs.sh`; the gate runs the fast tier
-only) and their verdict on the code of branch fix/hardening-dec26 with its
-aggregate bound (5ee007648; the shares came with 70b270c1d):
-`mailbox-quota-step/ILP32`, `/ILP32-abi`, `/ILP32-esp32`,
-`mailbox-quota-notice/LP64`, `/ILP32`, `/ILP32-abi`, `/ILP32-esp32` and
-`mailbox-quota-run/ILP32`, `/ILP32-abi`, `/ILP32-esp32`: fast, each
-passed; `mailbox-quota-step/LP64`: slow tier (since 0f2e32d71), no
-verdict (its last one, before the aggregate, was on the first version of
-the shares; since then in the fast tier out of CPU time at 1200 s, and a
-run in the slow tier stopped after 3564 s of CPU without one);
-`mailbox-quota-run/LP64`: slow tier (since 2026-11-30), not run since the
-shares.
+only); each passed on the code of branch fix/hardening-dec26 with its
+aggregate bound (5ee007648) and the split harness (kept logs:
+opentoit-sandbox-artifacts/fix-hardening-dec26/logs/r5-*): fast,
+`mailbox-quota-step-append/ILP32`, `/ILP32-abi`, `/ILP32-esp32`,
+`mailbox-quota-step-notify/ILP32`, `/ILP32-abi`, `/ILP32-esp32`,
+`mailbox-quota-step-remove/LP64`, `/ILP32`, `/ILP32-abi`,
+`/ILP32-esp32`, `mailbox-quota-notice/LP64`, `/ILP32`, `/ILP32-abi`,
+`/ILP32-esp32`, `mailbox-quota-run/ILP32`, `/ILP32-abi`,
+`/ILP32-esp32`; slow, `mailbox-quota-step-append/LP64`,
+`mailbox-quota-step-notify/LP64`, `mailbox-quota-run/LP64`.
 The invariant of a receiver's mailbox, over the real `src/process.cc`:
 (a) `mailbox_count_`/`mailbox_bytes_` are the number and the summed sizes
 of the queued system messages, the receiver's share list `shares_` has
@@ -1277,13 +1277,25 @@ out-of-line data plus `SYSTEM_MESSAGE_OVERHEAD` (src/messaging.h; the
   inductive step covers longer sequences from any state that satisfies
   the invariant) the invariant holds, the counters checked against every
   queued message. A share created again after it was freed is not
-  covered by this job; it is checked by `mailbox-sender-budget-again`
-  (concrete operations, symbolic sizes and quotas: a group's message
-  after its share was freed is admitted against a new share, which is
-  freed in turn; `--memory-leak-check`). A job with three operations
-  (`mailbox-quota-run3/LP64` and `/ILP32`, slow tier) exists and has not
-  been checked to a verdict (LP64 stopped without one, ILP32 not run).
-* Inductive step (`mailbox-quota-step`): from any mailbox satisfying the
+  covered by this job; `mailbox-sender-budget-again` checks it (concrete
+  operations, symbolic sizes and quotas: a group's message after its
+  share was freed is admitted against a new share, which is freed in
+  turn; `--memory-leak-check`). That admission starts from the state the
+  job's earlier claim pins down after the drain (no shares, restricted
+  totals 0, empty FIFOs), so it repeats a first admission: no mutant was
+  found that its own claim alone catches
+  (`mailbox-sender-budget-again-kept-share` is caught by the drain's claim
+  first). A job with three operations, `mailbox-quota-run3` (slow tier,
+  no mutant of its own: `mutation-coverage.txt`), passed at
+  `mailbox-quota-run3/ILP32`; `mailbox-quota-run3/LP64` has no verdict.
+* Inductive step (`mailbox-quota-step-append`, `-notify`, `-remove`, one
+  job per public operation, `CXXV_STEP_OPERATION` 0, 1, 2: the operation
+  is the harness's only choice of it, made after every other input, and
+  only the branch that runs it and the computation of the mailbox after
+  read it, with the same partition (any other value runs as 2); so the
+  three jobs, with the same assertions and unwinding bound, check exactly
+  the paths of one job with a symbolic operation, which the harness still
+  builds without the macro): from any mailbox satisfying the
   invariant (a head message and any number of messages after it, summed),
   each public operation keeps it: `Process::_append_message(SystemMessage*,
   reply_to)` (with its refusal paths: quotas, the group's share, the
@@ -1317,7 +1329,12 @@ out-of-line data plus `SYSTEM_MESSAGE_OVERHEAD` (src/messaging.h; the
   the messages behind the head may also come from any number of further
   groups: they count in the restricted total, and their shares are left
   out of the list (the operations on gid 1 and 2 only walk past such
-  shares, and never remove them: they are not the head). (H4) none for
+  shares, and never remove them: they are not the head). Hence the
+  aggregate bound (b') is checked in the inductive step only: in the base
+  case the two groups' shares, each within the receiver's quota, total
+  at most twice it, so (b') holds there whatever the code's aggregate
+  check does (`mutation-coverage.txt` lists that property of
+  `mailbox_quota_run` without a mutant for this reason). (H4) none for
   the share's allocation: `mailbox-delivery` replaces the VM's nothrow
   allocation of a share by one that fails nondeterministically and checks
   that the message is then refused before anything changes
@@ -1335,10 +1352,18 @@ out-of-line data plus `SYSTEM_MESSAGE_OVERHEAD` (src/messaging.h; the
   quota (`mailbox-quota-aggregate-factor`), its bytes not bounded
   (`mailbox-delivery-aggregate-bytes`), not refunded
   (`mailbox-quota-run-aggregate-unrefunded`); a failed share allocation
-  that admits the message (`mailbox-delivery-share-oom-admitted`);
-  `mailbox-sender-budget`: a share shared between groups (`-shared`), not
-  charged (`-uncharged`), not refunded (`-unrefunded`), not freed
-  (`-leak`); each killed at both word sizes.
+  that admits the message (`mailbox-delivery-share-oom-admitted`), a share
+  allocated for every message, not only a group's first
+  (`mailbox-delivery-share-every-message`); a system message without a
+  reply grant queued without its admission
+  (`mailbox-quota-step-notify-unadmitted`, which only the operation
+  -notify reaches); `mailbox-sender-budget`: a share shared between groups
+  (`-shared`), not charged (`-uncharged`), not refunded (`-unrefunded`),
+  not freed (`-leak`), kept after its group's last message
+  (`mailbox-sender-budget-again-kept-share`); each killed at both word
+  sizes. Each step mutant runs in the job of the operation that reaches
+  its mutation (the admission's to -append, `mailbox-quota-refund` to
+  -remove).
 * Scope: per (sender group, receiver) pair, inside the receiver's own
   bound, and at a receiver with quotas all groups together within three
   quarters of it (docs/sandbox-policy.md, "Mailbox shares", which states
@@ -1729,8 +1754,9 @@ never saturates; (D) `O` and `N` are page multiples.
   simulated system heap; hypotheses H-KCFG, H-CAPS for H-CFG and H-SIM),
   with the mutants `heap-quota-past-limit`, `-external-past-limit` and
   `-run-pending` there; before, their device branches were "reviewed"
-  (the floor only refuses). So do the mailbox jobs (`mailbox-quota-step`,
-  `-notice`, `-run`; mutants `mailbox-quota-refund`, `-run-refund`,
+  (the floor only refuses). So do the mailbox jobs
+  (`mailbox-quota-step-append`, `-step-notify`, `-step-remove`, `-notice`,
+  `-run`; mutants `mailbox-quota-refund`, `-run-refund`,
   `-notice-allowance`) and the jobs of the scheduler, the mailbox removal,
   the monitors, the process epoch, `process-send-body` and
   `process-blob-allocation` (whose property now includes the device's
