@@ -9,7 +9,8 @@ A VM built without sandboxes (CMake TOIT_SANDBOX=OFF, as a firmware without
 - `toit.compile --untrusted` is a compile error: the SDK has no verifier to
   check or certify the program;
 - an image installed as untrusted is not committed (SANDBOX_NOT_SUPPORTED)
-  and leaves no image behind;
+  and leaves no image behind; one whose id is not its content id is
+  refused before that (INVALID_IMAGE_ID), also without leaving an image;
 - a trusted image installs and runs; started untrusted (with or without
   quotas) it is refused (SANDBOX_NOT_SUPPORTED); quotas alone (trusted)
   still work;
@@ -55,17 +56,30 @@ main args:
     expect-not (file.is-file untrusted-snapshot)
 
     // Compiled for an untrusted container without the check and the
-    // certificate (-Xcertificate=false), the image is refused before any
-    // verification.
+    // certificate (-Xcertificate=false), and built as an untrusted image
+    // (its id is its content id, which the system requires of an untrusted
+    // image), the image is refused before any verification.
     compiled = run-process [compiler, "--untrusted", "-Xcertificate=false", "-w", untrusted-snapshot, source]
     expect-equals 0 compiled.exit-code
-    untrusted-image := image toit untrusted-snapshot "$dir/untrusted.image" bits
+    untrusted-image := image toit untrusted-snapshot "$dir/untrusted.image" bits --untrusted
     result := run-process ["setarch", "-R", run, installer, "install-untrusted", untrusted-image] --environment=environment --timeout-ms=60_000
     print result.output
     expect-equals 0 result.exit-code
     expect (result.output.contains "untrusted image refused: this firmware has no sandbox support")
     expect (result.output.contains "commit failed: SANDBOX_NOT_SUPPORTED")
     expect (result.output.contains "images added: 0")
+    expect-not (result.output.contains MARKER)
+
+    // The same snapshot built as a trusted image keeps the id derived from
+    // the snapshot, which is not its content id: installed as untrusted,
+    // the system's image writer refuses it before the VM sees it.
+    wrong-id-image := image toit untrusted-snapshot "$dir/wrong-id.image" bits
+    result = run-process ["setarch", "-R", run, installer, "install-untrusted", wrong-id-image] --environment=environment --timeout-ms=60_000
+    print result.output
+    expect-equals 0 result.exit-code
+    expect (result.output.contains "commit failed: INVALID_IMAGE_ID")
+    expect (result.output.contains "images added: 0")
+    expect-not (result.output.contains "untrusted image refused")
     expect-not (result.output.contains MARKER)
 
     // A trusted image installs and runs; untrusted starts of it are refused.
@@ -93,8 +107,15 @@ main args:
     expect-equals 0 result.exit-code
     expect (result.output.contains MARKER)
 
-image toit/string snapshot/string out/string bits/int -> string:
-  result := run-process [toit, "tool", "snapshot-to-image", "--format=binary", "-m$bits", "-o", out, snapshot]
+/**
+Builds the image file $out from the $snapshot; with $untrusted an image to
+  install untrusted, whose id is its content id.
+*/
+image toit/string snapshot/string out/string bits/int --untrusted/bool=false -> string:
+  command := [toit, "tool", "snapshot-to-image"]
+  if untrusted: command.add "--untrusted"
+  command.add-all ["--format=binary", "-m$bits", "-o", out, snapshot]
+  result := run-process command
   if result.exit-code != 0: throw "snapshot-to-image failed: $result.output"
   return out
 
