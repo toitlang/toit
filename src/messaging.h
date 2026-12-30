@@ -37,6 +37,7 @@ enum message_err_t : int {
   MESSAGE_NO_SUCH_RECEIVER = 2,
   MESSAGE_PERMISSION_DENIED = 3,  // The sender's policy does not allow the receiver.
   MESSAGE_QUOTA_EXCEEDED = 4,     // A mailbox quota would be exceeded.
+  MESSAGE_INVALID_DATA = 5,       // An external handler's data: null with a non-zero length.
 };
 
 enum MessageType {
@@ -345,6 +346,11 @@ class MessageEncoder {
     return encode_any(object) && !is_too_large() && finish();
   }
   bool encode_bytes_external(void* data, word length, bool free_on_failure = true);
+  // The data of an external handler's message: a block as
+  // encode_bytes_external, or, for length 0, an inline empty byte array (no
+  // block: the data, which the C API allows to be null then, stays the
+  // caller's).
+  bool encode_external_data(void* data, word length, bool free_on_failure = true);
   // If 'is_exception' is true, encodes the string.
   // Otherwise the data and length.
   bool encode_rpc_reply_external(int id,

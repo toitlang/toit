@@ -16,7 +16,11 @@
 // every path. The buffer is freed exactly once or handed to the scheduler
 // inside the message; the data (a malloced block) goes to the receiver with
 // a sent message, is freed on a failure when free_on_failure, and is given
-// back to the caller on a failure otherwise. Every write lies in the buffer
+// back to the caller on a failure otherwise. Data of length 0 (null, or a
+// malloced block) goes into no message: an inline empty byte array is sent
+// and non-null data is freed where a block would be handed over or freed.
+// Null data of a non-zero length is refused (MESSAGE_INVALID_DATA) before
+// anything is encoded. Every write lies in the buffer
 // (the writers check their room), and the write pass fits the buffer the
 // size pass measured (exact byte counts: the two passes encode the same
 // values; finish succeeds, except for data the format can't hold: a
@@ -25,8 +29,9 @@
 // The message handed to the scheduler is one the decoder can take
 // (`msg_whole`, ../model/message_format.h): the encoding is of the format,
 // its block is the caller's data, a byte array of the length the table
-// states. That the data are `length` written bytes in a malloced block is
-// the caller's duty (the C API's: toit_msg_notify, toit_msg_request_reply).
+// states. That non-null data of a non-zero length are `length` written
+// bytes in a malloced block is the caller's duty (`ext_data`; the C API's:
+// toit_msg_notify, toit_msg_request_reply; include/toit/toit.h).
 //
 // Trusted (contracts): the scheduler's send_message (takes the message, or
 // gives it back on a failure without free_on_failure), the message's
@@ -112,6 +117,13 @@ typedef struct ExternalSystemMessageHandler ExternalSystemMessageHandler;
 predicate_ctor block(int l)(void *p;) = msg_block(p, l, false);
 // A malloced block or null, as free() takes it.
 predicate fblock(void *p;) = malloc_block(p, ?n) &*& chars_(p, n, _);
+// The data the C API passes with a length l (include/toit/toit.h): null
+// (for l == 0: malloc(0) on ESP-IDF; for a non-zero l the handler refuses
+// it), or for a non-zero l a block of l written bytes, for l == 0 a
+// malloced block of any size, which goes into no message (an inline empty
+// byte array does) and is freed where a block would be.
+predicate ext_data(int l, void *p;) = p == 0 ? emp : l == 0 ? fblock(p) : block(l)(p);
+
 // The table's entry for the data p.
 fixpoint eblock dblock(int l, void *p) { return eblock(p, l, false, true, 0); }
 fixpoint list<eblock> dblocks(int l, list<void *> ds) { return map((dblock)(l), ds); }
@@ -147,7 +159,7 @@ fixpoint bool data_ok(int length) { return length < MESSAGING_ENCODING_MAX_SIZE;
 fixpoint int reply_size(int id, bool is_exception, int elen, int length) {
   return 1 + card_len(is_exception ? 4 : 3) + 1 + card_len(id) +
          (is_exception ? (elen > MESSAGING_ENCODING_MAX_INLINED_SIZE ? 1 : 1 + 1 + card_len(elen) + elen + 1) :
-                         1 + (data_ok(length) ? 1 : 0));
+                         1 + (length == 0 ? 2 : data_ok(length) ? 1 : 0));
 }
 
 // The buffer an encoder is given: null (the size pass), or a malloced
@@ -633,19 +645,33 @@ bool MessageEncoder_encode_bytes_external(MessageEncoder *self, void *data, word
                         (m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
             result == data_ok(length); @*/
 
+// C++: src/messaging.cc toit::MessageEncoder::encode_external_data
+bool MessageEncoder_encode_external_data(MessageEncoder *self, void *data, word length, bool free_on_failure);
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& 0 <= length &*& length == l &*&
+             length(bs) + 2 <= 1000 &*& (length == 0 ? true : k < MESSAGING_ENCODING_MAX_EXTERNALS) &*&
+             (length != 0 && m != 0 && free_on_failure ? block(l)(data) : true); @*/
+/*@ ensures length == 0 ?
+              ext_encoder(self, false, m, msz, t, append(append(bs, cons(TAG_BYTE_ARRAY_INLINE, nil)), cons(0, nil)), k, ds, l, copies) &*&
+              result == true
+            :
+              ext_encoder(self, false, m, msz, t, (data_ok(length) ? append(bs, cons(TAG_BYTE_ARRAY, nil)) : bs), k + 1,
+                          (data_ok(length) ? append(ds, cons(data, nil)) : ds), l,
+                          (m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
+              result == data_ok(length); @*/
+
 // C++: src/messaging.cc toit::MessageEncoder::encode_rpc_reply_external
 bool MessageEncoder_encode_rpc_reply_external(MessageEncoder *self, int id, bool is_exception, char *exception, void *data, word length, bool free_on_failure);
 /*@ requires ext_encoder(self, false, ?m, ?msz, ?t, nil, 0, nil, ?l, ?copies) &*& 0 <= id &*& 0 <= length &*&
              exc_str(is_exception, exception, ?fe, ?ecs) &*& (is_exception || length == l) &*&
-             (!is_exception && m != 0 && free_on_failure ? block(l)(data) : true); @*/
+             (!is_exception && length != 0 && m != 0 && free_on_failure ? block(l)(data) : true); @*/
 /*@ ensures exc_str(is_exception, exception, fe, ecs) &*&
-            ext_encoder(self, false, m, msz, t, ?bs1, (is_exception ? 0 : 1),
-                        (!is_exception && data_ok(length) ? cons(data, nil) : nil), l,
-                        (!is_exception && m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
+            ext_encoder(self, false, m, msz, t, ?bs1, (is_exception || length == 0 ? 0 : 1),
+                        (!is_exception && length != 0 && data_ok(length) ? cons(data, nil) : nil), l,
+                        (!is_exception && length != 0 && m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
             length(bs1) == reply_size(id, is_exception, length(ecs), length) &*&
             result == (is_exception ? length(ecs) <= MESSAGING_ENCODING_MAX_INLINED_SIZE : data_ok(length)) &*&
             // The encoding refers to the data, as a byte array.
-            (result ? fmt_at(bs1, (is_exception ? nil : cons(false, nil)), m_tag) == true : true); @*/
+            (result ? fmt_at(bs1, (is_exception || length == 0 ? nil : cons(false, nil)), m_tag) == true : true); @*/
 
 // C++: src/messaging.cc toit::MessageEncoder::~MessageEncoder
 void MessageEncoder_dtor(MessageEncoder *self);
@@ -691,15 +717,15 @@ message_err_t ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(E
 
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::send_
 message_err_t ExternalSystemMessageHandler_send___int_int_voidp_word_bool(ExternalSystemMessageHandler *self, int pid, int type, void *data, word length, bool free_on_failure);
-//@ requires [?fh]handler(self, ?vm, ?p) &*& block(length)(data) &*& 0 <= length;
-//@ ensures [fh]handler(self, vm, p) &*& (result == MESSAGE_OK || free_on_failure ? true : block(length)(data));
+//@ requires [?fh]handler(self, ?vm, ?p) &*& 0 <= length &*& ext_data(length, data);
+//@ ensures [fh]handler(self, vm, p) &*& (result == MESSAGE_OK || free_on_failure ? true : ext_data(length, data));
 
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::reply_rpc
 message_err_t ExternalSystemMessageHandler_reply_rpc(ExternalSystemMessageHandler *self, int pid, int id, bool is_exception, char *exception, void *data, word length, bool free_on_failure);
 /*@ requires [?fh]handler(self, ?vm, ?p) &*& 0 <= id &*& 0 <= length &*& exc_str(is_exception, exception, ?fe, ?ecs) &*&
-             (is_exception ? true : block(length)(data)); @*/
+             (is_exception ? true : ext_data(length, data)); @*/
 /*@ ensures [fh]handler(self, vm, p) &*& exc_str(is_exception, exception, fe, ecs) &*&
-            (is_exception || result == MESSAGE_OK || free_on_failure ? true : block(length)(data)); @*/
+            (is_exception || result == MESSAGE_OK || free_on_failure ? true : ext_data(length, data)); @*/
 
 // C++: src/messaging.h toit::messaging_encoding_offset
 word messaging_encoding_offset(uword blocks)
@@ -1096,19 +1122,47 @@ bool MessageEncoder_encode_bytes_external(MessageEncoder *self, void *data, word
   return true;
 }
 
+// C++: src/messaging.cc toit::MessageEncoder::encode_external_data
+bool MessageEncoder_encode_external_data(MessageEncoder *self, void *data, word length, bool free_on_failure)
+/*@ requires ext_encoder(self, false, ?m, ?msz, ?t, ?bs, ?k, ?ds, ?l, ?copies) &*& 0 <= length &*& length == l &*&
+             length(bs) + 2 <= 1000 &*& (length == 0 ? true : k < MESSAGING_ENCODING_MAX_EXTERNALS) &*&
+             (length != 0 && m != 0 && free_on_failure ? block(l)(data) : true); @*/
+/*@ ensures length == 0 ?
+              ext_encoder(self, false, m, msz, t, append(append(bs, cons(TAG_BYTE_ARRAY_INLINE, nil)), cons(0, nil)), k, ds, l, copies) &*&
+              result == true
+            :
+              ext_encoder(self, false, m, msz, t, (data_ok(length) ? append(bs, cons(TAG_BYTE_ARRAY, nil)) : bs), k + 1,
+                          (data_ok(length) ? append(ds, cons(data, nil)) : ds), l,
+                          (m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
+              result == data_ok(length); @*/
+{
+  if (length != 0) {
+    return MessageEncoder_encode_bytes_external(self, data, length, free_on_failure);
+  }
+  //@ open ext_encoder(self, false, m, msz, t, bs, k, ds, l, copies);
+  if (MessageEncoder_encoding_tison(self)) {
+    /*@ close ext_encoder(self, false, m, msz, t, bs, k, ds, l, copies); @*/
+    return false;
+  }
+  //@ close ext_encoder(self, false, m, msz, t, bs, k, ds, l, copies);
+  MessageEncoder_write_uint8(self, (uint8)TAG_BYTE_ARRAY_INLINE);
+  MessageEncoder_write_uint8(self, 0);
+  return true;
+}
+
 // C++: src/messaging.cc toit::MessageEncoder::encode_rpc_reply_external
 bool MessageEncoder_encode_rpc_reply_external(MessageEncoder *self, int id, bool is_exception, char *exception, void *data, word length, bool free_on_failure)
 /*@ requires ext_encoder(self, false, ?m, ?msz, ?t, nil, 0, nil, ?l, ?copies) &*& 0 <= id &*& 0 <= length &*&
              exc_str(is_exception, exception, ?fe, ?ecs) &*& (is_exception || length == l) &*&
-             (!is_exception && m != 0 && free_on_failure ? block(l)(data) : true); @*/
+             (!is_exception && length != 0 && m != 0 && free_on_failure ? block(l)(data) : true); @*/
 /*@ ensures exc_str(is_exception, exception, fe, ecs) &*&
-            ext_encoder(self, false, m, msz, t, ?bs1, (is_exception ? 0 : 1),
-                        (!is_exception && data_ok(length) ? cons(data, nil) : nil), l,
-                        (!is_exception && m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
+            ext_encoder(self, false, m, msz, t, ?bs1, (is_exception || length == 0 ? 0 : 1),
+                        (!is_exception && length != 0 && data_ok(length) ? cons(data, nil) : nil), l,
+                        (!is_exception && length != 0 && m != 0 && free_on_failure ? append(copies, cons(data, nil)) : copies)) &*&
             length(bs1) == reply_size(id, is_exception, length(ecs), length) &*&
             result == (is_exception ? length(ecs) <= MESSAGING_ENCODING_MAX_INLINED_SIZE : data_ok(length)) &*&
             // The encoding refers to the data, as a byte array.
-            (result ? fmt_at(bs1, (is_exception ? nil : cons(false, nil)), m_tag) == true : true); @*/
+            (result ? fmt_at(bs1, (is_exception || length == 0 ? nil : cons(false, nil)), m_tag) == true : true); @*/
 {
   //@ open ext_encoder(self, false, m, msz, t, nil, 0, nil, l, copies);
   if (MessageEncoder_encoding_tison(self)) {
@@ -1154,8 +1208,10 @@ bool MessageEncoder_encode_rpc_reply_external(MessageEncoder *self, int id, bool
   } else {
     MessageEncoder_write_uint8(self, (uint8)TAG_FALSE);
     //@ fmt_tag(b3, nil, TAG_FALSE);
-    //@ if (data_ok(length)) fmt_block(append(b3, cons(TAG_FALSE, nil)), nil, TAG_BYTE_ARRAY);
-    return MessageEncoder_encode_bytes_external(self, data, length, free_on_failure);
+    //@ list<unsigned char> b8 = append(b3, cons(TAG_FALSE, nil));
+    //@ if (length != 0 && data_ok(length)) fmt_block(b8, nil, TAG_BYTE_ARRAY);
+    //@ if (length == 0) { fmt_tag(b8, nil, TAG_BYTE_ARRAY_INLINE); fmt_card(append(b8, cons(TAG_BYTE_ARRAY_INLINE, nil)), nil, true, cons(0, nil), 0); }
+    return MessageEncoder_encode_external_data(self, data, length, free_on_failure);
   }
 }
 
@@ -1306,33 +1362,45 @@ message_err_t ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(E
 
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::send_
 message_err_t ExternalSystemMessageHandler_send___int_int_voidp_word_bool(ExternalSystemMessageHandler *self, int pid, int type, void *data, word length, bool free_on_failure)
-//@ requires [?fh]handler(self, ?vm, ?p) &*& block(length)(data) &*& 0 <= length;
-//@ ensures [fh]handler(self, vm, p) &*& (result == MESSAGE_OK || free_on_failure ? true : block(length)(data));
+//@ requires [?fh]handler(self, ?vm, ?p) &*& 0 <= length &*& ext_data(length, data);
+//@ ensures [fh]handler(self, vm, p) &*& (result == MESSAGE_OK || free_on_failure ? true : ext_data(length, data));
 {
   MessageEncoder encoder;
+  if (data == 0 && length > 0) {
+    return MESSAGE_INVALID_DATA;
+  }
   word buffer_size = 0;
+  unsigned int externals = 0;
   //@ close buf_in(0, 0);
   //@ close dlen(length);
   {
     MessageEncoder encoder_1;
     MessageEncoder_ctor__Processp(&encoder_1, 0);
-    MessageEncoder_encode_bytes_external(&encoder_1, data, length, true);
+    MessageEncoder_encode_external_data(&encoder_1, data, length, true);
     buffer_size = MessageEncoder_buffer_size(&encoder_1);
+    externals = MessageEncoder_externals_count(&encoder_1);
     //@ live_end(&encoder_1);
     MessageEncoder_dtor(&encoder_1);
   }
   uint8 *buffer = unvoid_cast_uint8p(malloc((size_t)buffer_size));
   if (buffer == 0) {
-    if (free_on_failure) {
-      /*@ { open block(length)(data); msg_block_open(data); } @*/
+    if (free_on_failure && data != 0) {
+      /*@ { open ext_data(length, data); if (length != 0) { open block(length)(data); msg_block_open(data); } else open fblock(data); } @*/
       free(data);
     }
+    //@ if (free_on_failure && data == 0) open ext_data(length, data);
     return MESSAGE_OOM;
   }
   //@ close buf_in(buffer, buffer_size);
   //@ close dlen(length);
-  MessageEncoder_ctor__Processp_uint8p_word_unsignedint(&encoder, 0, buffer, buffer_size, 1);
-  if (!MessageEncoder_encode_bytes_external(&encoder, data, length, free_on_failure) || !MessageEncoder_finish(&encoder)) {
+  MessageEncoder_ctor__Processp_uint8p_word_unsignedint(&encoder, 0, buffer, buffer_size, externals);
+  //@ if (length != 0 && free_on_failure) open ext_data(length, data);
+  if (!MessageEncoder_encode_external_data(&encoder, data, length, free_on_failure) || !MessageEncoder_finish(&encoder)) {
+    if (length == 0 && free_on_failure && data != 0) {
+      /*@ { open ext_data(length, data); open fblock(data); } @*/
+      free(data);
+    }
+    //@ if (length == 0 && free_on_failure && data == 0) open ext_data(length, data);
     //@ live_end(&encoder);
     {
       message_err_t result0 = MESSAGE_OOM;
@@ -1341,11 +1409,25 @@ message_err_t ExternalSystemMessageHandler_send___int_int_voidp_word_bool(Extern
     }
   }
   //@ close foreach(nil, block(length));
-  //@ if (!free_on_failure) close foreach(cons(data, nil), block(length));
-  //@ fmt_block(nil, nil, TAG_BYTE_ARRAY);
+  //@ if (length != 0 && !free_on_failure) { open ext_data(length, data); close foreach(cons(data, nil), block(length)); }
+  //@ if (length != 0) fmt_block(nil, nil, TAG_BYTE_ARRAY);
+  //@ if (length == 0) { fmt_tag(nil, nil, TAG_BYTE_ARRAY_INLINE); fmt_card(cons(TAG_BYTE_ARRAY_INLINE, nil), nil, true, cons(0, nil), 0); }
+  message_err_t result = ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(self, pid, type, &encoder, free_on_failure);
+  if (length == 0 && data != 0 && ((int)result == (int)MESSAGE_OK || free_on_failure)) {
+    /*@ { open ext_data(length, data); open fblock(data); } @*/
+    free(data);
+  }
+  /*@
   {
-    message_err_t result1 = ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(self, pid, type, &encoder, free_on_failure);
-    //@ if (!free_on_failure && result1 != MESSAGE_OK) { open foreach(cons(data, nil), block(length)); open foreach(nil, block(length)); }
+  if (length == 0 && data == 0 && (result == MESSAGE_OK || free_on_failure)) open ext_data(length, data);
+  if (result != MESSAGE_OK && !free_on_failure) {
+    if (length != 0) { open foreach(cons(data, nil), block(length)); open foreach(nil, block(length)); close ext_data(length, data); }
+    else open foreach(nil, block(length));
+  }
+  }
+  @*/
+  {
+    message_err_t result1 = result;
     MessageEncoder_dtor(&encoder);
     return result1;
   }
@@ -1354,11 +1436,14 @@ message_err_t ExternalSystemMessageHandler_send___int_int_voidp_word_bool(Extern
 // C++: src/messaging.cc toit::ExternalSystemMessageHandler::reply_rpc
 message_err_t ExternalSystemMessageHandler_reply_rpc(ExternalSystemMessageHandler *self, int pid, int id, bool is_exception, char *exception, void *data, word length, bool free_on_failure)
 /*@ requires [?fh]handler(self, ?vm, ?p) &*& 0 <= id &*& 0 <= length &*& exc_str(is_exception, exception, ?fe, ?ecs) &*&
-             (is_exception ? true : block(length)(data)); @*/
+             (is_exception ? true : ext_data(length, data)); @*/
 /*@ ensures [fh]handler(self, vm, p) &*& exc_str(is_exception, exception, fe, ecs) &*&
-            (is_exception || result == MESSAGE_OK || free_on_failure ? true : block(length)(data)); @*/
+            (is_exception || result == MESSAGE_OK || free_on_failure ? true : ext_data(length, data)); @*/
 {
   MessageEncoder encoder;
+  if (!is_exception && data == 0 && length > 0) {
+    return MESSAGE_INVALID_DATA;
+  }
   word buffer_size = 0;
   unsigned int externals = 0;
   //@ close buf_in(0, 0);
@@ -1374,16 +1459,23 @@ message_err_t ExternalSystemMessageHandler_reply_rpc(ExternalSystemMessageHandle
   }
   uint8 *buffer = unvoid_cast_uint8p(malloc((size_t)buffer_size));
   if (buffer == 0) {
-    if (free_on_failure && !is_exception) {
-      /*@ { open block(length)(data); msg_block_open(data); } @*/
+    if (free_on_failure && !is_exception && data != 0) {
+      /*@ { open ext_data(length, data); if (length != 0) { open block(length)(data); msg_block_open(data); } else open fblock(data); } @*/
       free(data);
     }
+    //@ if (free_on_failure && !is_exception && data == 0) open ext_data(length, data);
     return MESSAGE_OOM;
   }
   //@ close buf_in(buffer, buffer_size);
   //@ close dlen(length);
   MessageEncoder_ctor__Processp_uint8p_word_unsignedint(&encoder, 0, buffer, buffer_size, externals);
+  //@ if (!is_exception && length != 0 && free_on_failure) open ext_data(length, data);
   if (!MessageEncoder_encode_rpc_reply_external(&encoder, id, is_exception, exception, data, length, free_on_failure) || !MessageEncoder_finish(&encoder)) {
+    if (!is_exception && length == 0 && free_on_failure && data != 0) {
+      /*@ { open ext_data(length, data); open fblock(data); } @*/
+      free(data);
+    }
+    //@ if (!is_exception && length == 0 && free_on_failure && data == 0) open ext_data(length, data);
     //@ live_end(&encoder);
     {
       message_err_t result0 = MESSAGE_OOM;
@@ -1393,10 +1485,23 @@ message_err_t ExternalSystemMessageHandler_reply_rpc(ExternalSystemMessageHandle
   }
   int type = (int)SYSTEM_RPC_REPLY;
   //@ close foreach(nil, block(length));
-  //@ if (!is_exception && !free_on_failure) close foreach(cons(data, nil), block(length));
+  //@ if (!is_exception && length != 0 && !free_on_failure) { open ext_data(length, data); close foreach(cons(data, nil), block(length)); }
+  message_err_t result = ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(self, pid, type, &encoder, free_on_failure);
+  if (!is_exception && length == 0 && data != 0 && ((int)result == (int)MESSAGE_OK || free_on_failure)) {
+    /*@ { open ext_data(length, data); open fblock(data); } @*/
+    free(data);
+  }
+  /*@
   {
-    message_err_t result1 = ExternalSystemMessageHandler_send___int_int_MessageEncoderp_bool(self, pid, type, &encoder, free_on_failure);
-    //@ if (!free_on_failure && result1 != MESSAGE_OK) { if (!is_exception) open foreach(cons(data, nil), block(length)); open foreach(nil, block(length)); }
+  if (!is_exception && length == 0 && data == 0 && (result == MESSAGE_OK || free_on_failure)) open ext_data(length, data);
+  if (result != MESSAGE_OK && !free_on_failure) {
+    if (!is_exception && length != 0) { open foreach(cons(data, nil), block(length)); open foreach(nil, block(length)); close ext_data(length, data); }
+    else open foreach(nil, block(length));
+  }
+  }
+  @*/
+  {
+    message_err_t result1 = result;
     MessageEncoder_dtor(&encoder);
     return result1;
   }
