@@ -370,11 +370,15 @@ qm_step mailbox-quota-aggregate-factor process.cc \
   "the restricted senders together stay within RECEIVER_FACTOR - 1 times the receiver's quotas" \
   "room = room && mailbox_has_room(restricted_count_, 1, quotas.max_mailbox_messages, factor - 1) &&" \
   "room = room && mailbox_has_room(restricted_count_, 1, quotas.max_mailbox_messages, factor) &&"
-# The restricted senders' bytes not bounded together.
+# The restricted senders' bytes not bounded together. The mutation also
+# lets restricted_bytes_ overflow, which at LP64 can come first in program
+# order (with the real SystemMessage constructor, on integrate/hardening-r2):
+# judged per claim (--multi-property), as mailbox-delivery-count-quota.
 qm_delivery mailbox-delivery-aggregate-bytes process.cc \
   "admit exactly when mailbox and requested reply grant permit, retaining ownership on rejection" \
   "        mailbox_has_room(restricted_bytes_, size, quotas.max_mailbox_bytes, factor - 1);" \
-  "        true;"
+  "        true;" \
+  --multi-property
 # The restricted total not refunded when a restricted message is removed.
 qm_run mailbox-quota-run-aggregate-unrefunded process.cc \
   "the counters are the charges of the queued messages" \
