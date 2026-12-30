@@ -19,6 +19,28 @@
 #include <external_blocks.h>
 
 /*@
+// The definition of lends_block (abstract in external_blocks.h) and the
+// proof of block_given_back against it: here only, so no other proof can
+// open the predicate and take the block without the finalizer bit clear.
+predicate lends_block(void *o, void *p, int l, bool str;) =
+  p != 0 &*& malloc_block(p, ?n) &*& 0 <= l &*& block_bytes(l, str) <= n &*& by_address(p) == true &*&
+  chars_((char *)p + block_bytes(l, str), n - block_bytes(l, str), _);
+
+lemma void block_given_back(void *o, void *p, int l, bool str)
+  requires lends_block(o, p, l, str) &*& [?f]header(o, ?hw) &*& (smi_val(hw) & 16) == 0 &*&
+           uchars(p, l, _) &*& (str ? u_character((uint8 *)p + l, _) : true);
+  ensures [f]header(o, hw) &*& msg_block(p, l, str);
+{
+  open lends_block(o, p, l, str);
+  if (str) {
+    u_character_limits((uint8 *)p + l);
+    close uchars((uint8 *)p + l + 1, 0, nil);
+    close uchars((uint8 *)p + l, 1, _);
+    uchars_join(p);
+  }
+  close msg_block(p, l, str);
+}
+
 predicate lent_string(void *o, uint8 *p, list<void *> objs, fixpoint(void *, oinfo) H) =
   heap(objs, H) &*& mem(o, objs) == true &*& ro_obj(o) == false &*& has_tag(H, o, STRING_TAG) == true &*&
   is_external(H, o) == true &*& blob_base(H, o) == p &*& lends_block(o, p, blob_len(H, o), true);

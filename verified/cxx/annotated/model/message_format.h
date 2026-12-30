@@ -118,8 +118,10 @@ lemma void mtaken_prefix(list<unsigned char> bs, int c, int i);
 // The bytes a block of content length l must have, all of them written.
 fixpoint int block_bytes(int l, bool str) { return str ? l + 1 : l; }
 
+// A block of a message: a malloced block (never at the null pointer: malloc's
+// non-null branch, ../model/c_malloc.h) of at least those bytes, written.
 predicate msg_block(void *p, int l, bool str;) =
-  malloc_block(p, ?n) &*& 0 <= l &*& block_bytes(l, str) <= n &*& by_address(p) == true &*&
+  p != 0 &*& malloc_block(p, ?n) &*& 0 <= l &*& block_bytes(l, str) <= n &*& by_address(p) == true &*&
   uchars(p, block_bytes(l, str), _) &*& chars_((char *)p + block_bytes(l, str), n - block_bytes(l, str), _);
 
 // The blocks ps, with their lengths and kinds.

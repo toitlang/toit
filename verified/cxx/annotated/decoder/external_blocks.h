@@ -20,30 +20,23 @@
 // the content (the content's bytes, and a string's terminator, are the
 // object's, in the heap: its VM finalizer joins the two and frees the block;
 // the GC's side, trusted), unless the object's finalizer bit is clear.
-predicate lends_block(void *o, void *p, int l, bool str;) =
-  malloc_block(p, ?n) &*& 0 <= l &*& block_bytes(l, str) <= n &*& by_address(p) == true &*&
-  chars_((char *)p + block_bytes(l, str), n - block_bytes(l, str), _);
+// Abstract here: a proof that includes this header cannot open it, so the
+// block comes back only through block_given_back, which needs the bit clear.
+// Its definition and the proof of block_given_back against it are in
+// given_back.c, the one file that defines it (run.sh: block-given-back).
+predicate lends_block(void *o, void *p, int l, bool str;);
 predicate finalized(void *o, void *p) = lends_block(o, p, _, _);
 
 // The block of an object whose finalizer bit is clear, with the content's
 // bytes (the object's: the caller must have taken it out of the heap), is a
 // malloced block of a message again. The bit is what the GC's side goes by:
 // neither the VM finalizer nor the dying heap frees the memory of an object
-// whose bit is clear (src/heap_roots.cc VmFinalizerNode; trusted).
-lemma void block_given_back(void *o, void *p, int l, bool str)
+// whose bit is clear (src/heap_roots.cc VmFinalizerNode; trusted). Proved in
+// given_back.c.
+lemma void block_given_back(void *o, void *p, int l, bool str);
   requires lends_block(o, p, l, str) &*& [?f]header(o, ?hw) &*& (smi_val(hw) & 16) == 0 &*&
            uchars(p, l, _) &*& (str ? u_character((uint8 *)p + l, _) : true);
   ensures [f]header(o, hw) &*& msg_block(p, l, str);
-{
-  open lends_block(o, p, l, str);
-  if (str) {
-    u_character_limits((uint8 *)p + l);
-    close uchars((uint8 *)p + l + 1, 0, nil);
-    close uchars((uint8 *)p + l, 1, _);
-    uchars_join(p);
-  }
-  close msg_block(p, l, str);
-}
 
 @*/
 
@@ -73,6 +66,6 @@ ByteArray *ObjectHeap_allocate_external_byte_array(ObjectHeap *self, word length
 /*@ ensures [f]process(p, prog, ids) &*& allocated(objs, H, p, result, ?objs2, ?H2) &*&
             (result == 0 ? msg_block(memory, length, false) :
                has_tag(H2, result, BYTE_ARRAY_TAG) == true &*& blob_len(H2, result) == length &*&
-               is_external(H2, result) == true &*& blob_base(H2, result) == memory &*& (memory == 0 ? length == 0 : blob_ok(H2, result, STRINGS_OR_BYTE_ARRAYS) == true) &*& lends_block(result, memory, length, false)); @*/
+               is_external(H2, result) == true &*& blob_base(H2, result) == memory &*& blob_ok(H2, result, STRINGS_OR_BYTE_ARRAYS) == true &*& lends_block(result, memory, length, false)); @*/
 
 #endif

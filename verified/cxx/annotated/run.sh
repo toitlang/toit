@@ -3550,6 +3550,12 @@ block_test block-given-back-in-heap    fail "No matching heap chunks: uchars" de
 block_test block-given-back-twice      fail "No matching heap chunks: u_character" decoder/given_back.c -D TWICE
 block_test block-given-back-active     fail "Cannot prove bitand" decoder/given_back.c -D ACTIVE
 block_test block-given-back-live       fail "Cannot prove false" decoder/given_back.c -D VACUOUS
+# lends_block is abstract outside given_back.c: a lent block cannot be taken
+# back by opening it, nor by VeriFast's automatic opening of a precise
+# predicate (decoder/negative_open_lent.c; both verified while the
+# definition was in external_blocks.h).
+block_test lent-block-opened           fail "No such predicate instance" decoder/negative_open_lent.c
+block_test lent-block-auto-opened      fail "No matching heap chunks: malloc_block" decoder/negative_open_lent.c -D AUTO
 
 # 4. Reverted bugs. f708ad5d (message encoder bounds):
 # - encode_array with only the release-dropped ASSERT(from <= to): the

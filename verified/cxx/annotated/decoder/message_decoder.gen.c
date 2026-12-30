@@ -196,13 +196,15 @@ predicate ipc_own(MessageDecoder *d, real fb, Process *proc, list<void *> old, l
 
 // What a heap says of an object lent a block (an entry of `cur`): it is one
 // of its objects, outside the program image, an external string or byte
-// array over exactly the block. The decoder never writes such an object, so
+// array over exactly the block (never at the null pointer: msg_block holds
+// p != 0, so a byte array's blob is valid as a string's is). The decoder
+// never writes such an object, so
 // this stays true while the heap grows (lents_same, lents_grow).
 fixpoint bool lent_in(list<void *> objs, fixpoint(void *, oinfo) H, lent_obj e) {
   switch (e) {
     case lent_obj(o, p, l, str): return mem(o, objs) && !ro_obj(o) &&
       has_tag(H, o, str ? STRING_TAG : BYTE_ARRAY_TAG) && is_external(H, o) &&
-      blob_base(H, o) == p && blob_len(H, o) == l && (p == 0 && !str ? l == 0 : blob_ok(H, o, STRINGS_OR_BYTE_ARRAYS));
+      blob_base(H, o) == p && blob_len(H, o) == l && blob_ok(H, o, STRINGS_OR_BYTE_ARRAYS);
   }
 }
 
