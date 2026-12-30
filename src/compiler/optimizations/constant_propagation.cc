@@ -16,6 +16,7 @@
 #include "../zone.h"
 
 #include "constant_propagation.h"
+#include "typecheck.h"
 
 #include <math.h>
 
@@ -75,10 +76,26 @@ static Literal* inlined_value_for(Expression* expression) {
   return expression->as_Return()->value()->as_Literal();
 }
 
+// Whether an operation on an integer and a float can be folded by converting
+// the integer to a float first.
+//
+// The VM compares integers and floats exactly. The conversion may round
+// integers that need more than 53 bits, so we leave these comparisons to the VM.
+static bool can_fold_int_float(int64 value, Symbol selector) {
+  const int64 LIMIT = 1LL << 53;
+  if (-LIMIT <= value && value <= LIMIT) return true;
+  return selector != Token::symbol(Token::EQ) &&
+      selector != Token::symbol(Token::LT) &&
+      selector != Token::symbol(Token::GT) &&
+      selector != Token::symbol(Token::LTE) &&
+      selector != Token::symbol(Token::GTE);
+}
+
 class FoldingInliningVisitor : public ReplacingVisitor {
  public:
-  FoldingInliningVisitor(const UnorderedSet<Global*>& mutated_globals)
-      : mutated_globals_(mutated_globals) {}
+  FoldingInliningVisitor(const UnorderedSet<Global*>& mutated_globals, List<Type> literal_types)
+      : mutated_globals_(mutated_globals)
+      , literal_types_(literal_types) {}
 
   Expression* visit_ReferenceGlobal(ReferenceGlobal* node) {
     node = ReplacingVisitor::visit_ReferenceGlobal(node)->as_ReferenceGlobal();
@@ -104,14 +121,18 @@ class FoldingInliningVisitor : public ReplacingVisitor {
             result = fold_int_int(left, right, node->selector(), node->range());
           } else if (arg->is_LiteralFloat()) {
             double right = arg->as_LiteralFloat()->value();
-            result = fold_float_float(left, right, node->selector(), node->range());
+            if (can_fold_int_float(left, node->selector())) {
+              result = fold_float_float(left, right, node->selector(), node->range());
+            }
           }
         } else {
           ASSERT(node->receiver()->is_LiteralFloat());
           double left = node->receiver()->as_LiteralFloat()->value();
           if (arg->is_LiteralInteger()) {
             int64 right = arg->as_LiteralInteger()->value();
-            result = fold_float_float(left, right, node->selector(), node->range());
+            if (can_fold_int_float(right, node->selector())) {
+              result = fold_float_float(left, right, node->selector(), node->range());
+            }
           } else if (arg->is_LiteralFloat()) {
             double right = arg->as_LiteralFloat()->value();
             result = fold_float_float(left, right, node->selector(), node->range());
@@ -121,6 +142,13 @@ class FoldingInliningVisitor : public ReplacingVisitor {
     }
     if (result != null) return result;
     return node;
+  }
+
+  /// Drops the checks of literals, so that typed globals can still be inlined.
+  Expression* visit_Typecheck(Typecheck* node) {
+    node = ReplacingVisitor::visit_Typecheck(node)->as_Typecheck();
+    if (!node->is_as_check() || !node->expression()->is_Literal()) return node;
+    return optimize_typecheck(node, null, null, literal_types_);
   }
 
   Expression* visit_Not(Not* node) {
@@ -150,6 +178,7 @@ class FoldingInliningVisitor : public ReplacingVisitor {
 
  private:
   UnorderedSet<Global*> mutated_globals_;
+  List<Type> literal_types_;
 
   Expression* fold_int_int(int64 left, int64 right, Symbol selector, Source::Range range);
   Expression* fold_float_float(double left, double right, Symbol selector, Source::Range range);
@@ -268,17 +297,12 @@ void propagate_constants(Program* program) {
   UnorderedMap<Global*, Set<Global*>> all_dependencies;
 
   for (auto global : program->globals()) {
-    if (mutated_globals.contains(global)) {
-      // We won't inline the value of this global. Just search for other mutations.
-      MutationVisitor visitor;
-      visitor.visit(global);
-      mutated_globals.insert_all(visitor.mutated_globals());
-    } else {
-      DependencyVisitor visitor;
-      visitor.visit(global);
-      mutated_globals.insert_all(visitor.mutated_globals());
-      all_dependencies[global] = visitor.global_dependencies();
-    }
+    // Mutated globals aren't inlined, but the constants in their initializers
+    // are, so we need their dependencies, too.
+    DependencyVisitor visitor;
+    visitor.visit(global);
+    mutated_globals.insert_all(visitor.mutated_globals());
+    all_dependencies[global] = visitor.global_dependencies();
   }
 
   // Propagate globals first.
@@ -291,7 +315,7 @@ void propagate_constants(Program* program) {
   }
   auto sorted = builder.build();
 
-  FoldingInliningVisitor folding_visitor(mutated_globals);
+  FoldingInliningVisitor folding_visitor(mutated_globals, program->literal_types());
   for (auto global : sorted) {
     folding_visitor.visit(global);
   }
@@ -305,15 +329,11 @@ void propagate_constants(Program* program) {
     }
   }
 
-  // Remove all globals that were inlineable.
-  ListBuilder<Global*> remaining_globals;
-  for (auto global : sorted) {
-    if (mutated_globals.contains(global) ||
-        !is_inlineable(global->body())) {
-      remaining_globals.add(global);
-    }
-  }
-  program->replace_globals(remaining_globals.build());
+  // The tree-shaker removes the globals that aren't used anymore. We can't remove
+  // the inlineable ones here, as there can still be references to them: if the
+  // dependencies are cyclic, then a global can be visited before the value of
+  // one of its dependencies is known.
+  program->replace_globals(sorted);
 }
 
 } // namespace toit::compiler

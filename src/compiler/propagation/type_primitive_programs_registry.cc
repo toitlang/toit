@@ -27,6 +27,12 @@ TYPE_PRIMITIVE_ARRAY(bundled_images)
 TYPE_PRIMITIVE_BYTE_ARRAY(assets)
 TYPE_PRIMITIVE_BYTE_ARRAY(config)
 
+TYPE_PRIMITIVE(sdk_version) {
+  result.add_string(program);
+  result.add_null(program);
+  failure.add_string(program);
+}
+
 TYPE_PRIMITIVE(spawn) {
   result.add_smi(program);
   failure.add_string(program);

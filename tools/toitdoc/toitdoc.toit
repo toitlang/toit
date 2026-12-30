@@ -96,6 +96,9 @@ build-command --sdk-path-from-args/Lambda --toit-from-args/Lambda -> cli.Command
           $shared-help
           """
       --options=[
+        cli.Option "host"
+            --help="Host or IP address to bind to."
+            --default="127.0.0.1",
         cli.OptionInt "port"
             --short-name="p"
             --help="Port to serve on."
@@ -126,19 +129,41 @@ build-command --sdk-path-from-args/Lambda --toit-from-args/Lambda -> cli.Command
 
   return cmd
 
+/**
+Collects all Toit files below the given $root.
+
+Follows symbolic links, but not to a directory that contains the link.
+*/
 collect-files root/string -> List:
+  // Each entry consists of a path and the identities (device, inode) of the
+  // directories it is in. Using stat device/inode works for symlinks and
+  // junctions across Linux, macOS, and Windows.
   pending := Deque
-  pending.add root
+  pending.add [root, []]
 
   result := []
   while not pending.is-empty:
-    source := pending.remove-first
-    if file.is-directory source:
+    entry := pending.remove-first
+    source/string := entry[0]
+    parents/List := entry[1]
+    stat := null
+    // Self-referential symlink loops throw ELOOP; skip unreadable/cyclic links.
+    if (catch: stat = file.stat source) or not stat: continue
+    type := stat[file.ST-TYPE]
+    if type == file.DIRECTORY:
+      dev := stat[file.ST-DEV]
+      ino := stat[file.ST-INO]
+      already-visited := parents.any: | p/List | p[0] == dev and p[1] == ino
+      if already-visited: continue
+      parents = parents + [[dev, ino]]
       stream := directory.DirectoryStream source
-      while file-name := stream.next:
-        if file-name != ".packages":
-          pending.add "$source/$file-name"
-    else if file.is-file source and source.ends-with ".toit":
+      try:
+        while file-name := stream.next:
+          if file-name != ".packages":
+            pending.add ["$source/$file-name", parents]
+      finally:
+        stream.close
+    else if type == file.REGULAR-FILE and source.ends-with ".toit":
       result.add (fs.to-absolute source)
   return result
 
@@ -161,7 +186,7 @@ Warn the user if the given uris are in multiple projects.
 warn-if-not-one-project documents/lsp.Documents --ui/Ui -> none:
   project-uris := documents.all-project-uris
   if project-uris.is-empty:
-    throw "No project found."
+    ui.abort "No project found."
 
   if project-uris.size > 1:
     paths := project-uris.map: | it | lsp.to-path it
@@ -224,6 +249,8 @@ toitdoc invocation/cli.Invocation --toit/string --sdk-path/string? -> ByteArray:
     source = "$sdk-path/lib/toit/lib"
   else if not source:
     source = directory.cwd
+  else if not file.is-file source and not file.is-directory source:
+    ui.abort "Source not found: '$source'."
 
   root-path/string := ?
   if file.is-directory source:
@@ -275,6 +302,7 @@ toitdoc invocation/cli.Invocation --toit/string --sdk-path/string? -> ByteArray:
   if not sdk-uri.ends-with "/": sdk-uri = "$sdk-uri/"
 
   paths := collect-files source
+  if paths.is-empty: ui.abort "No Toit files found in '$source'."
   uris := paths.map: lsp.to-uri (fs.to-absolute it)
 
   documents := lsp.compute-summaries --uris=uris --toit=toit --sdk-path=sdk-path
@@ -305,18 +333,14 @@ toitdoc invocation/cli.Invocation --toit/string --sdk-path/string? -> ByteArray:
 toitdoc-build invocation/cli.Invocation --toit/string --sdk-path/string?:
   output/cli.OutFile := invocation["output"]
   encoded := toitdoc invocation --toit=toit --sdk-path=sdk-path
-  output.do: | writer/io.Writer | writer.write encoded
+  exception := catch:
+    output.do: | writer/io.Writer | writer.write encoded
+  if exception: invocation.cli.ui.abort "Failed to write the documentation: $exception."
 
 toitdoc-serve invocation/cli.Invocation --toit/string --sdk-path/string?:
+  host := invocation["host"]
   port := invocation["port"]
   open-browser := invocation["open-browser"]
 
-  tmp-dir := directory.mkdtemp "/tmp/toitdoc-"
-  try:
-    output := "$tmp-dir/toitdoc.json"
-
-    encoded := toitdoc invocation --toit=toit --sdk-path=sdk-path
-    file.write-contents --path=output encoded
-    serve output --port=port --open-browser=open-browser --cli=invocation.cli
-  finally:
-    directory.rmdir --recursive tmp-dir
+  encoded := toitdoc invocation --toit=toit --sdk-path=sdk-path
+  serve encoded --host=host --port=port --open-browser=open-browser --cli=invocation.cli

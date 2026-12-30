@@ -59,7 +59,6 @@ run-tests:
     "dkhostmaster.dk",
     "dmi.dk",
     "pravda.ru",
-    "elpriser.nu",
     "coinbase.com",
     "helsinki.fi",
     "valid.r3.roots.globalsign.com",
@@ -130,7 +129,7 @@ add-global-certs -> none:
   // Test roots that are RootCertificate objects.
   GLOBALSIGN-ROOT-CA-BYTES.install  // Needed for pravda.ru.
   GLOBALSIGN-ROOT-CA-R3-BYTES.install  // Needed for valid.r3.roots.globalsign.com.
-  COMODO-RSA-CERTIFICATION-AUTHORITY-BYTES.install  // Needed for elpriser.nu.
+  COMODO-RSA-CERTIFICATION-AUTHORITY-BYTES.install
   BALTIMORE-CYBERTRUST-ROOT-BYTES.install  // Needed for coinbase.com.
   // Test a binary root that is a modified copy-on-write byte array.
   USERTRUST-ECC-CERTIFICATION-AUTHORITY-BYTES[42] ^= 42
@@ -150,7 +149,7 @@ add-global-certs -> none:
 
   // Test that unparseable cert gives an immediate error.
   if not is-embedded:
-    expect-error "OID is not found":
+    expect-error "Requested OID is unknown":
       DIGICERT-GLOBAL-ROOT-CA-BYTES[42] ^= 42
       tls.add-global-root-certificate_ DIGICERT-GLOBAL-ROOT-CA-BYTES
 

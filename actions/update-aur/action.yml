@@ -1,0 +1,87 @@
+# Zero-Clause BSD License
+
+# Copyright (C) 2026 Toit contributors.
+
+# Permission to use, copy, modify, and/or distribute this software for any
+# purpose with or without fee is hereby granted.
+
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+# REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+# FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+# INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+# LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+# OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+# PERFORMANCE OF THIS SOFTWARE.
+
+name: Update an AUR package
+description: Set an AUR package to a released version. Does nothing if it already has that version.
+
+inputs:
+  package:
+    description: The name of the AUR package.
+    required: true
+  version:
+    description: The version of the release, with a leading 'v'. Its artifacts must be uploaded.
+    required: true
+  ssh-key:
+    description: The SSH key for the AUR.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Ssh
+      shell: bash
+      env:
+        AUR_SSH_KEY: ${{ inputs.ssh-key }}
+      run: |
+        echo "$AUR_SSH_KEY" > ${{ github.workspace }}/aur_ssh_key
+        chmod 600 ${{ github.workspace }}/aur_ssh_key
+
+        mkdir -p $HOME/.ssh
+        echo "Host aur.archlinux.org" >> $HOME/.ssh/config
+        echo "  IdentityFile ${{ github.workspace }}/aur_ssh_key" >> $HOME/.ssh/config
+        echo "  User aur" >> $HOME/.ssh/config
+
+        ssh-keyscan -H aur.archlinux.org > $HOME/.ssh/known_hosts
+
+    - name: Fetch AUR package
+      shell: bash
+      run: |
+        git clone ssh://aur@aur.archlinux.org/${{ inputs.package }}.git
+
+    - name: Configure git
+      shell: bash
+      run: |
+        cd ${{ inputs.package }}
+        git config user.email "leon@toit.io"
+        git config user.name "Leon Gungadin Mogensen"
+
+    - name: Update AUR package
+      shell: bash
+      run: |
+        cd ${{ inputs.package }}
+        sed -i "s/_pkgver=.*/_pkgver=\"${{ inputs.version }}\"/g" PKGBUILD
+        sed -i "s/pkgrel=.*/pkgrel=1/g" PKGBUILD
+
+    - name: Update pkgsums and .SRCINFO
+      uses: toitlang/archlinux-package-action@main
+      with:
+        path: ${{ inputs.package }}
+        flags: ''
+        namcap: false
+        updpkgsums: true
+        srcinfo: true
+
+    - name: Upload
+      shell: bash
+      run: |
+        cd ${{ inputs.package }}
+        cat PKGBUILD
+        cat .SRCINFO
+        if git diff --quiet; then
+          echo "The package already has version ${{ inputs.version }}"
+          exit 0
+        fi
+        git commit -am "Update to version ${{ inputs.version }}"
+        git push origin master

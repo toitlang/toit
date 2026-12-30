@@ -16,10 +16,8 @@
 #pragma once
 
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
-#include <mbedtls/ctr_drbg.h>
+#include <psa/crypto.h>
 #include <mbedtls/debug.h>
-#include <mbedtls/entropy.h>
-#include <mbedtls/gcm.h>
 #include <mbedtls/ssl_cookie.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crl.h>
@@ -57,10 +55,14 @@ class BaseMbedTlsSocket : public TlsSocket {
 
   mbedtls_ssl_context ssl;
 
+  // An MbedTLS error code if the configuration could not be initialized.
+  // Such a socket can only be deleted.
+  int conf_status() const { return conf_status_; }
+
   virtual bool init() = 0;
   void apply_certs(Process* process);
   void disable_certificate_validation();
-  int add_certificate(X509Certificate* cert, const uint8_t* private_key, size_t private_key_length, const uint8_t* password, int password_length);
+  int add_certificate(X509Certificate* cert, const uint8_t* private_key, size_t private_key_length, const uint8_t* password, size_t password_length);
   int add_root_certificate(X509Certificate* cert);
   void register_root_callback();
   void uninit_certs();
@@ -80,8 +82,14 @@ class BaseMbedTlsSocket : public TlsSocket {
   mbedtls_ssl_config conf_;
 
  private:
+  struct OwnedCert {
+    mbedtls_x509_crt cert;
+    mbedtls_pk_context key;
+    OwnedCert* next = null;
+  };
+  int conf_status_;
   mbedtls_x509_crt* root_certs_;
-  mbedtls_pk_context* private_key_;
+  OwnedCert* owned_certs_;
   uint32_t error_flags_;
   char* error_details_[ERROR_DETAILS];
 };
@@ -149,12 +157,9 @@ class MbedTlsResourceGroup : public ResourceGroup {
   Object* tls_socket_create(Process* process, const char* hostname);
   Object* tls_handshake(Process* process, TlsSocket* socket);
 
-  mbedtls_entropy_context* entropy() { return &entropy_; }
-
  private:
-  void init_conf(mbedtls_ssl_config* conf);
-  mbedtls_entropy_context entropy_;
-  mbedtls_ctr_drbg_context ctr_drbg_;
+  // Returns 0, or an error code if there is not enough memory.
+  int init_conf(mbedtls_ssl_config* conf);
   Mode mode_;
 
   friend class BaseMbedTlsSocket;
