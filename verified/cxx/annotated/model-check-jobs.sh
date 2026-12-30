@@ -239,6 +239,10 @@ slow mailbox-quota-run/LP64                      5  1800
 # took 207 s, measured later: see above) and a third operation multiplies
 # the paths; 28800 s (8 hours) is twelve times the CPU already spent
 # without a verdict, for both ABIs.
+# 2026-12-30 (fix/mailbox-step-split): ILP32 run alone with run.sh --slow:
+# PASS in 1780.4 s of CPU at a load of 7.5 (peak 17), peak 4.7 GB virtual
+# of the 6 GB cap (opentoit-sandbox-artifacts/fix-hardening-dec26/logs/
+# r5-timing-slow-run3-ilp32.tsv). LP64 still has no verdict.
 slow mailbox-quota-run3/LP64                     6  28800
 slow mailbox-quota-run3/ILP32                    6  28800
 # 2026-12-30 (fix/mailbox-step-split): the inductive step with the shares,

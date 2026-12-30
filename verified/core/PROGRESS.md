@@ -250,7 +250,9 @@ verdict (pass), the LP64 append and notify jobs in the slow tier, the
 others fast; each step mutant runs with the operation that reaches its
 mutation (times and loads: opentoit-sandbox-artifacts/fix-hardening-dec26/
 logs/r5-timing-*.tsv). The two-operation base case `mailbox-quota-run/LP64`
-(slow tier) passes too: 207 s of CPU, run alone.
+(slow tier) passes too: 207 s of CPU, run alone; the three-operation
+`mailbox-quota-run3/ILP32` passed once in 1780 s of CPU, its LP64 job has
+no verdict.
 
 Heap (verified/cxx, branch proofs/heap-accounting): the C++ heap
 accounting as an inductive invariant (docs/sandbox-guarantee.md clause 10,
