@@ -536,6 +536,7 @@ class TypeChecker : public ReturningVisitor<Type> {
       case Builtin::YIELD:
       case Builtin::RESET:
       case Builtin::DEEP_SLEEP:
+      case Builtin::RESERVE_STACK:
         // The result of runtime-control builtins should not be used.
         return Type::none();
 
