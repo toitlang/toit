@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import crypto.aes show ALGORITHM-AES-GCM
+import crypto.ec
 import crypto.rsa
 import crypto.sha show Sha256
 import encoding.base64
@@ -26,9 +27,13 @@ HANDSHAKE ::= 22
 CLIENT-HELLO ::= 1
 SERVER-HELLO ::= 2
 CERTIFICATE ::= 11
+SERVER-KEY-EXCHANGE ::= 12
 SERVER-HELLO-DONE ::= 14
 CLIENT-KEY-EXCHANGE ::= 16
 FINISHED ::= 20
+
+// The size of an uncompressed point of the curve secp256r1.
+POINT-SIZE ::= 65
 
 network := net.open
 
@@ -59,7 +64,7 @@ session-state-for --session-id/ByteArray -> ByteArray?:
 
 /**
 Does the server side of a full TLS 1.2 handshake (RFC 5246, section 7.3) with
-  TLS_RSA_WITH_AES_128_GCM_SHA256, and then sends "hello".
+  TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, and then sends "hello".
 */
 serve socket/tcp.Socket session-id/ByteArray -> none:
   hasher := Sha256
@@ -68,14 +73,24 @@ serve socket/tcp.Socket session-id/ByteArray -> none:
   client-random := client-hello[6..38]
   server-random := ByteArray 32: 100 + it
   write-message socket SERVER-HELLO hasher
-      #[3, 3] + server-random + #[session-id.size] + session-id + #[0, 0x9c, 0]
+      #[3, 3] + server-random + #[session-id.size] + session-id + #[0xc0, 0x2f, 0]
   der := base64.decode SERVER-CERTIFICATE
   write-message socket CERTIFICATE hasher
       (uint24 der.size + 3) + (uint24 der.size) + der
+  // A named curve (3), secp256r1 (23), and the point (RFC 8422, section 5.4).
+  key-pair := ec.EcKeyPair.generate
+  public-der := key-pair.public-key.der
+  point-offset := public-der.size - POINT-SIZE
+  parameters := #[3, 0, 23, POINT-SIZE] + public-der[point-offset..]
+  signature := (rsa.RsaKey.parse-private SERVER-KEY).sign client-random + server-random + parameters
+  // The signature uses rsa_pkcs1_sha256 (0x0401).
+  write-message socket SERVER-KEY-EXCHANGE hasher
+      parameters + #[4, 1, signature.size >> 8, signature.size & 0xff] + signature
   write-message socket SERVER-HELLO-DONE hasher #[]
 
   key-exchange := read-message socket CLIENT-KEY-EXCHANGE hasher
-  pre-master-secret := (rsa.RsaKey.parse-private SERVER-KEY).decrypt key-exchange[6..]
+  client-key-der := public-der[..point-offset] + key-exchange[5..]
+  pre-master-secret := key-pair.compute-shared-secret (ec.EcKey.parse-public client-key-der)
   master-secret := prf 48 pre-master-secret "master secret" client-random + server-random
   keys := prf 40 master-secret "key expansion" server-random + client-random
   // The keys and IVs from the perspective of the server.
