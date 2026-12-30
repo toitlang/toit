@@ -143,7 +143,10 @@ process-messages_:
       critical-do --no-respect-deadline:
         if message is Array_:
           type := message[0]
-          if type == SYSTEM-RPC-REQUEST_ or type == SYSTEM-RPC-REPLY_:
+          if type == SYSTEM-RPC-REQUEST_
+              or type == SYSTEM-RPC-REPLY_
+              or type == SYSTEM-RPC-CANCEL_:
+            // These handlers never block, so they don't need another task.
             MessageProcessor_.invoke-handler type message
             pending-rpc-reply_ = null
           else:
@@ -213,9 +216,9 @@ monitor MessageProcessor_:
     // the caller). The reply handler drops malformed replies without
     // throwing, so it only fails when this process is out of memory.
     if type == SYSTEM-RPC-REPLY_
-        and (exception == "OUT_OF_MEMORY"
-            or exception == "ALLOCATION_FAILED"
-            or exception == "MALLOC_FAILED"):
+        and (identical exception "OUT_OF_MEMORY"
+            or identical exception "ALLOCATION_FAILED"
+            or identical exception "MALLOC_FAILED"):
       throw exception
 
   run message/Array_ -> bool:

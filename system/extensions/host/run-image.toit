@@ -348,7 +348,7 @@ main arguments:
 
   handle-arguments arguments container-manager
 
-  exit (boot container-manager)
+  exit (boot container-manager --firmware=firmware-service-provider)
 
 /**
 The backup of an image installed through the containers service.
