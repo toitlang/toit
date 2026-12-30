@@ -1,4 +1,4 @@
-# Assembled-method battery Thu Nov 26 15:31:20 CET 2026
+# Assembled-method battery Wed Dec 30 11:03:20 AM CET 2026
 [good-retnull] x{1/1} ACCEPTED->ran:   
 [good-print55] x{0/0} ACCEPTED->ran: 55  
 [good-return-val] x{1/1} ACCEPTED->ran:   
@@ -56,7 +56,7 @@
 [lambda-tail-val] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): INVOKE_LAMBDA_TAIL: INVOKE_LAMBDA_TAIL rejected with kinds [Val] 
 [lambda-tail-empty] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): INVOKE_LAMBDA_TAIL: INVOKE_LAMBDA_TAIL rejected with kinds [] 
 [init-tail-val] x{1/1} ACCEPTED->ran:   
-[init-tail-oob] x{0/0} ACCEPTED->ran: ---- Received a Toit system message. Exe 
+[init-tail-oob] x{0/0} ACCEPTED->ran: {no prefix} ---- {no prefix} Received a  
 [throw-empty] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): THROW: THROW rejected with kinds [] 
 [throw-smi] x{1/1} ACCEPTED->ran:   
 [storefieldthis] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): STORE_FIELD_THIS 0: STORE_FIELD_THIS rejected with kinds [Val] 
@@ -67,4 +67,4 @@
 [loadlit-wide-oob] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): LOAD_LITERAL_WIDE 232 253: LOAD_LITERAL_WIDE rejected with kinds [] 
 [allocate-oob] x{0/0} untrusted program rejected: method 22 at bci 289 (+0): ALLOCATE 250: ALLOCATE rejected with kinds [] 
 [invokevirt-oob] x{0/0} untrusted program rejected: method 22 at bci 290 (+1): INVOKE_VIRTUAL 0 232 253: INVOKE_VIRTUAL rejected with kinds [Val] 
-# done Thu Nov 26 15:33:03 CET 2026
+# done Wed Dec 30 11:04:18 AM CET 2026

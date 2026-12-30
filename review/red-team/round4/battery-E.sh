@@ -10,6 +10,7 @@
 # abnormal exit (system process harmed).
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/../sandbox-console.sh"
 WT="${WT:-$(cd "$HERE/../../.." && pwd)}"
 cd "$WT" || exit 2
 R="${HOSTRUN:-build/host/sdk/lib/toit/bin/toit.run}"
@@ -32,9 +33,11 @@ for f in "$HERE"/repro/eattacks/*.toit; do
   grep -qiE "AddressSanitizer|runtime error:|SUMMARY: (Address|Undef)|SIGSEGV|Segmentation|heap-buffer|stack-buffer|use-after|FATAL|cannot start" <(grep -v "$FILT" "$out") && { flag="${flag} SANITIZER/FATAL"; status=1; }
   alive="no-E-DONE"; grep -q "E-DONE" "$out" && alive="alive"
   # A clean death of the container (exit code 0/1/241/242) with the system
-  # process alive is acceptable; only system/VM harm is a finding.
+  # process alive is acceptable; only system/VM harm is a finding. The
+  # attack line is shown without the sandbox's console prefix
+  # (../sandbox-console.sh).
   printf '[%s] x=%s %s %s %s\n' "$name" "$x" "$alive" \
-    "$(grep -E '^attack ' "$out" | head -1 | cut -c1-54)" "${flag:+<<< $flag}" | tee -a "$RES"
+    "$(untrusted_console < "$out" | grep -E '^attack ' | head -1 | cut -c1-54)" "${flag:+<<< $flag}" | tee -a "$RES"
 done
 echo "# done $(date): $n programs" | tee -a "$RES"
 [ $status = 0 ] && echo "battery E: $n programs, system process survived, no crash/hang" || echo "battery E: FINDING (see above)"

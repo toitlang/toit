@@ -7,11 +7,14 @@
 # operands, and reached by odd control flow. Each case is run --untrusted on
 # the normal and the ASan/UBSan build; the verifier must reject every twin /
 # trusted-only / malformed construct with a named rule, and no case may crash
-# or trip a sanitizer. Based on round 3's battery-asm.sh.
+# or trip a sanitizer. Based on round 3's battery-asm.sh. The output of an
+# untrusted run is compared without the console prefix of a sandbox
+# ("[sandbox N] "), and a line without it is marked (../sandbox-console.sh).
 #  num.snapshot (untrusted): main (arity 0); print is named (@print).
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/battery-env.sh"
+source "$HERE/../sandbox-console.sh"
 if [ ! -x "$ASANRUN" ]; then echo "SKIP line A: no ASan build at $ASANRUN"; exit 0; fi
 ASM="$HOSTRUN --project-root tools tools/asm.toit"
 BASE="$WORK/numA.snapshot"
@@ -34,8 +37,8 @@ run_asm () {
     echo "[$name] ASM-ERROR: $(grep -v 'always evaluates' "$OUT/$name.err" | head -1)" | tee -a "$RES"; return
   fi
   local ho ao hx ax hr ar
-  ho=$("$HOSTRUN" --untrusted "$snap" 2>&1 | grep -v "$FILT"); hx=${PIPESTATUS[0]}
-  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | grep -v "$FILT"); ax=${PIPESTATUS[0]}
+  ho=$("$HOSTRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); hx=${PIPESTATUS[0]}
+  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); ax=${PIPESTATUS[0]}
   hr=$(reason "$ho"); ar=$(reason "$ao")
   [ -z "$hr" ] && hr="ACCEPTED->ran: $(echo "$ho" | tr '\n' ' ' | cut -c1-40)"
   local flag=""
@@ -128,9 +131,9 @@ run_table () {
     echo "[$name] ASM-ERROR: $(grep -v 'always evaluates' "$OUT/$name.err" | head -1)" | tee -a "$RES"; return
   fi
   local hu au ht at hx ax tx atx
-  hu=$("$HOSTRUN" --untrusted "$snap" 2>&1 | grep -v "$FILT"); hx=${PIPESTATUS[0]}
+  hu=$("$HOSTRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); hx=${PIPESTATUS[0]}
   ht=$("$HOSTRUN" "$snap" 2>&1 | grep -v "$FILT"); tx=${PIPESTATUS[0]}
-  au=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | grep -v "$FILT"); ax=${PIPESTATUS[0]}
+  au=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); ax=${PIPESTATUS[0]}
   at=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" "$snap" 2>&1 | grep -v "$FILT"); atx=${PIPESTATUS[0]}
   local ur tr
   ur=$(reason "$hu"); [ -z "$ur" ] && ur="ACCEPTED->ran: $(echo "$hu" | tr '\n' ' ' | cut -c1-40)"
@@ -161,12 +164,16 @@ run_table table-same-size      'LOAD_SMI_U8 55; INVOKE_STATIC @print; RETURN_NUL
 #   prims-trusted-spawn  the same program trusted: spawn reaches the C++
 #                 (which rejects the arguments), so INVALID_ARGUMENT, where
 #                 untrusted nothing runs.
+# An untrusted run's lines are compared without their console prefix
+# (untrusted_console: a line without it does not match); a trusted run's
+# as printed (no prefix).
 # run_prims PREFIX SNAPSHOT FLAGS NAME|LINE|TEXT...
 run_prims () {
   local prefix="$1" snap="$2" flags="$3"; shift 3
-  local ho ao hx ax
-  ho=$("$HOSTRUN" $flags "$snap" 2>&1 | grep -v "$FILT"); hx=${PIPESTATUS[0]}
-  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" $flags "$snap" 2>&1 | grep -v "$FILT"); ax=${PIPESTATUS[0]}
+  local ho ao hx ax filter=cat
+  [[ " $flags " == *" --untrusted "* ]] && filter=untrusted_console
+  ho=$("$HOSTRUN" $flags "$snap" 2>&1 | $filter | grep -v "$FILT"); hx=${PIPESTATUS[0]}
+  ao=$(ASAN_OPTIONS=detect_leaks=false:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=0 "$ASANRUN" $flags "$snap" 2>&1 | $filter | grep -v "$FILT"); ax=${PIPESTATUS[0]}
   local crash=""
   echo "$ao" | grep -qiE "AddressSanitizer|runtime error:|SUMMARY: (Address|Undef)|assertion|FATAL|SIGSEGV|Segmentation" && crash="  <<< SANITIZER/CRASH"
   local e name line got agot flag

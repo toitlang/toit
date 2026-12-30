@@ -11,7 +11,9 @@
 #
 # Each case runs --untrusted on the normal and the ASan/UBSan build; the
 # verdict must be the expected one: `reject` (the install-time verifier) or
-# the exact output of an accepted program. No trusted run: a trusted
+# the exact output of an accepted program (without the console prefix of
+# a sandbox, "[sandbox N] "; a line without it is marked and does not
+# match: ../sandbox-console.sh). No trusted run: a trusted
 # program is not verified, and the rejected loops spin by design.
 # The verdicts are written to $RES; the battery exits non-zero on an
 # unexpected verdict, a crash or a hang. repro/L-results.txt is a recorded
@@ -19,6 +21,7 @@
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../round4/battery-env.sh"
+source "$HERE/../sandbox-console.sh"
 if [ ! -x "$ASANRUN" ]; then echo "SKIP line L: no ASan build at $ASANRUN"; exit 0; fi
 ASM="$HOSTRUN --project-root tools tools/asm.toit"
 BASE="$WORK/loops.snapshot"
@@ -52,8 +55,8 @@ case_ () {
     STATUS=1; return
   fi
   local hu au hx ax
-  hu=$(timeout 60 "$HOSTRUN" --untrusted "$snap" 2>&1 | grep -v "$FILT"); hx=${PIPESTATUS[0]}
-  au=$(timeout 120 env $ASAN_ENV "$ASANRUN" --untrusted "$snap" 2>&1 | grep -v "$FILT"); ax=${PIPESTATUS[0]}
+  hu=$(timeout 60 "$HOSTRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); hx=${PIPESTATUS[0]}
+  au=$(timeout 120 env $ASAN_ENV "$ASANRUN" --untrusted "$snap" 2>&1 | untrusted_console | grep -v "$FILT"); ax=${PIPESTATUS[0]}
   local vu va flag=""
   vu=$(verdict "$hu"); va=$(verdict "$au")
   if echo "$hu$au" | grep -qiE "$CRASH"; then flag="$flag  <<< SANITIZER/CRASH"; fi
