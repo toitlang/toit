@@ -223,4 +223,35 @@ pub open spec fn write_bytes(h: Seq<HeapObj>, id: int, at: int, b: Seq<u8>) -> S
         ..h[id] })
 }
 
+/// The argument may be a byte array outside the model (TRUSTED.md V5),
+/// directly or through the wrappers `blob_bytes_at` follows (copy-on-write
+/// wrappers, and slices of every slice class with the range `0..0`): the
+/// only case in which `blob_bytes_at` is None and the C++ may see bytes
+/// (the empty blob of a neutered array). For every other value without
+/// bytes in the model the C++ fails (`_A_T_Blob`: WRONG_BYTES_TYPE).
+pub open spec fn blob_maybe_opaque(p: Program2, h: Seq<HeapObj>, v: Value, mode: u8, fuel: nat) -> bool
+    decreases fuel,
+{
+    match v {
+        Value::Obj(id) => (id as int) < h.len() && {
+            let o = h[id as int];
+            let c = o.class_id as int;
+            match o.body {
+                Body::Bytes(_) | Body::Str(_) => false,
+                Body::Instance(f) => fuel > 0 && c < p.class_bits.len()
+                    && p.class_bits[c] & 0xf == crate::spec_common::INSTANCE_TAG && (
+                    (mode != BLOB_STRINGS_ONLY && c == p.builtin[crate::spec_common::BYTE_ARRAY_COW_CLASS] as int
+                        && f.len() >= 2 && blob_maybe_opaque(p, h, f[0], mode, (fuel - 1) as nat))
+                    || (((mode != BLOB_STRINGS_ONLY && c == p.builtin[crate::spec_common::BYTE_ARRAY_SLICE_CLASS] as int)
+                            || c == p.builtin[STRING_SLICE_CLASS] as int || c == p.builtin[STRING_BYTE_SLICE_CLASS] as int)
+                        && f.len() >= 3 && f[1] == Value::Smi(0) && f[2] == Value::Smi(0)
+                        && blob_maybe_opaque(p, h, f[0], mode, (fuel - 1) as nat))),
+                _ => mode != BLOB_STRINGS_ONLY && c < p.class_bits.len()
+                    && p.class_bits[c] & 0xf == BYTE_ARRAY_TAG_BITS,
+            }
+        },
+        _ => false,
+    }
+}
+
 } // verus!

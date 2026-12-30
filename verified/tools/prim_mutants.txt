@@ -18,8 +18,11 @@ int-parse-separator	src/prims/blob.rs	prims::blob	if idx == first || idx == slic
 int-parse-length	src/prims/blob.rs	prims::blob	if slice_len > 18 {	if slice_len > 19 {
 int-parse-sign	src/prims/blob.rs	prims::blob	let value: i64 = if negative { -magnitude } else { magnitude };	let value: i64 = if negative { magnitude } else { magnitude };
 int-parse-range	src/prims/blob.rs	prims::blob	if from < 0 || from >= to || to as usize > len {	if from < 0 || from > to || to as usize > len {
-# string_length (prim_core::string_length_contract, restored to every string).
+# string_length (prim_core::string_length_contract: strings and string slices,
+# WRONG_OBJECT_TYPE for anything else).
 string-length-long-error	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_INVALID_ARGUMENT); }
+string-length-nonstring-root	src/prims/blob.rs	prims::blob	ROOT_WRONG_OBJECT_TYPE) {\n        Ok(b) => b,\n        Err(r) => return r,\n    };\n    if b.len > MAX_SMI as usize	ROOT_WRONG_BYTES_TYPE) {\n        Ok(b) => b,\n        Err(r) => return r,\n    };\n    if b.len > MAX_SMI as usize
+string-length-slice-off-by-one	src/prims/blob.rs	prims::blob	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }\n    let (rw, rv) = smi_res(heap, b.len as i64);	if b.len > MAX_SMI as usize { return fail(c.p, heap, ROOT_OUT_OF_RANGE); }\n    let (rw, rv) = smi_res(heap, if b.start > 0 { b.len as i64 - 1 } else { b.len as i64 });
 # Blob arguments (prim_core_blob::blob_bytes, through int_parse).
 blob-slice-length	src/prims/blob.rs	prims::blob	len = (t - f) as usize;	len = (t - f) as usize / 2;
 # word_size, float_add..float_mod, byte_array_new, string_from_rune
@@ -55,6 +58,7 @@ put-uint-width-overflow	src/prims/blob.rs	prims::blob	if w > 8 || w > dst_len - 
 put-float-byte-order	src/prims/blob.rs	prims::blob	bits as i64, false, Ghost(h0));	bits as i64, true, Ghost(h0));
 byte-array-replace-source	src/prims/blob.rs	prims::blob	heap.content_copy(&dst.c, dst.start + index as usize, &src.c, src.start + from as usize, n);	heap.content_copy(&dst.c, dst.start + index as usize, &src.c, src.start, n);
 string-write-source	src/prims/blob.rs	prims::blob	heap.content_copy(&dst.c, dst.start + di as usize, &src.c, src.start + from as usize, n);	heap.content_copy(&dst.c, dst.start + di as usize, &src.c, src.start, n);
+string-write-dest-first	src/prims/blob.rs	prims::blob	    if let Err(r) = blob_or_empty(heap, c, &k, a.w[0], Ghost(a.vs@[0]), ROOT_WRONG_BYTES_TYPE) {\n        return r;\n    }\n    let ghost h0 = *heap;	    let ghost h0 = *heap;
 mutable-blob-unshare-flag	src/prims/blob.rs	prims::blob	heap.set_field(cur, 1, true_w, Ghost(id), Ghost(true_v));	heap.set_field(cur, 1, new_ba, Ghost(id), Ghost(new_val));
 # crc and the UTF-8/UTF-16 primitives (prim_core_utf::utf_family_contract;
 # the deleted crc-table-length, crc-shift-count, blob-validation-convert-utf8,
@@ -90,3 +94,7 @@ byte-array-is-raw-bytes	src/prims/blob.rs	prims::blob	        return ok_bool(c.p
 blob-compare-greater	src/prims/blob.rs	prims::blob	if x > y { return 1; }	if x > y { return 0; }
 list-add-large-size	src/prims/array.rs	prims::array	    let (nw, nv) = smi_res(heap, size + 1);\n    heap.set_field(w, 1, nw, Ghost(lid), nv);\n    proof {\n        lemma_post_set_field(p, &h1, heap, lid, 1, nv@);	    let (nw, nv) = smi_res(heap, size);\n    heap.set_field(w, 1, nw, Ghost(lid), nv);\n    proof {\n        lemma_post_set_field(p, &h1, heap, lid, 1, nv@);
 rebuild-hash-index-free-slot	src/prims/array.rs	prims::array	if heap.element(nw, slot, nid) == 0 { break; }	if heap.element(nw, slot, nid) == 2 { break; }
+# Non-blob arguments (prim_core_blob::blob_maybe_opaque; the review of
+# 2026-12-30, its mutants rv-blob-or-empty-nonblob and rv-crc-table-error-kind).
+rv-blob-or-empty-nonblob	src/prims/blob.rs	prims::blob	        BlobArg::Fail(_) | BlobArg::NotPorted => Err(fail(c.p, heap, err)),	        BlobArg::Fail(_) => Ok(None),\n        BlobArg::NotPorted => Err(fail(c.p, heap, err)),
+rv-crc-table-error-kind	src/prims/blob.rs	prims::blob	            BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_WRONG_OBJECT_TYPE),	            BlobArg::Fail(_) | BlobArg::NotPorted => return fail(c.p, heap, ROOT_INVALID_ARGUMENT),

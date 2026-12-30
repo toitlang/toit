@@ -105,9 +105,9 @@ pub open spec fn crc_result(p: Program2, h: Seq<HeapObj>, h2: Seq<HeapObj>, r: P
 
 /// The table argument: a List backed by an array of 256 elements (their
 /// integer values), else a blob of 256 bytes; a list or blob of another
-/// length INVALID_ARGUMENT; anything else WRONG_OBJECT_TYPE. A blob
-/// outside the model (TRUSTED.md V5): INVALID_ARGUMENT (an empty one) or
-/// WRONG_OBJECT_TYPE.
+/// length INVALID_ARGUMENT; anything else WRONG_OBJECT_TYPE. A value that
+/// may be a blob outside the model (TRUSTED.md V5, `blob_maybe_opaque`):
+/// INVALID_ARGUMENT (an empty one) or WRONG_OBJECT_TYPE.
 pub open spec fn crc_with_table(p: Program2, h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet,
     tv: Value, acc: i64, width: i64, data: Seq<u8>) -> bool
 {
@@ -119,7 +119,9 @@ pub open spec fn crc_with_table(p: Program2, h: Seq<HeapObj>, h2: Seq<HeapObj>, 
             Some(b) => if b.len() != 256 { fails(p, h, h2, r, R_INVALID_ARGUMENT) } else {
                 crc_result(p, h, h2, r, acc, width, data, Seq::new(256, |i: int| Some(b[i] as i64)))
             },
-            None => fails(p, h, h2, r, R_INVALID_ARGUMENT) || fails(p, h, h2, r, R_WRONG_OBJECT_TYPE),
+            None => fails(p, h, h2, r, R_WRONG_OBJECT_TYPE)
+                || (blob_maybe_opaque(p, h, tv, BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                    && fails(p, h, h2, r, R_INVALID_ARGUMENT)),
         },
     }
 }
@@ -154,7 +156,9 @@ pub open spec fn crc_contract(p: Program2, args: Seq<Value>, h: Seq<HeapObj>, h2
                 // (A blob longer than i64::MAX bytes, which no memory holds, is left
                 // open: the port compares `to` with the length cast to `i64`.)
                 Some(s) => s.len() <= 0x7fff_ffff_ffff_ffff ==> crc_on(p, args, h, h2, r, acc, width, s),
-                None => fails(p, h, h2, r, crate::v2::prim_core_format::R_WRONG_BYTES_TYPE) || crc_on(p, args, h, h2, r, acc, width, Seq::empty()),
+                None => fails(p, h, h2, r, crate::v2::prim_core_format::R_WRONG_BYTES_TYPE)
+                    || (blob_maybe_opaque(p, h, args[2], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                        && crc_on(p, args, h, h2, r, acc, width, Seq::empty())),
             },
         },
     }
@@ -193,7 +197,9 @@ pub open spec fn utf8_check_contract(p: Program2, convert: bool, args: Seq<Value
 {
     args.len() == 3 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => utf8_check_on(p, convert, args, h, h2, r, s),
-        None => fails(p, h, h2, r, crate::v2::prim_core_format::R_WRONG_BYTES_TYPE) || utf8_check_on(p, convert, args, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, crate::v2::prim_core_format::R_WRONG_BYTES_TYPE)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && utf8_check_on(p, convert, args, h, h2, r, Seq::empty())),
     }
 }
 
@@ -372,7 +378,9 @@ pub open spec fn utf_16_to_string_contract(p: Program2, args: Seq<Value>,
 {
     args.len() == 1 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => utf_16_to_string_on(p, h, h2, r, s),
-        None => fails(p, h, h2, r, crate::v2::prim_core_format::R_WRONG_BYTES_TYPE) || utf_16_to_string_on(p, h, h2, r, Seq::empty()),
+        None => fails(p, h, h2, r, crate::v2::prim_core_format::R_WRONG_BYTES_TYPE)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && utf_16_to_string_on(p, h, h2, r, Seq::empty())),
     }
 }
 

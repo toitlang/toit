@@ -245,16 +245,18 @@ pub open spec fn string_hash(s: Seq<u8>) -> int {
 }
 
 /// `blob_hash_code(blob)`: a blob (`Blob`: else WRONG_BYTES_TYPE); the hash
-/// of its bytes. For a blob argument outside the model (an opaque byte
-/// array, TRUSTED.md V5): the hash of the empty blob (a byte array a
-/// transferring send neutered) or WRONG_BYTES_TYPE. The heap unchanged.
+/// of its bytes. For an argument that may be a blob outside the model (an
+/// opaque byte array, TRUSTED.md V5, `blob_maybe_opaque`): the hash of the
+/// empty blob (a byte array a transferring send neutered) or
+/// WRONG_BYTES_TYPE. The heap unchanged.
 pub open spec fn blob_hash_code_contract(p: Program2, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
     args.len() == 1 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => h2 == h && r == PrimRet::Success(Value::Smi(string_hash(s) as i64)),
-        None => h2 == h && (r == PrimRet::Success(Value::Smi(string_hash(Seq::empty()) as i64))
-            || r == PrimRet::Failure(p.roots[R_WRONG_BYTES_TYPE])),
+        None => h2 == h && (r == PrimRet::Failure(p.roots[R_WRONG_BYTES_TYPE])
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && r == PrimRet::Success(Value::Smi(string_hash(Seq::empty()) as i64)))),
     }
 }
 

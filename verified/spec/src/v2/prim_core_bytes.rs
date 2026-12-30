@@ -130,7 +130,9 @@ pub open spec fn read_endian_contract(p: Program2, index: int, args: Seq<Value>,
     let big = index == I_READ_INT_BIG_ENDIAN || index == I_READ_UINT_BIG_ENDIAN;
     args.len() == 4 ==> match blob_bytes(p, h, args[1], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(s) => read_tail(p, args, h, h2, r, s, signed, big),
-        None => fails(p, h, h2, r, R_WRONG_BYTES_TYPE) || read_tail(p, args, h, h2, r, Seq::empty(), signed, big),
+        None => fails(p, h, h2, r, R_WRONG_BYTES_TYPE)
+            || (blob_maybe_opaque(p, h, args[1], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && read_tail(p, args, h, h2, r, Seq::empty(), signed, big)),
     }
 }
 
@@ -229,7 +231,8 @@ pub open spec fn replace_rest(p: Program2, args: Seq<Value>, h1: Seq<HeapObj>, h
         Some(index) => match blob_bytes(p, h1, args[2], BLOB_STRINGS_OR_BYTE_ARRAYS) {
             Some(src) => replace_tail(p, args, h1, h2, r, id, s, l, index, src),
             None => fails(p, h1, h2, r, R_WRONG_BYTES_TYPE)
-                || replace_tail(p, args, h1, h2, r, id, s, l, index, Seq::empty()),
+                || (blob_maybe_opaque(p, h1, args[2], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                    && replace_tail(p, args, h1, h2, r, id, s, l, index, Seq::empty())),
         },
     }
 }
@@ -266,19 +269,24 @@ pub open spec fn string_write_rest(p: Program2, args: Seq<Value>, h1: Seq<HeapOb
     match blob_bytes(p, h1, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
         Some(src) => string_write_tail(p, args, h1, h2, r, id, s, l, src),
         None => fails(p, h1, h2, r, R_WRONG_BYTES_TYPE)
-            || string_write_tail(p, args, h1, h2, r, id, s, l, Seq::empty()),
+            || (blob_maybe_opaque(p, h1, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && string_write_tail(p, args, h1, h2, r, id, s, l, Seq::empty())),
     }
 }
 
 /// `string_write_to_byte_array(source, dest, from, to, dest_index)`: the
-/// source a blob (decoded first: else WRONG_BYTES_TYPE, nothing changed),
-/// then the destination, then the rest.
+/// source a blob (decoded first: else WRONG_BYTES_TYPE, nothing changed;
+/// one that may be a blob outside the model, `blob_maybe_opaque`: that, or
+/// it decodes to the empty blob), then the destination, then the rest.
 pub open spec fn string_write_contract(p: Program2, args: Seq<Value>,
     h: Seq<HeapObj>, h2: Seq<HeapObj>, r: PrimRet) -> bool
 {
-    args.len() == 5 ==> (
-        (blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) is None && fails(p, h, h2, r, R_WRONG_BYTES_TYPE))
-        || mut_dest_outcome(p, I_STRING_WRITE_TO_BYTE_ARRAY, args, h, h2, r, args[1], args[1]))
+    args.len() == 5 ==> match blob_bytes(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS) {
+        Some(_) => mut_dest_outcome(p, I_STRING_WRITE_TO_BYTE_ARRAY, args, h, h2, r, args[1], args[1]),
+        None => fails(p, h, h2, r, R_WRONG_BYTES_TYPE)
+            || (blob_maybe_opaque(p, h, args[0], BLOB_STRINGS_OR_BYTE_ARRAYS, MAX_BYTE_CONTENT_DEPTH)
+                && mut_dest_outcome(p, I_STRING_WRITE_TO_BYTE_ARRAY, args, h, h2, r, args[1], args[1])),
+    }
 }
 
 // ---------------------------------------------------------------------------
