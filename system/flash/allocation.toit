@@ -18,8 +18,12 @@ import uuid show *
 import .region
 import .registry
 
-FLASH-ALLOCATION-TYPE-PROGRAM ::= 0
-FLASH-ALLOCATION-TYPE-REGION  ::= 1
+// Keep in sync with src/flash_allocation.h.
+FLASH-ALLOCATION-TYPE-PROGRAM     ::= 0
+FLASH-ALLOCATION-TYPE-REGION      ::= 1
+// Marks for images that are in the firmware. They have the id of the image.
+FLASH-ALLOCATION-TYPE-UNINSTALLED ::= 2
+FLASH-ALLOCATION-TYPE-REINSTALLED ::= 3
 
 FLASH-ALLOCATION-HEADER-MARKER-SIZE   ::= 4
 FLASH-ALLOCATION-HEADER-ME-SIZE       ::= 4
@@ -56,7 +60,9 @@ class FlashAllocation implements FlashRegion:
     header-page_ = flash-registry-get-header-page_ offset
     from := FLASH-ALLOCATION-HEADER-ID-OFFSET
     to := from + FLASH-ALLOCATION-HEADER-ID-SIZE
-    id = Uuid header-page_[from..to]
+    // The page is in flash, so it changes when the allocation is erased. The id
+    // must not, because it is used as the key in maps.
+    id = Uuid header-page_[from..to].copy
 
   size -> int:
     if size_ == -1: size_ = flash-registry-get-size_ offset

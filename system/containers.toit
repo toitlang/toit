@@ -128,10 +128,20 @@ abstract class ContainerImage:
   trace encoded/ByteArray -> bool:
     return false
 
+  // The flags and data that an image in the firmware was installed with, or
+  // null if it wasn't installed again after the firmware was.
+  installed_/FlashAllocation? := null
+
   flags -> int:
-    return 0
+    return installed_ ? installed_.metadata[0] : default-flags
 
   data -> int:
+    return installed_ ? (LITTLE-ENDIAN.uint32 installed_.metadata 1) : default-data
+
+  default-flags -> int:
+    return 0
+
+  default-data -> int:
     return 0
 
   run-boot -> bool:
@@ -150,6 +160,20 @@ abstract class ContainerImage:
   abstract stop-all -> none
   abstract delete -> none
 
+/**
+A container image that is bundled with the firmware.
+
+It is part of the firmware, so uninstalling it only marks it as uninstalled.
+  See $ContainerManager.uninstall-firmware-image.
+*/
+class ContainerImageBundled extends ContainerImageFlash:
+  constructor manager/ContainerManager allocation/FlashAllocation:
+    super manager allocation
+
+  delete -> none:
+    stop-all
+    manager.uninstall-firmware-image this
+
 class ContainerImageFlash extends ContainerImage:
   allocation_/FlashAllocation? := ?
 
@@ -159,10 +183,10 @@ class ContainerImageFlash extends ContainerImage:
   id -> uuid.Uuid:
     return allocation_.id
 
-  flags -> int:
+  default-flags -> int:
     return allocation_.metadata[0]
 
-  data -> int:
+  default-data -> int:
     return LITTLE-ENDIAN.uint32 allocation_.metadata 1
 
   spawn container/Container arguments/any:
@@ -188,6 +212,10 @@ class ContainerImageFlash extends ContainerImage:
       manager.unregister-image allocation.id
     finally:
       manager.image-registry.free allocation
+    // The firmware can have the image too, for example after an update. It must
+    // not come back when the device restarts.
+    firmware-image := manager.lookup-firmware-image allocation.id
+    if firmware-image: manager.uninstall-firmware-image firmware-image
 
 abstract class ContainerServiceProvider extends ServiceProvider
     implements ContainerService ServiceHandler:
@@ -228,6 +256,8 @@ abstract class ContainerServiceProvider extends ServiceProvider
   abstract images -> List
   abstract add-flash-image allocation/FlashAllocation -> ContainerImage
   abstract lookup-image id/uuid.Uuid -> ContainerImage?
+  abstract lookup-firmware-image id/uuid.Uuid -> ContainerImage?
+  abstract reinstall-firmware-image image/ContainerImage --flags/int --data/int -> none
   abstract send-container-event --gid/int event-kind/int event-value/any -> none
 
   list-images -> List:
@@ -290,6 +320,15 @@ abstract class ContainerServiceProvider extends ServiceProvider
 
   image-writer-commit writer/ContainerImageWriter flags/int data/int -> uuid.Uuid:
     allocation := writer.commit --flags=flags --data=data
+    if firmware-image := lookup-firmware-image allocation.id:
+      // The firmware has the image already, so we use that instead and
+      // throw the new one away. The id covers the program and its assets,
+      // so they are the same. The flags of the new image also tell whether
+      // it has assets, just like the ones in the firmware do.
+      new-flags := allocation.metadata[0]
+      image-registry.free allocation
+      reinstall-firmware-image firmware-image --flags=new-flags --data=data
+      return firmware-image.id
     image := add-flash-image allocation
     return image.id
 
@@ -301,6 +340,11 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
   service-manager_/SystemServiceManager ::= ?
 
   images_/Map ::= {:}               // Map<uuid.Uuid, ContainerImage>
+  // The images in the firmware that can be uninstalled, whether they are
+  // installed or not, and the marks of the ones that were uninstalled or
+  // installed again.
+  firmware-images_/Map ::= {:}      // Map<uuid.Uuid, ContainerImage>
+  marks_/Map ::= {:}                // Map<uuid.Uuid, FlashAllocation>
   containers-by-id_/Map ::= {:}     // Map<int, Container>
   containers-by-image_/Map ::= {:}  // Map<uuid.Uuid, Container>
 
@@ -318,18 +362,19 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     set-system-message-handler_ SYSTEM-SPAWNED_ this
     set-system-message-handler_ SYSTEM-TRACE_ this
 
+    duplicates := []
     image-registry.do: | allocation/FlashAllocation |
-      if allocation.type != FLASH-ALLOCATION-TYPE-PROGRAM: continue.do
-      add-flash-image allocation
+      if allocation.type == FLASH-ALLOCATION-TYPE-PROGRAM:
+        add-flash-image allocation
+      else if is-mark_ allocation:
+        // A new mark is written before the old one is freed, so there are two
+        // if the device lost its power in between. Any of them will do.
+        old := marks_.get allocation.id
+        marks_[allocation.id] = allocation
+        if old: duplicates.add old
+    duplicates.do: image-registry.free it
 
-    // Run through the bundled images in the VM, but skip the
-    // first one which is always the system image. Every image
-    // takes up two entries in the $bundled array: The first
-    // entry is the address and the second is the size.
-    bundled := container-bundled-images_
-    for i := 2; i < bundled.size; i += 2:
-      allocation := FlashAllocation bundled[i]
-      if not images_.contains allocation.id: add-flash-image allocation
+    register-firmware-images_ find-firmware-images_
 
   system-image -> ContainerImage:
     return system-image_
@@ -349,6 +394,90 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
 
   unregister-image id/uuid.Uuid -> none:
     images_.remove id
+
+  /** Returns the images that are bundled in the VM, except for the system image. */
+  find-firmware-images_ -> List:
+    result := []
+    // Skip the first bundled image, which is always the system image.
+    // Every image takes up two entries in the $bundled array: The first
+    // entry is the address and the second is the size.
+    bundled := container-bundled-images_
+    for i := 2; i < bundled.size; i += 2:
+      result.add (ContainerImageBundled this (FlashAllocation bundled[i]))
+    return result
+
+  /**
+  Registers the $images that are part of the firmware, except for the ones
+    that are marked as uninstalled, and the ones that are also installed in
+    flash.
+
+  The marks are valid as long as installed programs are, so they can be
+    from an earlier firmware with the same uuid. The marks of images that
+    aren't in this firmware are freed, so they don't take up space forever.
+  */
+  register-firmware-images_ images/List -> none:
+    images.do: | image/ContainerImage |
+      firmware-images_[image.id] = image
+      mark/FlashAllocation? := marks_.get image.id
+      if mark and mark.type == FLASH-ALLOCATION-TYPE-REINSTALLED: image.installed_ = mark
+      is-uninstalled := mark and mark.type == FLASH-ALLOCATION-TYPE-UNINSTALLED
+      if is-uninstalled or images_.contains image.id: continue.do
+      register-image image
+    unknown := marks_.keys.filter: not firmware-images_.contains it
+    unknown.do: | id/uuid.Uuid |
+      image-registry.free (marks_.get id)
+      marks_.remove id
+
+  lookup-firmware-image id/uuid.Uuid -> ContainerImage?:
+    return firmware-images_.get id
+
+  /**
+  Marks the firmware $image as uninstalled.
+  */
+  uninstall-firmware-image image/ContainerImage -> none:
+    mark_ image --type=FLASH-ALLOCATION-TYPE-UNINSTALLED --flags=0 --data=0
+    image.installed_ = null
+    unregister-image image.id
+
+  /**
+  Reinstalls the firmware $image with the given $flags and $data.
+
+  If they are the ones that the firmware has for the image, there is no need
+    for a mark.
+  */
+  reinstall-firmware-image image/ContainerImage --flags/int --data/int -> none:
+    print_ "[toit] INFO: reinstalling container image $image.id from the firmware"
+    if flags == image.default-flags and data == image.default-data:
+      mark/FlashAllocation? := marks_.get image.id
+      if mark: image-registry.free mark
+      marks_.remove image.id
+      image.installed_ = null
+    else:
+      image.installed_ = mark_ image --type=FLASH-ALLOCATION-TYPE-REINSTALLED --flags=flags --data=data
+    register-image image
+
+  /**
+  Marks the firmware $image, and replaces the mark it has.
+
+  A mark is an allocation in the flash registry, so it is written like
+    other allocations: the header is written last, and the mark is only
+    valid when all of it is written.
+  */
+  mark_ image/ContainerImage --type/int --flags/int --data/int -> FlashAllocation:
+    old/FlashAllocation? := marks_.get image.id
+    metadata := #[flags, 0, 0, 0, 0]
+    LITTLE-ENDIAN.put-uint32 metadata 1 data
+    if old and old.type == type and old.metadata == metadata: return old
+    reservation := image-registry.reserve FLASH-REGISTRY-PAGE-SIZE
+    if not reservation: throw "No space left in flash"
+    mark := image-registry.allocate reservation --type=type --id=image.id --metadata=metadata
+    marks_[image.id] = mark
+    if old: image-registry.free old
+    return mark
+
+  static is-mark_ allocation/FlashAllocation -> bool:
+    type := allocation.type
+    return type == FLASH-ALLOCATION-TYPE-UNINSTALLED or type == FLASH-ALLOCATION-TYPE-REINSTALLED
 
   /** Forgets a $container that was loaded but couldn't be started. */
   unload-container container/Container -> none:

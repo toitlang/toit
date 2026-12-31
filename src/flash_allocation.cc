@@ -44,8 +44,8 @@ uint32 FlashAllocation::Header::compute_checksum(const void* memory) const {
   // is useful if the allocation contains relocated pointers to parts
   // of itself. In that case, those pointers are only correct if the
   // allocation is always access from the same virtual memory address.
-  // We don't need to do that for data as it doesn't have pointers in it.
-  uint32 initial = (type_ == FLASH_ALLOCATION_TYPE_REGION)
+  // We only need to do that for programs, because nothing else has pointers in it.
+  uint32 initial = (type_ != FLASH_ALLOCATION_TYPE_PROGRAM)
       ? FORMAT_MARKER
       : Utils::crc32(FORMAT_MARKER, reinterpret_cast<uint8*>(&memory), sizeof(memory));
   // The rest of the header is also covered. This gives a much
@@ -95,15 +95,22 @@ bool FlashAllocation::Header::is_valid(bool embedded) const {
   if (marker_ != FORMAT_MARKER || size_in_pages_ == 0) return false;
   if (embedded) {
     // All programs embedded in the binary have a zero checksum.
-    if (checksum_ != 0) return false;
+    if (checksum_ != 0 || type_ != FLASH_ALLOCATION_TYPE_PROGRAM) return false;
   } else {
     uint32 checksum = compute_checksum(this);
     if (checksum_ != checksum) return false;
     if (type_ == FLASH_ALLOCATION_TYPE_REGION) {
       return memcmp(uuid_, DATA_UUID, UUID_SIZE) == 0;
     }
+    switch (type_) {
+      case FLASH_ALLOCATION_TYPE_PROGRAM:
+      case FLASH_ALLOCATION_TYPE_UNINSTALLED:
+      case FLASH_ALLOCATION_TYPE_REINSTALLED:
+        break;
+      default:
+        return false;
+    }
   }
-  if (type_ != FLASH_ALLOCATION_TYPE_PROGRAM) return false;
   return memcmp(uuid_, EmbeddedData::uuid(), UUID_SIZE) == 0;
 }
 
