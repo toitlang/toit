@@ -161,6 +161,8 @@ void TypeDatabase::check_method_entry(Method method, Object** sp) const {
 TypeDatabase* TypeDatabase::compute(
     Program* program,
     const MethodSelectorOffsets* method_selector_offsets) {
+  // The type-checking interpreter gets here from all scheduler threads.
+  Locker locker(OS::global_mutex());
   auto probe = cache_.find(program);
   if (probe != cache_.end()) return probe->second;
 
