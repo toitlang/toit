@@ -27,7 +27,7 @@ main args:
       snapshot := "$tmp-dir/out.snapshot"
       if file.is-file snapshot: file.delete snapshot
       arguments := [compiler, "--system-root", system-root]
-      programs.do: arguments.add-all ["--combine", "$tmp-dir/$it"]
+      programs.do: arguments.add-all ["--combine", it == system ? system : "$tmp-dir/$it"]
       arguments.add-all ["-w", snapshot, system]
       process := pipe.fork --use-path --create-stdout arguments[0] arguments
       output := process.stdout.in.read-all.to-string
@@ -84,5 +84,7 @@ main args:
     expect ((run.call ["p1/app.toit", "p3/app.toit"]).contains "different packages for the prefix 'dep'")
 
     expect ((run.call ["p1/app.toit", "p1/app.toit"]).contains "more than once")
+    // The system program is already in there.
+    expect ((run.call [system]).contains "more than once")
   finally:
     directory.rmdir --recursive tmp-dir

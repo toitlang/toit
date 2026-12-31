@@ -1325,6 +1325,7 @@ PackageLock Pipeline::load_package_lock(const List<const char*> source_paths) {
   if (!system_root.empty()) system_root = canonicalize(system_root, false);
   std::vector<PackageLock::CombinedLock> locks = { { lock, system_root, std::string() } };
   Set<std::string> paths;
+  paths.insert(canonicalize(entry_path, false));
   for (int i = 0; i < configuration_.combined.length(); i++) {
     const char* path = configuration_.combined[i];
     std::string canonical = canonicalize(path, false);
