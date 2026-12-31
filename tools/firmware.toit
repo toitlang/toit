@@ -461,7 +461,7 @@ container-cmd -> cli.Command:
 
             The container runs a snapshot, an image, or a program that is compiled
               from source. The envelope keeps the sources of programs and of the
-              packages they use, unless they are installed with --strip, so they can
+              packages they use, unless they are installed with --strip-sources, so they can
               be combined with the system program and compiled to native code when
               the firmware is extracted. See 'extract --combine'. Anyone who gets the
               envelope can read the sources.
@@ -476,7 +476,7 @@ container-cmd -> cli.Command:
                 --default="boot",
             cli.Flag "critical"
                 --help="Reboot system if the container terminates.",
-            cli.Flag "strip"
+            cli.Flag "strip-sources"
                 --help="Don't keep the sources of a program, so it can't be combined with the system program or compiled to native code when the firmware is extracted.",
           ]
           --rest=[
@@ -586,9 +586,9 @@ container-install invocation/cli.Invocation -> none:
     archive := firmware-sources.create-source-archive image-path --ui=ui
     image-data = firmware-sources.compile-snapshot-from-archive archive --ui=ui
     firmware-combine.save-snapshot-for-decoding image-data --ui=ui
-    if not invocation["strip"]: source = archive
+    if not invocation["strip-sources"]: source = archive
   else:
-    if invocation["strip"]:
+    if invocation["strip-sources"]:
       ui.abort "Only programs that are installed from source can be stripped of their sources."
     image-data = read-file image-path --ui=ui
   assets-data := read-assets assets-path --ui=ui

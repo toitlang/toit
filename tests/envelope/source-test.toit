@@ -28,7 +28,7 @@ main args:
       main: print "hello from stripped"
       """
     test.firmware ["container", "install", "hello", source]
-    test.firmware ["container", "install", "stripped", stripped-source, "--strip"]
+    test.firmware ["container", "install", "stripped", stripped-source, "--strip-sources"]
     containers := list-containers test
     expect-equals true containers["hello"]["source"]
     expect-not (containers["stripped"].contains "source")
@@ -61,7 +61,7 @@ main args:
     test.firmware ["container", "uninstall", "hello"]
     containers = list-containers test
     expect-not (containers.contains "hello")
-    expect-equals 0 (test.firmware --allow-fail ["container", "install", "hello", source, "--strip"])
+    expect-equals 0 (test.firmware --allow-fail ["container", "install", "hello", source, "--strip-sources"])
 
 /**
 Tests that the envelope doesn't have the paths of the machine that installed
@@ -101,7 +101,7 @@ test-paths test/EnvelopeTest:
     main: greet
     """
   test.firmware ["container", "install", "my-app", source]
-  test.firmware ["container", "install", "-o", "$test.tmp-dir/stripped.envelope", "my-app", source, "--strip"]
+  test.firmware ["container", "install", "-o", "$test.tmp-dir/stripped.envelope", "my-app", source, "--strip-sources"]
 
   sdk := fs.dirname (fs.dirname (fs.to-absolute test.toit-bin))
   [test.envelope, "$test.tmp-dir/stripped.envelope"].do: | path/string |

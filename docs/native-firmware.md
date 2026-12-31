@@ -103,7 +103,7 @@ still run as bytecodes, next to the native ones.
 
 The envelope keeps the sources of your programs, so anyone who gets the
 envelope can read them. The firmware itself doesn't have them. Install a
-program with `--strip` to leave its sources out. Then it always runs as
+program with `--strip-sources` to leave them out. Then it always runs as
 bytecodes.
 
 A container has the same id no matter which options you use, so installing,

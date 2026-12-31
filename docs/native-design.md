@@ -174,7 +174,7 @@ stack traces, so it is optimized for size.
 ## Firmware
 
 Containers can be installed in firmware envelopes from source, and the
-envelope keeps their sources, unless they are installed with `--strip`. When
+envelope keeps their sources, unless they are installed with `--strip-sources`. When
 the firmware is extracted with `--combine`, these containers are compiled
 together with the system program, so they share the code of the libraries.
 Without `--combine`, the containers run their snapshots, like any other. With
