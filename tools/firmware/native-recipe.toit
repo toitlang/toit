@@ -13,6 +13,8 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
+import io
+
 /**
 Checks the recipes for native firmware.
 
@@ -119,9 +121,10 @@ check-native-recipe recipe/Map --is-host/bool [on-error] -> none:
     toolchain := recipe["toolchain"]
     if not is-plain_ toolchain or not is-plain-path_ toolchain: on-error.call "invalid toolchain '$toolchain'"
     check-elf2image_ recipe["elf2image"] on-error
-    // The code in the archives of the native support must not be compiled by
-    // the linker, because it could have options for the compiler.
-    if not recipe["link"].contains "-fno-lto": on-error.call "missing linker argument '-fno-lto'"
+  // The code in the archives of the native support must not be compiled by
+  // the linker, because it could have options for the compiler. Some linkers
+  // compile it anyway, so $check-native-file looks for it too.
+  if not recipe["link"].contains "-fno-lto": on-error.call "missing linker argument '-fno-lto'"
   check-compile-flags_ recipe["compile"] on-error
   check-link-flags_ recipe["link"] on-error
   ["library", "stub"].do: | key/string |
@@ -135,11 +138,12 @@ FILE-COMMANDS_ ::= {
 }
 
 /**
-Checks that the linker doesn't read other files because of the file with the
-  given $name and $content in the native support.
+Checks that the linker doesn't read other files or compile code because of the
+  file with the given $name and $content in the native support.
 
 The linker takes a file that it doesn't know the format of for a linker script,
-  so libraries and object files must be what their names say.
+  so libraries and object files must be what their names say. The libraries
+  must not have LLVM bitcode in them, because linkers compile it.
 
 If $allow-universal is true, then libraries can be universal files of macOS.
 
@@ -150,9 +154,14 @@ check-native-file name/string content/ByteArray --allow-universal/bool=false [on
   has-magic := : | magic/ByteArray | content.size >= magic.size and content[..magic.size] == magic
   is-valid := false
   if name.ends-with ".a":
-    // Thin archives have other magic bytes. They have the paths of other files.
-    is-valid = has-magic.call "!<arch>\n".to-byte-array
-    if allow-universal and has-magic.call #[0xca, 0xfe, 0xba, 0xbe]: is-valid = true
+    if allow-universal and has-magic.call UNIVERSAL-MAGIC_:
+      is-valid = true
+      do-universal-slices_ content: | slice/ByteArray? |
+        if not slice or not (is-archive_ slice): is-valid = false
+        else: check-archive_ name slice on-error
+    else if is-archive_ content:
+      is-valid = true
+      check-archive_ name content on-error
   else if name.ends-with ".o" or name.ends-with ".obj":
     is-valid = has-magic.call #[0x7f, 'E', 'L', 'F']
   else if name.ends-with ".ld":
@@ -160,6 +169,61 @@ check-native-file name/string content/ByteArray --allow-universal/bool=false [on
       on-error.call "the linker script '$name' uses $command"
     is-valid = true
   if not is-valid: on-error.call "'$name' isn't a file for the linker"
+
+UNIVERSAL-MAGIC_ ::= #[0xca, 0xfe, 0xba, 0xbe]
+// Thin archives have other magic bytes. They have the paths of other files.
+ARCHIVE-MAGIC_   ::= "!<arch>\n".to-byte-array
+
+// The second one is for bitcode with a wrapper around it.
+BITCODE-MAGICS_ ::= [
+  #['B', 'C', 0xc0, 0xde],
+  #[0xde, 0xc0, 0x17, 0x0b],
+]
+
+is-archive_ content/ByteArray -> bool:
+  return content.size >= ARCHIVE-MAGIC_.size and content[..ARCHIVE-MAGIC_.size] == ARCHIVE-MAGIC_
+
+/**
+Calls the $block with the content for each architecture in a universal file
+  of macOS, or with null if the file is damaged.
+*/
+do-universal-slices_ content/ByteArray [block] -> none:
+  HEADER-SIZE ::= 8
+  ENTRY-SIZE ::= 20
+  count := content.size < HEADER-SIZE ? 0 : io.BIG-ENDIAN.uint32 content 4
+  if count == 0 or HEADER-SIZE + count * ENTRY-SIZE > content.size:
+    block.call null
+    return
+  count.repeat: | i/int |
+    entry := HEADER-SIZE + i * ENTRY-SIZE
+    from := io.BIG-ENDIAN.uint32 content (entry + 8)
+    to := from + (io.BIG-ENDIAN.uint32 content (entry + 12))
+    block.call (to <= content.size ? content[from..to] : null)
+
+/** Checks that no file in the archive with the given $name is LLVM bitcode. */
+check-archive_ name/string content/ByteArray [on-error] -> none:
+  HEADER-SIZE ::= 60
+  BSD-NAME-PREFIX ::= "#1/"
+  // Numbers in the headers are padded with spaces.
+  parse-number := : | from/int to/int |
+    int.parse (content[from..to].to-string-non-throwing.trim) --if-error=: -1
+  position := ARCHIVE-MAGIC_.size
+  while position < content.size:
+    from := position + HEADER-SIZE
+    if from > content.size: on-error.call "'$name' is damaged"
+    size/int := parse-number.call position + 48 position + 58
+    to := from + size
+    if size < 0 or to > content.size: on-error.call "'$name' is damaged"
+    // On macOS, long names are in front of the files.
+    if content[position..position + BSD-NAME-PREFIX.size] == BSD-NAME-PREFIX.to-byte-array:
+      name-size/int := parse-number.call position + BSD-NAME-PREFIX.size position + 16
+      if not 0 <= name-size <= size: on-error.call "'$name' is damaged"
+      from += name-size
+    BITCODE-MAGICS_.do: | magic/ByteArray |
+      if to - from >= magic.size and content[from..from + magic.size] == magic:
+        on-error.call "'$name' has LLVM bitcode in it"
+    // Files start at even positions.
+    position = to + (to & 1)
 
 /** Finds a word in the linker script that is one of the $FILE-COMMANDS_. */
 find-file-command_ script/ByteArray -> string?:
