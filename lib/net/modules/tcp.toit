@@ -75,7 +75,8 @@ class TcpSocket_:
         // The cached state bits are sticky. Clear NEEDS_GC so we don't loop
         // on it; the VM reports it again if another GC is needed.
         state.clear-state TOIT-TCP-NEEDS-GC_
-        tcp-gc_ state.group
+        // The socket might have been closed in the meantime, so don't use its state.
+        tcp-gc_ tcp-resource-group_
     if state-bits == 0 or not state_:
       // Possibly closed from a different task.
       return failure.call "NOT_CONNECTED"

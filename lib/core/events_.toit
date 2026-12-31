@@ -8,6 +8,8 @@ monitor ResourceState_:
   // These are fields, and not methods, since the methods of a monitor can yield.
   // Users check that a resource is still open and must then be able to use the
   // fields without another task closing the resource in the meantime.
+  // Only this class assigns them. They become null when the state is disposed, so
+  // users must check again after anything that can yield.
   group := ?
   resource := ?
 

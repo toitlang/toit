@@ -22,6 +22,8 @@ main:
   30.repeat: | yields/int |
     test-udp-receive network yields
     test-tcp-read network yields
+    test-tcp-accept network yields
+    test-tcp-write network yields
   network.close
 
 test-udp-receive network/net.Client yields/int:
@@ -39,7 +41,8 @@ test-udp-receive network/net.Client yields/int:
     done.set error
 
   10.repeat: client.send (udp.Datagram #[1, 2, 3] address)
-  while received == 0: yield
+  with-timeout --ms=10_000:
+    while received == 0: yield
   yields.repeat: yield
   server.close
   error := with-timeout --ms=10_000: done.get
@@ -59,10 +62,54 @@ test-tcp-read network/net.Client yields/int:
     done.set error
 
   client.out.write #[1, 2, 3]
-  while received == 0: yield
+  with-timeout --ms=10_000:
+    while received == 0: yield
   yields.repeat: yield
   socket.close
   error := with-timeout --ms=10_000: done.get
   expect (error == null or error == "NOT_CONNECTED")
+  client.close
+  server.close
+
+test-tcp-accept network/net.Client yields/int:
+  server := network.tcp-listen 0
+  done := monitor.Latch
+  task::
+    error := catch:
+      while true: server.accept
+    done.set error
+
+  yields.repeat: yield
+  server.close
+  error := with-timeout --ms=10_000: done.get
+  expect (error == null or error == "NOT_CONNECTED")
+
+test-tcp-write network/net.Client yields/int:
+  server := network.tcp-listen 0
+  client := network.tcp-connect "127.0.0.1" server.local-address.port
+  socket/tcp.Socket := server.accept
+  // The peer keeps reading, so that the writer never waits for long.
+  reader-done := monitor.Latch
+  task::
+    // The connection can be reset when the writer closes it.
+    catch: while client.in.read: null
+    reader-done.set null
+  done := monitor.Latch
+  written := 0
+  task::
+    block := ByteArray 100_000
+    error := catch:
+      while true:
+        socket.out.write block
+        written++
+    done.set error
+
+  with-timeout --ms=10_000:
+    while written == 0: yield
+  yields.repeat: yield
+  socket.close
+  error := with-timeout --ms=10_000: done.get
+  expect-equals "NOT_CONNECTED" error
+  with-timeout --ms=10_000: reader-done.get
   client.close
   server.close
