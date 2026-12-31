@@ -1032,6 +1032,9 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
     "ldp x29, x30, [sp], #16\n"                  \
     "ret\n")
 #elif defined(__riscv) && __riscv_xlen == 64
+#if defined(__riscv_flen) && __riscv_flen != 64
+#error "The stubs only save floating-point registers with 64 bits"
+#endif
 #if defined(__riscv_flen)
 #define RISCV64_SAVE_FP \
     "fsd ft0, 160(sp)\n" \
@@ -1122,6 +1125,9 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
     "addi sp, sp, 288\n"                         \
     "ret\n")
 #elif defined(__riscv)
+#if defined(__riscv_flen)
+#error "The stubs don't save the floating-point registers of 32-bit RISC-V"
+#endif
 #define STUB_BODY(name, target)                  \
   __asm__(                                       \
     ".text\n"                                    \
@@ -1235,6 +1241,9 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
     "pop {r1, r2, r3, r4, r12, lr}\n"            \
     "bx lr\n")
 #elif defined(__i386__)
+#if !defined(__SSE__)
+#error "The stubs need SSE to save the floating-point registers of 32-bit x86"
+#endif
 // The arguments come in eax, edx, ecx and esi (see native_abi.h), and the
 // target takes them on the stack. The int target ignores the last one.
 #define SAVE_XMM32(n, offset) "movups %xmm" #n ", " #offset "(%esp)\n"

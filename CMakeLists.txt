@@ -204,12 +204,13 @@ if (NOT ${TOIT_IS_EMBEDDED} AND NOT WIN32 AND "${CMAKE_BUILD_TYPE}" STREQUAL "Re
   # Clang fails with an internal error if it can't do a tail call that it has
   # to guarantee. For 32-bit ARM it can do them since version 20. GCC can't do
   # direct tail calls in position-independent code (-fPIC) for 32-bit x86.
-  # Native code can't be Thumb code, see native_abi.h.
+  # Native code can't be Thumb code, see native_abi.h, and the stubs in native.cc
+  # need SSE on 32-bit x86.
   include(CheckCXXSourceCompiles)
   set(TOIT_SAVED_TRY_COMPILE_TARGET_TYPE "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
   set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
   check_cxx_source_compiles("
-    #if defined(__thumb__)
+    #if defined(__thumb__) || (defined(__i386__) && !defined(__SSE__))
     #error
     #endif
     #ifndef __has_cpp_attribute
@@ -234,7 +235,7 @@ if (NOT ${TOIT_IS_EMBEDDED} AND NOT WIN32 AND "${CMAKE_BUILD_TYPE}" STREQUAL "Re
   if (TOIT_HAS_TAIL_CALLS)
     set(TOIT_NATIVE_SUPPORTED TRUE)
   else()
-    message(WARNING "Building without support for native code, because the compiler can't guarantee tail calls or makes Thumb code")
+    message(WARNING "Building without support for native code, because the compiler can't guarantee tail calls, makes Thumb code, or doesn't use SSE")
   endif()
   # Users link native code with the libraries in the SDK, and their linker
   # doesn't understand the files that compilers write for link-time optimization.
