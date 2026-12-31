@@ -29,6 +29,7 @@ import .flash.allocation
 import .flash.image-writer
 import .flash.registry
 import .flash.reservation
+import .sdk-version
 import .services
 
 class Container:
@@ -269,6 +270,8 @@ class ContainerImageFlash extends ContainerImage:
     return LITTLE-ENDIAN.uint32 allocation_.metadata 1
 
   spawn container/Container arguments/any:
+    // The firmware might have been updated since the container was installed.
+    check-sdk-version (container-sdk-version_ allocation_.offset)
     return container-spawn_ allocation_.offset container.id arguments
 
   stop-all -> none:
@@ -400,9 +403,11 @@ abstract class ContainerServiceProvider extends ServiceProvider
     if firmware-image := lookup-firmware-image allocation.id:
       // The firmware has the image already, so we use that instead and
       // throw the new one away. The id covers the program and its assets,
-      // so they are the same.
+      // so they are the same. The flags of the new image also tell whether
+      // it has assets, just like the ones in the firmware do.
+      new-flags := allocation.metadata[0]
       image-registry.free allocation
-      reinstall-firmware-image firmware-image --flags=flags --data=data
+      reinstall-firmware-image firmware-image --flags=new-flags --data=data
       return firmware-image.id
     if not container-can-run_ allocation.offset:
       // Native firmware can leave out the bytecode interpreter, and then it
@@ -698,6 +703,9 @@ trace-find-origin-id trace/ByteArray -> uuid.Uuid?:
 
 container-spawn_ offset gid arguments -> int:
   #primitive.programs-registry.spawn
+
+container-sdk-version_ offset -> string?:
+  #primitive.programs-registry.sdk-version
 
 container-is-running_ offset -> bool:
   #primitive.programs-registry.is-running

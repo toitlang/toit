@@ -50,6 +50,7 @@ class StdinEventSource : public LazyEventSource, public Thread {
   // Signaled when the StandardInputReader has news, or when stopping.
   HANDLE input_event_ = NULL;
 #endif
+  bool reading_ = false;  // Whether the thread may be blocked in a read.
 };
 
 }  // namespace toit

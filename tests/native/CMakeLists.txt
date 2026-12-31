@@ -5,16 +5,20 @@
 # Compiles some of the tests to native code and runs them. Native code relies
 # on tail calls for everything, so we need a compiler that guarantees them.
 find_program(TOIT_NATIVE_CXX clang++)
-if (NOT TOIT_NATIVE_SUPPORTED OR NOT TARGET toit_native_main)
-  return()
-endif()
 # These configurations are for testing other things.
 if (DEFINED ENV{TOIT_CHECK_PROPAGATED_TYPES} OR DEFINED ENV{TOIT_OPTIMIZATION_OVERRIDE} OR
     DEFINED ENV{TOIT_ASSERT_OVERRIDE})
   return()
 endif()
+# Don't let our CI pass because it silently skipped everything.
+if (NOT TOIT_NATIVE_SUPPORTED OR NOT TARGET toit_native_main)
+  if ("$ENV{GITHUB_REPOSITORY}" STREQUAL "toitlang/toit" AND NOT WIN32 AND NOT ${TOIT_IS_CROSS} AND
+      "${CMAKE_BUILD_TYPE}" STREQUAL "Release" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "Native code should be supported in this build")
+  endif()
+  return()
+endif()
 if (NOT TOIT_NATIVE_CXX)
-  # Don't let our CI pass because it silently skipped everything.
   if ("$ENV{GITHUB_REPOSITORY}" STREQUAL "toitlang/toit")
     message(FATAL_ERROR "Testing native code needs clang++")
   endif()

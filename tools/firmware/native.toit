@@ -432,6 +432,7 @@ pack-host-native-support native-directory/string
   // The system program of the firmware is generated when it is extracted.
   link = link.filter: it != "@SDK@/system.o" and it != "@SDK@/system.cc"
   link = link.map: it.replace --all "@SDK@" "{support}"
+  link.add "-fno-lto"
   entry := "{support}/lib/libtoit_native_entry.a"
   stub := "{support}/lib/libtoit_no_bytecodes.a"
   library := "{support}/lib/libtoit_native_bytecodes.a"

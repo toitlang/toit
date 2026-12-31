@@ -3,6 +3,7 @@
 // be found in the tests/LICENSE file.
 
 import expect show *
+import io
 
 import ..tools.firmware.native show compare-tool-versions
 import ..tools.firmware.native-recipe
@@ -17,6 +18,7 @@ main:
   test-link
   test-elf2image
   test-other
+  test-archives
   test-files
   test-tool-versions
 
@@ -67,7 +69,7 @@ host-recipe -> Map:
     ],
     "link": [
       "{native}", "-Wl,--as-needed", "{support}/lib/libtoit_native_run_image.a", "-static-libstdc++",
-      "-Wl,--gc-sections", "-lpthread", "-lz", "-ldl", "-static-libgcc", "-s",
+      "-Wl,--gc-sections", "-lpthread", "-lz", "-ldl", "-static-libgcc", "-s", "-fno-lto",
     ],
     "bytecodes": {
       "library": "{support}/lib/libtoit_native_bytecodes.a",
@@ -166,6 +168,9 @@ test-link:
   recipe := esp32-recipe
   recipe["link"].remove "-fno-lto"
   expect-not (is-allowed recipe --no-is-host)
+  recipe = host-recipe
+  recipe["link"].remove "-fno-lto"
+  expect-not (is-allowed recipe --is-host)
 
 test-elf2image:
   expect (allows "elf2image" ["--min-rev", "3"])
@@ -218,8 +223,58 @@ is-allowed-file name/string content --allow-universal/bool=false -> bool:
   check-native-file name content --allow-universal=allow-universal: return false
   return true
 
+// An archive with the given files, which are pairs of names and contents.
+archive files/List -> ByteArray:
+  result := "!<arch>\n".to-byte-array
+  files.do: | file/List |
+    content/ByteArray := file[1]
+    header := "$(%-16s file[0])$(%-12s "0")$(%-6s "0")$(%-6s "0")$(%-8s "644")$(%-10s "$content.size")`\n"
+    expect-equals 60 header.size
+    result += header.to-byte-array + content
+    if result.size % 2 == 1: result += #['\n']
+  return result
+
+universal slices/List -> ByteArray:
+  offset := 8 + 20 * slices.size
+  header := #[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, slices.size]
+  content := #[]
+  slices.do: | slice/ByteArray |
+    entry := ByteArray 20
+    io.BIG-ENDIAN.put-uint32 entry 8 (offset + content.size)
+    io.BIG-ENDIAN.put-uint32 entry 12 slice.size
+    header += entry
+    content += slice
+  return header + content
+
+test-archives:
+  object := #[0x7f, 'E', 'L', 'F', 1]
+  bitcode := #['B', 'C', 0xc0, 0xde, 1]
+  wrapped := #[0xde, 0xc0, 0x17, 0x0b, 1]
+  good := archive [["/", #[0, 0, 0, 0]], ["foo.o/", object], ["bar.o/", object], ["short.o/", #['B']]]
+  expect (is-allowed-file "libtoit_vm.a" good)
+  expect (is-allowed-file "libtoit_vm.a" (archive []))
+  [bitcode, wrapped].do: | code/ByteArray |
+    bad := archive [["foo.o/", object], ["bar.o/", code], ["baz.o/", object]]
+    expect-not (is-allowed-file "libtoit_vm.a" bad)
+    // The names of files can be in front of them.
+    bad = archive [["foo.o/", object], ["#1/8", "bar.o\0\0\0".to-byte-array + code]]
+    expect-not (is-allowed-file "libtoit_vm.a" bad)
+    expect-not (is-allowed-file "libtoit_vm.a" (universal [good, bad]) --allow-universal)
+  expect (is-allowed-file "libtoit_vm.a" (archive [["#1/8", "bar.o\0\0\0".to-byte-array + object]]))
+
+  // Damaged archives.
+  expect-not (is-allowed-file "libtoit_vm.a" good[..good.size - 8])
+  expect-not (is-allowed-file "libtoit_vm.a" good[..20])
+  expect-not (is-allowed-file "libtoit_vm.a" (archive [["#1/80", object]]))
+  expect-not (is-allowed-file "libtoit_vm.a" (archive [["#1/x", object]]))
+
+  expect (is-allowed-file "libtoit_vm.a" (universal [good, good]) --allow-universal)
+  expect-not (is-allowed-file "libtoit_vm.a" (universal [good]))
+  expect-not (is-allowed-file "libtoit_vm.a" (universal []) --allow-universal)
+  expect-not (is-allowed-file "libtoit_vm.a" (universal [good, "INPUT(/etc/passwd)".to-byte-array]) --allow-universal)
+  expect-not (is-allowed-file "libtoit_vm.a" (universal [good])[..40] --allow-universal)
+
 test-files:
-  expect (is-allowed-file "libtoit_vm.a" "!<arch>\nfoo.o/")
   expect (is-allowed-file "x.c.obj" #[0x7f, 'E', 'L', 'F', 1])
   expect (is-allowed-file "sections.ld" "SECTIONS { .flash.text : { *(.text) } } INSERT AFTER .x")
   expect (is-allowed-file "memory.ld" "INPUTS = 1; _INPUT = 2; MEMORY { }")
@@ -239,10 +294,6 @@ test-files:
     "/* */GROUP(a)",
     "SEARCH_DIR(/)",
   ].do: expect-not (is-allowed-file "evil.ld" it)
-
-  universal := #[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]
-  expect (is-allowed-file "libtoit_vm.a" universal --allow-universal)
-  expect-not (is-allowed-file "libtoit_vm.a" universal)
 
 test-tool-versions:
   sorted := [

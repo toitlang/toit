@@ -138,6 +138,15 @@ is-snapshot-bundle bits/ByteArray -> bool:
   catch: return SnapshotBundle.is-bundle-content bits
   return false
 
+/**
+Decodes the snapshot $content of the file $path.
+Aborts if the file is damaged, for example because it is incomplete.
+*/
+decode-snapshot-bundle content/ByteArray --path/string --ui/cli.Ui -> SnapshotBundle:
+  exception := catch: return SnapshotBundle path content
+  ui.abort "The snapshot '$path' is damaged ($exception)."
+  unreachable
+
 pad bits/ByteArray alignment/int -> ByteArray:
   size := bits.size
   padded-size := round-up size alignment
@@ -452,7 +461,7 @@ container-cmd -> cli.Command:
 
             The container runs a snapshot, an image, or a program that is compiled
               from source. The envelope keeps the sources of programs and of the
-              packages they use, unless they are installed with --strip, so they can
+              packages they use, unless they are installed with --strip-sources, so they can
               be combined with the system program and compiled to native code when
               the firmware is extracted. See 'extract --combine'. Anyone who gets the
               envelope can read the sources.
@@ -467,7 +476,7 @@ container-cmd -> cli.Command:
                 --default="boot",
             cli.Flag "critical"
                 --help="Reboot system if the container terminates.",
-            cli.Flag "strip"
+            cli.Flag "strip-sources"
                 --help="Don't keep the sources of a program, so it can't be combined with the system program or compiled to native code when the firmware is extracted.",
           ]
           --rest=[
@@ -577,9 +586,9 @@ container-install invocation/cli.Invocation -> none:
     archive := firmware-sources.create-source-archive image-path --ui=ui
     image-data = firmware-sources.compile-snapshot-from-archive archive --ui=ui
     firmware-combine.save-snapshot-for-decoding image-data --ui=ui
-    if not invocation["strip"]: source = archive
+    if not invocation["strip-sources"]: source = archive
   else:
-    if invocation["strip"]:
+    if invocation["strip-sources"]:
       ui.abort "Only programs that are installed from source can be stripped of their sources."
     image-data = read-file image-path --ui=ui
   assets-data := read-assets assets-path --ui=ui
@@ -587,7 +596,7 @@ container-install invocation/cli.Invocation -> none:
 
   update-envelope invocation: | envelope/Envelope |
     if is-snapshot:
-      bundle := SnapshotBundle name image-data
+      bundle := decode-snapshot-bundle image-data --path=image-path --ui=ui
       if not bundle.has-source-map:
         ui.abort "Cannot install '$image-path', because it was compiled with '--strip'."
       if bundle.sdk-version != envelope.sdk-version:
@@ -630,8 +639,11 @@ container-extract invocation/cli.Invocation -> none:
   write-file invocation["output"] --ui=ui: it.write entry
 
 container-uninstall invocation/cli.Invocation -> none:
+  ui := invocation.cli.ui
   name := get-container-name invocation
   update-envelope invocation: | envelope/Envelope |
+    if not envelope.entries.contains name:
+      ui.emit --warning "The envelope doesn't have a container '$name'."
     envelope.entries.remove name
     envelope.entries.remove "+$name"
 
@@ -893,13 +905,17 @@ property-get invocation/cli.Invocation -> none:
 
   entries := envelope.entries
   entry := entries.get AR-ENTRY-PROPERTIES
-  if not entry: return
+  if not entry:
+    if key: ui.emit --warning "No such property: $key"
+    return
 
   properties := json.decode entry
   result := null
   if key:
     if properties.contains key:
       result = properties.get key
+    else:
+      ui.emit --warning "No such property: $key"
   else:
     filtered := properties.filter: not it.starts-with "\$"
     ui.emit --result (json.stringify filtered)
@@ -911,6 +927,8 @@ property-get invocation/cli.Invocation -> none:
 
 property-remove invocation/cli.Invocation -> none:
   properties-update-with-key invocation: | properties/Map? key/string |
+    if not properties or not properties.contains key:
+      invocation.cli.ui.emit --warning "No such property: $key"
     if properties: properties.remove key
     properties
 
@@ -1637,6 +1655,14 @@ build-esp32-image invocation/cli.Invocation envelope/Envelope --config-encoded/B
   if message := too-big-message_ envelope firmware-bin --partition-size=app-partition.size:
     ui.abort message
   partitions[app-partition-offset] = firmware-bin
+
+  // The device alternates between the OTA partitions when it is updated.
+  partition-table.partitions.do: | partition/Partition |
+    is-ota := partition.type == Partition.TYPE-APP and
+        PartitionTable.PARTITION-SUBTYPE-APP-OTA-0 <= partition.subtype < PartitionTable.PARTITION-SUBTYPE-APP-TEST
+    if is-ota and firmware-bin.size > partition.size:
+      ui.emit --warning
+          "Partition '$partition.name' is too small for this firmware ($firmware-bin.size > $partition.size). The device can't be updated to a firmware of this size."
 
   chip := binary.chip-name
   write.call partitions chip flashing
