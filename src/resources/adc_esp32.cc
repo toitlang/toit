@@ -434,6 +434,8 @@ PRIMITIVE(init) {
   bool successful_return = false;
 
   esp_err_t err = adc_use(unit_handle);
+  // The unit is already used, for example by a program on the ULP.
+  if (err == ESP_ERR_NOT_FOUND) FAIL(ALREADY_IN_USE);
   if (err != ESP_OK) return Primitive::os_error(err, process);
   Defer unuse_handle { [&] { if (!successful_return) adc_unuse(unit_handle); } };
 

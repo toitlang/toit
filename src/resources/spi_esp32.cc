@@ -333,6 +333,7 @@ void SpiDevice::prepare_operation(const uint8_t* tx_data,
     .addr = address,
     .length = transfer_size * 8,
     .rxlength = 0,
+    .override_freq_hz = 0,
     .user = this,
     .tx_buffer = tx_buffer,
     .rx_buffer = rx_buffer,
@@ -481,6 +482,8 @@ void SpiTargetResource::prepare_operation(uint8_t* tx_buffer,
   transaction_ = {
     .flags = 0,
     .length = transfer_size * 8,
+    .tx_length = 0,
+    .rx_length = 0,
     .trans_len = 0,
     .tx_buffer = tx_buffer,
     .rx_buffer = rx_buffer,
@@ -535,6 +538,8 @@ SpiBufferTargetResource::SpiBufferTargetResource(
   transaction_ = {
     .flags = 0,
     .length = driver_buffer_size * 8,
+    .tx_length = 0,
+    .rx_length = 0,
     .trans_len = 0,
     .tx_buffer = response_buffer,
     .rx_buffer = receive_storage,
@@ -1373,13 +1378,12 @@ PRIMITIVE(device) {
   // here when we reserved it. A deprecated gpio.Pin (old API) is configured on
   // the Toit side instead.
   if (dc_owned) {
-    gpio_config_t dc_cfg = {
-      .pin_bit_mask = 1ULL << dc_num,
-      .mode = GPIO_MODE_OUTPUT,
-      .pull_up_en = GPIO_PULLUP_DISABLE,
-      .pull_down_en = GPIO_PULLDOWN_DISABLE,
-      .intr_type = GPIO_INTR_DISABLE,
-    };
+    gpio_config_t dc_cfg = {};
+    dc_cfg.pin_bit_mask = 1ULL << dc_num;
+    dc_cfg.mode = GPIO_MODE_OUTPUT;
+    dc_cfg.pull_up_en = GPIO_PULLUP_DISABLE;
+    dc_cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    dc_cfg.intr_type = GPIO_INTR_DISABLE;
     esp_err_t cfg_err = gpio_config(&dc_cfg);
     if (cfg_err != ESP_OK) return Primitive::os_error(cfg_err, process);
   }
