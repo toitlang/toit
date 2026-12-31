@@ -486,6 +486,10 @@ class Session:
   Closes the TLS session and releases any resources associated with it.
   */
   close -> none:
+    // Room for freeing the TLS group and for storing that we did. At -O0 even a store
+    // to a field is a call, which fails if the stack can't grow. The next call of
+    // $close would then use the group that is already gone.
+    __reserve-stack__ 16
     if tls_:
       tls-close_ tls_
       tls_ = null

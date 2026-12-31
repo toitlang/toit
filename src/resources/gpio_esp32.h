@@ -69,7 +69,7 @@ bool gpio_share(int num, int flags, int* current_level);
 void gpio_restore_digital(const Locker& global_locker, int num);
 
 // Decodes an encoded pin value.
-// Returns the GPIO number, or -1 for "no pin".
+// Returns the GPIO number, -1 for "no pin", or -2 for an invalid encoding.
 // Sets `*owned` to true when the caller must reserve the pin and release it
 // again when done (encoded >= 0); false for a deprecated `gpio.Pin`.
 static inline int gpio_decode_pin(int encoded, bool* owned) {
@@ -79,6 +79,7 @@ static inline int gpio_decode_pin(int encoded, bool* owned) {
   }
   *owned = false;
   if (encoded == -1) return -1;
+  if (encoded < -65) return -2;
   return -encoded - 2;
 }
 
@@ -88,6 +89,10 @@ static inline void gpio_pool_put_mask(uint64_t mask) {
     if (mask & 1) gpio_pool_put(num);
   }
 }
+
+// Restores the standard Toit GPIO ISR handler on `pin` (e.g. after a peripheral
+// borrowed a `gpio.Pin` and installed its own ISR handler).
+void gpio_restore_pin_isr_handler(int pin);
 
 // Reserves a set of GPIO pins for a single peripheral transactionally.
 //
@@ -111,8 +116,12 @@ class GpioPinReserver {
     bool owned;
     int num = gpio_decode_pin(encoded, &owned);
     if (owned_out) *owned_out = owned;
+    if (encoded == -1) return -1;
+    if (num < 0 || num >= 64) {
+      *ok = false;
+      return -2;
+    }
     if (owned) {
-      ASSERT(0 <= num && num < 64);
       if (!gpio_pool_take(num)) {
         *ok = false;
         return -1;
