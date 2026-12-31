@@ -1,0 +1,90 @@
+# Zero-Clause BSD License
+
+# Copyright (C) 2026 Toit contributors.
+
+# Permission to use, copy, modify, and/or distribute this software for any
+# purpose with or without fee is hereby granted.
+
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+# REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+# FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+# INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+# LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+# OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+# PERFORMANCE OF THIS SOFTWARE.
+
+name: Update packages of a promoted pre-release
+
+# The CI and the tarball workflow don't update the package managers for a
+# pre-release. If it is changed to a release later, its artifacts already exist,
+# so only the packages need to be updated.
+#
+# This workflow also runs when a new release is published. At that point the
+# release doesn't have any artifacts yet, and the other workflows update the
+# packages when they have uploaded them.
+
+on:
+  release:
+    types: [released]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'toitlang'
+    steps:
+      - name: Check which artifacts exist
+        id: artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          has() { grep -qxF "$1" <<<"$assets" && echo true || echo false; }
+          echo "vessels-bin=$(has vessels.tar.gz)" | tee -a "$GITHUB_OUTPUT"
+          echo "source=$(has "toit-$TAG-with-submodules.tar.gz")" | tee -a "$GITHUB_OUTPUT"
+          echo "windows=$(has toit-windows-x64-installer.exe)" | tee -a "$GITHUB_OUTPUT"
+    outputs:
+      vessels-bin: ${{ steps.artifacts.outputs.vessels-bin }}
+      source: ${{ steps.artifacts.outputs.source }}
+      windows: ${{ steps.artifacts.outputs.windows }}
+
+  AUR-vessels-bin:
+    name: Update AUR package toit-vessels-bin
+    runs-on: ubuntu-latest
+    needs: check
+    if: needs.check.outputs.vessels-bin == 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./actions/update-aur
+        with:
+          package: toit-vessels-bin
+          version: ${{ github.event.release.tag_name }}
+          ssh-key: ${{ secrets.AUR_SSH_KEY }}
+
+  AUR-source:
+    name: Update AUR package toit
+    runs-on: ubuntu-latest
+    needs: check
+    if: needs.check.outputs.source == 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./actions/update-aur
+        with:
+          package: toit
+          version: ${{ github.event.release.tag_name }}
+          ssh-key: ${{ secrets.AUR_SSH_KEY }}
+
+  winget:
+    name: Update winget package
+    runs-on: windows-latest
+    needs: check
+    if: needs.check.outputs.windows == 'true'
+    steps:
+      - name: Update manifest
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          WINGET_PAT: ${{ secrets.WINGET_PAT }}
+        run: |
+          iwr https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          $version = $env:TAG.Substring(1)
+          .\wingetcreate.exe update Toit.Toit -s -v $version -u "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/toit-windows-x64-installer.exe" -t $env:WINGET_PAT

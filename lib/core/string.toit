@@ -72,7 +72,7 @@ abstract class string implements Comparable io.Data:
   str1 := string.from-rune 'a'  // -> "a"
   str2 := string.from-rune 0x41 // -> "A"
   str3 := string.from-rune 42   // -> "*"
-  str4 := string.from-rune 7931 // -> "☃"
+  str4 := string.from-rune 9731 // -> "☃"
   ```
   */
   constructor.from-rune rune/int:
@@ -92,7 +92,7 @@ abstract class string implements Comparable io.Data:
   str1 := string.from-runes ['a', 'b', 42]  // -> "ab*"
   str2 := string.from-runes [0x41]          // -> "A"
   str3 := string.from-runes [42]            // -> "*"
-  str4 := string.from-runes [7931, 0x20ac]  // -> "☃€"
+  str4 := string.from-runes [9731, 0x20ac]  // -> "☃€"
   ```
   */
   constructor.from-runes runes/List:
@@ -772,8 +772,8 @@ abstract class string implements Comparable io.Data:
   // Last:
   "foobarfoo".index-of --last "foo"           // => 6
   "foobarfoo".index-of --last "foo" 1         // => 6
-  "foobarfoo".index-of --last "foo" 1 6       // => 0
-  "foobarfoo".index-of --last "foo" 0 1       // => 0
+  "foobarfoo".index-of --last "foo" 1 6       // => -1
+  "foobarfoo".index-of --last "foo" 0 1       // => -1
   "foobarfoo".index-of --last "foo" 0 8       // => 0
 
   "foobarfoo".index-of --last "gee"           // => -1
@@ -954,7 +954,7 @@ abstract class string implements Comparable io.Data:
   # Examples
   ```
   str := "foobar"
-  str.trim --right "bar" --if-absent=: "not_used" // => "bar"
+  str.trim --right "bar" --if-absent=: "not_used" // => "foo"
   str.trim --right ""    --if-absent=: "not_used" // => "foobar"
   str.trim --right "gee" --if-absent=: it         // => "foobar"   (the default behavior)
   str.trim --right "gee" --if-absent=: throw "missing suffix" // ERROR
@@ -1056,7 +1056,7 @@ abstract class string implements Comparable io.Data:
   # Examples
   ```
   "Toad the Wet Sprocket".split "e": print it  // prints "Toad th", " W", "t Sprock", and "t"
-  " the dust ".split " ": print it             // prints "the", "dust", and ""
+  " the dust ".split " ": print it             // prints "", "the", "dust", and ""
   "abc".split  "":    print it                 // prints "a", "b", and "c"
   "foo".split  "foo": print it                 // prints "" and ""
   "afoo".split "foo": print it                 // prints "a" and ""
@@ -1128,11 +1128,11 @@ abstract class string implements Comparable io.Data:
   ```
   "Toad the Wet Sprocket".split "e"  // => ["Toad th", " W", "t Sprock", "t"]
   " the dust ".split " "             // => ["", "the", "dust", ""]
-  "abc".split  ""                    // => ["", "a", "b", "c"]
+  "abc".split  ""                    // => ["a", "b", "c"]
   "foo".split  "foo"                 // => ["", ""]
   "afoo".split "foo"                 // => ["a", ""]
   "foob".split "foo"                 // => ["", "b"]
-  "".split ""                        // => [""]
+  "".split ""                        // => []
 
   gadsby := "If youth, throughout all history, had had a champion to stand up for it;"
   gadsby.split "e"   // => [gadsby]
@@ -1141,11 +1141,11 @@ abstract class string implements Comparable io.Data:
   " the dust ".split            --at-first " "  // => ["", "the dust "]
   gadsby.split                  --at-first "e"  // => [gadsby]
 
-  "abc".split  --at-first ""      // => ["", "abc"]
+  "abc".split  --at-first ""      // => ["a", "bc"]
   "foo".split  --at-first "foo"   // => ["", ""]
   "afoo".split --at-first "foo"   // => ["a", ""]
   "foob".split --at-first "foo"   // => ["", "b"]
-  "".split     --at-first ""      // => [""]
+  "".split     --at-first ""      // This is an error.
   ```
   */
   split --at-first/bool=false separator/string --drop-empty/bool=false -> List/*<string>*/ :
