@@ -144,9 +144,9 @@ ResolutionEntry ImportScope::lookup(Symbol name,
             entry = module_entry;
             continue;
           }
-          if (entry.nodes()[0] == module_entry.nodes()[0]) {
-            ASSERT(entry.kind() == ResolutionEntry::NODES ||
-                   entry.kind() == ResolutionEntry::AMBIGUOUS);
+          // The nodes of an ambiguous entry are only set at the end of the loop.
+          if (entry.kind() == ResolutionEntry::NODES &&
+              entry.nodes()[0] == module_entry.nodes()[0]) {
             // We found the same entry again.
             continue;
           }
