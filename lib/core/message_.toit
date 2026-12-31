@@ -67,6 +67,35 @@ Removes the handler for the given $type.
 clear-system-message-handler_ type/int:
   system-message-handlers_.remove type
 
+/**
+Notifications of resources that nobody handles yet.
+
+A resource can send notifications as soon as it exists, so they can arrive
+  while the client is still waiting for, or processing, the reply with the
+  handle of the resource. They are kept until the proxy of the resource is
+  registered. Most entries are for proxies that have been closed, so only the
+  latest ones are kept.
+
+This list doesn't belong to the handler of these notifications. Otherwise every
+  client would have to install the handler, just in case that the service has
+  resources with notifications.
+*/
+early-notifications_/List ::= []
+MAX-EARLY-NOTIFICATIONS_ ::= 8
+
+class EarlyNotification_:
+  pid/int
+  client/any
+  handle/any
+  message/any
+  constructor .pid .client .handle .message:
+
+keep-early-notification_ pid/int message/any -> none:
+  if message is not List or message.size != 3: return
+  if early-notifications_.size >= MAX-EARLY-NOTIFICATIONS_:
+    early-notifications_.remove --at=0
+  early-notifications_.add (EarlyNotification_ pid message[0] message[1] message[2])
+
 /** Flag to track if we're currently processing messages. */
 is-processing-messages_ := false
 
@@ -196,7 +225,8 @@ monitor MessageProcessor_:
         task_ = null
 
   static invoke-handler type/int message/Array_ -> none:
-    handler ::= system-message-handlers_.get type --if-absent=:
+    handler/SystemMessageHandler_? ::= system-message-handlers_.get type
+    if not handler and type != SYSTEM-RPC-NOTIFY-RESOURCE_:
       print_ "WARNING: unhandled system message $type"
       return
     gid ::= message[1]
@@ -206,7 +236,9 @@ monitor MessageProcessor_:
     // must not unwind the task that happens to process the messages: that
     // would let any process that can send to us kill one of our tasks (and
     // with it this process).
-    exception := catch --trace: handler.on-message type gid pid arguments
+    exception := catch --trace:
+      if handler: handler.on-message type gid pid arguments
+      else: keep-early-notification_ pid arguments
     // A reply handler that ran out of memory (it could not grow its stack or
     // allocate) did not deliver the reply. It stays in $pending-rpc-reply_,
     // and the next round of message processing handles it again. The

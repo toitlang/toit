@@ -207,8 +207,6 @@ class ServiceClient:
     proxy/DiscoveryProxy_? := null
     changes/DiscoveryChanges_? := null
     if timeout:
-      // Install notification dispatch before requesting a notifiable resource.
-      ServiceResourceProxyManager_.instance
       // Get a pair with a list of current services, and a resource that will
       // notify us of new services as they are registered.
       result := _client_.discover selector.uuid --wait
@@ -331,6 +329,9 @@ class ServiceClient:
       // left to release, so closing this client remains idempotent.
       catch --unwind=(: it != "NO_SUCH_PROCESS"):
         rpc.invoke pid RPC-SERVICES-CLOSE_ id
+        // Drop the notifications that arrived while the provider was closing the
+        // client. There can't be any later ones.
+        ServiceResourceProxyManager_.remove-early-notifications_ id
 
   stringify -> string:
     return "service:$_name_@$(_major_).$(_minor_).$(_patch_)"
@@ -606,6 +607,9 @@ abstract class ServiceResource implements rpc.RpcSerializable:
 abstract class ServiceResourceProxy:
   client_/ServiceClient ::= ?
   _handle_/int? := ?
+  // The notifications that must be delivered before new ones. Only set while the
+  // constructor delivers the early ones.
+  _early-notifications_/List? := null
 
   constructor .client_ ._handle_:
     add-finalizer this:: close
@@ -645,7 +649,13 @@ abstract class ServiceResourceProxy:
 
   close -> none:
     handle/int? := close-handle_
-    if handle: catch --trace: client_._close-resource_ handle
+    if not handle: return
+    client-id := client_.id
+    catch --trace: client_._close-resource_ handle
+    // Drop the notifications that arrived while the provider was closing the
+    // resource. There can't be any later ones, and no proxy will ask for them.
+    if client-id and handle & 1 == 1:
+      ServiceResourceProxyManager_.remove-early-notifications_ client-id --handle=handle
 
   close-handle_ -> int?:
     handle := _handle_
@@ -689,6 +699,24 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
       return
     proxies := proxies_.get client --init=(: Map.weak)
     proxies[handle] = proxy
+    if early-notifications_.is-empty: return
+    early := []
+    early-notifications_.filter --in-place: | notification/EarlyNotification_ |
+      match := client == notification.client and handle == notification.handle
+      if match: early.add notification
+      not match
+    if early.is-empty: return
+    // The handler can give up control, for example when it sends to a channel. The
+    // notifications that arrive in the meantime are appended to the list. Otherwise
+    // they would overtake the ones that are still in it.
+    proxy._early-notifications_ = early
+    try:
+      for i := 0; i < early.size and not proxy.is-closed; i++:
+        notification/EarlyNotification_ := early[i]
+        early[i] = null
+        notify_ proxy notification.pid notification.message
+    finally:
+      proxy._early-notifications_ = null
 
   unregister client/int handle/int -> none:
     proxies := proxies_.get client
@@ -720,6 +748,14 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
     proxies := proxies_
     if not proxies: return
     proxies.remove client
+    remove-early-notifications_ client
+
+  static remove-early-notifications_ client/int --handle/int?=null -> none:
+    // Without a proxy there is nothing worth looking for. The notifications are
+    // replaced by later ones.
+    if not proxies_ or early-notifications_.is-empty: return
+    early-notifications_.filter --in-place: | notification/EarlyNotification_ |
+      client != notification.client or (handle and handle != notification.handle)
 
   on-message type/int gid/int pid/int message/any -> none:
     assert: type == SYSTEM-RPC-NOTIFY-RESOURCE_
@@ -728,13 +764,20 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
     client ::= message[0]
     handle ::= message[1]
     proxies ::= proxies_.get client
-    if not proxies: return
-    proxy ::= proxies.get handle
-    if not proxy: return
+    proxy ::= proxies and proxies.get handle
+    if proxy:
+      if early := proxy._early-notifications_:
+        early.add (EarlyNotification_ pid client handle message[2])
+      else:
+        notify_ proxy pid message[2]
+      return
+    keep-early-notification_ pid message
+
+  notify_ proxy/ServiceResourceProxy pid/int notification/any -> none:
     provider/int? := proxy.client_._pid_
     if provider == null: return
     if pid != (provider < 0 ? SYSTEM-PROCESS-ID_ : provider): return
-    proxy.on-notified_ message[2]
+    proxy.on-notified_ notification
 
 // Client-only processes need termination notifications without installing a
 // service provider's RPC broker over their existing request handler.
