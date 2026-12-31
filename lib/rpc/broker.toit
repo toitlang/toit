@@ -93,12 +93,14 @@ class RpcBroker implements SystemMessageHandler_:
     if message is not List or message.size < 1 or message[0] is not int: return
     id/int := message[0]
     if type == SYSTEM-RPC-CANCEL_:
+      // Whether the client still takes the result, if there is one nevertheless.
+      is-waiting := message.size > 1 and message[1] == true
       found := false
-      queue_.cancel: | request/RpcRequest_ |
+      queue_.cancel --is-waiting=is-waiting: | request/RpcRequest_ |
         match := request.pid == pid and request.id == id
         if match: found = true
         match
-      if not found and on-late-cancel_: on-late-cancel_.call pid id
+      if not found and not is-waiting and on-late-cancel_: on-late-cancel_.call pid id
       return
 
     assert: type == SYSTEM-RPC-REQUEST_
@@ -315,7 +317,9 @@ monitor RpcRequestQueue_:
       earlier = earlier.next
     return (processing-count_ request.pid) > 0
 
-  cancel [predicate] -> none:
+  // If $is-waiting is true, then the client still takes the result of a request that
+  // finishes in spite of the cancelation. Otherwise nobody would close its resources.
+  cancel --is-waiting/bool=false [predicate] -> none:
     // First we get rid of any unprocessed request where the 'predicate' block
     // answers true. This is a simple linked list traversal with the usual
     // bookkeeping challenges that come from removing from a linked list with
@@ -332,6 +336,8 @@ monitor RpcRequestQueue_:
         if not next:
           last_ = previous
         unprocessed_--
+        // The client might wait for the answer.
+        catch: process-send_ current.pid SYSTEM-RPC-REPLY_ [ current.id, true, CANCELED-ERROR, null ]
       else:
         previous = current
       current = next
@@ -340,7 +346,7 @@ monitor RpcRequestQueue_:
     processing-requests_.size.repeat:
       request/RpcRequest_? := processing-requests_[it]
       if request and predicate.call request:
-        request.is-canceled = true
+        if not is-waiting: request.is-canceled = true
         processing-tasks_[it].cancel
 
   ensure-processing-task_ -> none:
