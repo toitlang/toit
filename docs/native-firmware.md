@@ -86,7 +86,9 @@ installed with ESP-IDF, or if they are in the `PATH`:
 
 - A `clang++` that can compile for RISC-V. This is either Espressif's
   (`idf_tools.py install esp-clang`), or LLVM's, but not the one from Apple.
-  Set `TOIT_CXX` to use a specific one.
+  Set `TOIT_CXX` to use a specific one. GCC works too, since version 15, which comes
+  with ESP-IDF 6. The firmware is about 4% larger with it, so it's only used if there
+  is no clang.
 - Espressif's RISC-V toolchain, which is used for linking
   (`idf_tools.py install riscv32-esp-elf`). It must have the version that the
   envelope was built with, and the firmware tool tells you which one that is. Set

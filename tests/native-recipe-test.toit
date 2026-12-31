@@ -21,6 +21,7 @@ main:
   test-archives
   test-files
   test-tool-versions
+  test-gcc
 
 // The arguments of an ESP32-C3 build, without most of the repeated ones.
 esp32-recipe -> Map:
@@ -309,3 +310,15 @@ test-tool-versions:
   expect-equals sorted shuffled
   expect-equals 0 (compare-tool-versions "17.0.1_20240419" "17.0.1_20240419")
   expect (compare-tool-versions "esp-9.1.0" "esp-14.2.0") < 0
+
+test-gcc:
+  expect-list-equals
+      [
+        "-march=rv32imc_zicsr_zifencei", "-mabi=ilp32",
+        "-Wno-atomic-alignment", "-Wno-missing-multilib",
+        "-std=gnu++11", "-ffreestanding", "-fno-exceptions", "-fno-rtti", "-ffunction-sections", "-fdata-sections",
+        "-O2",
+      ]
+      without-clang-flags esp32-recipe["compile"]
+  expect-list-equals ["-Xclang", "-O2"] (without-clang-flags ["-Xclang", "-O2"])
+  expect-list-equals [] (without-clang-flags [])
