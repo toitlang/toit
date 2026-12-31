@@ -26,5 +26,11 @@ TYPE_PRIMITIVE_NULL(writer_write)
 TYPE_PRIMITIVE_NULL(writer_commit)
 TYPE_PRIMITIVE_NULL(writer_close)
 
+TYPE_PRIMITIVE(writer_sdk_version) {
+  result.add_string(program);
+  result.add_null(program);
+  failure.add_string(program);
+}
+
 }  // namespace toit::compiler
 }  // namespace toit

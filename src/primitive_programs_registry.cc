@@ -231,4 +231,17 @@ PRIMITIVE(can_run) {
   return BOOL(Interpreter::can_run(program));
 }
 
+// Returns the version of the SDK that built the program, or null if the program
+// doesn't have a readable version.
+PRIMITIVE(sdk_version) {
+  ARGS(int, offset);
+  const FlashAllocation* allocation = FlashRegistry::allocation(offset);
+  if (!allocation) FAIL(OUT_OF_BOUNDS);
+  if (allocation->type() != FLASH_ALLOCATION_TYPE_PROGRAM) FAIL(INVALID_ARGUMENT);
+  const String* version = Program::sdk_version_of_image(allocation, allocation->size_no_assets());
+  if (!version) return process->null_object();
+  String::Bytes content(version);
+  return process->allocate_string_or_error(char_cast(content.address()), content.length());
+}
+
 } // namespace toit

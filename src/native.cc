@@ -971,6 +971,7 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
 #define STUB(name, target) STUB_BODY(NATIVE_SYMBOL(name), NATIVE_SYMBOL(target))
 
 #if defined(__aarch64__)
+// Functions only preserve the lower halves of q8-q15, so those are saved too.
 #define STUB_BODY(name, target)                  \
   __asm__(                                       \
     ".text\n"                                    \
@@ -991,6 +992,10 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
     "stp q2, q3, [sp, #-32]!\n"                  \
     "stp q4, q5, [sp, #-32]!\n"                  \
     "stp q6, q7, [sp, #-32]!\n"                  \
+    "stp q8, q9, [sp, #-32]!\n"                  \
+    "stp q10, q11, [sp, #-32]!\n"                \
+    "stp q12, q13, [sp, #-32]!\n"                \
+    "stp q14, q15, [sp, #-32]!\n"                \
     "stp q16, q17, [sp, #-32]!\n"                \
     "stp q18, q19, [sp, #-32]!\n"                \
     "stp q20, q21, [sp, #-32]!\n"                \
@@ -1008,6 +1013,10 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
     "ldp q20, q21, [sp], #32\n"                  \
     "ldp q18, q19, [sp], #32\n"                  \
     "ldp q16, q17, [sp], #32\n"                  \
+    "ldp q14, q15, [sp], #32\n"                  \
+    "ldp q12, q13, [sp], #32\n"                  \
+    "ldp q10, q11, [sp], #32\n"                  \
+    "ldp q8, q9, [sp], #32\n"                    \
     "ldp q6, q7, [sp], #32\n"                    \
     "ldp q4, q5, [sp], #32\n"                    \
     "ldp q2, q3, [sp], #32\n"                    \

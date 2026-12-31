@@ -202,6 +202,7 @@ class NativeGenerator : private NativeCodeWriter {
   void find_blocks(MethodInfo* info);
   void find_nested_blocks(MethodInfo* info);
   void find_inlined_calls(MethodInfo* info);
+  static int max_height(const MethodInfo& info);
   static int stack_use(const MethodInfo& info);
   void find_float_temporaries(MethodInfo* info);
   void find_successors(MethodInfo* info);
@@ -373,6 +374,10 @@ void NativeGenerator::compute_pruned_bytecodes(const std::vector<int>& methods) 
     pruned_ids_[id] = pruned_bytecodes_.size();
     add_record(program_->bcp_from_absolute_bci(id), id);
   }
+  for (auto& info : methods_) {
+    if (!info.has_inlined_calls) continue;
+    Method(&pruned_bytecodes_[pruned_ids_.at(method_id(info.method))]).set_max_height(max_height(info));
+  }
   // Targets of non-local branches only need a record to be found.
   for (int target : branch_targets_) {
     pruned_branch_targets_[target] = pruned_bytecodes_.size() + Method::entry_offset();
@@ -392,9 +397,16 @@ int NativeGenerator::pruned_branch_target(int target) {
 static const int INLINED_MAX_HEIGHT = 4;  // The heights in methods are multiples of this.
 static const int INLINED_STACK_USE = Interpreter::FRAME_SIZE + INLINED_MAX_HEIGHT;
 
-// The stack that the code of a method checks for when it starts.
+// The height that the generated code of a method can get to. This is also in
+// the header of the method, so the runtime grows the stack by enough.
+int NativeGenerator::max_height(const MethodInfo& info) {
+  return info.method.max_height() + (info.has_inlined_calls ? INLINED_STACK_USE : 0);
+}
+
+// The stack that the code of a method checks for when it starts. The top of
+// the stack is still in a register at that point.
 int NativeGenerator::stack_use(const MethodInfo& info) {
-  return info.method.max_height() + (info.has_inlined_calls ? INLINED_STACK_USE : 0) + 1;
+  return max_height(info) + 1;
 }
 
 void NativeGenerator::update_program() {
@@ -805,7 +817,8 @@ void NativeGenerator::find_blocks(MethodInfo* info) {
       } else {
         has_label(next);
       }
-      if (is_call(opcode)) return_points_.insert(next);
+      // The frames of missing primitives are in the stack traces too.
+      if (is_call(opcode) || opcode == PRIMITIVE) return_points_.insert(next);
       if (is_comparison(opcode) && branches_after_comparison(next)) {
         // The fast path goes where the branch goes.
         uint8* target = next + Utils::read_unaligned_uint16(next + 1);
@@ -1056,6 +1069,8 @@ void NativeGenerator::find_float_temporaries(MethodInfo* info) {
 // Decides which calls to replace with the code of what they call. It's a
 // question of size, so it's worth more in hot code.
 void NativeGenerator::find_inlined_calls(MethodInfo* info) {
+  // The header of the method must have room for the extra height.
+  if (info->method.max_height() + INLINED_STACK_USE > Method::max_encodable_height()) return;
   for (uint8* bcp : info->reachable) {
     Opcode opcode = static_cast<Opcode>(*bcp);
     bool is_accessor_call = opcode == INVOKE_VIRTUAL_GET || opcode == INVOKE_VIRTUAL_SET;
