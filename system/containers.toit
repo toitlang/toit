@@ -323,9 +323,11 @@ abstract class ContainerServiceProvider extends ServiceProvider
     if firmware-image := lookup-firmware-image allocation.id:
       // The firmware has the image already, so we use that instead and
       // throw the new one away. The id covers the program and its assets,
-      // so they are the same.
+      // so they are the same. The flags of the new image also tell whether
+      // it has assets, just like the ones in the firmware do.
+      new-flags := allocation.metadata[0]
       image-registry.free allocation
-      reinstall-firmware-image firmware-image --flags=flags --data=data
+      reinstall-firmware-image firmware-image --flags=new-flags --data=data
       return firmware-image.id
     image := add-flash-image allocation
     return image.id
