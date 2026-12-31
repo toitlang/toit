@@ -627,11 +627,11 @@ class LineReader {
 
 Compiler::Compiler() {
   // Compiler can use throwing new, which causes null pointer crashes on out-of-memory.
-  toit::throwing_new_allowed = true;
+  toit::throwing_new_allowed++;
 }
 
 Compiler::~Compiler() {
-  toit::throwing_new_allowed = false;
+  toit::throwing_new_allowed--;
 }
 
 void Compiler::language_server(const Compiler::Configuration& compiler_config) {
