@@ -151,43 +151,67 @@ abstract class ContainerImage:
   abstract delete -> none
 
 class ContainerImageFlash extends ContainerImage:
+  id/uuid.Uuid ::= ?
+  flags/int ::= ?
   allocation_/FlashAllocation? := ?
+  // Set while the image is being deleted. It can't be started anymore then. Otherwise a
+  // container that is restarted whenever it stops would run forever, or without its image.
+  is-being-deleted_/bool := false
 
   constructor manager/ContainerManager .allocation_:
+    // The id of the allocation is backed by flash, so it is only valid until the
+    // allocation is freed. Maps still use the id after that if the image is
+    // installed again.
+    id = uuid.Uuid allocation_.id.to-byte-array
+    // The system can learn that a process has failed after the image was freed.
+    flags = allocation_.metadata[0]
     super manager
-
-  id -> uuid.Uuid:
-    return allocation_.id
-
-  flags -> int:
-    return allocation_.metadata[0]
 
   data -> int:
     return LITTLE-ENDIAN.uint32 allocation_.metadata 1
 
   spawn container/Container arguments/any:
+    // The image may have been deleted or replaced after the container was loaded.
+    if is-being-deleted_ or not allocation_: throw "No such container: $id"
     // The firmware might have been updated since the container was installed.
     check-sdk-version (container-sdk-version_ allocation_.offset)
     return container-spawn_ allocation_.offset container.id arguments
 
-  stop-all -> none:
-    attempts := 0
-    while container-is-running_ allocation_.offset:
-      result := container-kill-flash-image_ allocation_.offset
-      if result: attempts++
+  is-running -> bool:
+    // The allocation is null if the image was freed.
+    return allocation_ != null and container-is-running_ allocation_.offset
+
+  stop-processes_ -> none:
+    while is-running:
+      container-kill-flash-image_ allocation_.offset
       sleep --ms=10
+
+  stop-all -> none:
+    // A copy, since replaced images are removed from the list as soon as they stop.
+    replaced := manager.replaced-images_.filter: | image/ContainerImageFlash | image.id == id
+    replaced.do: | image/ContainerImageFlash | image.stop-processes_
+    stop-processes_
     manager.on-image-stop-all_ this
 
   delete -> none:
-    stop-all
+    is-being-deleted_ = true
+    try:
+      stop-all
+      // The image may have been replaced or deleted while we stopped it.
+      if (manager.lookup-image id) == this: manager.unregister-image id
+      free
+    finally:
+      // If it couldn't be deleted, then it can still be used.
+      if allocation_: is-being-deleted_ = false
+
+  /** Frees the flash. The image must not be running anymore. */
+  free -> none:
+    if not allocation_: return
     // TODO(kasper): We clear the allocation field, so maybe we should check for
     // null in the methods that use the field?
     allocation := allocation_
     allocation_ = null
-    try:
-      manager.unregister-image allocation.id
-    finally:
-      manager.image-registry.free allocation
+    manager.image-registry.free allocation
 
 abstract class ContainerServiceProvider extends ServiceProvider
     implements ContainerService ServiceHandler:
@@ -227,6 +251,7 @@ abstract class ContainerServiceProvider extends ServiceProvider
   abstract image-registry -> FlashRegistry
   abstract images -> List
   abstract add-flash-image allocation/FlashAllocation -> ContainerImage
+  abstract free-replaced-images_ -> none
   abstract lookup-image id/uuid.Uuid -> ContainerImage?
   abstract send-container-event --gid/int event-kind/int event-value/any -> none
 
@@ -264,7 +289,9 @@ abstract class ContainerServiceProvider extends ServiceProvider
   uninstall-image id/uuid.Uuid -> none:
     image/ContainerImage? := lookup-image id
     if not image: return
-    image.delete
+    // This stops the containers of the image. If the client is one of them, then its
+    // requests are canceled, and the image would stay installed.
+    critical-do --no-respect-deadline: image.delete
 
   image-writer-open size/int -> int:
     unreachable  // <-- TODO(kasper): Nasty.
@@ -291,6 +318,7 @@ abstract class ContainerServiceProvider extends ServiceProvider
   image-writer-commit writer/ContainerImageWriter flags/int data/int -> uuid.Uuid:
     allocation := writer.commit --flags=flags --data=data
     image := add-flash-image allocation
+    free-replaced-images_
     return image.id
 
   notify-background-state-changed new-state/bool:
@@ -303,6 +331,10 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
   images_/Map ::= {:}               // Map<uuid.Uuid, ContainerImage>
   containers-by-id_/Map ::= {:}     // Map<int, Container>
   containers-by-image_/Map ::= {:}  // Map<uuid.Uuid, Container>
+
+  // Images whose id was installed again, but that can't be freed yet because
+  // they are still running.
+  replaced-images_/List := []       // List<ContainerImageFlash>
 
   // The processes of the system itself are in a group with a lower id than all
   // containers.
@@ -321,6 +353,8 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
     image-registry.do: | allocation/FlashAllocation |
       if allocation.type != FLASH-ALLOCATION-TYPE-PROGRAM: continue.do
       add-flash-image allocation
+    // The device may have restarted before a replaced image was freed.
+    free-replaced-images_
 
     // Run through the bundled images in the VM, but skip the
     // first one which is always the system image. Every image
@@ -364,8 +398,19 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
 
   add-flash-image allocation/FlashAllocation -> ContainerImage:
     image := ContainerImageFlash this allocation
+    // Installing an image again replaces the old one. The caller must free it
+    // with $free-replaced-images_, or it takes up flash that nobody can free.
+    replaced := lookup-image image.id
+    if replaced is ContainerImageFlash: replaced-images_.add replaced
     register-image image
     return image
+
+  free-replaced-images_ -> none:
+    if replaced-images_.is-empty: return
+    images := replaced-images_
+    replaced-images_ = images.filter: | image/ContainerImageFlash | image.is-running
+    images.do: | image/ContainerImageFlash |
+      if not image.is-running: catch --trace: image.free
 
   /** Whether only the system container is left, and none has failed. */
   is-idle -> bool:
@@ -417,6 +462,7 @@ class ContainerManager extends ContainerServiceProvider implements SystemMessage
       if container:
         error/int := arguments
         container.on-process-stop_ pid error
+      free-replaced-images_
     else if type == SYSTEM-SPAWNED_:
       if container:
         container.on-process-start_ pid
