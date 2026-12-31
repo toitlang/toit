@@ -38,7 +38,7 @@ main:
   channel := rmt.Out 18 --resolution=1_000_000
   pulse := rmt.Signals 2
   pulse.set 0 --level=1 --period=50  // In ticks of the specified resolution.
-  pulse.set 1 --level=1 --period=50
+  pulse.set 1 --level=0 --period=50
   channel.write pulse --done-level=0
   channel.close
 ```
@@ -882,10 +882,12 @@ class In extends Channel_:
     if not 0 <= max-signal-count <= hw-signals: throw "INVALID_ARGUMENT"
     if not 0 <= min-ns <= max-ns: throw "INVALID_ARGUMENT"
 
-    is-reading_ = true
     state_.clear-state READ-STATE_
     max-bytes := max-signal-count * 2
     rmt-start-receive_ resource_ min-ns max-ns max-bytes
+    // The call above throws if there isn't enough memory for the buffer or if the
+    // hardware doesn't support the durations. The channel isn't reading then.
+    is-reading_ = true
 
   /**
   Reads the signals that have been received.
@@ -1234,10 +1236,8 @@ uart-10.set 1 --level=1 --period=uart-period
 uart-11 := rmt.Signals 2
 uart-11.set 0 --level=1 --period=uart-period
 uart-11.set 1 --level=1 --period=uart-period
-uart-start := Signals 1
-uart-start.set 0 --level=0 --period=uart-period
 
-encoder := Encoder
+encoder := rmt.Encoder
     --msb=false  // UART is LSB first.
     --start=uart-start
     --between=uart-between
