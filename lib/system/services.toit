@@ -251,9 +251,22 @@ class ServiceClient:
     unreachable
 
   find-service_ discovered/List -> ServiceClient?:
+    // The providers that stopped or were uninstalled since we asked for the services.
+    gone := null
+    while true:
+      index := find-candidate_ discovered gone
+      if not index: return null
+      catch --unwind=(: not is-provider-gone_ it):
+        return _open_ selector --pid=discovered[index] --id=discovered[index + 1]
+      if not gone: gone = {}
+      gone.add index
+
+  /** Returns the index of the best service in the $discovered ones that isn't $gone. */
+  find-candidate_ discovered/List gone/Set? -> int?:
     candidate-index := null
     candidate-priority := null
     for i := 0; i < discovered.size; i += 7:
+      if gone and gone.contains i: continue
       if provider-pid_ != null and discovered[i] != provider-pid_: continue
       tags := discovered[i + 6]
       allowed := selector.is-allowed_
@@ -274,11 +287,7 @@ class ServiceClient:
         // Found multiple candidates with the same priority.
         throw "Cannot disambiguate"
 
-    if not candidate-index: return null
-
-    pid := discovered[candidate-index]
-    id := discovered[candidate-index + 1]
-    return _open_ selector --pid=pid --id=id
+    return candidate-index
 
   _open_ selector/ServiceSelector --pid/int --id/int -> ServiceClient:
     if provider-pid_ != null and pid != provider-pid_: throw "SERVICE_PROVIDER_NOT_ALLOWED"
@@ -334,6 +343,15 @@ class ServiceClient:
 
   stringify -> string:
     return "service:$_name_@$(_major_).$(_minor_).$(_patch_)"
+
+  /**
+  Whether the $exception of a service call, or of opening a service, means that the
+    provider is gone, because its process has stopped or because it was uninstalled.
+  */
+  static is-provider-gone_ exception/any -> bool:
+    return exception == "NO_SUCH_PROCESS"
+        or exception == "HANDLER_NOT_FOUND"
+        or exception is string and exception.starts-with ServiceManager_.UNKNOWN-SERVICE_
 
   invoke_ index/int arguments/any -> any:
     id := _id_
@@ -771,6 +789,8 @@ class ServiceManager_ implements SystemMessageHandler_:
   static instance := ServiceManager_
   static uninitialized/bool := true
 
+  static UNKNOWN-SERVICE_ ::= "Unknown service:"
+
   broker_/broker.RpcBroker ::= broker.RpcBroker
 
   clients_/Map ::= {:}              // Map<int, int>
@@ -862,7 +882,7 @@ class ServiceManager_ implements SystemMessageHandler_:
 
   open pid/int id/int uuid/string major/int minor/int -> List:
     provider/ServiceProvider? ::= providers_.get id
-    if not provider: throw "Unknown service:$id"
+    if not provider: throw "$UNKNOWN-SERVICE_$id"
     service := provider._validate_ uuid major minor
 
     if pid != Process.current.id and not clients-by-pid_.contains pid:

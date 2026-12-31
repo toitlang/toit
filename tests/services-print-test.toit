@@ -19,9 +19,8 @@ main:
   list.do: print it
   expect.expect-list-equals list service.messages
   service.uninstall
-  // TODO(kasper): How do we handle services that come and go
-  // from the client side?
-  expect.expect-throw "HANDLER_NOT_FOUND": print "Oh no"
+  // Without the service we fall back to the standard output.
+  print "Oh no"
 
 class PrintServiceProvider extends ServiceProvider
     implements PrintService ServiceHandler:

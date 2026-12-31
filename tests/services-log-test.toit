@@ -61,9 +61,8 @@ main:
     logger := (log.default.with-tag "mums" 43).with-name "grums"
     logger.error "gris" --tags={"mums": 99}
   service.uninstall
-  // TODO(kasper): How do we handle services that come and go
-  // from the client side?
-  expect.expect-throw "HANDLER_NOT_FOUND": log.debug "Oh no"
+  // Without the service we fall back to the standard output.
+  log.debug "Oh no"
 
 class LogServiceProvider extends ServiceProvider
     implements LogService ServiceHandler:

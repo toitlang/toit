@@ -3,6 +3,7 @@
 // found in the lib/LICENSE file.
 
 import system.api.print show PrintService PrintServiceClient
+import system.services show ServiceClient
 
 /**
 Prints the $message.
@@ -10,7 +11,7 @@ Prints the $message.
 The resulting message is stringified using $Object.stringify.
 */
 print message/any:
-  service_.print message.stringify
+  print-line_ message.stringify
 
 /**
 Prints an empty line.
@@ -19,7 +20,19 @@ This function is generally used to improve the output of the console output, but
   have no effect on other receivers of the print message.
 */
 print:
-  service_.print ""
+  print-line_ ""
+
+print-line_ line/string -> none:
+  // The provider of the print service can stop at any time. That must not
+  // take down the processes that print, so look for another one.
+  2.repeat:
+    service := service_
+    catch --unwind=(: not ServiceClient.is-provider-gone_ it):
+      service.print line
+      return
+    // Another task may already have replaced the service.
+    if identical service service_: service_ = open-service_
+  (StandardPrintService_).print line
 
 /**
 Prints the given $object for debugging.
@@ -81,9 +94,16 @@ write-on-stderr_ message/string add-newline/bool -> none:
 
 /**
 Print service used by $print.
+
+Replaced when its provider is gone.
 */
-service_/PrintService ::= (PrintServiceClient).open
-    --if-absent=: StandardPrintService_
+service_/PrintService := open-service_
+
+open-service_ -> PrintService:
+  catch --unwind=(: not ServiceClient.is-provider-gone_ it):
+    return (PrintServiceClient).open --if-absent=: StandardPrintService_
+  // The provider went away while we were opening its service.
+  return StandardPrintService_
 
 /**
 Standard print service used when the system print service cannot

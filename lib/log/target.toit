@@ -4,6 +4,7 @@
 
 import io
 import system.api.log show LogService LogServiceClient
+import system.services show ServiceClient
 
 import .level
 
@@ -12,13 +13,29 @@ interface Target:
 
 class DefaultTarget implements Target:
   log level/int message/string names/List? keys/List? values/List? -> none:
-    service_.log level message names keys values
+    // The provider of the log service can stop at any time. That must not
+    // take down the processes that log, so look for another one.
+    2.repeat:
+      service := service_
+      catch --unwind=(: not ServiceClient.is-provider-gone_ it):
+        service.log level message names keys values
+        return
+      // Another task may already have replaced the service.
+      if identical service service_: service_ = open-service_
+    (StandardLogService_).log level message names keys values
 
 /**
 Log service used by $DefaultTarget.
+
+Replaced when its provider is gone.
 */
-service_/LogService ::= (LogServiceClient).open
-   --if-absent=: StandardLogService_
+service_/LogService := open-service_
+
+open-service_ -> LogService:
+  catch --unwind=(: not ServiceClient.is-provider-gone_ it):
+    return (LogServiceClient).open --if-absent=: StandardLogService_
+  // The provider went away while we were opening its service.
+  return StandardLogService_
 
 /**
 Standard log service used when the system log service cannot
