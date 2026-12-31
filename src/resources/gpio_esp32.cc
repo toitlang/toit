@@ -18,6 +18,7 @@
 #ifdef TOIT_ESP32
 
 #include <driver/gpio.h>
+#include <esp_private/esp_gpio_reserve.h>
 #include <hal/gpio_hal.h>
 
 #include <freertos/FreeRTOS.h>
@@ -152,6 +153,9 @@ static void reset_pin(int num) {
   // Clear all state associated with the GPIO pin.
   // NOTE: Don't use gpio_reset_pin - it will put on an internal pull-up that's
   // kept during deep sleep.
+  // Revoke ESP-IDF's GPIO reservation before reconfiguring to disabled,
+  // matching gpio_reset_pin() without enabling the internal pull-up.
+  esp_gpio_revoke(BIT64(num));
   gpio_config_t cfg = {};
   cfg.pin_bit_mask = 1ULL << num;
   cfg.mode = GPIO_MODE_DISABLE;
@@ -245,6 +249,7 @@ class GpioResourceGroup : public ResourceGroup {
 
   virtual void on_register_resource(Resource* r);
   virtual void on_unregister_resource(Resource* r);
+  static void restore_pin_isr_handler(int pin);
 
  private:
   virtual uint32_t on_event(Resource* resource, word data, uint32_t state) {
@@ -285,6 +290,47 @@ void GpioResourceGroup::on_unregister_resource(Resource* r) {
     }
   }
   gpio_pool_put(pin);
+}
+
+void GpioResourceGroup::restore_pin_isr_handler(int pin) {
+  bool found = false;
+  bool enable_intr = false;
+  {
+    Locker locker(EventQueueEventSource::instance()->mutex());
+    for (auto r : EventQueueEventSource::instance()->resources()) {
+      auto eq = static_cast<EventQueueResource*>(r);
+      if (eq->check_gpio(pin)) {
+        found = true;
+        enable_intr = static_cast<GpioResource*>(eq)->has_interrupt_listeners();
+        break;
+      }
+    }
+  }
+  struct RestoreCtx {
+    int pin;
+    bool found;
+    bool enable_intr;
+  } ctx{pin, found, enable_intr};
+  SystemEventSource::instance()->run([&ctx]() -> void {
+    gpio_num_t gpio = static_cast<gpio_num_t>(ctx.pin);
+    FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
+    if (ctx.found) {
+      FATAL_IF_NOT_ESP_OK(gpio_set_intr_type(gpio, GPIO_INTR_ANYEDGE));
+      FATAL_IF_NOT_ESP_OK(gpio_isr_handler_add(gpio, isr_handler, reinterpret_cast<void*>(gpio)));
+      if (ctx.enable_intr) {
+        FATAL_IF_NOT_ESP_OK(gpio_intr_enable(gpio));
+      } else {
+        FATAL_IF_NOT_ESP_OK(gpio_intr_disable(gpio));
+      }
+    } else {
+      FATAL_IF_NOT_ESP_OK(gpio_set_intr_type(gpio, GPIO_INTR_DISABLE));
+      gpio_isr_handler_remove(gpio);
+    }
+  });
+}
+
+void gpio_restore_pin_isr_handler(int pin) {
+  GpioResourceGroup::restore_pin_isr_handler(pin);
 }
 
 QueueHandle_t GpioResourceGroup::queue;
@@ -464,6 +510,12 @@ PRIMITIVE(config) {
       esp_err_t err = gpio_set_level((gpio_num_t)num, value);
       if (err != ESP_OK) return Primitive::os_error(err, process);
     }
+  }
+
+  if ((resource->config_flags() & GPIO_CONFIG_OUTPUT) != 0) {
+    // Release this pin's previous output reservation in ESP-IDF so reconfiguring
+    // (or switching to input/disabled) doesn't leak or warn about self-conflict.
+    esp_gpio_revoke(BIT64(num));
   }
 
   esp_err_t err = gpio_config(&cfg);
