@@ -23,7 +23,7 @@ class Peripheral extends Resource_:
   constructor .adapter bonding/bool secure-connections/bool:
     resource := ble-create-peripheral-manager_ adapter.resource_ bonding secure-connections
     super resource
-    resource-state_.wait-for-state STARTED-EVENT_
+    wait-until-started_
 
   /**
   Closes the peripheral manager and all its services.
@@ -61,6 +61,9 @@ class Peripheral extends Resource_:
       --scan-response/Advertisement?=null
       --interval/Duration=DEFAULT-INTERVAL
       --connection-mode/int=BLE-CONNECT-MODE-NONE:
+    start-events := ADVERTISE-START-SUCEEDED-EVENT_ | ADVERTISE-START-FAILED-EVENT_
+    // Don't take the result of an earlier call for the result of this one.
+    resource-state_.clear-state start-events
     if system.platform == system.PLATFORM-MACOS:
       if scan-response: throw "UNSUPPORTED"
       data.data-blocks.do: | block/DataBlock |
@@ -95,7 +98,7 @@ class Peripheral extends Resource_:
           interval.in-us
           connection-mode
 
-    state := resource-state_.wait-for-state ADVERTISE-START-SUCEEDED-EVENT_ | ADVERTISE-START-FAILED-EVENT_
+    state := resource-state_.wait-for-state start-events
     if state & ADVERTISE-START-FAILED-EVENT_ != 0: throw "Failed to start advertising"
 
   /**
@@ -497,29 +500,33 @@ class LocalCharacteristic extends LocalReadWriteElement_ implements Attribute:
     ble-callback-init_ resource_ timeout-ms for-read
     try:
       while true:
-        state := resource-state_.wait-for-state event
+        resource-state_.wait-for-state event
+        // Clear the event before looking at the request. The client can send the next request
+        // as soon as this one has timed out, and its event must not get lost.
+        resource-state_.clear-state event
         if not resource_: return
+        is-waiting := ble-callback-start_ resource_ for-read
+        // The client has already received an error. Nobody needs the value.
+        if for-read and not is-waiting: continue
         value := null
         try:
           if for-read:
             // Call the block to get the value we should send to the client.
             value = block.call
           else:
-            value = null
             // Get the received value, and call the block with it.
             received-value := ble-get-value_ resource_
-            // Typically, we only get a 'null' here if it was a data-received-event.
-            // TODO(florian): why is this possible?
+            // We get a 'null' here if the value was already handled together with an
+            // earlier one.
             if received-value:
               block.call received-value
         finally:
           // Always reply.
           // If no value was set we store null.
           // TODO(florian): would be nice to mark the callback as canceled if the block throws.
-          critical-do:
-            resource-state_.clear-state event
-            if state & (DATA_READ-REQUEST-EVENT_ | DATA-WRITE-REQUEST-EVENT_) != 0:
-              ble-callback-reply_ resource_ value for-read
+          if is-waiting:
+            critical-do:
+              if resource_: ble-callback-reply_ resource_ value for-read
     finally:
       // If the resource is already gone, then the corresponding callback data-structure
       // is already deallocated as well.

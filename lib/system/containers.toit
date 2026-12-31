@@ -98,8 +98,17 @@ class Container extends ServiceResourceProxy:
     if not result_.has-value: result_.set null
     super
 
+  /**
+  Stops the container and returns its exit code.
+
+  If the container has already stopped, just returns the exit code.
+  */
   stop -> int:
-    _client_.stop-container handle_
+    // Once we have the exit code, the resource is closed. That can also happen in
+    // another task while we ask for the value.
+    if not result_.has-value:
+      handle := _handle_
+      if handle: _client_.stop-container handle
     return wait
 
   // Containers with a blocked $wait. The exit-code notification that wakes a
@@ -168,6 +177,11 @@ class ContainerImageWriter extends ServiceResourceProxy:
   write bytes/ByteArray -> none:
     _client_.image-writer-write handle_ bytes
 
+  /**
+  Installs the container that has been written.
+
+  Throws if the container was built with a different SDK than the firmware.
+  */
   commit -> uuid.Uuid
       --data/int=0
       --run-boot/bool=false

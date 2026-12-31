@@ -41,8 +41,35 @@ bool gpio_pool_take(int num);
 // Resets the configuration of `num` and returns it to the shared pin pool.
 void gpio_pool_put(int num);
 
+// Whether nobody has reserved the pin.
+bool gpio_pool_is_available(int num);
+
+// Whether the pin is restricted (for example used for flash or PSRAM).
+bool gpio_is_restricted_pin(int num);
+
+// The configuration of a pin that was opened as `gpio.Pin`.
+enum GpioConfigFlag {
+  GPIO_CONFIG_INPUT = 1,
+  GPIO_CONFIG_OUTPUT = 2,
+  GPIO_CONFIG_PULL_UP = 4,
+  GPIO_CONFIG_PULL_DOWN = 8,
+  GPIO_CONFIG_OPEN_DRAIN = 16,
+};
+
+// Prepares a pin that is open as `gpio.Pin` for being used by the ULP.
+// The `flags` are the new configuration of the pin. This function doesn't
+// change the pin itself.
+// Returns false if the pin isn't open, or if a task is waiting for an edge.
+bool gpio_share(int num, int flags, int* current_level);
+
+// Gives a pin that was used by the ULP back to the GPIO peripheral.
+// If it is still open as `gpio.Pin`, then it is configured the same way as
+// before, and keeps its level.
+// The caller must hold the global mutex.
+void gpio_restore_digital(const Locker& global_locker, int num);
+
 // Decodes an encoded pin value.
-// Returns the GPIO number, or -1 for "no pin".
+// Returns the GPIO number, -1 for "no pin", or -2 for an invalid encoding.
 // Sets `*owned` to true when the caller must reserve the pin and release it
 // again when done (encoded >= 0); false for a deprecated `gpio.Pin`.
 static inline int gpio_decode_pin(int encoded, bool* owned) {
@@ -52,6 +79,7 @@ static inline int gpio_decode_pin(int encoded, bool* owned) {
   }
   *owned = false;
   if (encoded == -1) return -1;
+  if (encoded < -65) return -2;
   return -encoded - 2;
 }
 
@@ -61,6 +89,10 @@ static inline void gpio_pool_put_mask(uint64_t mask) {
     if (mask & 1) gpio_pool_put(num);
   }
 }
+
+// Restores the standard Toit GPIO ISR handler on `pin` (e.g. after a peripheral
+// borrowed a `gpio.Pin` and installed its own ISR handler).
+void gpio_restore_pin_isr_handler(int pin);
 
 // Reserves a set of GPIO pins for a single peripheral transactionally.
 //
@@ -84,8 +116,12 @@ class GpioPinReserver {
     bool owned;
     int num = gpio_decode_pin(encoded, &owned);
     if (owned_out) *owned_out = owned;
+    if (encoded == -1) return -1;
+    if (num < 0 || num >= 64) {
+      *ok = false;
+      return -2;
+    }
     if (owned) {
-      ASSERT(0 <= num && num < 64);
       if (!gpio_pool_take(num)) {
         *ok = false;
         return -1;
@@ -116,6 +152,8 @@ class GpioPinReserver {
 class GpioPins {
  public:
   void adopt(const GpioPinReserver& reserver) { mask_ = reserver.mask(); }
+
+  bool any() const { return mask_ != 0; }
 
   // Like `adopt`, but adds to the already-owned pins instead of replacing them.
   // Used by peripherals that reserve pins across several primitive calls (e.g.

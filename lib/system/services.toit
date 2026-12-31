@@ -496,6 +496,16 @@ class ServiceProvider:
 
   _register-resource_ client/int resource/ServiceResource notifiable/bool -> int:
     handle ::= _new-resource-handle_ notifiable
+    // Remember which request created the resource. If the client doesn't wait for
+    // the reply, then nobody else can close the resource.
+    request := _manager_ ? _manager_.broker_.current-request_ : null
+    if request:
+      owner := _manager_.clients_.get client
+      if owner == null or owner == request.pid:
+        request.add-resource resource
+        resource._request-id_ = request.id
+    // Register the resource last. If one of the steps fails, then the resource isn't
+    // constructed, and nobody could remove it from the map.
     resources ::= _resources_.get client --init=(: {:})
     resources[handle] = resource
     return handle
@@ -551,6 +561,8 @@ abstract class ServiceResource implements rpc.RpcSerializable:
   _provider_/ServiceProvider? := ?
   _client_/int ::= ?
   _handle_/int? := null
+  // The id of the RPC request that created this resource.
+  _request-id_/int? := null
 
   constructor ._provider_ ._client_ --notifiable/bool=false:
     _handle_ = _provider_._register-resource_ _client_ this notifiable
@@ -609,8 +621,26 @@ abstract class ServiceResourceProxy:
   /**
   The $on-notified_ method is called asynchronously when the remote resource
     has been notified through a call to $ServiceResource.notify_.
+
+  Each notification is handled in its own task. If this method waits for something
+    that doesn't happen, like a free slot in a full channel, then the tasks of
+    later notifications pile up and use more and more memory.
   */
   on-notified_ notification/any -> none:
+    // Override in subclasses.
+
+  /**
+  The $on-provider-stopped_ method is called asynchronously when the process of
+    the provider has stopped. The remote resource doesn't exist anymore.
+
+  Calls to the provider throw in that case, so proxies only need to override this
+    method if they tell their users about changes of the remote resource. It is only
+    called for proxies of notifiable resources.
+
+  If the provider stopped before the proxy was created, then the constructor of
+    $ServiceResourceProxy calls this method.
+  */
+  on-provider-stopped_ -> none:
     // Override in subclasses.
 
   close -> none:
@@ -651,6 +681,12 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
     set-system-message-handler_ SYSTEM-RPC-NOTIFY-RESOURCE_ this
 
   register client/int handle/int proxy/ServiceResourceProxy -> none:
+    // The provider can stop while the client is still processing the reply with the handle
+    // of the resource. In that case nobody would tell the proxy later.
+    provider/int? := proxy.client_._pid_
+    if provider and provider >= 0 and (catch: process-get-priority_ provider) == "INVALID_ARGUMENT":
+      proxy.on-provider-stopped_
+      return
     proxies := proxies_.get client --init=(: Map.weak)
     proxies[handle] = proxy
 
@@ -659,6 +695,24 @@ class ServiceResourceProxyManager_ implements SystemMessageHandler_:
     if not proxies: return
     proxies.remove handle
     if proxies.is-empty: proxies_.remove client
+
+  // This method is static to avoid creating an instance of the
+  // proxy manager when it isn't needed.
+  static provider-stopped pid/int -> none:
+    if not proxies_: return
+    // Collect the proxies first, as they may unregister when they are told.
+    affected := []
+    proxies_.do --values: | proxies/Map |
+      proxies.do --values: | proxy/ServiceResourceProxy? |
+        // The values of weak maps can be null.
+        if proxy and proxy.client_._pid_ == pid: affected.add proxy
+    affected.size.repeat: | index/int |
+      proxy/ServiceResourceProxy := affected[index]
+      tell := ::
+        // The proxies that were told before can have closed this one.
+        catch --trace: if not proxy.is-closed: proxy.on-provider-stopped_
+      // The method can run code of the user that waits, and must not delay the other proxies.
+      if index == affected.size - 1 or (catch: task tell): tell.call
 
   // This method is static to avoid creating an instance of the
   // proxy manager when it isn't needed.
@@ -700,6 +754,18 @@ class TerminationObserver_ implements SystemMessageHandler_:
     if pid != SYSTEM-PROCESS-ID_ or message is not int: return
     rpc.Rpc.instance.peer-terminated message
     if manager: manager.on-message type gid pid message
+    // At the end, since the proxies can run code of the user that waits.
+    ServiceResourceProxyManager_.provider-stopped message
+
+/** A client that was opened by an RPC request. */
+class OpenedClient_:
+  manager_/ServiceManager_
+  client_/int
+
+  constructor .manager_ .client_:
+
+  close -> none:
+    manager_.close client_
 
 class ServiceManager_ implements SystemMessageHandler_:
   static instance := ServiceManager_
@@ -713,6 +779,8 @@ class ServiceManager_ implements SystemMessageHandler_:
   providers_/Map ::= {:}            // Map<int, ServiceProvider>
   providers-by-client_/Map ::= {:}  // Map<int, ServiceProvider>
   handlers-by-client_/Map ::= {:}   // Map<int, ServiceHandler>
+  // The ids of the RPC requests that opened the clients.
+  open-requests_/Map ::= {:}        // Map<int, int>
 
   constructor:
     TerminationObserver_.instance.manager = this
@@ -725,15 +793,47 @@ class ServiceManager_ implements SystemMessageHandler_:
       client/int ::= arguments[0]
       check-client-owner_ client pid
       handler/ServiceHandler ::= handlers-by-client_.get client --if-absent=(: throw "HANDLER_NOT_FOUND")
-      handler.handle arguments[1] arguments[2] --gid=gid --client=client
+      result := handler.handle arguments[1] arguments[2] --gid=gid --client=client
+      if not clients_.contains client:
+        // The client was closed in the meantime. That closed its resources, but
+        // not those that the handler created afterwards.
+        request := broker_.current-request_
+        if request.has-resources:
+          request.close-resources
+          throw "Client closed"
+      result
     broker_.register-procedure RPC-SERVICES-CLOSE-RESOURCE_:: | arguments _ pid |
       client/int ::= arguments[0]
       check-client-owner_ client pid
       providers-by-client_.get client --if-present=: | provider/ServiceProvider |
         resource/ServiceResource? := provider._find-resource_ client arguments[1]
         if resource: resource.close
+    broker_.on-late-cancel_ = :: | pid id | close-abandoned-resources_ pid id
     broker_.install
     uninitialized = false
+
+  /**
+  Closes the clients and resources that were created by the RPC request $id from
+    $pid.
+
+  The client gave up on the request while the reply was on its way, so it doesn't
+    know the handles of the resources.
+  */
+  close-abandoned-resources_ pid/int id/int -> none:
+    abandoned := []
+    clients-by-pid_.get pid --if-present=: | clients/Set |
+      clients.do: | client/int |
+        if (open-requests_.get client) == id:
+          abandoned.add (OpenedClient_ this client)
+          continue.do
+        provider/ServiceProvider := providers-by-client_[client]
+        provider._resources_.get client --if-present=: | resources/Map |
+          resources.do: | _ resource/ServiceResource |
+            if resource._request-id_ == id: abandoned.add resource
+    if abandoned.is-empty: return
+    // Closing can block, and we are processing messages here.
+    task --name="Close abandoned resources" --background::
+      abandoned.do: | resource | catch --trace: resource.close
 
   check-client-owner_ client/int pid/int -> none:
     owner/int? := clients_.get client
@@ -765,13 +865,21 @@ class ServiceManager_ implements SystemMessageHandler_:
     if not provider: throw "Unknown service:$id"
     service := provider._validate_ uuid major minor
 
-    clients/Set ::= clients-by-pid_.get pid --init=(: {})
-    if clients.is-empty and pid != Process.current.id:
+    if pid != Process.current.id and not clients-by-pid_.contains pid:
       // From this point forward, we need to be told if the client
       // process goes away so we can clean up.
       _client_.watch pid
+    // Other requests of the client process may have been handled while we waited.
+    // They can have added the set, or removed it again, so only look it up now.
+    clients/Set ::= clients-by-pid_.get pid --init=(: {})
 
     client ::= assign-id_ null clients_ pid
+    // Remember which request opened the client. If the other process doesn't get the
+    // id of the client, then it can't close it.
+    request := broker_.current-request_
+    if request:
+      request.add-resource (OpenedClient_ this client)
+      open-requests_[client] = request.id
     clients.add client
     providers-by-client_[client] = provider
     handlers-by-client_[client] = service.handler
@@ -791,6 +899,7 @@ class ServiceManager_ implements SystemMessageHandler_:
     provider/ServiceProvider := providers-by-client_[client]
     providers-by-client_.remove client
     handlers-by-client_.remove client
+    open-requests_.remove client
     // Only unregister the client from the clients set
     // for the pid if we haven't already done so as part
     // of a call to $close-all.

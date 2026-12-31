@@ -248,14 +248,16 @@ class Aead_:
 
     result := ByteArray plaintext.byte-size + TAG-SIZE
 
-    aead-start-message_ aead_ authenticated-data initialization-vector_
-    number-of-bytes /int := aead-add_ aead_ plaintext result
-    if number-of-bytes != (round-down plaintext.byte-size BLOCK-SIZE_): throw "UNKNOWN_ERROR"
-    rest-and-tag := aead-finish_ aead_
-    if number-of-bytes + rest-and-tag.size != plaintext.byte-size + TAG-SIZE: throw "UNKNOWN_ERROR"
-    result.replace number-of-bytes rest-and-tag
-    close
-    return result
+    try:
+      aead-start-message_ aead_ authenticated-data initialization-vector_
+      number-of-bytes /int := aead-add_ aead_ plaintext result
+      if number-of-bytes != (round-down plaintext.byte-size BLOCK-SIZE_): throw "UNKNOWN_ERROR"
+      rest-and-tag := aead-finish_ aead_
+      if number-of-bytes + rest-and-tag.size != plaintext.byte-size + TAG-SIZE: throw "UNKNOWN_ERROR"
+      result.replace number-of-bytes rest-and-tag
+      return result
+    finally:
+      close
 
   /**
   Decrypts the given $ciphertext.
@@ -269,21 +271,24 @@ class Aead_:
   decrypt ciphertext/ByteArray --authenticated-data="" --verification-tag/ByteArray?=null -> ByteArray:
     if not aead_: throw "ALREADY_CLOSED"
 
-    if not verification-tag:
-      edge := ciphertext.size - 16
-      verification-tag = ciphertext[edge..]
-      ciphertext = ciphertext[..edge]
+    try:
+      if not verification-tag:
+        edge := ciphertext.size - 16
+        verification-tag = ciphertext[edge..]
+        ciphertext = ciphertext[..edge]
 
-    aead-start-message_ aead_ authenticated-data initialization-vector_
-    result := ByteArray ciphertext.size
-    number-of-bytes /int := aead-add_ aead_ ciphertext result
-    if number-of-bytes != (round-down ciphertext.size BLOCK-SIZE_): throw "UNKNOWN_ERROR"
+      aead-start-message_ aead_ authenticated-data initialization-vector_
+      result := ByteArray ciphertext.size
+      number-of-bytes /int := aead-add_ aead_ ciphertext result
+      if number-of-bytes != (round-down ciphertext.size BLOCK-SIZE_): throw "UNKNOWN_ERROR"
 
-    check := aead-verify_ aead_ verification-tag result[number-of-bytes..]
-    if check != 0:
-      throw "INVALID_SIGNATURE"
+      check := aead-verify_ aead_ verification-tag result[number-of-bytes..]
+      if check != 0:
+        throw "INVALID_SIGNATURE"
 
-    return result
+      return result
+    finally:
+      close
 
   /**
   Starts an encryption or decryption.

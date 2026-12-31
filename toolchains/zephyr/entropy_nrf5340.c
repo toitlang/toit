@@ -23,34 +23,49 @@ static int collect(uint32_t output[6]) {
   }
   if (oscillator == 4) return -ENODATA;
   NRF_CRYPTOCELL_S->ENABLE = CRYPTOCELL_ENABLE_ENABLE_Enabled;
-  NRF_CC_RNG_S->RNG_CLK = 1;
-  NRF_CC_RNG_S->RNG_SW_RESET = 1;
   int64_t deadline = k_uptime_get() + 100;
-  do {
-    NRF_CC_RNG_S->RNG_CLK = 1;
-    NRF_CC_RNG_S->SAMPLE_CNT = count;
-    if (k_uptime_get() >= deadline) return -ETIMEDOUT;
-  } while (NRF_CC_RNG_S->SAMPLE_CNT != count);
-  NRF_CC_RNG_S->RNG_IMR = UINT32_MAX;
-  NRF_CC_RNG_S->RNG_ICR = UINT32_MAX;
-  NRF_CC_RNG_S->TRNG_DEBUG = 0;  // Keep all hardware health tests enabled.
-  NRF_CC_RNG_S->TRNG_CONFIG = oscillator;
-  NRF_CC_RNG_S->NOISE_SOURCE = 1;
   const uint32_t errors = CC_RNG_RNG_ISR_AUTOCORR_ERR_INT_Msk |
       CC_RNG_RNG_ISR_CRNGT_ERR_INT_Msk | CC_RNG_RNG_ISR_VNC_ERR_INT_Msk;
-  for (;;) {
-    uint32_t status = NRF_CC_RNG_S->RNG_ISR;
-    if (status & errors) return -EIO;
-    if (status & CC_RNG_RNG_ISR_EHR_VALID_INT_Msk) break;
-    if (k_uptime_get() >= deadline) return -ETIMEDOUT;
-    k_msleep(1);
+  for (unsigned attempt = 0; attempt < 8; attempt++) {
+    NRF_CC_RNG_S->NOISE_SOURCE = 0;
+    NRF_CC_RNG_S->RNG_CLK = 1;
+    NRF_CC_RNG_S->RNG_SW_RESET = 1;
+    do {
+      NRF_CC_RNG_S->RNG_CLK = 1;
+      NRF_CC_RNG_S->SAMPLE_CNT = count;
+      if (k_uptime_get() >= deadline) return -ETIMEDOUT;
+    } while (NRF_CC_RNG_S->SAMPLE_CNT != count);
+    NRF_CC_RNG_S->RNG_IMR = UINT32_MAX;
+    NRF_CC_RNG_S->RNG_ICR = UINT32_MAX;
+    NRF_CC_RNG_S->TRNG_DEBUG = 0;  // Keep all hardware health tests enabled.
+    NRF_CC_RNG_S->TRNG_CONFIG = oscillator;
+    NRF_CC_RNG_S->NOISE_SOURCE = 1;
+    int retry = 0;
+    for (;;) {
+      uint32_t status = NRF_CC_RNG_S->RNG_ISR;
+      if (status & errors) {
+        NRF_CC_RNG_S->NOISE_SOURCE = 0;
+        NRF_CC_RNG_S->RNG_ICR = UINT32_MAX;
+        retry = 1;
+        break;
+      }
+      if (status & CC_RNG_RNG_ISR_EHR_VALID_INT_Msk) break;
+      if (k_uptime_get() >= deadline) return -ETIMEDOUT;
+      k_msleep(1);
+    }
+    if (retry) continue;
+    for (unsigned i = 0; i < 6; i++) output[i] = NRF_CC_RNG_S->EHR_DATA[i];
+    if (NRF_CC_RNG_S->RNG_ISR & errors) {
+      NRF_CC_RNG_S->NOISE_SOURCE = 0;
+      NRF_CC_RNG_S->RNG_ICR = UINT32_MAX;
+      continue;
+    }
+    if (have_previous && memcmp(output, previous, sizeof(previous)) == 0) return -EIO;
+    memcpy(previous, output, sizeof(previous));
+    have_previous = true;
+    return 0;
   }
-  for (unsigned i = 0; i < 6; i++) output[i] = NRF_CC_RNG_S->EHR_DATA[i];
-  if (NRF_CC_RNG_S->RNG_ISR & errors) return -EIO;
-  if (have_previous && memcmp(output, previous, sizeof(previous)) == 0) return -EIO;
-  memcpy(previous, output, sizeof(previous));
-  have_previous = true;
-  return 0;
+  return -EIO;
 }
 
 static int get_entropy(const struct device* device, uint8_t* output, uint16_t length) {
@@ -62,10 +77,15 @@ static int get_entropy(const struct device* device, uint8_t* output, uint16_t le
     uint32_t words[6];
     result = collect(words);
     NRF_CC_RNG_S->NOISE_SOURCE = 0;
-    if (result) break;
+    if (result) {
+      volatile uint8_t* p = (volatile uint8_t*)words;
+      for (size_t i = 0; i < sizeof(words); i++) p[i] = 0;
+      break;
+    }
     size_t size = MIN(length, sizeof(words));
     memcpy(output, words, size);
-    memset(words, 0, sizeof(words));
+    volatile uint8_t* p = (volatile uint8_t*)words;
+    for (size_t i = 0; i < sizeof(words); i++) p[i] = 0;
     output += size;
     length -= size;
   }
