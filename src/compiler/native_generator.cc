@@ -804,7 +804,8 @@ void NativeGenerator::find_blocks(MethodInfo* info) {
       } else {
         has_label(next);
       }
-      if (is_call(opcode)) return_points_.insert(next);
+      // The frames of missing primitives are in the stack traces too.
+      if (is_call(opcode) || opcode == PRIMITIVE) return_points_.insert(next);
       if (is_comparison(opcode) && branches_after_comparison(next)) {
         // The fast path goes where the branch goes.
         uint8* target = next + Utils::read_unaligned_uint16(next + 1);
