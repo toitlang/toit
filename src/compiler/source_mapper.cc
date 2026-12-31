@@ -25,6 +25,16 @@
 namespace toit {
 namespace compiler {
 
+std::vector<int> SourceMapper::methods_in_files(const std::set<std::string>& absolute_paths) const {
+  std::vector<int> result;
+  for (auto& it : source_information_) {
+    if (it.id >= 0 && it.absolute_path != null && absolute_paths.count(it.absolute_path) != 0) {
+      result.push_back(it.id);
+    }
+  }
+  return result;
+}
+
 std::vector<int> SourceMapper::methods() const {
   std::vector<int> result;
   for (auto& it : source_information_) {
@@ -185,7 +195,7 @@ void SourceMapper::visit_method_info(SourceInfoCollector* collector) {
     }
     collector->write_string(entry.name);
     collector->write_string(entry.holder_name);
-    collector->write_string(entry.absolute_path);
+    collector->write_string(use_error_paths_ ? entry.error_path.c_str() : entry.absolute_path);
     collector->write_string(entry.error_path.c_str());
     collector->write_int(entry.position.line);
     collector->write_int(entry.position.column);
@@ -214,7 +224,7 @@ void SourceMapper::visit_class_info(SourceInfoCollector* collector) {
     collector->write_int(encoded_super);
     collector->write_int(entry.location_id);
     collector->write_string(entry.name);
-    collector->write_string(entry.absolute_path);
+    collector->write_string(use_error_paths_ ? entry.error_path.c_str() : entry.absolute_path);
     collector->write_string(entry.error_path.c_str());
     collector->write_int(entry.position.line);
     collector->write_int(entry.position.column);

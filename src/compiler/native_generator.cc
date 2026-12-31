@@ -59,7 +59,8 @@ static const int opcode_length[] { BYTECODES(BYTECODE_LENGTH) -1 };
 // the operations work directly on them. See keep_on_top for how they get written.
 class NativeGenerator : private NativeCodeWriter {
  public:
-  NativeGenerator(Program* program, TypeDatabase* types, std::vector<int> methods);
+  NativeGenerator(Program* program, TypeDatabase* types, std::vector<int> methods,
+                  const std::vector<int>& cold_methods, const std::vector<int>& library_methods);
 
   std::string generate();
 
@@ -107,6 +108,14 @@ class NativeGenerator : private NativeCodeWriter {
   TypeDatabase* const types_;
   std::vector<MethodInfo> methods_;
   std::set<int> method_ids_;
+  // The methods that are always optimized for size, like the ones of the
+  // system program that the applications are compiled into.
+  std::set<int> cold_methods_;
+  // The methods that don't make what they call hot.
+  std::set<int> library_methods_;
+  bool is_cold(const MethodInfo& info) const {
+    return Flags::native_all_cold || cold_methods_.count(method_id(info.method)) != 0;
+  }
   std::set<int> dead_blocks_;  // Blocks that are only called with too few arguments.
   // The code following a call can be gone, but we still need something to
   // use as the return address, because it tells us where the call is.
@@ -308,9 +317,13 @@ class NativeGenerator : private NativeCodeWriter {
   void emit_tail_frame_move(int height, int outer_arity, int call_arity);
 };
 
-NativeGenerator::NativeGenerator(Program* program, TypeDatabase* types, std::vector<int> methods)
+NativeGenerator::NativeGenerator(Program* program, TypeDatabase* types, std::vector<int> methods,
+                                 const std::vector<int>& cold_methods,
+                                 const std::vector<int>& library_methods)
     : program_(program)
-    , types_(types) {
+    , types_(types)
+    , cold_methods_(cold_methods.begin(), cold_methods.end())
+    , library_methods_(library_methods.begin(), library_methods.end()) {
   std::sort(methods.begin(), methods.end());
   methods.erase(std::unique(methods.begin(), methods.end()), methods.end());
   for (unsigned i = 0; i < methods.size(); i++) {
@@ -940,7 +953,7 @@ void NativeGenerator::find_nested_blocks(MethodInfo* info) {
 // the head of the loop, which leaves out the paths that leave the loop.
 void NativeGenerator::find_hot_code(MethodInfo* info) {
   info->is_hot = false;
-  if (Flags::native_all_cold) return;
+  if (is_cold(*info)) return;
   for (uint8* bcp : info->reachable) {
     bool is_call_to_self = *bcp == INVOKE_STATIC &&
         program_->dispatch_table[Utils::read_unaligned_uint16(bcp + 1)] == method_id(info->method);
@@ -1096,7 +1109,7 @@ void NativeGenerator::find_hot_methods() {
   }
   auto mark_hot = [&](int id) {
     auto probe = by_id.find(id);
-    if (probe == by_id.end() || probe->second->is_hot) return;
+    if (probe == by_id.end() || probe->second->is_hot || is_cold(*probe->second)) return;
     probe->second->is_hot = true;
     pending.push_back(probe->second);
   };
@@ -1105,6 +1118,7 @@ void NativeGenerator::find_hot_methods() {
   while (!pending.empty()) {
     MethodInfo* info = pending.back();
     pending.pop_back();
+    bool is_library = library_methods_.count(method_id(info->method)) != 0;
     int block = -1;
     uint8* bcp = info->method.entry();
     while (bcp < info->end) {
@@ -1124,7 +1138,7 @@ void NativeGenerator::find_hot_methods() {
         });
         if (is_hot || has_loops) mark_hot(block);
         // Calls that never return throw, so they aren't what takes the time.
-        if (is_hot && targets.size() <= MAX_TARGETS && !types_->does_not_return(bci(next))) {
+        if (is_hot && !is_library && targets.size() <= MAX_TARGETS && !types_->does_not_return(bci(next))) {
           callees.insert(targets.begin(), targets.end());
         }
         block = -1;
@@ -2257,7 +2271,7 @@ void NativeGenerator::emit_tail_frame_move(int height, int outer_arity, int call
   spill();
   scope([&] {
     line(cat("Object* return_address = sp[", (height + 1), "];"));
-    line(cat("memmove(sp + ", (parameter_start - call_arity), ", sp, ", call_arity, " * sizeof(Object*));"));
+    line(cat("__builtin_memmove(sp + ", (parameter_start - call_arity), ", sp, ", call_arity, " * sizeof(Object*));"));
     line(cat("sp += ", (parameter_start - call_arity), ";"));
     line("*(--sp) = return_address;");
     line("*(--sp) = c->frame_marker;");
@@ -2696,8 +2710,10 @@ void NativeGenerator::emit_opcode(const MethodInfo& info, uint8* bcp) {
   }
 }
 
-std::string generate_native_code(Program* program, TypeDatabase* types, std::vector<int> methods) {
-  NativeGenerator generator(program, types, methods);
+std::string generate_native_code(Program* program, TypeDatabase* types, std::vector<int> methods,
+                                 const std::vector<int>& cold_methods,
+                                 const std::vector<int>& library_methods) {
+  NativeGenerator generator(program, types, methods, cold_methods, library_methods);
   return generator.generate();
 }
 

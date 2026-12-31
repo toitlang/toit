@@ -2,7 +2,8 @@
 
 Toit programs can be compiled to C++ and then to machine code, instead of
 running as bytecodes. This document describes how that works and where the
-pieces are. It is for people who work on the compiler or the runtime.
+pieces are. It is for people who work on the compiler or the runtime. If you
+want to use native code in firmware, see [native-firmware.md](native-firmware.md).
 
 ## Using it
 
@@ -22,17 +23,19 @@ The C++ compiler has to guarantee tail calls, which Clang does since version 13.
 `TOIT_CXX` is the path of the compiler to use. Linking also needs zlib and, on
 Linux, a static libstdc++.
 
-Native code is supported for 64-bit release builds on the host, except on
-Windows. Cross builds, debug builds and the Debian package don't support it. For
-SDKs that are built with link-time optimization, like the releases, the
-libraries for native code have normal code in them too, because the user's
-linker can't read anything else.
+Native code is supported for 64-bit release builds on Linux and macOS, except for
+cross builds, and on the ESP32-C3. It isn't supported on Windows, or on the Xtensa
+chips (the ESP32, the ESP32-S2 and the ESP32-S3), because Clang doesn't implement
+tail calls for Xtensa. The Debian package doesn't support it either. For SDKs that
+are built with link-time optimization, like the releases, the libraries for native
+code have normal code in them too, because the user's linker can't read anything
+else.
 
-## One engine per executable
+## Engines
 
-An executable runs either bytecodes or native code, never both. The two
-engines implement the same small interface, declared at the end of the
-`Interpreter` class in `src/interpreter.h`:
+Programs run as bytecodes or as native code. The engines implement the same
+small interface, declared at the end of the `Interpreter` class in
+`src/interpreter.h`:
 
 - `run`: runs the current process until it yields, stops or is preempted.
 - `start_address`: the return address that processes and tasks start from.
@@ -40,14 +43,23 @@ engines implement the same small interface, declared at the end of the
 - `method_bci`: the bci that the profiler uses for a method.
 - `spawn_image`: the image of a program that is spawned from a snapshot.
 - `has_bytecodes`: whether the executable has the bytecode loop.
+- `can_run`: whether the executable can run a program.
 
-The bytecode engine is `src/interpreter_run.cc`, and the native engine is
-`src/interpreter_native.cc`. The linker picks one: interpreter executables
-link `toit_interpreter`, and native executables link `toit_native_main`,
-which also has the native runtime (`src/native.cc`) and `main`
-(`src/native_main.cc`). Everything else is shared. The bytecode version of
-`return_bci` and `method_bci` are weak defaults in `src/objects.cc`, because the
-compiler also walks stacks.
+Executables that only run bytecodes have the bytecode engine,
+`src/interpreter_run.cc`. Executables with native code have the native engine,
+`src/interpreter_native.cc`, which runs the programs they have native code
+for, and runs other programs with the bytecode loop (`run_bytecodes` in
+`src/interpreter_run.cc`). Each process runs one program, so bytecode frames
+and native frames are never on the same stack. Executables can leave the
+bytecode loop and the primitive tables out, and have a stub instead
+(`src/interpreter_no_bytecodes.cc`). Then they can only run their native
+programs, and spawning other programs fails.
+
+Interpreter executables link `toit_interpreter`, and native executables link
+`toit_native_main`, which also has the native runtime (`src/native.cc`), the
+stub, and `main` (`src/native_main.cc`). Everything else is shared. The
+bytecode versions of `return_bci` and `method_bci` are weak defaults in
+`src/objects.cc`, because the compiler also walks stacks.
 
 ## The ABI
 
@@ -143,6 +155,11 @@ so are the blocks and methods they call (`find_hot_methods`). We stop one call
 away from the loops, because going further adds a lot of code for little. The
 code of the system program is never hot.
 
+Flash is scarce in firmware (`Flags::native_firmware`), so there the loops of
+the SDK are hot, but what they call isn't. The calls from the loops of the
+program and its packages still count, so its own code is as fast as it is in
+executables.
+
 Growing the stack can run out of memory, and the check for it is at the start
 of each method. Inlining a call must not remove that check, because then a
 method can get further before it fails than it does as bytecodes. That is why
@@ -154,6 +171,88 @@ The `returns` table of the `NativeProgram` maps the return addresses of calls
 to the bcis of the original call sites, delta encoded. It's only used for
 stack traces, so it is optimized for size.
 
+## Firmware
+
+Containers can be installed in firmware envelopes from source, and the
+envelope keeps their sources, unless they are installed with `--strip-sources`. When
+the firmware is extracted with `--combine`, these containers are compiled
+together with the system program, so they share the code of the libraries.
+Without `--combine`, the containers run their snapshots, like any other. With
+`--native`, the system program and the containers with sources are compiled to
+native code, whether they are combined or not. Containers that aren't combined
+are compiled on their own, so they don't share code with the system program,
+but their images are still separate, like the images of other containers.
+Each of them has the native code of the libraries it uses, so on the
+ESP32-C3, there is only room for one or two small ones in the standard app
+partition. Combining is what makes native firmware small. See
+[native-firmware.md](native-firmware.md) for how to use this and for the sizes.
+
+Native extraction of ESP32 firmware is only for the ESP32-C3, and it needs an
+envelope with native support, which `make esp32c3 ESP32_NATIVE_SUPPORT=1` builds.
+`toit tool firmware show` tells whether an envelope has it. The native support comes from
+a second build of the firmware with the native runtime and without generated
+code. It has the libraries without debug information, the linker scripts, and
+a recipe with the commands to compile the generated code, link it, and make
+the firmware image (`toolchains/idf/components/toit/native_support.py`). The
+firmware tool runs the recipe with a clang++ for RISC-V, the ESP-IDF linker,
+and esptool. ESP-IDF's linker scripts don't work with LLVM's linker. Native firmware has the bytecode
+loop too, so it runs the containers without sources as bytecodes, and
+containers can still be installed on it. With `--no-interpreter`, the
+firmware is linked with the stub instead, which makes it smaller, but then
+all its containers must have their sources, and containers that aren't in
+the firmware can't be installed. The recipe names the library with the
+bytecode loop and the stub that replaces it.
+
+Envelopes can come from anywhere, so extracting native firmware must not run
+code from them. The firmware tool therefore rejects recipes with arguments that
+it doesn't know (`tools/firmware/native-recipe.toit`). A build that needs a new
+argument has to add it there. Linker scripts can read any file, so the scripts and
+libraries in the native support are checked too.
+
+The native code of each program registers itself with the runtime, which
+matches it with the image of the program by the uuid of its snapshot. A
+container that is compiled to native code on its own is in the firmware with
+the image of its native snapshot, but it keeps the id it has when it runs its
+bytecodes, so installing its bytecodes again finds it in the firmware.
+
+A combined container has the id it would have if it ran from its snapshot:
+the image id, which is computed from the uuid of the snapshot and the
+assets (`image-id` in `tools/image.toit`). The firmware tool compiles the
+sources with `toit compile --snapshot -O2`, so the ids are the same as the
+ids of images of the same program that are compiled the same way and
+installed in other ways, like with `jag container install -O2`.
+
+The `combined` system asset has a list with a map for each combined container, in
+the order the programs are combined with the system program. The maps have the
+`flags` and the `id` of the containers, so the system program doesn't compute any
+ids. The assets of the containers are system assets of their own, called
+`combined-assets-<index>`. Containers use them directly from flash, like the
+assets of images, so they don't take up memory.
+
+The compiler gets the system program as the program it compiles, and the others with
+`--combine`. Each program has its own package lock file, and they are merged. The
+prefixes of a program are only visible to its own files. `--system-root` tells which
+files belong to the system program.
+
+Containers in the firmware, bundled or combined, can still be uninstalled, and
+installed again with other flags. The firmware doesn't change, so the system
+program writes a mark, an allocation in the flash registry with the id of the image:
+
+- `FLASH_ALLOCATION_TYPE_UNINSTALLED`: the image isn't installed.
+- `FLASH_ALLOCATION_TYPE_REINSTALLED`: the image is installed with the flags and
+  the data in the mark instead of the ones in the firmware.
+
+Marks are written and freed like programs, and like programs, they are stamped with
+the uuid of the firmware, so they are valid exactly as long as installed programs
+are. If the firmware changes, but keeps its uuid, an image that is in both firmwares
+stays uninstalled, and the marks of images that aren't in the new firmware are
+freed at boot. Installing an image with the id of an image in the firmware erases
+the new image again and uses the one in the firmware.
+
+Firmware without the interpreter doesn't run installed programs that it has no
+native code for. It leaves them in flash, because the device can go back to its
+previous firmware.
+
 ## Where to look
 
 | File | What it has |
@@ -164,6 +263,11 @@ stack traces, so it is optimized for size.
 | `src/native_abi.h` | The interface between generated code and the runtime. |
 | `src/native.cc` | The runtime for native code. |
 | `src/interpreter_native.cc` | The native engine. |
+| `src/interpreter_no_bytecodes.cc` | The stub for executables without the bytecode loop. |
 | `src/native_main.cc` | `main` for native executables. |
 | `src/native-sdk.cmake` | What the SDK ships for building native code. |
+| `toolchains/idf/components/toit/native_support.py` | Packs the native support of firmware builds. |
+| `tools/firmware/combine.toit` | Decides how the containers of an envelope run, and compiles the system program with them. |
+| `tools/firmware/native.toit` | Builds native firmware with the native support of an envelope. |
+| `tools/firmware/sources.toit` | Makes the source archives in envelopes. |
 | `tests/native/` | Tests that are compiled to native code. |

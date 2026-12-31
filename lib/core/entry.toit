@@ -62,3 +62,22 @@ spawn-method_ -> int:
 
 spawn-arguments_ -> any:
   #primitive.core.spawn-arguments
+
+__entry__combined task -> none:
+  // First we set the current task variable. We must do this early,
+  // because other parts of the core library code might rely on it.
+  // As an example, accessing a lazily initialized global variable
+  // requires access to the task.
+  Task_.current = task
+  task.evaluate_:
+    task.initialize-entry-task_
+    // Programs can combine several other programs, and the main methods
+    // of those programs are entry points too. The system program starts
+    // them with their index and their arguments.
+    spawned := spawn-arguments_
+    index := spawned[0]
+    #primitive.intrinsics.combined-main index spawned[1]
+
+// The number of programs that are combined with this one.
+combined-count_ -> int:
+  #primitive.intrinsics.combined-count

@@ -105,6 +105,13 @@ struct PipelineConfiguration {
   int optimization_level;
   /// Controls compiler timing and statistics output.
   int verbosity;
+  /// Programs that are combined with the program.
+  List<const char*> combined;
+  List<const char*> combined_roots;
+  /// The folder with the sources of the system program, or null.
+  const char* system_root;
+  /// The folder the sources of the program were unpacked to, or null.
+  const char* source_root;
 };
 
 class PipelineStatistics {
@@ -1099,6 +1106,21 @@ SnapshotBundle Compiler::compile(const char* source_path,
     .optimization_level = compiler_config.optimization_level,
     .verbosity = compiler_config.verbosity,
   };
+  ListBuilder<const char*> combined;
+  ListBuilder<const char*> combined_roots;
+  for (int i = 0; i < compiler_config.combined.length(); i++) {
+    combined.add(Zone::current()->own_malloc(FilesystemLocal::to_local_path(compiler_config.combined[i])));
+    const char* root = i < compiler_config.combined_roots.length() ? compiler_config.combined_roots[i] : null;
+    combined_roots.add(root == null ? null : Zone::current()->own_malloc(FilesystemLocal::to_local_path(root)));
+  }
+  configuration.combined = combined.build();
+  configuration.combined_roots = combined_roots.build();
+  configuration.system_root = compiler_config.system_root == null
+      ? null
+      : Zone::current()->own_malloc(FilesystemLocal::to_local_path(compiler_config.system_root));
+  configuration.source_root = compiler_config.source_root == null
+      ? null
+      : Zone::current()->own_malloc(FilesystemLocal::to_local_path(compiler_config.source_root));
 
   return compile(source_path, configuration);
 }
@@ -1151,10 +1173,13 @@ SnapshotBundle Compiler::compile(const char* source_path,
     pipeline_main_result.free_all();
     return SnapshotBundle::invalid();
   }
+  // A program with other programs combined with it is a system program
+  // that runs on its own.
   SnapshotBundle result(List<uint8>(pipeline_main_result.snapshot,
                                     pipeline_main_result.snapshot_size),
                         List<uint8>(pipeline_main_result.source_map_data,
-                                    pipeline_main_result.source_map_size));
+                                    pipeline_main_result.source_map_size),
+                        !configuration.combined.is_empty());
   pipeline_main_result.statistics.set(PipelineStatistics::BUNDLE_BYTES, result.size());
   pipeline_main_result.statistics.print();
   // The snapshot bundle copies all given data. It's thus safe to free
@@ -1245,6 +1270,7 @@ ir::Program* Pipeline::resolve(const std::vector<ast::Unit*>& units,
   NullDiagnostics null_diagnostics(this->diagnostics());
   Diagnostics* diagnostics = quiet ? &null_diagnostics : this->diagnostics();
   Resolver resolver(lsp(), source_manager(), diagnostics, &toitdoc_registry_);
+  resolver.set_combined_count(configuration_.combined.length());
   auto result = resolver.resolve(units,
                                  entry_unit_index,
                                  core_unit_index);
@@ -1269,18 +1295,61 @@ List<const char*> Pipeline::adjust_source_paths(List<const char*> source_paths) 
 }
 
 PackageLock Pipeline::load_package_lock(const List<const char*> source_paths) {
+  auto fs = filesystem();
   auto entry_path = source_paths.first();
+  // When programs are combined with the system program, the project
+  // root is the one of the first program.
+  bool has_combined = !configuration_.combined.is_empty();
   std::string lock_file;
-  if (configuration_.project_root != null) {
-    lock_file = find_lock_file_at(configuration_.project_root, filesystem());
+  if (configuration_.project_root != null && !has_combined) {
+    lock_file = find_lock_file_at(configuration_.project_root, fs);
   } else {
-    lock_file = find_lock_file(entry_path, filesystem());
+    lock_file = find_lock_file(entry_path, fs);
   }
-  return PackageLock::read(lock_file,
-                           entry_path,
-                           source_manager(),
-                           filesystem(),
-                           diagnostics());
+  auto to_string = [](const char* path) { return path == null ? std::string() : std::string(path); };
+  std::string source_root = to_string(configuration_.source_root);
+  auto lock = PackageLock::read(lock_file, entry_path, source_manager(), fs, diagnostics(), source_root);
+  if (!has_combined) return lock.with_unpacked_root(source_root);
+
+  auto canonicalize = [&](const std::string& path, bool drop_last) -> std::string {
+    PathBuilder builder(fs);
+    if (!fs->is_absolute(path.c_str())) builder.join(fs->cwd());
+    builder.join(path);
+    if (drop_last) builder.join("..");
+    builder.canonicalize();
+    return builder.buffer();
+  };
+
+  // Each program has its own lock.
+  std::string system_root = to_string(configuration_.system_root);
+  if (!system_root.empty()) system_root = canonicalize(system_root, false);
+  std::vector<PackageLock::CombinedLock> locks = { { lock, system_root, std::string() } };
+  Set<std::string> paths;
+  paths.insert(canonicalize(entry_path, false));
+  for (int i = 0; i < configuration_.combined.length(); i++) {
+    const char* path = configuration_.combined[i];
+    std::string canonical = canonicalize(path, false);
+    if (paths.contains(canonical)) {
+      diagnostics()->report_error("Can't combine '%s' more than once", path);
+      exit(1);
+    }
+    paths.insert(canonical);
+    std::string path_lock_file = (i == 0 && configuration_.project_root != null)
+        ? find_lock_file_at(configuration_.project_root, fs)
+        : find_lock_file(path, fs);
+    // The unpacked sources are all in one folder, but only parts of them may be
+    // in the folder of the lock file.
+    std::string unpacked_root = to_string(configuration_.combined_roots[i]);
+    std::string root = !unpacked_root.empty()
+        ? canonicalize(unpacked_root, false)
+        : canonicalize(path_lock_file.empty() ? std::string(path) : path_lock_file, true);
+    locks.push_back({
+      PackageLock::read(path_lock_file, path, source_manager(), fs, diagnostics(), unpacked_root),
+      root,
+      unpacked_root,
+    });
+  }
+  return PackageLock::merge(locks, diagnostics());
 }
 
 ast::Unit* LocationLanguageServerPipeline::parse(Source* source) {
@@ -2444,10 +2513,18 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
   auto fs = configuration_.filesystem;
   fs->initialize(diagnostics());
   source_paths = adjust_source_paths(source_paths);
+  if (!configuration_.combined.is_empty()) {
+    // The combined programs come right after the entry and the core library.
+    ListBuilder<const char*> builder;
+    builder.add(source_paths[0]);
+    for (int i = 0; i < configuration_.combined.length(); i++) builder.add(configuration_.combined[i]);
+    for (int i = 1; i < source_paths.length(); i++) builder.add(source_paths[i]);
+    source_paths = builder.build();
+  }
   auto package_lock = load_package_lock(source_paths);
 
-  if (package_lock.sdk_constraint() != "") {
-    bool succeeded = check_sdk(package_lock.sdk_constraint(), diagnostics());
+  for (const auto& constraint : package_lock.sdk_constraints()) {
+    bool succeeded = check_sdk(constraint, diagnostics());
     if (!succeeded && !configuration_.force && configuration_.lsp == null) {
       diagnostics()->report_error("Compilation failed");
       exit(1);
@@ -2567,6 +2644,7 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
       : configuration_.optimization_level;
 
   SourceMapper unoptimized_source_mapper(source_manager());
+  unoptimized_source_mapper.set_use_error_paths(configuration_.source_root != null);
   auto source_mapper = &unoptimized_source_mapper;
   TypeOracle oracle(source_mapper);
   MethodSelectorOffsets method_selector_offsets;
@@ -2579,6 +2657,7 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
                                    &method_selector_offsets);
 
   SourceMapper optimized_source_mapper(source_manager());
+  optimized_source_mapper.set_use_error_paths(configuration_.source_root != null);
   if (optimization_level >= 2) {
     statistics.switch_phase(PipelineStatistics::OPTIMIZATION);
     bool quiet = true;
@@ -2621,7 +2700,24 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
 
   if (Flags::native != null) {
     TypeDatabase* types = TypeDatabase::compute(program, &method_selector_offsets);
-    auto code = generate_native_code(program, types, source_mapper->methods());
+    auto methods_in_package = [&](const char* package_id) {
+      std::set<std::string> files;
+      for (auto unit : units) {
+        if (unit->source() == null || unit->source()->package_id() != package_id) continue;
+        files.insert(unit->source()->absolute_path());
+      }
+      return source_mapper->methods_in_files(files);
+    };
+    // The system program mostly waits for things, so when programs are
+    // compiled into it, only their code and the libraries are optimized for
+    // speed. The files of the system program are in the first entry package.
+    std::vector<int> cold_methods;
+    if (!configuration_.combined.is_empty()) cold_methods = methods_in_package(Package::ENTRY_PACKAGE_ID);
+    // There isn't much room for firmware, so there we don't make more of the
+    // SDK hot just because the SDK calls it.
+    std::vector<int> library_methods;
+    if (Flags::native_firmware) library_methods = methods_in_package(Package::SDK_PACKAGE_ID);
+    auto code = generate_native_code(program, types, source_mapper->methods(), cold_methods, library_methods);
     delete types;
     FILE* file = fopen(Flags::native, "wb");
     if (file == null || fwrite(code.c_str(), 1, code.size(), file) != code.size()) {

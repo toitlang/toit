@@ -26,6 +26,7 @@ TYPE_PRIMITIVE_BOOL(kill)
 TYPE_PRIMITIVE_ARRAY(bundled_images)
 TYPE_PRIMITIVE_BYTE_ARRAY(assets)
 TYPE_PRIMITIVE_BYTE_ARRAY(config)
+TYPE_PRIMITIVE_BOOL(can_run)
 
 TYPE_PRIMITIVE(sdk_version) {
   result.add_string(program);
@@ -34,6 +35,12 @@ TYPE_PRIMITIVE(sdk_version) {
 }
 
 TYPE_PRIMITIVE(spawn) {
+  result.add_smi(program);
+  failure.add_string(program);
+  failure.add_array(program);
+}
+
+TYPE_PRIMITIVE(spawn_entry) {
   result.add_smi(program);
   failure.add_string(program);
   failure.add_array(program);

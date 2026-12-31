@@ -33,43 +33,92 @@ set(TOIT_SDK_DIR ${TOIT_SDK_DIR} PARENT_SCOPE)
 set(TOIT ${TOIT_SDK_DIR}/bin/toit)
 set(CMAKE_BUILD_TYPE Release)
 
+# A native support build has the native runtime, but no generated code. It packs
+# what it takes to link firmware with generated code later, so the firmware
+# tool can extract native firmware from an envelope with the native support.
+set(TOIT_NATIVE_SUPPORT "$ENV{TOIT_NATIVE_SUPPORT}")
+set(TOIT_NATIVE_EMBEDDED FALSE)
+if (TOIT_NATIVE_SUPPORT)
+    set(TOIT_NATIVE_EMBEDDED TRUE)
+endif()
+# The flags that generated code is compiled with. The ESP32-C3 has no atomic
+# instructions, so Clang calls the library for atomic loads, which takes a
+# lock. With forced atomics it loads and stores words directly, like GCC does
+# for the rest of the firmware. Clang still warns that the loads aren't lock
+# free, because the warning doesn't know about forced atomics.
+set(TOIT_NATIVE_CXX_FLAGS
+    --target=riscv32-esp-elf -march=rv32imc_zicsr_zifencei -mabi=ilp32
+    -Xclang -target-feature -Xclang +forced-atomics -Wno-atomic-alignment
+    -Wno-missing-multilib
+    -std=gnu++11 -ffreestanding -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections
+    -O2)
+
 add_subdirectory(${TOIT_BASE_DIR} toit EXCLUDE_FROM_ALL)
 
-# Add the include directories from the required components to the imported toit_vm target.
-target_include_directories(toit_vm PRIVATE "$<TARGET_PROPERTY:${COMPONENT_LIB},INTERFACE_INCLUDE_DIRECTORIES>")
-target_compile_definitions(toit_vm PRIVATE "$<TARGET_PROPERTY:idf::mbedtls,INTERFACE_COMPILE_DEFINITIONS>")
+# The components that are only there in some configurations.
+set(TOIT_OPTIONAL_COMPONENTS)
 foreach(_opt_comp IN ITEMS bt driver esp_eth esp_netif esp_wifi lwip)
     if(TARGET idf::${_opt_comp})
-        target_include_directories(toit_vm PRIVATE "$<TARGET_PROPERTY:idf::${_opt_comp},INTERFACE_INCLUDE_DIRECTORIES>")
+        list(APPEND TOIT_OPTIONAL_COMPONENTS ${_opt_comp})
         target_link_libraries(${COMPONENT_LIB} INTERFACE idf::${_opt_comp})
     endif()
 endforeach()
 
-# idf cmake does not honor the CMAKE_BUILD_TARGET, so we can not use the CMAKE_C(XX)?_FLAGS.
-# Add the required flags and defines with target_compile_* commands.
-target_compile_definitions(toit_vm PUBLIC
-        -DDEPLOY=1
-        -DTOIT_DEPLOY
-        -DESP32
-        -D__FREERTOS__
-        -DRAW)
-
-if (CONFIG_IDF_TARGET_ARCH_XTENSA)
-    set(TOIT_ARCH_COMPILE_OPTIONS -mlongcalls)
-else()
-    set(TOIT_ARCH_COMPILE_OPTIONS -fpermissive -Wno-error=all)
+# Firmware with native code has the bytecode loop in a library of its own, so
+# the firmware tool can leave it out (see 'extract --no-interpreter').
+set(TOIT_VM_TARGETS toit_vm)
+if (TOIT_NATIVE_EMBEDDED)
+    list(APPEND TOIT_VM_TARGETS toit_bytecodes toit_no_bytecodes)
 endif()
 
-# The idf cmake system adds some compile flags that if not undone causes the toit compile to fail.
-# -Wextra combined with -Werror=all causes the Toit code to not compile.
-target_compile_options(toit_vm PRIVATE
-        -fjump-tables                   # idf (cmake) sets no-jump-tables which was not set by make.
-        -ftree-switch-conversion        # idf (cmake) sets no-tree-switch-conversion which was not set by make.
-        ${TOIT_ARCH_COMPILE_OPTIONS}
-        )
+foreach(TARGET ${TOIT_VM_TARGETS})
+    # Add the include directories from the required components to the VM targets.
+    target_include_directories(${TARGET} PRIVATE "$<TARGET_PROPERTY:${COMPONENT_LIB},INTERFACE_INCLUDE_DIRECTORIES>")
+    target_compile_definitions(${TARGET} PRIVATE "$<TARGET_PROPERTY:idf::mbedtls,INTERFACE_COMPILE_DEFINITIONS>")
+    foreach(_opt_comp IN LISTS TOIT_OPTIONAL_COMPONENTS)
+        target_include_directories(${TARGET} PRIVATE "$<TARGET_PROPERTY:idf::${_opt_comp},INTERFACE_INCLUDE_DIRECTORIES>")
+    endforeach()
+
+    # idf cmake does not honor the CMAKE_BUILD_TARGET, so we can not use the CMAKE_C(XX)?_FLAGS.
+    # Add the required flags and defines with target_compile_* commands.
+    target_compile_definitions(${TARGET} PUBLIC
+            -DDEPLOY=1
+            -DTOIT_DEPLOY
+            -DESP32
+            -D__FREERTOS__
+            -DRAW)
+
+    if (CONFIG_IDF_TARGET_ARCH_XTENSA)
+        set(TOIT_ARCH_COMPILE_OPTIONS -mlongcalls)
+    else()
+        set(TOIT_ARCH_COMPILE_OPTIONS -fpermissive -Wno-error=all)
+    endif()
+
+    # The idf cmake system adds some compile flags that if not undone causes the toit compile to fail.
+    # -Wextra combined with -Werror=all causes the Toit code to not compile.
+    target_compile_options(${TARGET} PRIVATE
+            -fjump-tables                   # idf (cmake) sets no-jump-tables which was not set by make.
+            -ftree-switch-conversion        # idf (cmake) sets no-tree-switch-conversion which was not set by make.
+            ${TOIT_ARCH_COMPILE_OPTIONS}
+            )
+endforeach()
 
 target_link_libraries(${COMPONENT_LIB} INTERFACE toit_vm)
 target_link_options(${COMPONENT_LIB} INTERFACE "SHELL: -Wl,--whole-archive $<TARGET_FILE:toit_vm> -Wl,--no-whole-archive")
+if (TOIT_NATIVE_EMBEDDED)
+    # The native support links the bytecode loop. The stub that replaces it is
+    # built too, so the native support can have both.
+    target_link_libraries(${COMPONENT_LIB} INTERFACE toit_bytecodes)
+    target_link_options(${COMPONENT_LIB} INTERFACE "SHELL: -Wl,--whole-archive $<TARGET_FILE:toit_bytecodes> -Wl,--no-whole-archive")
+    add_dependencies(${COMPONENT_LIB} toit_no_bytecodes)
+endif()
+
+if (TOIT_NATIVE_EMBEDDED AND NOT CONFIG_IDF_TARGET_ESP32C3)
+    message(FATAL_ERROR "Firmware with native code is only supported for the ESP32-C3")
+endif()
+
+idf_component_set_property(${COMPONENT_NAME} TOIT_NATIVE_SUPPORT "${TOIT_NATIVE_SUPPORT}")
+idf_component_set_property(${COMPONENT_NAME} TOIT_NATIVE_CXX_FLAGS "${TOIT_NATIVE_CXX_FLAGS}")
 
 idf_component_set_property(${COMPONENT_NAME} TOIT_SDK_DIR ${TOIT_SDK_DIR})
 idf_component_set_property(${COMPONENT_NAME} SYSTEM_SNAPSHOT ${CMAKE_BINARY_DIR}/system.snapshot)
@@ -85,6 +134,7 @@ function(toit_postprocess)
     idf_component_get_property(TOIT ${TOIT_COMPONENT_NAME} TOIT)
     idf_component_get_property(TOIT_BASE_DIR ${TOIT_COMPONENT_NAME} TOIT_BASE_DIR)
     idf_component_get_property(SYSTEM_SNAPSHOT ${TOIT_COMPONENT_NAME} SYSTEM_SNAPSHOT)
+    idf_component_get_property(NATIVE_SUPPORT ${TOIT_COMPONENT_NAME} TOIT_NATIVE_SUPPORT)
 
     idf_build_get_property(EXECUTABLE_NAME EXECUTABLE_NAME)
 
@@ -101,6 +151,37 @@ function(toit_postprocess)
         set(BOOT_PROJECT_ROOT_ARGS "--project-root" "${BOOT_PROJECT_ROOT}")
     else()
         message(WARNING "Missing project root for system toit file: ${CONFIG_TOIT_SYSTEM_SOURCE_PROJECT_ROOT}. Build might fail")
+    endif()
+
+    if (NATIVE_SUPPORT)
+        # A native support build only packs the native support. Its firmware has no program.
+        idf_build_get_property(PYTHON PYTHON)
+        idf_build_get_property(IDF_PATH IDF_PATH)
+        idf_build_get_property(IDF_TARGET IDF_TARGET)
+        idf_component_get_property(NATIVE_CXX_FLAGS ${TOIT_COMPONENT_NAME} TOIT_NATIVE_CXX_FLAGS)
+        string(REPLACE ";" " " NATIVE_CXX_FLAGS "${NATIVE_CXX_FLAGS}")
+        # The toolchain's strip is next to its objcopy.
+        get_filename_component(OBJCOPY_DIR "${CMAKE_OBJCOPY}" DIRECTORY)
+        get_filename_component(OBJCOPY_NAME "${CMAKE_OBJCOPY}" NAME)
+        string(REPLACE "objcopy" "strip" STRIP_NAME "${OBJCOPY_NAME}")
+        set(STRIP "${OBJCOPY_DIR}/${STRIP_NAME}")
+        add_custom_command(
+                TARGET firmware
+                POST_BUILD
+                COMMAND "${PYTHON}" "${TOIT_BASE_DIR}/toolchains/idf/components/toit/native_support.py"
+                        "--build-dir=${CMAKE_BINARY_DIR}"
+                        "--idf-path=${IDF_PATH}"
+                        "--ninja=${CMAKE_MAKE_PROGRAM}"
+                        "--strip=${STRIP}"
+                        "--elf=${EXECUTABLE_NAME}.elf"
+                        "--binary-target=.bin_timestamp"
+                        "--chip=${IDF_TARGET}"
+                        "--cxx-flags=${NATIVE_CXX_FLAGS}"
+                        "--toit=${TOIT}"
+                        "-o" "${CMAKE_BINARY_DIR}/native-support.tar.gz"
+                COMMAND echo native support: created
+                VERBATIM)
+        return()
     endif()
 
     add_custom_command(

@@ -87,6 +87,20 @@ foreach(test ${NATIVE_TESTS})
   add_native_test("${test}" "${CMAKE_CURRENT_SOURCE_DIR}/../${test}.toit" --native)
 endforeach()
 
+# System programs with applications compiled into them, as native executables.
+foreach(test combined-test lifecycle-test)
+  add_test(
+    NAME "tests/native/${test}"
+    COMMAND "${CMAKE_COMMAND}" -E env "TOIT_CXX=${TOIT_NATIVE_CXX}"
+        "TOIT_PACKAGE_CACHE_PATHS=${TOIT_SDK_SOURCE_DIR}/system/extensions/host/.packages-bootstrap"
+        $<TARGET_FILE:toit.run> "${TOIT_SDK_SOURCE_DIR}/tests/combined/${test}.toit"
+        "${TOIT_SDK_SOURCE_DIR}/tests/combined/input" $<TARGET_FILE:toit.compile> $<TARGET_FILE:toit.run>
+        "${TOIT_SDK_SOURCE_DIR}/system/extensions/host/toit.run-combined.toit" "${TOIT_SDK_SOURCE_DIR}" --native
+    CONFIGURATIONS slow
+  )
+  set_tests_properties("tests/native/${test}" PROPERTIES TIMEOUT 300)
+endforeach()
+
 # Tests that only make sense for native code.
 foreach(test empty-loop-test missing-primitive-test unsupported-launch-test)
   add_native_test("${test}" "${CMAKE_CURRENT_SOURCE_DIR}/${test}.toit" --native)
@@ -139,3 +153,16 @@ add_test(
       -P "${CMAKE_CURRENT_SOURCE_DIR}/source-test.cmake"
   CONFIGURATIONS slow
 )
+
+# Runs the firmware of the host envelope in all the ways it can be extracted.
+add_test(
+  NAME "tests/native/firmware-test"
+  COMMAND "${CMAKE_COMMAND}" -E env
+      "TOIT=$<TARGET_FILE:toit>"
+      "TOIT_CXX=${TOIT_NATIVE_CXX}"
+      "ENVELOPE=${CMAKE_BINARY_DIR}/firmware.envelope"
+      "NATIVE_DIR=${CMAKE_BINARY_DIR}/sdk/lib/toit/native"
+      bash "${TOIT_SDK_SOURCE_DIR}/tests/cross/run-envelope-tests.sh" host
+  CONFIGURATIONS slow
+)
+set_tests_properties("tests/native/firmware-test" PROPERTIES TIMEOUT 1200)

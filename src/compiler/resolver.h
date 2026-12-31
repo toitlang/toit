@@ -53,6 +53,10 @@ class Resolver {
                        int entry_unit_index,
                        int core_unit_index);
 
+  // The programs that are combined with a program come right
+  // after the core unit. Their main methods are entry points.
+  void set_combined_count(int count) { combined_count_ = count; }
+
   ToitdocRegistry* toitdocs() { return toitdocs_; }
 
   /// Maps IR nodes to their originating AST nodes.
@@ -116,6 +120,9 @@ class Resolver {
   }
 
  private:
+  int combined_count_ = 0;
+  std::vector<Module*> combined_modules_;
+
   SourceManager* source_manager_;
   Diagnostics* diagnostics_;
   Lsp* lsp_;

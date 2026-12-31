@@ -45,13 +45,9 @@ boot container-manager/ContainerManager --firmware/FirmwareServiceProviderBase?=
     if image.run-critical: image.load.start
   images.do: | image/ContainerImage |
     if image.run-critical: continue.do
-    container/Container? := null
     exception := catch --unwind=(: firmware and firmware.is-validation-pending):
-      container = image.load
-      container.start
-    if exception:
-      if container: container-manager.unload-container container
-      print_ "[system] ERROR: can't start container $image.id: $exception"
+      image.load.start
+    if exception: print_ "[system] ERROR: can't start container $image.id: $exception"
   container-manager.is-booting = false
 
   // If nothing runs anymore, then nobody would ever tell us that we are done.

@@ -826,11 +826,13 @@ namespace toit {
 #define MODULE_PROGRAMS_REGISTRY(PRIMITIVE)  \
   PRIMITIVE(next_group_id, 0)                \
   PRIMITIVE(spawn, 3)                        \
+  PRIMITIVE(spawn_entry, 4)                  \
   PRIMITIVE(is_running, 1)                   \
   PRIMITIVE(kill, 1)                         \
   PRIMITIVE(bundled_images, 0)               \
   PRIMITIVE(assets, 0)                       \
   PRIMITIVE(config, 0)                       \
+  PRIMITIVE(can_run, 1)                      \
   PRIMITIVE(sdk_version, 1)                  \
 
 #define MODULE_FLASH_REGISTRY(PRIMITIVE)     \
@@ -991,7 +993,7 @@ namespace toit {
 #define MODULE_IMPLEMENTATION_ENTRY(name, arity)                    \
   { (void*) primitive_##name, arity },
 // Native code calls the primitives directly through these.
-#ifdef TOIT_EMBEDDED
+#if defined(TOIT_EMBEDDED) && !defined(TOIT_NATIVE_EMBEDDED)
 #define MODULE_IMPLEMENTATION_EXPORT(name, arity)
 #else
 #define MODULE_IMPLEMENTATION_EXPORT(name, arity)                   \

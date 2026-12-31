@@ -44,6 +44,8 @@ class SystemImage extends ContainerImage:
   delete -> none:
     unreachable  // Not implemented yet.
 
+// The firmware tooling can compile other programs into the system program.
+// The container manager finds them and starts them, like other containers.
 main:
   registry ::= FlashRegistry.scan
   service-manager ::= SystemServiceManager

@@ -62,6 +62,116 @@ const char* compute_package_cache_path_from_home(const char* home, Filesystem* f
 
 
 
+PackageLock PackageLock::merge(const std::vector<CombinedLock>& combined, Diagnostics* diagnostics) {
+  ASSERT(!combined.empty());
+  const PackageLock& main = combined[0].lock;
+  Map<std::string, Package> packages = main.packages_;
+  std::vector<std::string> sdk_constraints;
+  bool has_errors = false;
+
+  if (!combined[0].root_path.empty()) {
+    packages[Package::ENTRY_PACKAGE_ID].absolute_path_ = combined[0].root_path;
+  }
+  // A file is only compiled once, so programs that use the package at the same
+  // path share it.
+  Map<std::string, std::string> path_to_id;
+  for (const auto& id : packages.keys()) {
+    const Package& package = packages.at(id);
+    if (id != Package::ENTRY_PACKAGE_ID && package.has_valid_path()) path_to_id[package.absolute_path_] = id;
+  }
+
+  for (size_t i = 0; i < combined.size(); i++) {
+    const PackageLock& lock = combined[i].lock;
+    has_errors = has_errors || lock.has_errors_;
+    sdk_constraints.insert(sdk_constraints.end(), lock.sdk_constraints_.begin(), lock.sdk_constraints_.end());
+    if (i == 0) continue;
+
+    auto is_special = [](const std::string& id) -> bool {
+      return id == Package::SDK_PACKAGE_ID || id == Package::VIRTUAL_PACKAGE_ID ||
+          id == Package::ERROR_PACKAGE_ID || id == Package::INVALID_PACKAGE_ID;
+    };
+    auto path_of = [&](const Package& package) -> std::string {
+      return package.id_ == Package::ENTRY_PACKAGE_ID ? combined[i].root_path : package.absolute_path_;
+    };
+
+    // Find the new ids first, because packages can refer to later ones.
+    std::string name_space = "@" + std::to_string(i) + "/";
+    Map<std::string, std::string> new_ids;
+    for (const auto& id : lock.packages_.keys()) {
+      const Package& package = lock.packages_.at(id);
+      new_ids[id] = is_special(id) ? id : name_space + id;
+      if (is_special(id) || !package.has_valid_path()) continue;
+      auto probe = path_to_id.find(path_of(package));
+      if (probe != path_to_id.end()) {
+        new_ids[id] = probe->second;
+      } else {
+        path_to_id[path_of(package)] = new_ids[id];
+      }
+    }
+
+    for (const auto& id : lock.packages_.keys()) {
+      if (is_special(id)) continue;
+      const Package& package = lock.packages_.at(id);
+      const std::string& new_id = new_ids.at(id);
+      Map<std::string, std::string> prefixes;
+      for (const auto& prefix : package.prefixes_.keys()) {
+        const std::string& target = package.prefixes_.at(prefix);
+        auto probe = new_ids.find(target);
+        // The packages that weren't found aren't in the map.
+        prefixes[prefix] = probe == new_ids.end() ? name_space + target : probe->second;
+      }
+
+      if (packages.find(new_id) != packages.end()) {
+        // The package is shared. The lock files can leave out prefixes that a
+        // program doesn't need, but the ones they have must agree.
+        Package& shared = packages[new_id];
+        for (const auto& prefix : prefixes.keys()) {
+          auto probe = shared.prefixes_.find(prefix);
+          if (probe == shared.prefixes_.end()) {
+            shared.prefixes_[prefix] = prefixes.at(prefix);
+          } else if (probe->second != prefixes.at(prefix)) {
+            diagnostics->report_error(
+                "Can't combine programs that use different packages for the prefix '%s' in '%s'",
+                prefix.c_str(),
+                shared.absolute_path_.c_str());
+            has_errors = true;
+          }
+        }
+        continue;
+      }
+
+      Package renamed = package;
+      renamed.id_ = new_id;
+      renamed.prefixes_ = prefixes;
+      if (id == Package::ENTRY_PACKAGE_ID) {
+        renamed.absolute_path_ = combined[i].root_path;
+        renamed.show_as_unpacked(combined[i].unpacked_root);
+      }
+      packages[new_id] = renamed;
+    }
+  }
+
+  PackageLock result(main.lock_file_source_, sdk_constraints, packages, main.sdk_prefixes_, has_errors);
+  if (combined.size() == 2 && !combined[0].root_path.empty()) {
+    // With just one program, all files outside of the packages and the main
+    // program must belong to it, like they do when it isn't combined.
+    result.default_package_id_ = path_to_id.at(combined[1].root_path);
+  }
+  return result;
+}
+
+PackageLock PackageLock::with_unpacked_root(const std::string& unpacked_root) const {
+  if (unpacked_root.empty()) return *this;
+  Map<std::string, Package> packages = packages_;
+  auto probe = packages.find(Package::ENTRY_PACKAGE_ID);
+  if (probe != packages.end()) {
+    Package entry = probe->second;
+    entry.show_as_unpacked(unpacked_root);
+    packages[Package::ENTRY_PACKAGE_ID] = entry;
+  }
+  return PackageLock(lock_file_source_, sdk_constraints_, packages, sdk_prefixes_, has_errors_);
+}
+
 Package PackageLock::resolve_prefix(const Package& package,
                                     const std::string& prefix) const {
   auto prefix_probe = package.prefixes_.find(prefix);
@@ -114,7 +224,7 @@ Package PackageLock::package_for(const std::string& path, Filesystem* fs) const 
   // much as they want.
   // It also simplifies handling of package.lock files that aren't stored at
   // the root of a project.
-  return packages_.at(Package::ENTRY_PACKAGE_ID);
+  return packages_.at(default_package_id_);
 }
 
 // Searches for the lock file in the given directory.
@@ -182,7 +292,7 @@ void PackageLock::list_sdk_prefixes(const std::function<void (const std::string&
 }
 
 PackageLock::PackageLock(Source* lock_source,
-                         const std::string& sdk_constraint,
+                         const std::vector<std::string>& sdk_constraints,
                          const Map<std::string, Package>& packages,
                          const Set<std::string>& sdk_prefixes,
                          bool has_errors)
@@ -190,7 +300,8 @@ PackageLock::PackageLock(Source* lock_source,
     , has_errors_(has_errors)
     , sdk_prefixes_(sdk_prefixes)
     , packages_(packages)
-    , sdk_constraint_(sdk_constraint) {
+    , default_package_id_(Package::ENTRY_PACKAGE_ID)
+    , sdk_constraints_(sdk_constraints) {
   for (const auto& id : packages.keys()) {
     auto package = packages.at(id);
     if (!package.has_valid_path()) continue;
@@ -923,11 +1034,17 @@ static void fill_package_mappings(Map<std::string, Map<std::string, std::string>
   }
 }
 
+static bool is_below(const char* path, const std::string& folder, Filesystem* fs) {
+  return strncmp(path, folder.c_str(), folder.size()) == 0 &&
+      (path[folder.size()] == '\0' || fs->is_path_separator(path[folder.size()]));
+}
+
 PackageLock PackageLock::read(const std::string& lock_file_path,
                               const char* entry_path,
                               SourceManager* source_manager,
                               Filesystem* fs,
-                              Diagnostics* diagnostics) {
+                              Diagnostics* diagnostics,
+                              const std::string& unpacked_root) {
   bool entry_is_absolute = fs->is_absolute(entry_path);
   LockFileContent lock_content;
 
@@ -1057,8 +1174,11 @@ PackageLock PackageLock::read(const std::string& lock_file_path,
 
     builder.add(Zone::current()->strdup(path_builder.c_str()));
 
-    // Add the other package caches as fallbacks.
-    builder.add(fs->package_cache_paths());
+    // Add the other package caches as fallbacks. Programs that were unpacked
+    // have the packages they need in caches of their own.
+    for (auto cache_path : fs->package_cache_paths()) {
+      if (unpacked_root.empty() || is_below(cache_path, unpacked_root, fs)) builder.add(cache_path);
+    }
 
     package_dirs = builder.build();
   }
@@ -1210,8 +1330,10 @@ PackageLock PackageLock::read(const std::string& lock_file_path,
     packages[package_id].diagnostic_id_ = diagnostic_package_ids.at(package_id);
   }
 
+  std::vector<std::string> sdk_constraints;
+  if (!lock_content.sdk_constraint.empty()) sdk_constraints.push_back(lock_content.sdk_constraint);
   return PackageLock(lock_content.source,
-                     lock_content.sdk_constraint,
+                     sdk_constraints,
                      packages,
                      sdk_prefixes,
                      lock_content.has_errors);

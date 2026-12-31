@@ -80,11 +80,41 @@ file(GLOB run_SRC
 list(FILTER toit_core_SRC EXCLUDE REGEX "/(toit|toit_run|toit_run_image|vessel|native_main|vm|objects_runtime).cc$")
 list(REMOVE_ITEM toit_core_SRC ${run_SRC})
 
-# Executables with native code have a replacement for the bytecode loop, and they
-# don't need the primitive tables, so they are in a library of their own.
-list(FILTER toit_core_SRC EXCLUDE REGEX "/(interpreter_native|native).cc$")
-if (TOIT_NATIVE_SUPPORTED)
+# Executables with native code have the native engine. It runs the bytecodes
+# of programs that aren't native with the bytecode loop, but executables can
+# leave the loop and the primitive tables out, and have a stub instead. They
+# are in libraries of their own, so executables can pick.
+list(FILTER toit_core_SRC EXCLUDE REGEX "/(interpreter_native|native|interpreter_no_bytecodes).cc$")
+if (TOIT_NATIVE_SUPPORTED OR TOIT_NATIVE_EMBEDDED)
   list(FILTER toit_core_SRC EXCLUDE REGEX "/(interpreter_run|primitive_tables).cc$")
+endif()
+
+# Creates a file with the stubs for each of the modules in the MODULES macro, and
+# sets the given variable to the list of files.
+function(create_native_stubs result)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS primitive.h)
+  file(READ primitive.h primitive_header)
+  string(REGEX MATCHALL "M\\([a-z0-9_]+, *MODULE_[A-Z0-9_]+\\)" primitive_modules "${primitive_header}")
+  if (NOT primitive_modules)
+    message(FATAL_ERROR "No primitive modules found in primitive.h")
+  endif()
+  set(files)
+  foreach(module ${primitive_modules})
+    string(REGEX REPLACE "M\\(([a-z0-9_]+),.*" "\\1" TOIT_STUB_MODULE "${module}")
+    string(REGEX REPLACE ".*(MODULE_[A-Z0-9_]+).*" "\\1" TOIT_STUB_ENTRIES "${module}")
+    set(stubs "${CMAKE_CURRENT_BINARY_DIR}/native_stubs/${TOIT_STUB_MODULE}_stubs.cc")
+    configure_file(native_module_stubs.cc.in "${stubs}" @ONLY)
+    list(APPEND files "${stubs}")
+  endforeach()
+  set_source_files_properties(${files} PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  set(${result} ${files} PARENT_SCOPE)
+endfunction()
+
+# Firmware with native code has the native engine in the VM itself. The whole
+# library is linked, so the primitives replace their stubs.
+if (TOIT_NATIVE_EMBEDDED)
+  create_native_stubs(native_stubs_SRC)
+  list(APPEND toit_core_SRC interpreter_native.cc native.cc ${native_stubs_SRC})
 endif()
 
 # Files that are used in the VM, but not in the compiler.
@@ -156,6 +186,20 @@ if (TOIT_NATIVE_SUPPORTED)
     primitive_tables.cc
     )
   set(TOIT_INTERPRETER_LIB toit_interpreter)
+endif()
+
+# Firmware with native code links one of these: the bytecode loop, so it can
+# also run programs that aren't native, or the stub that leaves it out.
+if (TOIT_NATIVE_EMBEDDED)
+  add_library(
+    toit_bytecodes
+    interpreter_run.cc
+    primitive_tables.cc
+    )
+  add_library(
+    toit_no_bytecodes
+    interpreter_no_bytecodes.cc
+    )
 endif()
 
 add_library(
@@ -362,39 +406,59 @@ if (NOT ${TOIT_IS_EMBEDDED})
   # Programs that have been compiled to native code are linked with
   # this. They provide the snapshot that the vessels get patched with.
   if (TOIT_NATIVE_SUPPORTED)
-    # One file with stubs for each of the modules in the MODULES macro.
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS primitive.h)
-    file(READ primitive.h primitive_header)
-    string(REGEX MATCHALL "M\\([a-z0-9_]+, *MODULE_[A-Z0-9_]+\\)" primitive_modules "${primitive_header}")
-    if (NOT primitive_modules)
-      message(FATAL_ERROR "No primitive modules found in primitive.h")
-    endif()
-    set(native_stubs_SRC)
-    foreach(module ${primitive_modules})
-      string(REGEX REPLACE "M\\(([a-z0-9_]+),.*" "\\1" TOIT_STUB_MODULE "${module}")
-      string(REGEX REPLACE ".*(MODULE_[A-Z0-9_]+).*" "\\1" TOIT_STUB_ENTRIES "${module}")
-      set(stubs "${CMAKE_CURRENT_BINARY_DIR}/native_stubs/${TOIT_STUB_MODULE}_stubs.cc")
-      configure_file(native_module_stubs.cc.in "${stubs}" @ONLY)
-      list(APPEND native_stubs_SRC "${stubs}")
-    endforeach()
+    create_native_stubs(native_stubs_SRC)
     add_library(
       toit_native_stubs
       STATIC
       ${native_stubs_SRC}
     )
-    target_include_directories(toit_native_stubs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # Native executables have the stub instead of the bytecode loop. The
+    # firmware of host envelopes is linked with the bytecode loop instead, so
+    # it can also run containers that aren't native. Unlike toit_interpreter,
+    # it leaves the rest of the engine to the native engine.
+    add_library(
+      toit_no_bytecodes
+      STATIC
+      interpreter_no_bytecodes.cc
+    )
+
+    add_library(
+      toit_native_bytecodes
+      STATIC
+      interpreter_run.cc
+      primitive_tables.cc
+    )
+    target_compile_definitions(toit_native_bytecodes PRIVATE TOIT_NATIVE_BYTECODES)
 
     add_library(
       toit_native_main
       STATIC
-      native_main.cc
       interpreter_native.cc
       native.cc
     )
-    target_link_libraries(toit_native_main PUBLIC ${TOIT_LINK_LIBS})
+    target_link_libraries(toit_native_main PUBLIC ${TOIT_LINK_LIBS} toit_no_bytecodes)
     target_include_directories(toit_native_main PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     # This is the native counterpart of the bytecode loop.
     set_source_files_properties(native.cc PROPERTIES COMPILE_OPTIONS "-O3")
+
+    # The main function of native executables. The firmware of host envelopes
+    # has the main function of 'run-image' instead, which runs the system
+    # image from its startup images.
+    add_library(
+      toit_native_entry
+      STATIC
+      native_main.cc
+    )
+    target_link_libraries(toit_native_entry PUBLIC toit_native_main)
+
+    add_library(
+      toit_native_run_image
+      STATIC
+      toit_run_image.cc
+    )
+    target_compile_definitions(toit_native_run_image PRIVATE TOIT_RUN_IMAGE_NATIVE)
+    target_link_libraries(toit_native_run_image PUBLIC toit_native_main)
   endif()
 
   set(VESSEL_SIZES 128 256 512 1024 8192)
@@ -489,6 +553,23 @@ if (NOT ${TOIT_IS_EMBEDDED})
       add_dependencies(download_embedded_program_packages download_embedded_program_packages_${dir_hash})
 
     endforeach()
+  endif()
+
+  # The SDK has the sources of the system program, so programs can be
+  # compiled into it. The default build keeps them up to date.
+  if (NOT ${TOIT_IS_CROSS})
+    set(SYSTEM_SOURCES_DIR "${CMAKE_BINARY_DIR}/sdk/lib/toit/system-sources")
+    add_custom_target(
+      build_system_sources
+      ALL
+      COMMAND "${CMAKE_COMMAND}"
+          "-DSOURCE_DIR=${TOIT_SDK_SOURCE_DIR}"
+          "-DTARGET_DIR=${SYSTEM_SOURCES_DIR}"
+          -P "${TOIT_SDK_SOURCE_DIR}/tools/copy-system-sources.cmake"
+    )
+    add_dependencies(build_system_sources download_embedded_program_packages)
+    add_dependencies(build_tools build_system_sources)
+    install(DIRECTORY "${SYSTEM_SOURCES_DIR}/" DESTINATION lib/toit/system-sources)
   endif()
 
   foreach (embedded_program ${EMBEDDED_TOIT_PROGRAMS})

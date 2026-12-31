@@ -73,6 +73,19 @@ class Compiler {
     /// Controls compiler statistics: 0 disables them, 1 prints timings,
     /// and 2 also prints compilation and output metrics.
     int verbosity;
+    /// Programs that are combined with the program. Their main
+    /// methods are entry points too. See the combined-main intrinsic.
+    List<const char*> combined;
+    /// For each combined program, the folder its sources were unpacked to,
+    /// or null. Its files are shown with the paths they had before.
+    List<const char*> combined_roots;
+    /// The folder with the sources of the system program that other programs
+    /// are combined with, or null. If there is just one combined program, all
+    /// other files belong to it.
+    const char* system_root;
+    /// The folder the sources of the program were unpacked to, or null.
+    /// Its files are shown with the paths they had before.
+    const char* source_root;
   };
 
   Compiler();
