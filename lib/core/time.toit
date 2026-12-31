@@ -87,10 +87,10 @@ class Duration implements Comparable:
   ```
   print (Duration.parse "1h2m3s")          // >> 1h2m3s
   print (Duration.parse "1h2m3.4s")        // >> 1h2m3.4s
-  print (Duration.parse "1h2m3.4s5ms")     // >> 1h2m3.4s5ms
-  print (Duration.parse "1h2m3.4s5ms6us")  // >> 1h2m3.4s5ms6us
-  print (Duration.parse "66m")             // >> 1h6m
-  print (Duration.parse "-1h")             // >> -1h
+  print (Duration.parse "1h2m3.4s5ms")     // >> 1h2m3.405s
+  print (Duration.parse "1h2m3.4s5ms6us")  // >> 1h2m3.405006s
+  print (Duration.parse "66m")             // >> 1h6m0s
+  print (Duration.parse "-1h")             // >> -1h0m0s
   ```
   */
   static parse str/string -> Duration:
@@ -246,11 +246,11 @@ class Duration implements Comparable:
   ```
   main:
     // In this example, we assume the time is 2021-04-21 15:30:35 UTC.
-    time := Time.utc --year=2021 --month=04 --day=21 --h=17 --m=45 --s=35b
+    time := Time.utc --year=2021 --month=04 --day=21 --h=17 --m=45 --s=35
     print
       Duration.until time  // >> 2h15m0s
 
-    time = Time.utc --year=2021 --month=04 --day=21 --h=14 --m=45 --s=35b
+    time = Time.utc --year=2021 --month=04 --day=21 --h=14 --m=45 --s=35
     print
       Duration.until time  // >> -45m0s
   ```
@@ -377,7 +377,7 @@ class Duration implements Comparable:
   d_12s := Duration --s=12
 
   d_5ns == d_5ns  // => true
-  d_12s == t_5ns  // => false
+  d_12s == d_5ns  // => false
   ```
   */
   operator == other/Duration -> bool:
@@ -520,7 +520,7 @@ class Duration implements Comparable:
   t_5s := Duration --s=5
 
   print -t_5s    // >> -5s
-  print -(-t_5)  // >> 5s
+  print -(-t_5s)  // >> 5s
   ```
   */
   operator -:
@@ -1065,7 +1065,7 @@ class Time implements Comparable:
     print time.to-now  // >> 3h0m0s
 
     time = Time.utc --year=2021 --month=04 --day=21 --h=18 --m=30 --s=35
-    print time.to-now  // >> --3h0m0s
+    print time.to-now  // >> -3h0m0s
   ```
   */
   to-now -> Duration:

@@ -69,6 +69,19 @@ test-channels rx-pin/int tx-pin/int --shared-memory-blocks/int:
   output := rmt.Out tx-pin --resolution=RESOLUTION
   output.close
 
+  // A read that couldn't start must not block the next one.
+  input = rmt.In rx-pin --resolution=RESOLUTION
+  try:
+    2.repeat:
+      // At this resolution a signal can last at most 32767us.
+      expect-throw "ESP_ERR_INVALID_ARG": input.read --max-ns=100_000_000
+      expect-not input.is-reading
+    input.start-reading --max-ns=1_000_000
+    expect input.is-reading
+    input.reset
+  finally:
+    input.close
+
   // Other variants have separate RX/TX pools, so one channel cannot exhaust both.
   if shared-memory-blocks == 0: return
 
