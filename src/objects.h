@@ -852,6 +852,9 @@ class Method {
   static int max_arity() { return ARITY_MASK; }
   static int max_encodable_height() { return ((1 << HEIGHT_BITS) - 1) * 4; }
 
+  // The height is rounded up to what can be encoded.
+  void set_max_height(int max_height) { _set_kind_height(kind_(), max_height); }
+
   uint8* bcp_from_bci(word bci) const { return &bytes_[ENTRY_OFFSET + bci]; }
   uint8* header_bcp() const { return bytes_; }
 
