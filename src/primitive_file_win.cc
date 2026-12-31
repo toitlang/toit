@@ -30,6 +30,7 @@
 
 #include <dirent.h>
 #include <cerrno>
+#include <io.h>
 #include <rpc.h>     // For rpcdce.h.
 #include <rpcdce.h>  // For UuidCreate.
 #include <sys/stat.h>
@@ -121,6 +122,16 @@ const wchar_t* current_dir(Process* process) {
   return current_directory;
 }
 
+// Stores the full path in $output, which must have room for MAX_PATH characters.
+static Object* get_full_path(Process* process, const wchar_t* pathname, wchar_t* output) {
+  DWORD length = GetFullPathNameW(pathname, MAX_PATH, output, NULL);
+  if (length == 0) WINDOWS_ERROR;
+  // If the buffer is too small, then the function doesn't fail. It returns the
+  // necessary size, and the content of the buffer is undefined.
+  if (length >= MAX_PATH) FAIL(INVALID_ARGUMENT);
+  return null;
+}
+
 Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* output, const wchar_t* used_for_relative) {
   size_t pathname_length = wcslen(pathname);
 
@@ -129,8 +140,7 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
   // all the special checks.
 
   if (!PathIsRelativeW(pathname)) {
-    if (GetFullPathNameW(pathname, MAX_PATH, output, NULL) == 0) WINDOWS_ERROR;
-    return null;
+    return get_full_path(process, pathname, output);
   }
 
   if (used_for_relative == null) used_for_relative = current_dir(process);
@@ -153,9 +163,9 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
   }
 
   wchar_t temp[MAX_PATH];
-  if (snwprintf(temp, MAX_PATH, L"%ls\\%ls", relative_to, pathname) >= MAX_PATH) FAIL(INVALID_ARGUMENT);
-  if (GetFullPathNameW(temp, MAX_PATH, output, NULL) == 0) WINDOWS_ERROR;
-  return null;
+  if (wcslen(relative_to) + 1 + pathname_length >= MAX_PATH) FAIL(INVALID_ARGUMENT);
+  snwprintf(temp, MAX_PATH, L"%ls\\%ls", relative_to, pathname);
+  return get_full_path(process, temp, output);
 }
 
 PRIMITIVE(open) {
@@ -278,9 +288,16 @@ PRIMITIVE(closedir) {
   return process->null_object();
 }
 
+static HANDLE handle_from_fd(int fd) {
+  if (fd == 0) return GetStdHandle(STD_INPUT_HANDLE);
+  if (fd == 1) return GetStdHandle(STD_OUTPUT_HANDLE);
+  if (fd == 2) return GetStdHandle(STD_ERROR_HANDLE);
+  return reinterpret_cast<HANDLE>(fd);
+}
+
 PRIMITIVE(read) {
   ARGS(int, fd);
-  auto handle = reinterpret_cast<HANDLE>(fd);
+  auto handle = handle_from_fd(fd);
   const int SIZE = 64 * KB;
 
   AllocationManager allocation(process);
@@ -313,7 +330,7 @@ PRIMITIVE(read) {
 
 PRIMITIVE(write) {
   ARGS(int, fd, Blob, bytes, int, from, int, to);
-  auto handle = reinterpret_cast<HANDLE>(fd);
+  auto handle = handle_from_fd(fd);
   if (from > to || from < 0 || to > bytes.length()) FAIL(OUT_OF_BOUNDS);
   ssize_t current_offset = from;
   while (current_offset < to) {
@@ -327,6 +344,18 @@ PRIMITIVE(write) {
 
 PRIMITIVE(close) {
   ARGS(int, fd);
+  if (fd >= 0 && fd <= 2) {
+    DWORD std_id = (fd == 0) ? STD_INPUT_HANDLE : (fd == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+    intptr_t os_handle = _get_osfhandle(fd);
+    if (os_handle != -1 && os_handle != -2) {
+      HANDLE original = reinterpret_cast<HANDLE>(os_handle);
+      if (GetStdHandle(std_id) == original) {
+        SetStdHandle(std_id, INVALID_HANDLE_VALUE);
+      }
+      _close(fd);
+    }
+    return process->null_object();
+  }
   HANDLE handle = reinterpret_cast<HANDLE>(fd);
   while (true) {
     int result = CloseHandle(handle);
@@ -538,8 +567,12 @@ PRIMITIVE(rmdir) {
 
 PRIMITIVE(rename) {
   ARGS(WindowsPath, old_name, WindowsPath, new_name);
-  int result = _wrename(old_name, new_name);
-  if (result < 0) return return_open_error(process, errno);
+  // Like on other platforms, an existing file is replaced. The rename function
+  // of the C library fails in that case.
+  if (!MoveFileExW(old_name, new_name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+    if (GetLastError() == ERROR_SHARING_VIOLATION) FAIL(PERMISSION_DENIED);
+    WINDOWS_ERROR;
+  }
   return process->null_object();
 }
 

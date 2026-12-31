@@ -707,7 +707,8 @@ Interpreter::Result Interpreter::run() {
 
   OPCODE_BEGIN_WITH_WIDE(INVOKE_VIRTUAL, stack_offset);
     Object* receiver = STACK_AT(stack_offset);
-    word selector_offset = Utils::read_unaligned_uint16(bcp + 2);
+    // The wide variant has a bigger operand before the selector.
+    word selector_offset = Utils::read_unaligned_uint16(bcp + _length_ - 2);
     Method target = program->find_method(receiver, selector_offset);
     if (!target.is_valid()) {
       PUSH(receiver);
@@ -1893,7 +1894,8 @@ Object** Interpreter::hash_find(Object** sp, Program* program, Interpreter::Hash
       // Found free slot.
       Object* index_spaces_left_object = collection->at(Instance::MAP_SPACES_LEFT_INDEX);
       word index_spaces_left = Smi::value(index_spaces_left_object);
-      if (index_spaces_left == 0 || exhausted) {
+      // Negative if the cleanup of a weak map ran during the call to 'not_found'.
+      if (index_spaces_left <= 0 || exhausted) {
         Object* size_object = collection->at(Instance::MAP_SIZE_INDEX);
         STACK_AT_PUT(OLD_SIZE, size_object);
         STACK_AT_PUT(STATE, Smi::from(STATE_REBUILD)); // Go there if not_found returns.

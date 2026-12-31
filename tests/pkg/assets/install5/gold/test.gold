@@ -8,7 +8,10 @@ OK
 ==================
 Aborted
 [pkg, install, pkg1]
-Error: Multiple packages found for 'pkg1'
+Error: Multiple packages found for 'pkg1':
+  example.com/pkg1
+  localhost:<[*PORT*]>/pkg/pkg1
+Use the URL to select one of them.
 ==================
 // Disambiguate by giving full URL.
 ==================
@@ -66,7 +69,10 @@ pkg2:
 ==================
 Aborted
 [pkg, install, b/c/d/ambiguous]
-Error: Multiple packages found for 'b/c/d/ambiguous'
+Error: Multiple packages found for 'b/c/d/ambiguous':
+  localhost:<[*PORT*]>/a/b/c/d/ambiguous
+  localhost:<[*PORT*]>/a2/b/c/d/ambiguous
+Use the URL to select one of them.
 ==================
 // Will still yield an error (because we don't have the package),
 // but it's a different one
