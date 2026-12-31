@@ -50,23 +50,6 @@ namespace toit {
 
 MODULE_IMPLEMENTATION(file, MODULE_FILE)
 
-// File descriptors are handles on Windows, except for the ones of the standard
-// streams. These values are never valid handles.
-static bool is_standard_fd(int fd) {
-  return 0 <= fd && fd <= 2;
-}
-
-static DWORD standard_handle_id(int fd) {
-  ASSERT(is_standard_fd(fd));
-  if (fd == 0) return STD_INPUT_HANDLE;
-  return fd == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE;
-}
-
-static HANDLE handle_from_fd(int fd) {
-  if (is_standard_fd(fd)) return GetStdHandle(standard_handle_id(fd));
-  return reinterpret_cast<HANDLE>(fd);
-}
-
 class AutoCloser {
  public:
   explicit AutoCloser(HANDLE handle) : handle_(handle) {}
@@ -139,6 +122,16 @@ const wchar_t* current_dir(Process* process) {
   return current_directory;
 }
 
+// Stores the full path in $output, which must have room for MAX_PATH characters.
+static Object* get_full_path(Process* process, const wchar_t* pathname, wchar_t* output) {
+  DWORD length = GetFullPathNameW(pathname, MAX_PATH, output, NULL);
+  if (length == 0) WINDOWS_ERROR;
+  // If the buffer is too small, then the function doesn't fail. It returns the
+  // necessary size, and the content of the buffer is undefined.
+  if (length >= MAX_PATH) FAIL(INVALID_ARGUMENT);
+  return null;
+}
+
 Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* output, const wchar_t* used_for_relative) {
   size_t pathname_length = wcslen(pathname);
 
@@ -147,8 +140,7 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
   // all the special checks.
 
   if (!PathIsRelativeW(pathname)) {
-    if (GetFullPathNameW(pathname, MAX_PATH, output, NULL) == 0) WINDOWS_ERROR;
-    return null;
+    return get_full_path(process, pathname, output);
   }
 
   if (used_for_relative == null) used_for_relative = current_dir(process);
@@ -171,9 +163,9 @@ Object* get_absolute_path(Process* process, const wchar_t* pathname, wchar_t* ou
   }
 
   wchar_t temp[MAX_PATH];
-  if (snwprintf(temp, MAX_PATH, L"%ls\\%ls", relative_to, pathname) >= MAX_PATH) FAIL(INVALID_ARGUMENT);
-  if (GetFullPathNameW(temp, MAX_PATH, output, NULL) == 0) WINDOWS_ERROR;
-  return null;
+  if (wcslen(relative_to) + 1 + pathname_length >= MAX_PATH) FAIL(INVALID_ARGUMENT);
+  snwprintf(temp, MAX_PATH, L"%ls\\%ls", relative_to, pathname);
+  return get_full_path(process, temp, output);
 }
 
 PRIMITIVE(open) {
@@ -296,6 +288,13 @@ PRIMITIVE(closedir) {
   return process->null_object();
 }
 
+static HANDLE handle_from_fd(int fd) {
+  if (fd == 0) return GetStdHandle(STD_INPUT_HANDLE);
+  if (fd == 1) return GetStdHandle(STD_OUTPUT_HANDLE);
+  if (fd == 2) return GetStdHandle(STD_ERROR_HANDLE);
+  return reinterpret_cast<HANDLE>(fd);
+}
+
 PRIMITIVE(read) {
   ARGS(int, fd);
   auto handle = handle_from_fd(fd);
@@ -345,13 +344,19 @@ PRIMITIVE(write) {
 
 PRIMITIVE(close) {
   ARGS(int, fd);
-  if (is_standard_fd(fd)) {
-    // The C library also keeps track of these handles, and closes them itself.
-    SetStdHandle(standard_handle_id(fd), INVALID_HANDLE_VALUE);
-    if (_close(fd) != 0) FAIL(ALREADY_CLOSED);
+  if (fd >= 0 && fd <= 2) {
+    DWORD std_id = (fd == 0) ? STD_INPUT_HANDLE : (fd == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+    intptr_t os_handle = _get_osfhandle(fd);
+    if (os_handle != -1 && os_handle != -2) {
+      HANDLE original = reinterpret_cast<HANDLE>(os_handle);
+      if (GetStdHandle(std_id) == original) {
+        SetStdHandle(std_id, INVALID_HANDLE_VALUE);
+      }
+      _close(fd);
+    }
     return process->null_object();
   }
-  HANDLE handle = handle_from_fd(fd);
+  HANDLE handle = reinterpret_cast<HANDLE>(fd);
   while (true) {
     int result = CloseHandle(handle);
     if (result == 0) {
@@ -562,8 +567,12 @@ PRIMITIVE(rmdir) {
 
 PRIMITIVE(rename) {
   ARGS(WindowsPath, old_name, WindowsPath, new_name);
-  int result = _wrename(old_name, new_name);
-  if (result < 0) return return_open_error(process, errno);
+  // Like on other platforms, an existing file is replaced. The rename function
+  // of the C library fails in that case.
+  if (!MoveFileExW(old_name, new_name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+    if (GetLastError() == ERROR_SHARING_VIOLATION) FAIL(PERMISSION_DENIED);
+    WINDOWS_ERROR;
+  }
   return process->null_object();
 }
 

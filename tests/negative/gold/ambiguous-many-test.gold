@@ -1,0 +1,85 @@
+tests/negative/ambiguous-many-test.toit:16:3: error: Ambiguous resolution of 'foo'
+  foo
+  ^~~
+tests/negative/ambiguous-a.toit:5:1: note: Resolution candidate for 'foo'
+foo:
+^~~
+tests/negative/ambiguous-b.toit:5:1: note: Resolution candidate for 'foo'
+foo:
+^~~
+tests/negative/ambiguous-c.toit:5:1: note: Resolution candidate for 'foo'
+foo:
+^~~
+tests/negative/ambiguous-many-test.toit:17:3: error: Ambiguous resolution of 'bar'
+  bar = 1
+  ^~~
+tests/negative/ambiguous-a.toit:8:1: note: Resolution candidate for 'bar'
+bar := 0
+^~~
+tests/negative/ambiguous-b.toit:8:1: note: Resolution candidate for 'bar'
+bar := 0
+^~~
+tests/negative/ambiguous-c.toit:8:1: note: Resolution candidate for 'bar'
+bar := 0
+^~~
+tests/negative/ambiguous-many-test.toit:18:8: error: Ambiguous resolution of 'AmbiguousC'
+  c := AmbiguousC
+       ^~~~~~~~~~
+tests/negative/ambiguous-a.toit:10:7: note: Resolution candidate for 'AmbiguousC'
+class AmbiguousC:
+      ^~~~~~~~~~
+tests/negative/ambiguous-b.toit:10:7: note: Resolution candidate for 'AmbiguousC'
+class AmbiguousC:
+      ^~~~~~~~~~
+tests/negative/ambiguous-c.toit:10:7: note: Resolution candidate for 'AmbiguousC'
+class AmbiguousC:
+      ^~~~~~~~~~
+tests/negative/ambiguous-many-test.toit:19:15: error: Ambiguous resolution of type: 'AmbiguousC'
+  c = null as AmbiguousC
+              ^~~~~~~~~~
+tests/negative/ambiguous-a.toit:10:7: note: Resolution candidate for 'AmbiguousC'
+class AmbiguousC:
+      ^~~~~~~~~~
+tests/negative/ambiguous-b.toit:10:7: note: Resolution candidate for 'AmbiguousC'
+class AmbiguousC:
+      ^~~~~~~~~~
+tests/negative/ambiguous-c.toit:10:7: note: Resolution candidate for 'AmbiguousC'
+class AmbiguousC:
+      ^~~~~~~~~~
+tests/negative/ambiguous-many-test.toit:21:10: error: Ambiguous resolution of 'foo'
+  prefix.foo
+         ^~~
+tests/negative/ambiguous-a.toit:5:1: note: Resolution candidate for 'foo'
+foo:
+^~~
+tests/negative/ambiguous-b.toit:5:1: note: Resolution candidate for 'foo'
+foo:
+^~~
+tests/negative/ambiguous-c.toit:5:1: note: Resolution candidate for 'foo'
+foo:
+^~~
+tests/negative/ambiguous-many-test.toit:23:12: error: Ambiguous resolution of 'foo'
+  exported.foo
+           ^~~
+tests/negative/ambiguous-a.toit:5:1: note: Resolution candidate for 'foo'
+foo:
+^~~
+tests/negative/ambiguous-b.toit:5:1: note: Resolution candidate for 'foo'
+foo:
+^~~
+tests/negative/ambiguous-c.toit:5:1: note: Resolution candidate for 'foo'
+foo:
+^~~
+tests/negative/ambiguous-many-test.toit:25:5: error: Ambiguous resolution of type: 'Duration'
+  d/Duration? := null
+    ^~~~~~~~
+<sdk>/core/time.toit:44:7: note: Resolution candidate for 'Duration'
+class Duration implements Comparable:
+      ^~~~~~~~
+tests/negative/ambiguous-c.toit:13:7: note: Resolution candidate for 'Duration'
+class Duration:
+      ^~~~~~~~
+tests/negative/ambiguous-d.toit:5:7: note: Resolution candidate for 'Duration'
+class Duration:
+      ^~~~~~~~
+Compilation failed
