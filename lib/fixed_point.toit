@@ -40,6 +40,8 @@ class FixedPoint implements Comparable:
 
   /**
   Constructs a FixedPoint number from another number, or a string.
+  The digits before and after the decimal point must fit into a 64-bit integer.
+    There can be at most 18 decimals.
   If $value is a string, then the string is parsed and the
     precision is taken from the number of digits after the decimal
     point, string, ignoring $decimals.
@@ -57,7 +59,7 @@ class FixedPoint implements Comparable:
     if value is int:
       return FixedPoint.private_
         decimals
-        value * MULTIPLIERS_[decimals]
+        scale_ value decimals
     if value is float:
       return FixedPoint.private_
         decimals
@@ -67,7 +69,11 @@ class FixedPoint implements Comparable:
     throw "INVALID_TYPE"
 
   common_ other [block] -> any:
-    if other is int or other is float:
+    if other is float:
+      // Multiplying the float would round it. The division gives the float that
+      // is closest to this number, which is also what the literal evaluates to.
+      return block.call to-float other decimals
+    if other is int:
       other *= MULTIPLIERS_[decimals]
       return block.call value other decimals
     if other is FixedPoint:
@@ -190,13 +196,46 @@ class FixedPoint implements Comparable:
       if not decimals: decimals = 0
       return FixedPoint.private_
         decimals
-        int-part * MULTIPLIERS_[decimals]
+        scale_ int-part decimals
     if radix != 10: throw "Can't parse fixed-point non-decimal numbers"
-    decimals = decimals or to - 1 - dot
+    fraction-size := to - 1 - dot
+    decimals = decimals or fraction-size
+    if fraction-size <= decimals < MULTIPLIERS_.size:
+      // Avoid the detour through a float, which only has about 16 digits.
+      fraction := parse-digits_ str (dot + 1) to
+      if fraction:
+        fraction *= MULTIPLIERS_[decimals - fraction-size]
+        is-negative := str[from] == '-'
+        if is-negative: fraction = -fraction
+        result := (scale_ int-part decimals) + fraction
+        if result != 0 and (result < 0) != is-negative: throw "OUT_OF_RANGE"  // Overflow.
+        return FixedPoint.private_ decimals result
     if from != 0 or to != str.size:
       str = str.copy from to
     float-representation := float.parse str
     return FixedPoint --decimals=decimals float-representation
+
+  /**
+  Multiplies the $number with 10 to the power of $decimals.
+  Throws if the result doesn't fit into an integer.
+  */
+  static scale_ number/int decimals/int -> int:
+    multiplier := MULTIPLIERS_[decimals]
+    result := number * multiplier
+    if result / multiplier != number: throw "OUT_OF_RANGE"
+    return result
+
+  /**
+  Returns the value of the decimal digits in the given range.
+  Returns null if there are other characters, like an exponent.
+  */
+  static parse-digits_ str/string from/int to/int -> int?:
+    result := 0
+    for i := from; i < to; i++:
+      c := str.at --raw i
+      if not '0' <= c <= '9': return null
+      result = result * 10 + c - '0'
+    return result
 
   stringify -> string:
     if value == 0: return "0"
@@ -211,7 +250,8 @@ class FixedPoint implements Comparable:
   /// If the number of decimals is reduced, rounds to nearest.
   with --decimals/int:
     if decimals == this.decimals: return this
-    if decimals > this.decimals: return (FixedPoint.private_ decimals 0) + this
+    if decimals > this.decimals:
+      return FixedPoint.private_ decimals (scale_ value decimals - this.decimals)
     chopped-digits := this.decimals - decimals
     rounding := (MULTIPLIERS_[chopped-digits] >> 1) * value.sign
     return FixedPoint.private_
