@@ -1031,7 +1031,103 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
     "ldp x1, x2, [sp], #16\n"                    \
     "ldp x29, x30, [sp], #16\n"                  \
     "ret\n")
+#elif defined(__riscv) && __riscv_xlen == 64
+#if defined(__riscv_flen) && __riscv_flen != 64
+#error "The stubs only save floating-point registers with 64 bits"
+#endif
+#if defined(__riscv_flen)
+#define RISCV64_SAVE_FP \
+    "fsd ft0, 160(sp)\n" \
+    "fsd ft1, 152(sp)\n" \
+    "fsd ft2, 144(sp)\n" \
+    "fsd ft3, 136(sp)\n" \
+    "fsd ft4, 128(sp)\n" \
+    "fsd ft5, 120(sp)\n" \
+    "fsd ft6, 112(sp)\n" \
+    "fsd ft7, 104(sp)\n" \
+    "fsd ft8, 96(sp)\n" \
+    "fsd ft9, 88(sp)\n" \
+    "fsd ft10, 80(sp)\n" \
+    "fsd ft11, 72(sp)\n" \
+    "fsd fa0, 64(sp)\n" \
+    "fsd fa1, 56(sp)\n" \
+    "fsd fa2, 48(sp)\n" \
+    "fsd fa3, 40(sp)\n" \
+    "fsd fa4, 32(sp)\n" \
+    "fsd fa5, 24(sp)\n" \
+    "fsd fa6, 16(sp)\n" \
+    "fsd fa7, 8(sp)\n"
+#define RISCV64_LOAD_FP \
+    "fld fa7, 8(sp)\n" \
+    "fld fa6, 16(sp)\n" \
+    "fld fa5, 24(sp)\n" \
+    "fld fa4, 32(sp)\n" \
+    "fld fa3, 40(sp)\n" \
+    "fld fa2, 48(sp)\n" \
+    "fld fa1, 56(sp)\n" \
+    "fld fa0, 64(sp)\n" \
+    "fld ft11, 72(sp)\n" \
+    "fld ft10, 80(sp)\n" \
+    "fld ft9, 88(sp)\n" \
+    "fld ft8, 96(sp)\n" \
+    "fld ft7, 104(sp)\n" \
+    "fld ft6, 112(sp)\n" \
+    "fld ft5, 120(sp)\n" \
+    "fld ft4, 128(sp)\n" \
+    "fld ft3, 136(sp)\n" \
+    "fld ft2, 144(sp)\n" \
+    "fld ft1, 152(sp)\n" \
+    "fld ft0, 160(sp)\n"
+#else
+#define RISCV64_SAVE_FP
+#define RISCV64_LOAD_FP
+#endif
+#define STUB_BODY(name, target)                  \
+  __asm__(                                       \
+    ".text\n"                                    \
+    ".globl " name "\n"                          \
+    ".p2align 1\n"                               \
+    name ":\n"                                   \
+    "addi sp, sp, -288\n"                        \
+    "sd ra, 280(sp)\n" \
+    "sd a1, 272(sp)\n" \
+    "sd a2, 264(sp)\n" \
+    "sd a3, 256(sp)\n" \
+    "sd a4, 248(sp)\n" \
+    "sd a5, 240(sp)\n" \
+    "sd a6, 232(sp)\n" \
+    "sd a7, 224(sp)\n" \
+    "sd t0, 216(sp)\n" \
+    "sd t1, 208(sp)\n" \
+    "sd t2, 200(sp)\n" \
+    "sd t3, 192(sp)\n" \
+    "sd t4, 184(sp)\n" \
+    "sd t5, 176(sp)\n" \
+    "sd t6, 168(sp)\n" \
+    RISCV64_SAVE_FP                              \
+    "call " target "\n"                          \
+    RISCV64_LOAD_FP                              \
+    "ld t6, 168(sp)\n" \
+    "ld t5, 176(sp)\n" \
+    "ld t4, 184(sp)\n" \
+    "ld t3, 192(sp)\n" \
+    "ld t2, 200(sp)\n" \
+    "ld t1, 208(sp)\n" \
+    "ld t0, 216(sp)\n" \
+    "ld a7, 224(sp)\n" \
+    "ld a6, 232(sp)\n" \
+    "ld a5, 240(sp)\n" \
+    "ld a4, 248(sp)\n" \
+    "ld a3, 256(sp)\n" \
+    "ld a2, 264(sp)\n" \
+    "ld a1, 272(sp)\n" \
+    "ld ra, 280(sp)\n" \
+    "addi sp, sp, 288\n"                         \
+    "ret\n")
 #elif defined(__riscv)
+#if defined(__riscv_flen)
+#error "The stubs don't save the floating-point registers of 32-bit RISC-V"
+#endif
 #define STUB_BODY(name, target)                  \
   __asm__(                                       \
     ".text\n"                                    \
@@ -1112,6 +1208,73 @@ __attribute__((used)) Object** toit_native_push_double(Object** sp, NativeContex
     "popq %rdx\n"                                \
     "popq %rcx\n"                                \
     "popq %rbp\n"                                \
+    "ret\n")
+#elif defined(__arm__)
+// The stubs save the registers that calls can change: r1-r3, r12, the link
+// register, and the floating-point registers that aren't saved by the callee.
+// r4 keeps the stack aligned to 8 bytes.
+#if defined(__ARM_FP) && !defined(__ARM_NEON) && __ARM_ARCH >= 7
+// Some of these processors have d16-d31, but the compiler doesn't tell us.
+#error "Native code for ARMv7 with floating-point registers needs NEON (like -mfpu=neon)"
+#endif
+#if defined(__ARM_FP) && defined(__ARM_NEON)
+#define ARM_SAVE_FP "vpush {d0-d7}\n" "vpush {d16-d31}\n"
+#define ARM_LOAD_FP "vpop {d16-d31}\n" "vpop {d0-d7}\n"
+#elif defined(__ARM_FP)
+#define ARM_SAVE_FP "vpush {d0-d7}\n"
+#define ARM_LOAD_FP "vpop {d0-d7}\n"
+#else
+#define ARM_SAVE_FP
+#define ARM_LOAD_FP
+#endif
+#define STUB_BODY(name, target)                  \
+  __asm__(                                       \
+    ".text\n"                                    \
+    ".globl " name "\n"                          \
+    ".type " name ", %function\n"                \
+    ".p2align 2\n"                               \
+    name ":\n"                                   \
+    "push {r1, r2, r3, r4, r12, lr}\n"           \
+    ARM_SAVE_FP                                  \
+    "bl " target "\n"                            \
+    ARM_LOAD_FP                                  \
+    "pop {r1, r2, r3, r4, r12, lr}\n"            \
+    "bx lr\n")
+#elif defined(__i386__)
+#if !defined(__SSE__)
+#error "The stubs need SSE to save the floating-point registers of 32-bit x86"
+#endif
+// The arguments come in eax, edx, ecx and esi (see native_abi.h), and the
+// target takes them on the stack. The int target ignores the last one.
+#define SAVE_XMM32(n, offset) "movups %xmm" #n ", " #offset "(%esp)\n"
+#define LOAD_XMM32(n, offset) "movups " #offset "(%esp), %xmm" #n "\n"
+#define STUB_BODY(name, target)                  \
+  __asm__(                                       \
+    ".text\n"                                    \
+    ".globl " name "\n"                          \
+    ".p2align 4\n"                               \
+    name ":\n"                                   \
+    "pushl %ebp\n"                               \
+    "movl %esp, %ebp\n"                          \
+    "pushl %ecx\n"                               \
+    "pushl %edx\n"                               \
+    "subl $128, %esp\n"                          \
+    "andl $-16, %esp\n"                          \
+    SAVE_XMM32(0, 0) SAVE_XMM32(1, 16) SAVE_XMM32(2, 32) SAVE_XMM32(3, 48)  \
+    SAVE_XMM32(4, 64) SAVE_XMM32(5, 80) SAVE_XMM32(6, 96) SAVE_XMM32(7, 112) \
+    "subl $16, %esp\n"                           \
+    "movl %eax, 0(%esp)\n"                       \
+    "movl %edx, 4(%esp)\n"                       \
+    "movl %ecx, 8(%esp)\n"                       \
+    "movl %esi, 12(%esp)\n"                      \
+    "call " target "\n"                          \
+    "addl $16, %esp\n"                           \
+    LOAD_XMM32(0, 0) LOAD_XMM32(1, 16) LOAD_XMM32(2, 32) LOAD_XMM32(3, 48)  \
+    LOAD_XMM32(4, 64) LOAD_XMM32(5, 80) LOAD_XMM32(6, 96) LOAD_XMM32(7, 112) \
+    "leal -8(%ebp), %esp\n"                      \
+    "popl %edx\n"                                \
+    "popl %ecx\n"                                \
+    "popl %ebp\n"                                \
     "ret\n")
 #else
 #error "Native code isn't supported on this architecture"

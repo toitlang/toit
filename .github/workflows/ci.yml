@@ -340,7 +340,7 @@ jobs:
           pip install jsonschema jinja2
           make esp32
           make esp32c3 ESP32_NATIVE_SUPPORT=1
-          make ESP32_CHIP=esp32c6 esp32
+          make esp32c6 ESP32_NATIVE_SUPPORT=1
           make ESP32_CHIP=esp32p4 esp32
           make ESP32_CHIP=esp32s2 esp32
           make ESP32_CHIP=esp32s3 esp32
@@ -380,6 +380,16 @@ jobs:
 
       - name: Test combined and native ESP32-C3 firmware in QEMU
         run: tests/qemu/run-c3-native-tests.sh
+
+      # QEMU doesn't have the ESP32-C6, so this only checks that it can be built.
+      - name: Build native ESP32-C6 firmware
+        run: |
+          echo 'main: print "hello"' > "${RUNNER_TEMP}/hello.toit"
+          TOIT=build/host/sdk/bin/toit
+          ${TOIT} tool firmware -e build/esp32c6/firmware.envelope container install \
+              -o "${RUNNER_TEMP}/c6.envelope" hello "${RUNNER_TEMP}/hello.toit"
+          ${TOIT} tool firmware -e "${RUNNER_TEMP}/c6.envelope" extract \
+              --combine --native --no-interpreter --format=image -o "${RUNNER_TEMP}/c6.bin"
 
       - name: Pack firmware artifacts
         shell: bash
@@ -623,6 +633,18 @@ jobs:
         run: |
           cat aarch64_output
           grep "hello world" aarch64_output
+
+      # This is after the steps with the arm-runner-action, because that needs
+      # qemu-user-static, which can conflict with the packages of qemu-user.
+      - name: Install tools for running the firmware of host envelopes
+        run: sudo apt-get install -q lld qemu-user
+
+      - name: Run the firmware of host envelopes
+        env:
+          REQUIRE_NATIVE: 1
+        run: |
+          tests/cross/run-envelope-tests.sh host
+          tests/cross/run-envelope-tests.sh aarch64
 
       - name: Pack artifacts
         shell: bash

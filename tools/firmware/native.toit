@@ -70,7 +70,7 @@ build-native-esp32-firmware envelope/Envelope plan/ContainerPlan -> NativeEsp32F
     --ui/cli.Ui:
   support := envelope.entries.get AR-ENTRY-NATIVE-SUPPORT
   if not support:
-    ui.abort "The envelope doesn't have native support. ESP32-C3 envelopes get it when they are built with 'ESP32_NATIVE_SUPPORT=1'."
+    ui.abort "The envelope doesn't have native support. ESP32-C3 and ESP32-C6 envelopes get it when they are built with 'ESP32_NATIVE_SUPPORT=1'."
   recipe := read-native-support-recipe support --ui=ui
   check-native-support recipe --envelope=envelope --chip=chip --ui=ui
   // Find the tools before doing any of the work.
