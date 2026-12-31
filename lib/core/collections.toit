@@ -2401,7 +2401,9 @@ abstract class HashedInsertionOrderedCollection_:
             // Found free slot.
             if not append-position: append-position = not-found.call  // May not return.
             // State NOT-FOUND.
-            if index-spaces-left_ == 0:
+            // The cleanup of a weak map can run during the call to not-found, and set
+            // this to 0. The new entry then makes it negative.
+            if index-spaces-left_ <= 0:
               // State REBUILD.
               rebuild.call old-size
               // Go to state START.
@@ -2461,6 +2463,11 @@ abstract class HashedInsertionOrderedCollection_:
     if backing_.size == size_ * step:
       // No deleted entries.
       rebuild_ old-size step --minimum=(index-size * 2) --rebuild-backing=false --from-backing=false
+      return
+    deleted := backing_.size / step - size_
+    if deleted > size_ + 4:
+      // The cleanup of a weak map leaves the deleted positions in the backing.
+      shrink-if-needed_ deleted step
       return
     // Deleted entries take up slots in the index.  Rebuilding it from the
     // backing frees them.  Keep the size if the remaining entries leave a
@@ -2912,8 +2919,9 @@ class Map extends HashedInsertionOrderedCollection_:
   constructor.weak:
     super
     add-gc-processing_ this::
+      // The map might have been emptied since the garbage collection.
       backing := backing_
-      length := backing.size
+      length := backing ? backing.size : 0
       for position := 0; position < length; position += 2:
         key := backing[position]
         value := backing[position + 1]
@@ -2921,6 +2929,12 @@ class Map extends HashedInsertionOrderedCollection_:
         backing[position] = SMALL-TOMBSTONE_
         backing[position + 1] = SMALL-TOMBSTONE_
         size_--
+      // Don't squeeze out the deleted positions here, and don't release the
+      // backing of a map that is empty now: another task might be iterating
+      // over the map, or adding a key.  $grow-index_ does it when the index is
+      // full.  Keys that are added again reuse their slots in the index, so
+      // it might never get full by itself.  Treat it as full instead.
+      if (length >> 1) - size_ > size_ + 4: index-spaces-left_ = 0
 
   /**
   Constructs a Map with a given $size.
