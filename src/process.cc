@@ -102,6 +102,11 @@ Process::~Process() {
   MessageDecoder::deallocate(spawn_arguments_);
   delete termination_message_;
 
+  if (profiler_ != null) {
+    profiler_->stop();
+    uninstall_profiler();
+  }
+
   // Clean up unclaimed resource groups.
   while (ResourceGroup* r = resource_groups_.first()) {
     r->tear_down();  // Also removes from linked list.

@@ -107,9 +107,10 @@ class ZlibRle : public SimpleResource {
     REP4 = 4   // A pattern of the form abcdabcd has been recognized.
   };
 
-  uint32 partial_ = 0;
-  int partial_bits_ = 0;
-  bool initialized_ = false;
+  // Starts with the header of the only block, so that it is also there if no
+  // data is ever added.
+  uint32 partial_ = 0b011;  // 1 = last block, 01 = fixed huffman block.
+  int partial_bits_ = 3;    // 3 bits in output buffer.
 
   uint8* output_buffer_ = null;
   word output_index_ = 0;
