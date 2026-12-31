@@ -30,9 +30,9 @@ namespace toit {
 
 void VM::load_platform_event_sources() {
   // The Windows host implementation is using stdlib in multiple threads. The standard library collections
-  // calls new behind the scenes in some cases. The AllowThrowingNew RII is not thread safe, so for this host
-  // implementation the throwing_new_allowed is enabled globally.
-  toit::throwing_new_allowed = true;
+  // calls new behind the scenes in some cases. Therefore throwing new is always allowed for this host
+  // implementation.
+  toit::throwing_new_allowed++;
   event_manager()->add_event_source(_new TimerEventSource());
   event_manager()->add_event_source(_new TlsEventSource());
   event_manager()->add_event_source(_new WindowsEventSource());
