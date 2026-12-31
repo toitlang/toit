@@ -30,6 +30,7 @@
 
 #include <dirent.h>
 #include <cerrno>
+#include <io.h>
 #include <rpc.h>     // For rpcdce.h.
 #include <rpcdce.h>  // For UuidCreate.
 #include <sys/stat.h>
@@ -287,9 +288,16 @@ PRIMITIVE(closedir) {
   return process->null_object();
 }
 
+static HANDLE handle_from_fd(int fd) {
+  if (fd == 0) return GetStdHandle(STD_INPUT_HANDLE);
+  if (fd == 1) return GetStdHandle(STD_OUTPUT_HANDLE);
+  if (fd == 2) return GetStdHandle(STD_ERROR_HANDLE);
+  return reinterpret_cast<HANDLE>(fd);
+}
+
 PRIMITIVE(read) {
   ARGS(int, fd);
-  auto handle = reinterpret_cast<HANDLE>(fd);
+  auto handle = handle_from_fd(fd);
   const int SIZE = 64 * KB;
 
   AllocationManager allocation(process);
@@ -322,7 +330,7 @@ PRIMITIVE(read) {
 
 PRIMITIVE(write) {
   ARGS(int, fd, Blob, bytes, int, from, int, to);
-  auto handle = reinterpret_cast<HANDLE>(fd);
+  auto handle = handle_from_fd(fd);
   if (from > to || from < 0 || to > bytes.length()) FAIL(OUT_OF_BOUNDS);
   ssize_t current_offset = from;
   while (current_offset < to) {
@@ -336,6 +344,18 @@ PRIMITIVE(write) {
 
 PRIMITIVE(close) {
   ARGS(int, fd);
+  if (fd >= 0 && fd <= 2) {
+    DWORD std_id = (fd == 0) ? STD_INPUT_HANDLE : (fd == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+    intptr_t os_handle = _get_osfhandle(fd);
+    if (os_handle != -1 && os_handle != -2) {
+      HANDLE original = reinterpret_cast<HANDLE>(os_handle);
+      if (GetStdHandle(std_id) == original) {
+        SetStdHandle(std_id, INVALID_HANDLE_VALUE);
+      }
+      _close(fd);
+    }
+    return process->null_object();
+  }
   HANDLE handle = reinterpret_cast<HANDLE>(fd);
   while (true) {
     int result = CloseHandle(handle);

@@ -6,12 +6,12 @@ set(TOIT_BASE_DIR ${COMPONENT_PATH}/../../../..)
 # still initializes PSRAM; nothing else pulls it in once lwIP is not built.
 set(TOIT_COMPONENT_REQUIRES
         "app_update" "bootloader_support" "efuse" "esp_adc"
-        "esp_driver_dac" "esp_driver_gpio" "esp_driver_i2c" "esp_driver_i2s"
-        "esp_driver_ledc" "esp_driver_pcnt" "esp_driver_rmt" "esp_driver_sdspi"
-        "esp_driver_spi" "esp_driver_uart"
-        "esp_driver_usb_serial_jtag" "esp_event" "esp_hw_support"
-        "esp_mm" "esp_partition" "esp_pm" "esp_psram" "esp_rom"
-        "esp_timer" "fatfs" "mbedtls" "nvs_flash"
+        "esp_driver_dac" "esp_driver_dma" "esp_driver_gpio" "esp_driver_i2c"
+        "esp_driver_i2s" "esp_driver_ledc" "esp_driver_pcnt" "esp_driver_rmt"
+        "esp_driver_sdspi" "esp_driver_spi"
+        "esp_driver_uart" "esp_driver_usb_serial_jtag" "esp_event"
+        "esp_hal_cam" "esp_hw_support" "esp_mm" "esp_partition" "esp_pm"
+        "esp_psram" "esp_rom" "esp_timer" "fatfs" "mbedtls" "nvs_flash"
         "spi_flash" "ulp")
 
 # Register without sources, this will create an INTERFACE lib and we can then specify link options later
