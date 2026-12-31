@@ -10,6 +10,15 @@ invoke name/int arguments/any --sequential/bool=false -> any:
 invoke pid/int name/int arguments/any --sequential/bool=false -> any:
   return Rpc.instance.invoke pid name arguments --sequential=sequential
 
+/**
+Variant of $(invoke pid name arguments) for calls that release something.
+
+If this task stops waiting, for example because of a timeout, then the other process
+  still handles the request. It isn't canceled.
+*/
+invoke-release pid/int name/int arguments/any -> any:
+  return Rpc.instance.invoke pid name arguments --no-sequential --no-cancel
+
 class Rpc implements SystemMessageHandler_:
   static instance ::= Rpc.internal_
   synchronizer_/RpcSynchronizer_ ::= RpcSynchronizer_
@@ -24,10 +33,10 @@ class Rpc implements SystemMessageHandler_:
   constructor.internal_:
     set-system-message-handler_ SYSTEM-RPC-REPLY_ this
 
-  invoke pid/int name/int arguments/any --sequential/bool -> any:
+  invoke pid/int name/int arguments/any --sequential/bool --cancel/bool=true -> any:
     if arguments is RpcSerializable: arguments = arguments.serialize-for-rpc
     send ::= :
-      synchronizer_.send pid: | id pid |
+      synchronizer_.send pid --cancel=cancel: | id pid |
         process-send_ pid SYSTEM-RPC-REQUEST_ [ id, name, arguments ]
     return sequential ? (sequencer_.do send) : send.call
 
@@ -70,7 +79,8 @@ monitor RpcSynchronizer_:
   calls_/Map ::= {:}
   id_/int := 0
 
-  send pid/int [send] -> any:
+  /** If this call gives up, tells the other side to cancel the request, unless $cancel is false. */
+  send pid/int --cancel/bool=true [send] -> any:
     id := id_
     id_ = id > 0x3fff_ffff ? 0 : id + 1
 
@@ -85,7 +95,7 @@ monitor RpcSynchronizer_:
         await: not identical EMPTY call.result
     finally: | is-exception exception |
       calls.remove id
-      if is-exception:
+      if is-exception and cancel:
         if exception.value == DEADLINE-EXCEEDED-ERROR or Task.current.is-canceled:
           process-send_ pid SYSTEM-RPC-CANCEL_ [ id ]
 
