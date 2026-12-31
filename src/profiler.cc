@@ -28,6 +28,8 @@ Profiler::Profiler(int task_id) : task_id_(task_id) {
   if (offset_table == null || counter_table == null) {
     free(offset_table);
     free(counter_table);
+    offset_table = null;
+    counter_table = null;
     allocated_bytes_ = -1;
   } else {
     allocated_bytes_ = table_size * sizeof(int) + table_size * sizeof(int64);
