@@ -76,7 +76,18 @@ main:
 allocated -> int:
   return (process-stats --gc)[system.STATS-INDEX-BYTES-ALLOCATED-IN-OBJECT-HEAP]
 
+/**
+Measures how much memory the fonts need that $create returns.
+
+A single measurement can be too big: it can include one-time allocations, and the
+  stack can grow while we measure. Therefore returns the smallest of a few.
+*/
 measure [create] -> int:
+  result := int.MAX
+  5.repeat: result = min result (measure-once create)
+  return result
+
+measure-once [create] -> int:
   fonts := List FONT-COUNT
   before := allocated
   FONT-COUNT.repeat: fonts[it] = create.call
@@ -88,8 +99,6 @@ measure [create] -> int:
 
 test-memory:
   copy := make-block.copy
-  // The first measurement includes one-time allocations.
-  measure: Font [copy]
   with-copy := measure: Font [copy]
   // The data of a literal is in the program. The fonts must use it directly.
   with-literal := measure: Font [make-block]

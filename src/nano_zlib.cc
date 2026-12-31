@@ -35,11 +35,6 @@ void ZlibRle::set_output_buffer(uint8* buffer, word index, word limit) {
 word ZlibRle::get_output_index() { return output_index_; }
 
 word ZlibRle::add(const uint8* contents, intptr_t extra) {
-  if (!initialized_) {
-    partial_ = 0b011;    // 1 = last block, 01 = fixed huffman block.
-    partial_bits_ = 3;   // 3 bits in output buffer.
-    initialized_ = true;
-  }
   for (intptr_t i = 0; i < extra; i++) {
     // If the output buffer is getting fullish, return now.
     if (output_limit_ - output_index_ < 16) {
