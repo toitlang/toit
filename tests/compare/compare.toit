@@ -20,12 +20,13 @@ import .programs
 /**
 The arguments for 'toit compile'.
 
-Asserts are off, because the optimization level must be the only difference.
+Asserts are off, because they would be another difference between the modes.
 */
 MODES ::= {
   "O0": ["-O0", "--no-enable-asserts"],
   "O1": ["-O1", "--no-enable-asserts"],
   "O2": ["-O2", "--no-enable-asserts"],
+  "native": ["--native", "-O2", "--no-enable-asserts"],
 }
 DEFAULT-MODES ::= ["O0", "O2"]
 
@@ -35,8 +36,10 @@ ARGUMENTS ::= ["foo", "bar", "gee"]
 /** These depend on how they are compiled, or on servers on the internet. */
 SKIPPED-TESTS ::= {
   "bytes-allocated-test.toit",         // Optimized code allocates less.
+  "max-heap-size-test.toit",           // Prints how much fits in a small heap.
   "message-encoding-size-test.toit",   // Prints timings.
   "mixin-object-methods-test.toit",    // Prints the id of a class.
+  "monitor-oom-test.toit",             // Prints how often it ran out of stack.
   "program-name-test.toit",            // Prints the name of the executable.
   "program-path-test.toit",            // Prints the path of the executable.
   "rpc-reply-oom-test.toit",           // Prints the id of the program.

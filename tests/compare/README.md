@@ -16,6 +16,14 @@ build/host/sdk/bin/toit run tests/compare/compare.toit -- random 0 199
 Use `--modes` to choose what to compare, and `--sdk` to use another SDK. The
 `files` command compares single programs.
 
+This compares native code to bytecodes, and needs the same compiler as
+`toit compile --native`:
+
+```
+build/host/sdk/bin/toit run tests/compare/compare.toit -- --modes O2,native tests tests
+build/host/sdk/bin/toit run tests/compare/compare.toit -- --modes O2,native random 0 49
+```
+
 ## Random programs
 
 The random programs have nested blocks, loops, `try`-`finally`, and non-local
