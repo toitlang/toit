@@ -27,9 +27,9 @@ class Resource extends services.ServiceResource:
   on-closed -> none:
 
 class Provider extends services.ServiceProvider implements services.ServiceHandler:
-  // Finishes even if the request is canceled.
+  // Finishes even if the request is canceled. Waits until $finish is called.
   static CRITICAL ::= 0
-  // Never notices that the request is canceled.
+  // Never notices that the request is canceled. Waits until $finish is called.
   static BUSY ::= 1
   // Returns immediately, wrapped in a list.
   static FAST ::= 2
@@ -38,24 +38,45 @@ class Provider extends services.ServiceProvider implements services.ServiceHandl
   // Returns a value that can't be sent.
   static UNSERIALIZABLE ::= 4
 
+  // Whether opening a client waits until $finish is called.
   slow-open/bool := false
+
+  // The state of the current request. The tests decide when it finishes, so that
+  // they don't depend on how long a sleep takes on a busy machine.
+  started_/monitor.Latch := monitor.Latch
+  may-finish_/monitor.Latch := monitor.Latch
 
   constructor:
     super "test/abandoned-resource" --major=0 --minor=1
     provides SELECTOR --handler=this
 
   handle index/int arguments/any --gid/int --client/int -> any:
-    if index == CRITICAL: critical-do: sleep --ms=100
+    if index == CRITICAL:
+      started_.set null
+      critical-do: may-finish_.get
     if index == BUSY:
-      end := Time.monotonic-us + 100_000
-      while Time.monotonic-us < end: yield
+      may-finish := may-finish_
+      started_.set null
+      while not may-finish.has-value: yield
     resource := Resource this client
     if index == THROW: throw "handler failed"
     if index == UNSERIALIZABLE: return [resource.serialize-for-rpc, this]
     return [resource.serialize-for-rpc]
 
   on-opened client/int -> none:
-    if slow-open: sleep --ms=100
+    if slow-open: may-finish_.get
+
+  /** Waits until the handler of a slow request is running. */
+  wait-until-started -> none:
+    with-timeout --ms=5_000: started_.get
+
+  /** Lets the current slow request finish, and prepares for the next one. */
+  finish -> none:
+    may-finish_.set null
+    // Give the handler time to create its resource.
+    sleep --ms=50
+    started_ = monitor.Latch
+    may-finish_ = monitor.Latch
 
   wait-until-no-clients -> none:
     with-timeout --ms=5_000:
@@ -90,14 +111,17 @@ test-client-death provider/Provider index/int:
       sleep --ms=30
       exit 0
     client.op index
-  sleep --ms=300
+  provider.wait-until-started
+  // Give the client time to exit.
+  sleep --ms=200
+  provider.finish
   provider.wait-until-no-resources
 
 test-timeout provider/Provider index/int:
   client := (Client).open as Client
   expect-throw DEADLINE-EXCEEDED-ERROR:
     with-timeout --ms=30: client.op index
-  sleep --ms=200
+  provider.finish
   provider.wait-until-no-resources
   client.close
 
@@ -106,8 +130,9 @@ test-close provider/Provider index/int:
   done := monitor.Latch
   task::
     done.set (catch: client.op index)
-  sleep --ms=30
+  provider.wait-until-started
   client.close
+  provider.finish
   expect-equals "Client closed" done.get
   provider.wait-until-no-resources
 
@@ -141,7 +166,7 @@ test-open-timeout provider/Provider:
   client := Client
   expect-throw DEADLINE-EXCEEDED-ERROR:
     with-timeout --ms=30: client.open
-  sleep --ms=200
+  provider.finish
   provider.wait-until-no-clients
   provider.slow-open = false
 
