@@ -195,6 +195,7 @@ static const uintptr_t NATIVE_FRAME_MARKER_VALUE = 3;
 static const uintptr_t NATIVE_NON_SMI_TAG_MASK = 3;
 static const int NATIVE_CLASS_TAG_MASK = 15;
 static const int NATIVE_CLASS_ID_OFFSET = 5;
+static const int NATIVE_STRING_TAG = 1;
 static const int NATIVE_INSTANCE_TAG = 2;
 static const int NATIVE_DOUBLE_TAG = 4;
 static const int NATIVE_ARRAY_TAG = 0;
@@ -439,6 +440,7 @@ inline Object* native_pop(Object*** sp, Object** t) {
 
 static const int NATIVE_DOUBLE_SIZE = 16;
 static const int NATIVE_STRING_LENGTH_SENTINEL = 65535;
+static const uint16_t NATIVE_NO_HASH_CODE = 0xffff;
 
 inline double native_double_value(Object* object) {
   double result;
@@ -805,6 +807,124 @@ inline int64_t native_int_value(Object* object) {
   int64_t value = 0;
   memcpy(&value, native_word_address(object, 1), sizeof(value));
   return value;
+}
+
+// The compiler generates the instruction for this, but it also calls the function
+// from the C library for negative numbers, because that sets errno.
+inline double native_sqrt(double value) {
+#if defined(__x86_64__)
+  double result;
+  __asm__("sqrtsd %1, %0" : "=x"(result) : "x"(value));
+  return result;
+#elif defined(__aarch64__)
+  double result;
+  __asm__("fsqrt %d0, %d1" : "=w"(result) : "w"(value));
+  return result;
+#else
+  return __builtin_sqrt(value);
+#endif
+}
+
+// The fast paths of small primitives. They get the arguments in order. If they
+// return false, they haven't done anything, and the primitive does the work.
+
+inline bool native_fast_number_to_float(NativeContext* c, Object* value, Object** result) {
+  if (native_is_smi(value)) return native_box_double(c, static_cast<double>(native_smi_value(value)), result);
+  if (!native_is_double(value)) return false;
+  *result = value;
+  return true;
+}
+
+inline bool native_fast_number_to_integer(NativeContext* /*c*/, Object* value, Object** result) {
+  if (native_is_smi(value)) {
+    *result = value;
+    return true;
+  }
+  if (!native_is_double(value)) return false;
+  // Everything in this range fits in a smi. The comparisons are false for NaNs.
+  const double limit = static_cast<double>(static_cast<intptr_t>(1) << (sizeof(intptr_t) * 8 - 3));
+  double number = native_double_value(value);
+  if (!(-limit < number && number < limit)) return false;
+  *result = native_smi(static_cast<intptr_t>(number));
+  return true;
+}
+
+inline bool native_fast_smi_unary_minus(NativeContext* /*c*/, Object* value, Object** result) {
+  return native_is_smi(value) && native_sub(native_smi(0), value, result);
+}
+
+inline bool native_fast_float_unary_minus(NativeContext* c, Object* value, Object** result) {
+  return native_is_double(value) && native_box_double(c, -native_double_value(value), result);
+}
+
+inline bool native_fast_float_sqrt(NativeContext* c, Object* value, Object** result) {
+  return native_is_double(value) && native_box_double(c, native_sqrt(native_double_value(value)), result);
+}
+
+inline bool native_fast_min_special_compare_to(NativeContext* c, Object* a, Object* b, Object** result) {
+  if (!native_are_smis(a, b)) return false;
+  *result = NATIVE_BOOLEAN(NATIVE_WORD(a) < NATIVE_WORD(b));
+  return true;
+}
+
+// Finds the content of a string, which isn't in the object if the string is very
+// long. Slices of strings are instances, so they are left to the primitives.
+inline bool native_string_content(Object* string, uint8_t** content, intptr_t* length) {
+  if (!native_has_class_tag(string, NATIVE_STRING_TAG)) return false;
+  *length = native_string_length(string);
+  *content = reinterpret_cast<uint8_t*>(native_word_address(string, 2));
+  if (*length == NATIVE_STRING_LENGTH_SENTINEL) {
+    *length = NATIVE_WORD(*native_word_address(string, 2));
+    *content = reinterpret_cast<uint8_t*>(*native_word_address(string, 3));
+  }
+  return true;
+}
+
+inline bool native_fast_string_length(NativeContext* /*c*/, Object* string, Object** result) {
+  uint8_t* content = nullptr;
+  intptr_t length = 0;
+  if (!native_string_content(string, &content, &length)) return false;
+  *result = native_smi(length);
+  return true;
+}
+
+inline bool native_fast_string_at(NativeContext* /*c*/, Object* string, Object* index, Object** result) {
+  uint8_t* content = nullptr;
+  intptr_t length = 0;
+  if (!native_is_smi(index) || !native_string_content(string, &content, &length)) return false;
+  uintptr_t n = static_cast<uintptr_t>(native_smi_value(index));
+  if (n >= static_cast<uintptr_t>(length)) return false;
+  uint8_t character = content[n];
+  // Everything but ASCII takes more work.
+  if (character > 0x7f) return false;
+  *result = native_smi(character);
+  return true;
+}
+
+// Strings remember their hash code once it has been computed.
+inline bool native_fast_string_hash_code(NativeContext* /*c*/, Object* string, Object** result) {
+  if (!native_has_class_tag(string, NATIVE_STRING_TAG)) return false;
+  uint16_t hash = *reinterpret_cast<uint16_t*>(native_word_address(string, 1));
+  if (hash == NATIVE_NO_HASH_CODE) return false;
+  *result = native_smi(hash);
+  return true;
+}
+
+// Adds to a list that has room for it in its array. The receiver can be of
+// any class that extends the one from the core library.
+inline bool native_fast_list_add(NativeContext* c, unsigned list_class_id, Object* list, Object* value,
+                                 Object** result) {
+  if (!native_is_instance(list) || native_heap_class_id(list) != list_class_id) return false;
+  Object* backing = native_field(list, 0);
+  Object* size = native_field(list, 1);
+  if (!native_is_smi(size) || !native_has_class_tag(backing, NATIVE_ARRAY_TAG)) return false;
+  // The slot is null if there is no room, and negative sizes are out of range too.
+  Object** slot = native_array_slot(backing, static_cast<uintptr_t>(native_smi_value(size)));
+  if (slot == nullptr) return false;
+  native_store_element(c, backing, slot, value, true);
+  native_set_field_no_barrier(list, 1, NATIVE_OBJECT(NATIVE_WORD(size) + NATIVE_WORD(native_smi(1))));
+  *result = c->null_object;
+  return true;
 }
 
 inline bool native_is_true(NativeContext* c, Object* value) {

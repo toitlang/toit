@@ -120,6 +120,13 @@ only the primitives that a program uses are linked in. The ones that the
 platform doesn't have are stubs (`src/native_module_stubs.cc.in`). Calling them
 throws `PRIMITIVE_LOOKUP_FAILED`, like it does for bytecodes.
 
+Some primitives do so little that calling them takes most of the time, like the
+ones for the size of a string or for adding to a list. The methods with these have a fast
+path in the generated code (`emit_fast_primitive`), and leave everything unusual to
+the primitive. If the types say that a call converts, negates or takes the square
+root of a number, there is no call at all (`emit_number_primitive`), and floats
+stay unboxed.
+
 ## Types and hot code
 
 The generator gets the types that the compiler propagated through the whole
