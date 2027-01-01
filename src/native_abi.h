@@ -446,6 +446,17 @@ inline double native_double_value(Object* object) {
   return result;
 }
 
+// Compares an integer and a float. The result is less than, equal to, or greater
+// than zero, like the integer compared to the float, or NaN if that is one. The
+// comparison is exact, although floats can't represent all integers: rounding
+// the integer can only make it equal to the float, but never get past it.
+inline double native_compare_int_with_double(int64_t a, double b) {
+  double rounded = static_cast<double>(a);
+  if (NATIVE_LIKELY(rounded != b)) return rounded - b;
+  if (b == 9223372036854775808.0) return -1.0;
+  return static_cast<double>(a - static_cast<int64_t>(b));
+}
+
 inline void native_set_double_value(Object* object, double value) {
   __builtin_memcpy(native_word_address(object, 1), &value, sizeof(double));
 }
