@@ -199,6 +199,7 @@ static const int NATIVE_INSTANCE_TAG = 2;
 static const int NATIVE_DOUBLE_TAG = 4;
 static const int NATIVE_ARRAY_TAG = 0;
 static const int NATIVE_ARRAYLET_SIZE = 500;
+static const uintptr_t NATIVE_RAW_BYTE_TAG = 0;
 static const int NATIVE_BLOCK_SALT = 0x01020304;
 static const int NATIVE_CARD_SIZE_LOG_2 = 5 + (sizeof(void*) == 8 ? 3 : 2);
 static const uint8_t NATIVE_NEW_SPACE_POINTERS = 1;
@@ -685,9 +686,30 @@ inline Object** native_list_element(Object* list, Object* index, Object** contai
   return native_array_slot(backing, n);
 }
 
-// Big lists have a large array as their backing. It has a vector of arraylets
-// as its second field. Very large arrays have more levels, which are left to
-// the runtime.
+// Large arrays have a vector of arraylets as their second field. The index must
+// have been checked against the size. Very large arrays have more levels, which
+// are left to the runtime.
+inline Object** native_arraylet_slot(Object* large_array, uintptr_t n, Object** container) {
+  Object* vector = native_field(large_array, 1);
+  if (!native_has_class_tag(vector, NATIVE_ARRAY_TAG)) return nullptr;
+  Object** slot = native_array_slot(vector, n / NATIVE_ARRAYLET_SIZE);
+  if (slot == nullptr) return nullptr;
+  Object* arraylet = *slot;
+  if (!native_has_class_tag(arraylet, NATIVE_ARRAY_TAG)) return nullptr;
+  *container = arraylet;
+  return native_array_slot(arraylet, n % NATIVE_ARRAYLET_SIZE);
+}
+
+// Large arrays have their size as the first field.
+inline Object** native_large_array_element(Object* array, Object* index, Object** container) {
+  Object* size = native_field(array, 0);
+  if (!native_are_smis(index, size)) return nullptr;
+  uintptr_t n = static_cast<uintptr_t>(native_smi_value(index));
+  if (n >= static_cast<uintptr_t>(native_smi_value(size))) return nullptr;
+  return native_arraylet_slot(array, n, container);
+}
+
+// Big lists have a large array as their backing.
 inline Object** native_large_list_element(NativeContext* c, Object* list, Object* index,
                                           Object** container) {
   uintptr_t n = 0;
@@ -701,14 +723,7 @@ inline Object** native_large_list_element(NativeContext* c, Object* list, Object
       static_cast<int>(native_heap_class_id(backing)) != c->large_array_class_id) {
     return nullptr;
   }
-  Object* vector = native_field(backing, 1);
-  if (!native_has_class_tag(vector, NATIVE_ARRAY_TAG)) return nullptr;
-  Object** slot = native_array_slot(vector, n / NATIVE_ARRAYLET_SIZE);
-  if (slot == nullptr) return nullptr;
-  Object* arraylet = *slot;
-  if (!native_has_class_tag(arraylet, NATIVE_ARRAY_TAG)) return nullptr;
-  *container = arraylet;
-  return native_array_slot(arraylet, n % NATIVE_ARRAYLET_SIZE);
+  return native_arraylet_slot(backing, n, container);
 }
 
 inline void native_store_element(NativeContext* c, Object* container, Object** element,
@@ -732,6 +747,23 @@ inline bool native_array_at_put(NativeContext* c, Object* array, Object* index, 
   Object** element = native_array_element(array, index);
   if (element == nullptr) return false;
   native_store_element(c, array, element, value, needs_barrier);
+  return true;
+}
+
+inline bool native_large_array_at(NativeContext* /*c*/, Object* array, Object* index, Object** result) {
+  Object* container = nullptr;
+  Object** element = native_large_array_element(array, index, &container);
+  if (element == nullptr) return false;
+  *result = *element;
+  return true;
+}
+
+inline bool native_large_array_at_put(NativeContext* c, Object* array, Object* index, Object* value,
+                                      bool needs_barrier) {
+  Object* container = nullptr;
+  Object** element = native_large_array_element(array, index, &container);
+  if (element == nullptr) return false;
+  native_store_element(c, container, element, value, needs_barrier);
   return true;
 }
 
@@ -780,6 +812,42 @@ inline uint8_t* native_byte_element(Object* bytes, Object* index) {
   return reinterpret_cast<uint8_t*>(native_word_address(bytes, 2)) + n;
 }
 
+// Also handles bytes that are somewhere else, which is the case for all big byte
+// arrays. After the length, these have the address and a tag that tells what is
+// there. Everything but plain bytes is left to the runtime.
+inline uint8_t* native_external_byte_element(Object* bytes, Object* index) {
+  if (!native_is_smi(index)) return nullptr;
+  intptr_t length = reinterpret_cast<intptr_t>(*native_word_address(bytes, 1));
+  uint8_t* content = reinterpret_cast<uint8_t*>(native_word_address(bytes, 2));
+  if (length < 0) {
+    if (native_bits(*native_word_address(bytes, 3)) != NATIVE_RAW_BYTE_TAG) return nullptr;
+    content = reinterpret_cast<uint8_t*>(*native_word_address(bytes, 2));
+    length = -1 - length;
+  }
+  uintptr_t n = static_cast<uintptr_t>(native_smi_value(index));
+  if (n >= static_cast<uintptr_t>(length)) return nullptr;
+  return content + n;
+}
+
+inline bool native_store_byte(uint8_t* element, Object* value, Object** result) {
+  if (element == nullptr || !native_is_smi(value)) return false;
+  uint8_t byte = static_cast<uint8_t>(native_smi_value(value));
+  *element = byte;
+  *result = native_smi(byte);
+  return true;
+}
+
+inline bool native_external_byte_array_at(NativeContext* /*c*/, Object* bytes, Object* index, Object** result) {
+  uint8_t* element = native_external_byte_element(bytes, index);
+  if (element == nullptr) return false;
+  *result = native_smi(*element);
+  return true;
+}
+
+inline bool native_external_byte_array_at_put(Object* bytes, Object* index, Object* value, Object** result) {
+  return native_store_byte(native_external_byte_element(bytes, index), value, result);
+}
+
 inline bool native_byte_array_at(NativeContext* /*c*/, Object* bytes, Object* index, Object** result) {
   uint8_t* element = native_byte_element(bytes, index);
   if (element == nullptr) return false;
@@ -788,13 +856,7 @@ inline bool native_byte_array_at(NativeContext* /*c*/, Object* bytes, Object* in
 }
 
 inline bool native_byte_array_at_put(Object* bytes, Object* index, Object* value, Object** result) {
-  if (!native_is_smi(value)) return false;
-  uint8_t* element = native_byte_element(bytes, index);
-  if (element == nullptr) return false;
-  uint8_t byte = static_cast<uint8_t>(native_smi_value(value));
-  *element = byte;
-  *result = native_smi(byte);
-  return true;
+  return native_store_byte(native_byte_element(bytes, index), value, result);
 }
 
 // Reading an integer doesn't involve any calls. Calls are expensive in native

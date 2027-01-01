@@ -143,7 +143,12 @@ int NativeRuntime::register_program(const NativeProgram* program) {
   static_assert(ARRAY_TAG == NATIVE_ARRAY_TAG, "array tag");
   static_assert(Array::HEADER_SIZE == 2 * WORD_SIZE, "array");
   static_assert(Array::ARRAYLET_SIZE == NATIVE_ARRAYLET_SIZE, "arraylets");
+  static_assert(Instance::LARGE_ARRAY_SIZE_INDEX == 0, "large array");
   static_assert(Instance::LARGE_ARRAY_VECTOR_INDEX == 1, "large array");
+  static_assert(ByteArray::LENGTH_OFFSET == WORD_SIZE, "byte array length");
+  static_assert(ByteArray::EXTERNAL_ADDRESS_OFFSET == 2 * WORD_SIZE, "byte array address");
+  static_assert(ByteArray::EXTERNAL_TAG_OFFSET == 3 * WORD_SIZE, "byte array tag");
+  static_assert(RawByteTag == NATIVE_RAW_BYTE_TAG, "raw bytes");
   static_assert(Instance::LIST_ARRAY_INDEX == 0, "list");
   static_assert(Instance::LIST_SIZE_INDEX == 1, "list");
   static_assert(LargeInteger::VALUE_OFFSET == WORD_SIZE, "large integer");
@@ -639,7 +644,21 @@ void NativeRuntime::binary(NATIVE_PARAMS) {
 }
 
 NativeRuntime::ValueResult TAIL_SAFE_HELPER NativeRuntime::at_result(NativeContext* c, Object* receiver, Object* index, Object* value, bool is_put) {
-  bool is_done = Interpreter::fast_at(c->process, receiver, index, is_put, &value);
+  // Generated code comes here for most byte arrays with external memory and large
+  // arrays, which includes the indexes of big maps and sets. These checks are
+  // much faster than the ones in Interpreter::fast_at.
+  bool is_done = false;
+  if (native_has_class_tag(receiver, BYTE_ARRAY_TAG)) {
+    is_done = is_put
+        ? native_external_byte_array_at_put(receiver, index, value, &value)
+        : native_external_byte_array_at(c, receiver, index, &value);
+  } else if (native_is_instance(receiver) &&
+             static_cast<int>(native_heap_class_id(receiver)) == c->large_array_class_id) {
+    is_done = is_put
+        ? native_large_array_at_put(c, receiver, index, value, true)
+        : native_large_array_at(c, receiver, index, &value);
+  }
+  if (!is_done) is_done = Interpreter::fast_at(c->process, receiver, index, is_put, &value);
   return { value, is_done };
 }
 

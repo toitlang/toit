@@ -2027,8 +2027,13 @@ std::vector<NativeGenerator::Collection> NativeGenerator::collections_at(uint8* 
   };
   add(program_->list_class_id(), is_hot_site(bcp) ? "large_list" : "list");
   add(program_->array_class_id(), "array");
-  add(program_->byte_array_class_id(), "byte_array");
+  // Byte arrays with external memory and large arrays take more code. Unless we
+  // know that this is what we have, we leave them to the runtime, which has fast
+  // paths for them too.
+  bool is_worth_more = is_certain && is_hot_site(bcp);
+  add(program_->byte_array_class_id(), is_worth_more ? "external_byte_array" : "byte_array");
   add(program_->string_class_id(), "string");
+  if (is_worth_more) add(program_->large_array_class_id(), "large_array");
   return result;
 }
 
@@ -2042,8 +2047,8 @@ void NativeGenerator::emit_at(uint8* bcp, uint8* next) {
 void NativeGenerator::emit_at_put(uint8* bcp, uint8* next) {
   for (auto& collection : collections_at(bcp, 2)) {
     if (strcmp(collection.name, "string") == 0) continue;
-    if (strcmp(collection.name, "byte_array") == 0) {
-      emit_result_if(cat(collection.guard, "native_byte_array_at_put(STACK_AT(2), STACK_AT(1), STACK_AT(0), &result)"), 3, next);
+    if (strcmp(collection.name, "byte_array") == 0 || strcmp(collection.name, "external_byte_array") == 0) {
+      emit_result_if(cat(collection.guard, "native_", collection.name, "_at_put(STACK_AT(2), STACK_AT(1), STACK_AT(0), &result)"), 3, next);
       continue;
     }
     if_likely(cat(collection.guard, "native_", collection.name, "_at_put(c, STACK_AT(2), STACK_AT(1), STACK_AT(0), ",
