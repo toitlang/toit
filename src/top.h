@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -240,7 +241,10 @@ constexpr std::nullptr_t null = nullptr;
 
 namespace toit {
 
-extern bool throwing_new_allowed;
+// The number of reasons why throwing 'new' is allowed right now. A counter, because
+// several threads can be in an AllowThrowingNew scope at the same time: with a
+// flag, the first one that leaves its scope would forbid it for the others.
+extern std::atomic<int> throwing_new_allowed;
 
 #ifdef ASSERT
 #undef ASSERT
@@ -259,16 +263,11 @@ class NoAllocationScope {
 // code with an instance of this RAII class for now.
 class AllowThrowingNew {
  public:
-  AllowThrowingNew() : old_throwing_new_allowed_(throwing_new_allowed) {
-    throwing_new_allowed = true;
-  }
+  AllowThrowingNew() { throwing_new_allowed++; }
+  ~AllowThrowingNew() { throwing_new_allowed--; }
 
-  ~AllowThrowingNew() {
-    throwing_new_allowed = old_throwing_new_allowed_;
-  }
-
- private:
-  const bool old_throwing_new_allowed_;
+  AllowThrowingNew(const AllowThrowingNew&) = delete;
+  AllowThrowingNew& operator=(const AllowThrowingNew&) = delete;
 };
 
 #ifndef TOIT_DEPLOY
