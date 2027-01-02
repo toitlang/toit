@@ -1,0 +1,38 @@
+== package.yaml
+dependencies:
+  pkg1:
+    url: localhost:<[*PORT*]>/pkg/pkg1
+    version: ^1.0.0
+  pkg3:
+    url: localhost:<[*PORT*]>/pkg/pkg3
+    version: ^3.1.2
+==================
+== package.lock
+prefixes:
+  pkg1: localhost_<[*PORT*]>/pkg/pkg1-1
+  pkg3: localhost_<[*PORT*]>/pkg/pkg3-3
+packages:
+  localhost_<[*PORT*]>/pkg/pkg1-1:
+    hash: <[*HASH*]>
+    prefixes:
+      pkg2: localhost_<[*PORT*]>/pkg/pkg2-2
+    url: localhost:<[*PORT*]>/pkg/pkg1
+    version: 1.0.0
+  localhost_<[*PORT*]>/pkg/pkg2-2:
+    hash: <[*HASH*]>
+    prefixes:
+      pre: localhost_<[*PORT*]>/pkg/pkg3-3
+    url: localhost:<[*PORT*]>/pkg/pkg2
+    version: 2.4.2
+  localhost_<[*PORT*]>/pkg/pkg3-3:
+    hash: <[*HASH*]>
+    url: localhost:<[*PORT*]>/pkg/pkg3
+    version: 3.1.2
+==================
+== contents.json
+localhost:<[*PORT*]>/pkg/pkg1:
+  1.0.0: localhost:<[*PORT*]>/pkg/pkg1/1.0.0
+localhost:<[*PORT*]>/pkg/pkg2:
+  2.4.2: localhost:<[*PORT*]>/pkg/pkg2/2.4.2
+localhost:<[*PORT*]>/pkg/pkg3:
+  3.1.2: localhost:<[*PORT*]>/pkg/pkg3/3.1.2

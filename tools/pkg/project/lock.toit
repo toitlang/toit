@@ -191,7 +191,7 @@ class LockFile:
   save -> none:
     content := to-map_
     if content.is-empty:
-      file.write-contents "# Toit Package File.\n" --path=file-name
+      replace-file file-name "# Toit Package File.\n".to-byte-array
       return
 
     sorted := content.copy
@@ -199,12 +199,28 @@ class LockFile:
       sorted[LockFile.PREFIXES-KEY_] = sorted-deep-copy_ sorted[LockFile.PREFIXES-KEY_]
     if sorted.contains LockFile.PACKAGES-KEY_:
       sorted[LockFile.PACKAGES-KEY_] = sorted-deep-copy_ sorted[LockFile.PACKAGES-KEY_]
-    file.write-contents --path=file-name (yaml.encode sorted)
+    replace-file file-name (yaml.encode sorted)
 
   is-downloaded -> bool:
     repository-packages := packages.filter : it is RepositoryPackage
     return repository-packages.every: | package/RepositoryPackage |
       package.is-downloaded
+
+  /**
+  Whether the packages satisfy the dependencies of the project specification.
+
+  Only looks at the direct dependencies, as the ones of other packages can't change.
+  */
+  satisfies-specification -> bool:
+    if not specification.local-dependencies.is-empty: return false
+    specification.registry-dependencies.do: | prefix/string dependency/PackageDependency |
+      id := prefixes.get prefix
+      is-satisfied := packages.any: | package/Package |
+        package.name == id and package is RepositoryPackage and
+            (package as RepositoryPackage).url == dependency.url and
+            dependency.satisfies (package as RepositoryPackage).version
+      if not is-satisfied: return false
+    return true
 
   has-local-packages -> bool:
     return packages.any: it is LocalPackage

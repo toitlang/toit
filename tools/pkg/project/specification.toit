@@ -38,11 +38,16 @@ Contrary to an $ExternalSpecification or a $RepositorySpecification, project pac
 class ProjectSpecification extends Specification:
   project/Project
 
+  // The contents when the file was read or written the last time, as returned by
+  // $comparable-contents_. Null if there is no file yet.
+  saved-contents_/ByteArray? := null
+
   constructor.empty .project --ui/cli.Ui:
     super --contents={:} --ui=ui
 
   constructor.load .project --ui/cli.Ui:
     super --path="$project.root/$Specification.FILE-NAME" --ui=ui
+    saved-contents_ = comparable-contents_
 
   root-dir -> string:
     return project.root
@@ -90,12 +95,30 @@ class ProjectSpecification extends Specification:
     if not dependencies.contains prefix: ui_.abort "No package with prefix $prefix"
     dependencies.remove prefix
 
+  /**
+  Writes the package file.
+
+  Doesn't touch the file if nothing has changed. Writing it loses the comments
+    and the formatting of the user.
+  */
   save:
-    if contents_.is-empty:
-      file.write-contents "# Toit Package File." --path=file-name
-    else:
-      file.write-contents --path=file-name
-          yaml.encode contents_
+    comparable := comparable-contents_
+    if comparable == saved-contents_: return
+    encoded := contents_.is-empty
+        ? "# Toit Package File.".to-byte-array
+        : yaml.encode contents_
+    replace-file file-name encoded
+    saved-contents_ = comparable
+
+  /**
+  The encoded contents without empty dependencies.
+
+  The getter $dependencies adds an empty entry if there is none.
+  */
+  comparable-contents_ -> ByteArray:
+    return yaml.encode
+        contents_.filter: | key value |
+          key != Specification.DEPENDENCIES-KEY_ or value is not Map or not value.is-empty
 
   /**
   Transitively visits all local packages that are reachable from

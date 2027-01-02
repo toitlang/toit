@@ -1,0 +1,20 @@
+Aborted
+[pkg, install, pkg1, pkg/pkg1]
+Error: Project already has a package with prefix 'pkg1'.
+==================
+OK
+[pkg, install, --prefix=other, pkg1]
+Package 'localhost:<[*PORT*]>/pkg/pkg1@1.0.0' installed with prefix 'other'.
+==================
+// Must not replace the other package.
+==================
+Aborted
+[pkg, install, --local, --prefix=other, local]
+Error: Project already has a package with prefix 'other'.
+==================
+== package.yaml
+name: test
+dependencies:
+  other:
+    url: localhost:<[*PORT*]>/pkg/pkg1
+    version: ^1.0.0
