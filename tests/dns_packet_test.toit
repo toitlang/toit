@@ -13,6 +13,7 @@ main:
   test-ptr-encoding-length
   test-aaaa-encoding
   test-additional-section
+  test-addresses-are-copied
 
 test-srv-encoding:
   print "Testing SRV encoding..."
@@ -236,3 +237,18 @@ test-additional-section:
   expect-equals "foo=bar" (decoded-back.additionals[0] as dns.StringResource).value
   
   print "Additional Section Encoding: OK"
+
+// The addresses go into the cache. They must not be slices that keep the memory
+// of the whole packet alive.
+test-addresses-are-copied:
+  addresses := [
+    net.IpAddress #[1, 2, 3, 4],
+    net.IpAddress (ByteArray 16: it),
+  ]
+  packet := dns.create-dns-packet --id=123 --is-response
+      [dns.Question "test.local" dns.RECORD-A]
+      addresses.map: dns.AResource "test.local" 120 it
+
+  resources := (dns.decode-packet packet).resources
+  packet.fill 0
+  expect-equals addresses (resources.map: (it as dns.AResource).address)
