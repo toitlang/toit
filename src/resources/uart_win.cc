@@ -227,13 +227,14 @@ PRIMITIVE(create_path) {
   if (stop_bits < 1 || stop_bits > 3) FAIL(INVALID_ARGUMENT);
   if (parity < 1 || parity > 3) FAIL(INVALID_ARGUMENT);
   if (baud_rate <= 0) FAIL(INVALID_ARGUMENT);
-  if (strlen(path) > 5) FAIL(INVALID_ARGUMENT); // Support up to COM99
+  // The prefix is needed for ports above COM9. Windows gives out numbers up to 256.
+  char serial_name[32];
+  int length = snprintf(serial_name, sizeof(serial_name), R"(\\.\%s)", path);
+  if (length < 0 || length >= static_cast<int>(sizeof(serial_name))) FAIL(INVALID_ARGUMENT);
 
   ByteArray* resource_proxy = process->object_heap()->allocate_proxy();
   if (resource_proxy == null) FAIL(ALLOCATION_FAILED);
 
-  char serial_name[10];
-  sprintf(serial_name,R"(\\.\%s)", path);
   HANDLE uart = CreateFile(serial_name,
                            GENERIC_READ | GENERIC_WRITE,
                            0,      //  must be opened with exclusive-access
