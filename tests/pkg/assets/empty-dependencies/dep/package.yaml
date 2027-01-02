@@ -1,0 +1,5 @@
+name: dep
+description: A package with an empty list of dependencies.
+dependencies:
+environment:
+  sdk:

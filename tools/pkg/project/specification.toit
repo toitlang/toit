@@ -265,6 +265,11 @@ abstract class Specification:
         decoded = {:}
     if decoded is not Map:
       ui.abort "Invalid specification file content: not a map."
+    // Treat entries without a value, like 'dependencies:', as if they were missing.
+    (decoded as Map).filter --in-place: | _ value | value != null
+    environment-entry := decoded.get ENVIRONMENT-KEY_
+    if environment-entry is Map:
+      environment-entry.filter --in-place: | _ value | value != null
     return decoded
 
   // The absolute path to the directory holding the package.yaml file.
@@ -385,6 +390,9 @@ abstract class Specification:
       ui_.abort "Invalid dependency entry for '$prefix': $dependency"
 
     dependency-map := dependency as Map
+    [URL-KEY_, PATH-KEY_].do: | key/string |
+      if dependency-map.contains key and dependency-map[key] == null:
+        ui_.abort "Invalid dependency entry for '$prefix': $dependency"
 
     url := dependency-map.get URL-KEY_
     if url and not url is string or url == "":
