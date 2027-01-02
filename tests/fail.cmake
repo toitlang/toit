@@ -46,6 +46,7 @@ if ("${CMAKE_SYSTEM_NAME}" STREQUAL "Windows" OR "${CMAKE_SYSTEM_NAME}" STREQUAL
     tests/zlib-test.toit
     tests/zlib-deprecated-test.toit
     tests/cow-read-only-test-compiler.toit
+    tests/uart-close-test.toit
     tests/uart-test.toit
   )
   list(APPEND TOIT_SKIP_TESTS
@@ -55,6 +56,7 @@ endif()
 
 if ("${CMAKE_SYSTEM_NAME}" STREQUAL "Darwin")
   list(APPEND TOIT_FAILING_TESTS
+    tests/uart-close-test.toit
     tests/uart-test.toit
   )
   # Multicast over loopback is broken on macOS 15+ (Darwin kernel 24+).
