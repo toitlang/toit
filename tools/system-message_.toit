@@ -36,9 +36,11 @@ decode-system-message bytes/ByteArray [--if-error] -> SystemMessage:
   if error:
     if-error.call error
     unreachable  // if_error callback shouldn't continue decoding.
-  if decoded-json is not List: throw "Expecting a list when decoding a structure"
-  if decoded-json.size != 5: throw "Expecting five element list"
-  if decoded-json.first != 'X': throw "Expecting Message"
+  if decoded-json is not List or
+      decoded-json.size != 5 or
+      decoded-json.first != 'X':
+    if-error.call "Not a system message"
+    unreachable
   return SystemMessage
       --sdk-version=decoded-json[1]
       --sdk-model=decoded-json[2]
