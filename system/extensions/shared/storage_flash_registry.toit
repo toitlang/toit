@@ -13,11 +13,13 @@
 // The license can be found in the file `LICENSE` in the top level
 // directory of this repository.
 
+import io show LITTLE-ENDIAN
 import system.assets
 import uuid show *
 
 import ...flash.allocation show
     FlashAllocation
+    FLASH-ALLOCATION-HEADER-METADATA-SIZE
     FLASH-ALLOCATION-HEADER-SIZE
     FLASH-ALLOCATION-TYPE-REGION
 
@@ -58,6 +60,7 @@ class FlashBucket:
 
   cache-allocation_/FlashAllocation? := null
   cache-entries_/Map? := null
+  cache-sequence_/int := 0
   users_/int := 0
 
   static instances_ := {:}  // Map<string, FlashBucket>
@@ -66,11 +69,28 @@ class FlashBucket:
     allocation := find-allocation_ --id=id --registry=registry
     if allocation:
       cache-allocation_ = allocation
+      cache-sequence_ = decode-sequence_ allocation.metadata
       pages := flash-get-all-pages_ allocation.offset
-      entries := assets.decode pages[FLASH-ALLOCATION-HEADER-SIZE..]
-      // The found entry values point into flash. Copy them to RAM before the
-      // currently cached allocation can be freed.
-      cache-entries_ = entries.map: | key value | value.copy
+      entries/Map? := null
+      // If the contents are damaged, then the bucket is treated as empty. Otherwise
+      // it could never be used again. The next update replaces the allocation.
+      catch --trace --unwind=(: not is-damage_ it):
+        entries = assets.decode pages[FLASH-ALLOCATION-HEADER-SIZE..]
+      if entries:
+        // The found entry values point into flash. Copy them to RAM before the
+        // currently cached allocation can be freed.
+        cache-entries_ = entries.map: | key value | value.copy
+
+  /**
+  Whether the $error of decoding a bucket is caused by its contents.
+
+  Other errors, like a lack of memory, must not make a bucket look empty: the
+    next update would then drop its entries.
+  */
+  static is-damage_ error/any -> bool:
+    return error == "OUT_OF_BOUNDS"
+        or error == "ILLEGAL_UTF_8"
+        or error is string and error.starts-with "cannot decode assets"
 
   constructor root/string --registry/FlashRegistry:
     instance := instances_.get root --init=:
@@ -114,7 +134,7 @@ class FlashBucket:
       size := FLASH-ALLOCATION-HEADER-SIZE + encoded.size
       reservation := registry.reserve size
       if not reservation: throw "OUT_OF_SPACE"
-      metadata := ByteArray 5: 0xff
+      sequence := cache-sequence_ + 1
       cutoff := FLASH-REGISTRY-PAGE-SIZE - FLASH-ALLOCATION-HEADER-SIZE
       if encoded.size > cutoff:
         flash-write-non-header-pages_ reservation.offset encoded[cutoff..]
@@ -123,16 +143,44 @@ class FlashBucket:
       cache-allocation_ = registry.allocate reservation
           --type=FLASH-ALLOCATION-TYPE-REGION
           --id=id
-          --metadata=metadata
+          --metadata=(encode-sequence_ sequence)
           --content=encoded[..cutoff]
+      cache-sequence_ = sequence
     if existing: registry.free existing
 
+  /**
+  Finds the newest allocation for the bucket with the given $id.
+
+  An update writes the new allocation before it frees the old one. If the power
+    is lost in between, then both are in the flash. The older ones are
+    freed here, as they would otherwise come back once the newest one is replaced.
+  */
   static find-allocation_ --id/Uuid --registry/FlashRegistry -> FlashAllocation?:
+    newest/FlashAllocation? := null
+    stale := []
     registry.do: | allocation/FlashAllocation |
       if allocation.type != FLASH-ALLOCATION-TYPE-REGION: continue.do
       // Buckets and regions use separate UUID namespaces.
-      if allocation.id == id: return allocation
-    return null
+      if allocation.id != id: continue.do
+      if not newest:
+        newest = allocation
+      else if (decode-sequence_ allocation.metadata) > (decode-sequence_ newest.metadata):
+        stale.add newest
+        newest = allocation
+      else:
+        stale.add allocation
+    stale.do: registry.free it
+    return newest
+
+  static encode-sequence_ sequence/int -> ByteArray:
+    metadata := ByteArray FLASH-ALLOCATION-HEADER-METADATA-SIZE
+    LITTLE-ENDIAN.put-uint metadata metadata.size 0 sequence
+    return metadata
+
+  static decode-sequence_ metadata/ByteArray -> int:
+    // Allocations from before the introduction of sequence numbers have all bits set.
+    if (metadata.every: it == 0xff): return 0
+    return LITTLE-ENDIAN.read-uint metadata metadata.size 0
 
 // --------------------------------------------------------------------------
 
