@@ -25,9 +25,16 @@ on:
       - "src/**"
       - "lib/**"
       - "system/**"
+      - "include/**"
+      - "mbedtls/**"
+      - "third_party/**"
       - "toolchains/ec618/**"
       - "tools/ec618/**"
+      - "tools/firmware/**"
+      - "tools/firmware.toit"
       - "tests/ctest/**"
+      - "tests/ec618*"
+      - "CMakeLists.txt"
       - "Makefile"
       - "actions/setup-build/**"
       - ".github/workflows/ci-ec618.yml"
@@ -38,6 +45,10 @@ on:
       - "floitsch/ec618"
       - "floitsch/formatter.*"
   workflow_dispatch:
+
+concurrency:
+  group: ec618-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   build:
