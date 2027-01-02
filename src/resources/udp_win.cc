@@ -148,6 +148,11 @@ class UdpSocketResource : public WindowsResource {
     write_ready_ = false;
 
     write_buffer_.buf = static_cast<char*>(malloc(length));
+    if (write_buffer_.buf == null) {
+      write_ready_ = true;
+      SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+      return false;
+    }
     memcpy(write_buffer_.buf, buffer, length);
     write_buffer_.len = length;
 
@@ -163,6 +168,8 @@ class UdpSocketResource : public WindowsResource {
     }
 
     if (!write_overlapped_.issued(send_result == 0, WSAGetLastError())) {
+      // Nothing was started, so no event will tell us that we can write again.
+      write_ready_ = true;
       return false;
     }
 
