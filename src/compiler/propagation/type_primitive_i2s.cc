@@ -32,6 +32,9 @@ TYPE_PRIMITIVE_SMI(write)
 TYPE_PRIMITIVE_SMI(read_to_buffer)
 TYPE_PRIMITIVE_INT(errors_underrun)
 TYPE_PRIMITIVE_INT(errors_overrun)
+TYPE_PRIMITIVE_NULL(received)
+TYPE_PRIMITIVE_BYTE_ARRAY(pdm_create)
+TYPE_PRIMITIVE_NULL(pdm_configure)
 
 }  // namespace toit::compiler
 }  // namespace toit

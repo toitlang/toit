@@ -571,6 +571,9 @@ namespace toit {
   PRIMITIVE(errors_underrun, 1)              \
   PRIMITIVE(errors_overrun, 1)               \
   PRIMITIVE(configure_buffered, 14)          \
+  PRIMITIVE(received, 2)                     \
+  PRIMITIVE(pdm_create, 6)                   \
+  PRIMITIVE(pdm_configure, 9)                \
 
 #define MODULE_SPI(PRIMITIVE)                \
   PRIMITIVE(init, 3)                         \
