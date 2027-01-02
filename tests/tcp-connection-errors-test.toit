@@ -57,7 +57,7 @@ test-reset network/net.Client:
   error := catch: with-timeout --ms=10_000:
     // Must not return.
     client.in.read
-  expect-not-null error
-  expect-not-equals DEADLINE-EXCEEDED-ERROR error
+  // The text must not depend on the platform or on the language of the system.
+  expect-equals "Connection reset by peer" error
   client.close
   server.close
