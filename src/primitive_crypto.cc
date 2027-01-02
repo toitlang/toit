@@ -1188,7 +1188,7 @@ PRIMITIVE(rsa_generate_start) {
 
   resource->set_thread_running(true);
   group->register_resource(resource);
-  thread->enqueue(resource, [](Resource* r) {
+  bool enqueued = thread->enqueue(resource, [](Resource* r) {
     RsaGenerationResource* res = static_cast<RsaGenerationResource*>(r);
     MbedTlsAllocationCheck allocations;
     mbedtls_pk_context pk;
@@ -1229,6 +1229,11 @@ PRIMITIVE(rsa_generate_start) {
     res->set_error(ret);
     return (word)1; // Indicate done.
   });
+  if (!enqueued) {
+    resource->set_thread_running(false);
+    group->unregister_resource(resource);
+    FAIL(MALLOC_FAILED);
+  }
 
   proxy->set_external_address(resource);
   return proxy;

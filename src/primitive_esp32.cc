@@ -219,7 +219,7 @@ PRIMITIVE(ota_write) {
     uint8 temp_buffer[FLASH_SEGMENT_SIZE];
     memset(temp_buffer, 0, FLASH_SEGMENT_SIZE);
     memcpy(temp_buffer, bytes.address() + to_write, bytes.length() - to_write);
-    err = esp_partition_write(ota_partition, ota_written, reinterpret_cast<const void*>(temp_buffer), bytes.length() - to_write);
+    err = esp_partition_write(ota_partition, ota_written + to_write, reinterpret_cast<const void*>(temp_buffer), bytes.length() - to_write);
   }
 
   if (err != ESP_OK) {

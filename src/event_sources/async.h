@@ -48,7 +48,8 @@ class AsyncEventThread : public Thread {
   bool run(Resource* resource, const std::function<word (Resource*)>& func);
   /// Enqueues the given resource and function to be run in the thread.
   /// The functions are run in the order they are enqueued.
-  void enqueue(Resource* resource, const std::function<word (Resource*)>& func);
+  /// Returns false if there isn't enough memory.
+  bool enqueue(Resource* resource, const std::function<word (Resource*)>& func);
 
   bool start(int stack_size = 0);
   // It is safe to call stop() multiple times.
@@ -78,7 +79,7 @@ class AsyncEventThread : public Thread {
   bool started_ = false;
 
   void entry() override;
-  void enqueue(const Locker& locker, Resource* resource, const std::function<word (Resource*)>& func);
+  bool enqueue(const Locker& locker, Resource* resource, const std::function<word (Resource*)>& func);
 };
 
 class AsyncEventSource : public EventSource {
