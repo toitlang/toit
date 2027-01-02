@@ -58,8 +58,7 @@ DAYS-BEFORE ::= [
 MARCH ::= 2
 
 // The unsigned zero year for internal calculations.
-// Must be 1 mod 400, and times before it will not compute correctly,
-// but otherwise can be changed at will.
+// Must be 1 mod 400, but otherwise can be changed at will.
 ABSOLUTE-ZERO-YEAR ::= 1601
 
 // The year of the zero Time.
@@ -112,6 +111,7 @@ seconds-since-epoch-utc_ year/int month/int day/int hour/int min/int sec/int -> 
 
   // Add in days from 400-year cycles.
   n := y / 400
+  if y % 400 < 0: n--  // Round down for years before the zero year.
   y -= 400 * n
   d := DAYS-PER-400-YEARS * n
 
