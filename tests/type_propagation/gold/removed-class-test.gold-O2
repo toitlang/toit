@@ -1,0 +1,37 @@
+main tests/type_propagation/removed-class-test.toit
+  0[023] - load smi 0
+  1[053] - invoke static test tests/type_propagation/removed-class-test.toit // [{SmallInteger_}] -> {Null_}
+  4[092] - return null S1 0
+
+test tests/type_propagation/removed-class-test.toit
+ - argument 0: {SmallInteger_}
+  0[025] - load smi 1
+  1[020] - load literal x
+  3[053] - invoke static create-array_ <sdk>/core/collections.toit // [{SmallInteger_}, {String_}] -> {LargeArray_|SmallArray_}
+  6[053] - invoke static create-list-literal-from-array_ <sdk>/core/collections.toit // [{LargeArray_|SmallArray_}] -> {List_}
+  9[014] - load local 0
+ 10[018] - load local 4
+ 11[078] - invoke at // [{List_}, {SmallInteger_}] -> {*}
+ 12[053] - invoke static handle tests/type_propagation/removed-class-test.toit // [{*}] -> {Null_}
+ 15[002] - pop, load local S0
+ 17[080] - invoke size size // [{List_}] -> {LargeInteger_|SmallInteger_}
+ 20[026] - load smi 7
+ 22[062] - invoke eq // [{LargeInteger_|SmallInteger_}, {SmallInteger_}] -> {True|False}
+ 23[083] - branch if false T30
+ 26[053] - invoke static create tests/type_propagation/removed-class-test.toit // {}
+ 29[041] - pop 1
+ 30[092] - return null S1 1
+
+create tests/type_propagation/removed-class-test.toit
+  0[020] - load literal unreachable
+  2[053] - invoke static throw <sdk>/core/exceptions.toit // [{String_}] -> {}
+  5[041] - pop 1
+
+handle tests/type_propagation/removed-class-test.toit
+ - argument 0: {*}
+  0[020] - load literal false
+  2[083] - branch if false T10
+  5[016] - load local 2
+  6[053] - invoke static timeout tests/type_propagation/removed-class-test.toit
+  9[041] - pop 1
+ 10[092] - return null S0 1
