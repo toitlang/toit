@@ -40,9 +40,10 @@ class TcpResourceGroup : public ResourceGroup {
   TcpResourceGroup(Process* process, EventSource* event_source) : ResourceGroup(process, event_source) {}
 
   static SOCKET create_socket() {
-    SOCKET socket = WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED);
-    if (socket == INVALID_SOCKET) return socket;
-    return socket;
+    // A child process that inherited the socket would keep the connection open,
+    // or the port in use, after we have closed it.
+    return WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0,
+                     WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
   }
 
  private:
@@ -333,6 +334,9 @@ PRIMITIVE(accept) {
       return process->null_object();
     WINDOWS_ERROR;
   }
+
+  // Sockets that are returned by accept are always inheritable. See create_socket.
+  SetHandleInformation(reinterpret_cast<HANDLE>(socket), HANDLE_FLAG_INHERIT, 0);
 
   WSAEVENT read_event, auxiliary_event;
   auto error = create_events(process, socket, read_event, auxiliary_event);
