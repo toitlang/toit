@@ -23,7 +23,6 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/epoll.h>
-#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -201,8 +200,13 @@ PRIMITIVE(receive) {
     if (address == null) FAIL(ALLOCATION_FAILED);
   }
 
-  int available = 0;
-  if (ioctl(fd, FIONREAD, &available) == -1) {
+  // Find the size of the next datagram. Datagrams can be empty, so a size of 0
+  // doesn't mean that there isn't any.
+  int available = recv(fd, null, 0, MSG_PEEK | MSG_TRUNC);
+  if (available == -1) {
+    if (errno == EWOULDBLOCK || errno == EAGAIN) {
+      return Smi::from(-1);
+    }
     return Primitive::os_error(errno, process);
   }
 
@@ -219,7 +223,6 @@ PRIMITIVE(receive) {
     }
     return Primitive::os_error(errno, process);
   }
-  if (read == 0) return process->null_object();
 
   // Please note that the array might change length so no ByteArray::Bytes variables can pass this point.
   array->resize_external(process, read);

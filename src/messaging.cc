@@ -345,7 +345,9 @@ bool MessageEncoder::reserve_external() {
 }
 
 bool MessageEncoder::encode_byte_array(ByteArray* object) {
-  if (encoding_tison() || !object->has_owned_external_memory()) {
+  // An empty array might not have an address. The receiver would get an array that
+  // looks as if its content had been given away.
+  if (encoding_tison() || !object->has_owned_external_memory() || ByteArray::Bytes(object).length() == 0) {
     return encode_copy(object, TAG_BYTE_ARRAY);
   }
 
@@ -469,7 +471,7 @@ bool MessageEncoder::encode_copy(Object* object, int tag) {
     }
     write_uint8(tag + 1);
     write_cardinal(length);
-    if (!encoding_for_size()) {
+    if (!encoding_for_size() && length > 0) {
       memcpy(&buffer_[cursor_], source, length);
     }
     cursor_ += length;

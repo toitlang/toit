@@ -229,20 +229,17 @@ PRIMITIVE(receive) {
   ByteArray* array = process->allocate_byte_array(available);
   if (array == null) FAIL(ALLOCATION_FAILED);
 
-  char buffer[available];
-
   struct sockaddr_in addr;
   bzero(&addr, sizeof(addr));
   socklen_t addr_len = sizeof(addr);
-  int read = recvfrom(fd, buffer, available, 0, reinterpret_cast<sockaddr*>(&addr), &addr_len);
+  int read = recvfrom(fd, peek, available, 0, reinterpret_cast<sockaddr*>(&addr), &addr_len);
   if (read == -1) {
     if (errno == EWOULDBLOCK) return Smi::from(-1);
     return Primitive::os_error(errno, process);
   }
-  if (read == 0) return process->null_object();
 
   ASSERT(read == available);
-  memcpy(ByteArray::Bytes(array).address(), buffer, read);
+  memcpy(ByteArray::Bytes(array).address(), peek, read);
 
   if (is_array(output)) {
     Array* out = Array::cast(output);
