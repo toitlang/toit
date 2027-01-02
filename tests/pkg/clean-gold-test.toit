@@ -5,6 +5,7 @@
 import expect show *
 import host.directory
 import host.file
+import system
 
 import .gold-tester
 
@@ -44,3 +45,21 @@ test tester/GoldTester:
     ["contents.json"],
     ["package.lock"],
   ]
+
+  // Files and symbolic links don't disturb.
+  packages-dir := "$tester.working-dir/.packages"
+  link-target := "$tester.working-dir/link-target"
+  directory.mkdir link-target
+  file.write-contents "content" --path="$link-target/file"
+  file.write-contents "content" --path="$packages-dir/.DS_Store"
+  if system.platform != system.PLATFORM-WINDOWS:
+    // On Windows, creating links needs additional rights.
+    file.link --directory --source="$packages-dir/link" --target=link-target
+
+  tester.gold "30-other-files" [
+    ["pkg", "clean"],
+  ]
+
+  expect-not (file.is-file "$packages-dir/.DS_Store")
+  expect-null (file.stat --no-follow-links "$packages-dir/link")
+  expect (file.is-file "$link-target/file")
