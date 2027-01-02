@@ -128,11 +128,13 @@ class Buffer extends CloseableWriter:
   If $new-size is bigger than the current size, then the buffer is padded with zeros.
   */
   resize new-size/int -> none:
-    ensure_ new-size
-    if new-size < offset_:
+    if new-size < 0: throw "INVALID_ARGUMENT"
+    if new-size > offset_:
+      grow-by new-size - offset_
+    else:
       // Clear the bytes that are no longer part of the buffer.
       buffer_.fill --from=new-size --to=offset_ 0
-    offset_ = new-size
+      offset_ = new-size
 
   /**
   Grows the buffer by the given $amount.
@@ -343,7 +345,7 @@ class EndianBuffer extends EndianWriter:
   This function is an alias for $put-int16.
   */
   put-uint16 --at/int value/int:
-    put-int16 --at=value value
+    put-int16 --at=at value
 
   /**
   Writes the given signed int24 $value to this buffer at the given index $at.
@@ -360,7 +362,7 @@ class EndianBuffer extends EndianWriter:
   This function is an alias for $put-int24.
   */
   put-uint24 --at/int value/int:
-    put-int24 --at=value value
+    put-int24 --at=at value
 
   /**
   Writes the given signed int32 $value to this buffer at the given index $at. */
@@ -376,7 +378,7 @@ class EndianBuffer extends EndianWriter:
   This function is an alias for $put-int32.
   */
   put-uint32 --at/int value/int:
-    put-int32 --at=value value
+    put-int32 --at=at value
 
   /** Writes the given int64 $value to this buffer at the given index $at. */
   put-int64 --at/int value/int:

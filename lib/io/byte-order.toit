@@ -37,7 +37,7 @@ abstract class ByteOrder:
         value := LITTLE-ENDIAN.uint16 byte-array i
         BIG-ENDIAN.put-uint16 byte-array i value
       return
-    tmp := ByteArray (max byte-array.size 512)
+    tmp := ByteArray (min byte-array.size 512)
     List.chunk-up 0 byte-array.size 512: | from to size |
       half-size := size / 2
       blit byte-array[from + 1..to] tmp[0..size] half-size --source-pixel-stride=2 --destination-pixel-stride=2
@@ -50,7 +50,7 @@ abstract class ByteOrder:
   If the integers were in big-endian order they then are in little-endian byte order.
   */
   static swap-32 byte-array/ByteArray -> none:
-    tmp := ByteArray (max byte-array.size 512)
+    tmp := ByteArray (min byte-array.size 512)
     List.chunk-up 0 byte-array.size 512: | from to size |
       quarter-size := size / 4
       slice := byte-array[from..to]
