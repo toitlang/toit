@@ -191,7 +191,7 @@ class LockFile:
   save -> none:
     content := to-map_
     if content.is-empty:
-      file.write-contents "# Toit Package File.\n" --path=file-name
+      replace-file file-name "# Toit Package File.\n".to-byte-array
       return
 
     sorted := content.copy
@@ -199,7 +199,7 @@ class LockFile:
       sorted[LockFile.PREFIXES-KEY_] = sorted-deep-copy_ sorted[LockFile.PREFIXES-KEY_]
     if sorted.contains LockFile.PACKAGES-KEY_:
       sorted[LockFile.PACKAGES-KEY_] = sorted-deep-copy_ sorted[LockFile.PACKAGES-KEY_]
-    file.write-contents --path=file-name (yaml.encode sorted)
+    replace-file file-name (yaml.encode sorted)
 
   is-downloaded -> bool:
     repository-packages := packages.filter : it is RepositoryPackage
