@@ -92,7 +92,7 @@ class Port extends Object with io.InMixin implements reader.Reader:
 
   The $tx, $rx, $rts, and $cts are GPIO numbers. The port reserves the pins and
     releases them again when the port is closed. At least one of $tx and $rx
-    must be given.
+    must be given, and they must be different pins.
 
   Passing a $gpio.Pin is deprecated; provide the integer GPIO number instead.
     The $gpio.Pin form will be removed in a future release.
