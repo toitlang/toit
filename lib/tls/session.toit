@@ -130,6 +130,8 @@ class Session:
   server-name_/string? ::= null
 
   handshake-in-progress_/monitor.Latch? := null
+  // The state the handshake currently waits for, so that $close can wake it up.
+  handshake-state_/monitor.ResourceState_? := null
   tls_ := null
   tls-group_/TlsGroup_? := null
 
@@ -247,6 +249,8 @@ class Session:
         return
       finally: | is-exception exception |
         if is-exception:
+          // The stream is in an unknown state. As for the full handshake,
+          // the session can't be used anymore.
           symmetric-session_ = null
           reader_ = null
         value := is-exception ? exception.value : null
@@ -274,15 +278,18 @@ class Session:
       // the token, we notify the first waiter if any.
       token = tls-token-acquire_ group
       token-state = ResourceState_ group token
+      handshake-state_ = token-state
       token-state.wait
       token-state.dispose
       token-state = null
+      if not reader_: throw "ALREADY_CLOSED"
 
       tls := tls-create_ group server-name_
       // Set $tls_ right away so a concurrent $close clears it cleanly rather than
       // racing with a local handle in 'finally'.
       tls_ = tls
       tls-state = monitor.ResourceState_ group tls
+      handshake-state_ = tls-state
       handshake_ tls-state --session-state=session-state
 
       // Without a symmetric session we need the resources until $close is called.
@@ -295,6 +302,7 @@ class Session:
       // task of any process can do a handshake anymore. The steps are in an order,
       // so that those that need the least stack and memory come first. None of
       // them yields, so a cancelation can't interrupt them.
+      handshake-state_ = null
       if is-exception:
         symmetric-session_ = null
         reader_ = null
@@ -309,6 +317,8 @@ class Session:
         // because we're running in Toit mode using a
         // symmetric session or because we failed to do
         // the handshake.
+        // If the session was closed during the handshake, then $close
+        // has already closed the TLS resource.
         if tls_:
           tls-close_ tls_
           tls_ = null
@@ -345,6 +355,7 @@ class Session:
     while true:
       tls-handshake_ tls_
       state := tls-state.wait
+      if not tls_: throw "ALREADY_CLOSED"  // Closed by another task.
       tls-state.clear-state state
       with-timeout handshake-timeout:
         flush-outgoing_
@@ -405,11 +416,15 @@ class Session:
     cipher-suite-id /int := handshake-result[6]
 
     // Get the server finished message.  This assumes we are the client.
-    server-finished := symmetric-session_.read --expected-type=HANDSHAKE_
+    server-finished := null
+    with-timeout handshake-timeout:
+      server-finished = symmetric-session_.read --expected-type=HANDSHAKE_
+    if not server-finished: throw io.Reader.UNEXPECTED-END-OF-READER
     if not compare-byte-arrays_ server-finished-expected server-finished:
       throw "TLS_HANDSHAKE_FAILED"
     // Send the client finished message.  This assumes we are the client.
-    symmetric-session_.write client-finished 0 client-finished.size --type=HANDSHAKE_
+    with-timeout handshake-timeout:
+      symmetric-session_.write client-finished 0 client-finished.size --type=HANDSHAKE_
 
     // Update the session data for any third connection.
     session-state = tison.encode [
@@ -493,21 +508,26 @@ class Session:
     if tls_:
       tls-close_ tls_
       tls_ = null
-    if tls-group_:
-      tls-group_.unuse
-      tls-group_ = null
-      remove-finalizer this  // Added when tls-group_ is set.
-    if reader_:
-      reader_.clear
-      reader_.close
-      reader_ = null
-    symmetric-session_ = null
-    if writer_:
-      writer := writer_
-      writer_ = null
-      // Fails if the peer has reset the connection. There is nothing left to shut
-      // down then, and the caller must still be able to close the connection.
-      catch: writer.close
+    // Some of the steps would throw in a canceled task.
+    critical-do:
+      // If another task is doing the handshake, it might be waiting for a
+      // notification that doesn't come anymore. It does the rest of the cleanup.
+      if handshake-state_: handshake-state_.dispose
+      if tls-group_:
+        tls-group_.unuse
+        tls-group_ = null
+        remove-finalizer this  // Added when tls-group_ is set.
+      if reader_:
+        reader_.clear
+        reader_.close
+        reader_ = null
+      symmetric-session_ = null
+      if writer_:
+        writer := writer_
+        writer_ = null
+        // Fails if the peer has reset the connection. There is nothing left to shut
+        // down then, and the caller must still be able to close the connection.
+        catch: writer.close
 
   ensure-handshaken_:
     // TODO(kasper): It is a bit unfortunate that the $tls_ field
@@ -673,6 +693,7 @@ class Session:
     while remaining-message-bytes > 0:
       m := min remaining-in-record remaining-message-bytes
       chunk := reader_.read --max-size=m
+      if not chunk: throw io.Reader.UNEXPECTED-END-OF-READER
       synthetic.replace (synthetic.size - remaining-message-bytes) chunk
       remaining-message-bytes -= chunk.size
       remaining-in-record -= chunk.size
@@ -689,6 +710,13 @@ class Session:
       unget-synthetic-header.length = remaining-in-record
       reader_.unget unget-synthetic-header.bytes
     return synthetic
+
+  read-handshake-packet_ -> ByteArray:
+    with-timeout handshake-timeout: return extract-first-message_
+    unreachable
+
+  write-handshake-packet_ packet/ByteArray -> none:
+    with-timeout handshake-timeout: writer_.write packet
 
   read-handshake-message_ -> none:
     packet := extract-first-message_
@@ -771,8 +799,8 @@ class ToitHandshake_:
     handshake-hasher /checksum.Checksum := cipher-suite_.hmac-hasher.call
     hello := client-hello-packet_
     handshake-hasher.add hello[5..]
-    session_.writer_.write hello
-    server-hello-packet := session_.extract-first-message_
+    session_.write-handshake-packet_ hello
+    server-hello-packet := session_.read-handshake-packet_
     handshake-hasher.add server-hello-packet[5..]
     server-hello := ServerHello_ server-hello-packet
 
@@ -791,14 +819,16 @@ class ToitHandshake_:
       throw "RESUME_FAILED"
     if server-hello.cipher-suite != cipher-suite_.id:
       throw "PROTOCOL_ERROR"
-    next-server-packet := session_.extract-first-message_
+    next-server-packet := session_.read-handshake-packet_
     if next-server-packet[0] == HANDSHAKE_ and next-server-packet[5] == NEW-SESSION-TICKET_:
-      session-ticket_ = next-server-packet[9..]
-      assert:
-        message := HandshakeHeader_ next-server-packet
-        message.length == session-ticket_.size
+      // RFC 5077 section 3.3: a 4-byte lifetime hint and a 2-byte length
+      // come before the ticket.
+      if next-server-packet.size < 15 or (BIG-ENDIAN.uint16 next-server-packet 13) != next-server-packet.size - 15:
+        throw "PROTOCOL_ERROR"
+      // An empty ticket means that the server doesn't renew the current one.
+      if next-server-packet.size > 15: session-ticket_ = next-server-packet[15..]
       handshake-hasher.add next-server-packet[5..]
-      next-server-packet = session_.extract-first-message_
+      next-server-packet = session_.read-handshake-packet_
 
     // Generate new keys in a shortened handshake.
     key-size := cipher-suite_.key-size
@@ -814,7 +844,7 @@ class ToitHandshake_:
     partition := partition-byte-array_ key-data [key-size, key-size, iv-size, iv-size]
     write-key := KeyData_ --key=partition[0] --iv=partition[2] --algorithm=cipher-suite_.algorithm
     read-key := KeyData_ --key=partition[1] --iv=partition[3] --algorithm=cipher-suite_.algorithm
-    session_.writer_.write CHANGE-CIPHER-SPEC-TEMPLATE_
+    session_.write-handshake-packet_ CHANGE-CIPHER-SPEC-TEMPLATE_
     if next-server-packet.size != 6 or next-server-packet[0] != CHANGE-CIPHER-SPEC_ or next-server-packet[5] != 1:
       throw "Peer did not accept change cipher spec"
     server-handshake-hash := handshake-hasher.clone.get
@@ -999,6 +1029,8 @@ class SymmetricSession_:
   buffered-plaintext-index_ := 0
   buffered-plaintext_ := []
   peer-closed_ := false
+  // Whether a part of the current record has been consumed.
+  reading-record_ := false
 
   constructor .parent_ .writer_ .reader_ .write-keys .read-keys:
 
@@ -1048,21 +1080,29 @@ class SymmetricSession_:
             yield  // Don't monopolize the CPU with long crypto operations.
           encrypted := byte-array-join_ parts
           writer_.write encrypted
-      finally:
+      finally: | is-exception _ |
         // Release the native cipher state even if encrypting or sending a
         // chunk throws, or the task is canceled while the transport is
         // backpressured. Closing after 'finish' is a no-op.
         encryptor.close
+        // The peer might have received a part of the record. Everything that
+        // is sent after it would be garbage for the peer.
+        if is-exception: parent_.close
     return to - from
 
   read --expected-type/int=APPLICATION-DATA_ -> ByteArray?:
     try:
       return read_ expected-type
     finally: | is-exception exception |
-      if is-exception:
-        // If anything goes wrong we close the connection - don't want to give
-        // anyone a second chance to probe us with dodgy data.
+      // If anything goes wrong we close the connection - don't want to give
+      // anyone a second chance to probe us with dodgy data.
+      // The exception is a timeout or a cancelation while waiting for the next
+      // record. Nothing has been consumed then, so a later read can continue.
+      if is-exception and (reading-record_ or not is-interruption_ exception.value):
         parent_.close
+
+  static is-interruption_ error -> bool:
+    return error == DEADLINE-EXCEEDED-ERROR or error == CANCELED-ERROR
 
   read_ expected-type/int -> ByteArray?:
     if peer-closed_: return null
@@ -1073,6 +1113,7 @@ class SymmetricSession_:
         return result
       if not reader_.try-ensure-buffered RECORD-HEADER-SIZE_:
         return null
+      reading-record_ = true
       bytes := reader_.read-bytes RECORD-HEADER-SIZE_
       record-header := RecordHeader_ bytes
       bad-content := record-header.type != expected-type and record-header.type != ALERT_
@@ -1118,6 +1159,7 @@ class SymmetricSession_:
         // Release the native cipher state after truncated, failed or canceled
         // reads as well. Closing after 'verify' is a no-op.
         decryptor.close
+      reading-record_ = false
       if record-header.type == ALERT_:
         // Alerts are control messages. Their bytes must never be handed to
         // the application as data, so handle them here and read on.
