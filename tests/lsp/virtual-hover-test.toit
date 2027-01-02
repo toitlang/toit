@@ -14,11 +14,21 @@ main:
   i/I := A
   i.foo
   /*^
-Doc for I.foo
+  ```toit
+  interface I:
+    foo
+  ```
+
+  Doc for I.foo
   */
 
   a := A
   a.foo
   /*^
-Doc for A.foo
+  ```toit
+  class A:
+    foo
+  ```
+
+  Doc for A.foo
   */
