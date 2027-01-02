@@ -1,0 +1,3 @@
+tests/lsp/signature-hover-test.toit:110:4: error: Can't instantiate abstract class
+  A.named 1
+   ^~~~~~

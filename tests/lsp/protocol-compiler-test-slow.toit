@@ -4,6 +4,7 @@
 
 import .lsp-client show LspClient run-client-test
 import host.directory
+import host.file
 import expect show *
 
 main args:
@@ -75,11 +76,21 @@ test client/LspClient:
   print "Closing protocol3 before save"
   client.send-did-close --path=protocol3
 
+  // A save without text keeps the document open with its unsaved content.
+  print "(fake) saving protocol1 without text"
+  client.send-did-save --path=protocol1
+  client.send-did-open --path=protocol3
+  diagnostics = client.diagnostics-for --path=protocol3
+  expect-equals 1 diagnostics.size
+  client.send-did-close --path=protocol3
+
   // We don't expect any diagnostics here, as editors (at least VSCode)
   // send a change-notification before saving.
   // The server therefore doesn't need to run another validation at that point.
+  // Editors include the saved text. Here it is the content of the file, as
+  // if the changes had been reverted before saving.
   print "(fake) saving protocol1"
-  client.send-did-save --path=protocol1
+  client.send-did-save --path=protocol1 --text=(file.read-contents protocol1).to-string
 
   // The unsaved-file cache in the server must be cleared now (for protocol1).
   print "Checking that protocol3 is now free of errors again"
