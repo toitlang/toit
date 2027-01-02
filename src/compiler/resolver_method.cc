@@ -1981,7 +1981,8 @@ void MethodResolver::visit_If(ast::If* node) {
     ir_no = resolve_expression(ast_no, "If branches may not evaluate to blocks");
   }
   ir::Expression* result;
-  if (has_declaring_condition) {
+  // The condition is an error, and not a definition, if the variable is a block.
+  if (has_declaring_condition && !ir_condition->is_Error()) {
     auto declaration = ir_condition->as_AssignmentDefine();
     auto local = declaration->local();
     auto ref = zone_new<ir::ReferenceLocal>(local, 0, local->range());
@@ -2986,7 +2987,22 @@ void MethodResolver::_visit_potential_call_identifier(ast::Node* ast_target,
       push(call_builder.call_static(ref));
     }
   } else if (ir_target->is_Builtin()) {
-    push(call_builder.call_builtin(ir_target->as_Builtin()));
+    auto builtin = ir_target->as_Builtin();
+    auto call = call_builder.call_builtin(builtin);
+    if (builtin->kind() == ir::Builtin::RESERVE_STACK) {
+      // The byte generator needs the value.
+      auto count = call->as_CallBuiltin()->arguments()[0];
+      if (!count->is_LiteralInteger() ||
+          count->as_LiteralInteger()->value() < 0 ||
+          count->as_LiteralInteger()->value() > toit::Method::max_encodable_height()) {
+        report_error(ast_target,
+                     "The number of stack slots must be an integer literal between 0 and %d",
+                     toit::Method::max_encodable_height());
+        push(zone_new<ir::Error>(ast_target->selection_range()));
+        return;
+      }
+    }
+    push(call);
   } else {
     UNREACHABLE();
   }
@@ -4167,6 +4183,11 @@ ir::Expression* MethodResolver::_assign_index(ast::Binary* node,
         // NOTE: this changes the tree into a DAG for Literal nodes.
         arguments_builder_store.add(argument);
       } else {
+        if (argument->is_block()) {
+          // The argument is needed twice, but blocks can't be stored in the temporary variable.
+          report_error(argument->range(), "Can't use a block as index of a compound assignment");
+          argument = zone_new<ir::Error>(argument->range(), list_of(argument));
+        }
         auto tmp = create_temp(argument);
         arguments_builder_read.add(zone_new<ir::ReferenceLocal>(tmp, 0, argument->range()));
         arguments_builder_store.add(zone_new<ir::ReferenceLocal>(tmp, 0, argument->range()));

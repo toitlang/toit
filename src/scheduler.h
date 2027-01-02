@@ -40,8 +40,14 @@ class SchedulerThread : public Thread, public SchedulerThreadList::Element {
 
   void entry();
 
+  // Whether a cross-process GC waits for this thread to stop running its
+  // process. Protected by the lock of the scheduler.
+  bool is_awaited_by_gc() const { return is_awaited_by_gc_; }
+  void set_awaited_by_gc(bool value) { is_awaited_by_gc_ = value; }
+
  private:
   Scheduler* const scheduler_;
+  bool is_awaited_by_gc_ = false;
   Interpreter interpreter_;
 };
 
@@ -123,6 +129,9 @@ class Scheduler {
   // Determine if a given program is still running.
   bool is_running(const Program* program);
 
+  // Send a kill signal to the process with the given id, if it still exists.
+  void kill(int process_id);
+
   // Send a kill signal to all processes running the given program.
   bool kill(const Program* program);
 
@@ -169,6 +178,8 @@ class Scheduler {
   static const int INVALID_PROCESS_ID = -1;
 
   bool is_locked() const { return OS::is_locked(mutex_); }
+  // For tests that create processes. The caller must hold the lock.
+  Mutex* mutex() const { return mutex_; }
   bool is_boot_process(Process* process) const { return boot_process_ == process; }
 
   // Returns the id of the boot process, or INVALID_PROCESS_ID if there is none.
@@ -210,9 +221,18 @@ class Scheduler {
   void gc_suspend_process(Locker& locker, Process* process);
   void gc_resume_process(Locker& locker, Process* process);
 
+  // Returns whether the calling thread may collect the target as part of its GC.
+  // Suspends the target, unless it already waits for the calling thread's
+  // cross-process GC.
+  bool claim_gc_target(Locker& locker, Process* target, bool doing_cross_process_gc);
+
   // Check if a cross-process GC is in process and wait for it to complete if so. After
   // waiting transition to the new state.
   void wait_for_any_gc_to_complete(Locker& locker, Process* process, Process::State new_state);
+
+  // Tells the thread that does a cross-process GC not to wait for the given
+  // thread anymore. Does nothing if it doesn't wait for it.
+  void stop_awaiting_thread(Locker& locker, SchedulerThread* thread);
 
   // Waits for the cross-process GC of another thread (identified by the
   // [finished] counter snapshot taken when that GC was observed). Unlike in
@@ -272,7 +292,8 @@ class Scheduler {
   // Number of finished cross-process GCs (wrapping counter).
   uint32 cross_process_gcs_finished_ = 0;
 
-  // Number of OS threads that we're waiting for to be preempted for GC.
+  // Number of OS threads that we're waiting for to be preempted for GC: the
+  // threads that are marked with [SchedulerThread::is_awaited_by_gc].
   int gc_waiting_for_preemption_;
 
   // A collection requested by gc_on_scheduler_thread that no scheduler
