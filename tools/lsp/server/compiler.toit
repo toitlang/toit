@@ -162,7 +162,7 @@ class Compiler:
     // Work around small stack size.
     // TODO(1268): remove work-around
     latch := monitor.Latch
-    analysis-task := task:: catch --trace:
+    run-analysis := :: catch --trace:
       paths := uris.map: | uri |
         path := translator.to-path uri --to-compiler
         // There are multiple ways to encode URIs. Check that the uri is already
@@ -260,6 +260,13 @@ class Compiler:
             if on-error_: on-error_.call "LSP Server: unexpected line from compiler: $line"
           result = AnalysisResult diagnostics-per-uri diagnostics-without-position summary
       latch.set (completed-successfully ? result : null)
+    analysis-task := task::
+      try:
+        run-analysis.call
+      finally:
+        // If the compiler can't be started, or its output is incomplete, then the
+        // analysis throws. Without a value the caller would wait forever.
+        if not latch.has-value: critical-do: latch.set null
     try:
       return latch.get
     finally:
@@ -322,6 +329,16 @@ class Compiler:
       return definitions
     unreachable
 
+  /** All references of the program were found. */
+  static REFERENCES-DONE ::= 0
+  /**
+  The identifier can't be renamed in the program. For example, because it is
+    declared in the SDK, or because it overrides a method of the SDK.
+  */
+  static REFERENCES-REFUSED ::= 1
+  /** The compiler crashed or was killed. There might be more references. */
+  static REFERENCES-INCOMPLETE ::= 2
+
   /**
   Finds all references for the identifier at the given cursor position.
 
@@ -333,28 +350,52 @@ class Compiler:
   must be set to the importing file so that the compilation includes both
   files and can find cross-file references. When null, the cursor file
   itself is used as the entry point.
+
+  If $only-editable is true, then only references that the user can edit
+    are returned. That is, there are no results if the identifier is declared
+    in the SDK or in a (non-local) package, and references from such sources
+    are skipped. This is the mode that must be used for renaming.
+
+  Calls the $block with each reference (a $Location) and a boolean that is
+    true if the reference is the name of a declaration: the one of the
+    identifier itself, or of a declaration that overrides it.
+
+  Returns $REFERENCES-DONE, $REFERENCES-REFUSED, or $REFERENCES-INCOMPLETE.
   */
-  find-references --project-uri/string? --entry-uri/string?=null uri/string line-number/int column-number/int -> List/*<Location>*/:
+  find-references -> int
+      --project-uri/string?
+      --entry-uri/string?=null
+      --only-editable/bool
+      uri/string
+      line-number/int
+      column-number/int
+      [block]:
     path := translator.to-path uri --to-compiler
     entry-path := entry-uri != null
         ? (translator.to-path entry-uri --to-compiler)
         : path
-    // We don't care if the compiler crashed.
-    // Just send the references we got.
+    command := only-editable ? "REFERENCES" : "ALL REFERENCES"
     run --project-uri=project-uri
-        --compiler-input="REFERENCES\n$path\n$line-number\n$column-number\n$entry-path\n":
+        --compiler-input="$command\n$path\n$line-number\n$column-number\n$entry-path\n":
       |reader /io.Reader|
-      references := []
-
       while true:
-        line := reader.read-line
-        if line == null: break
+        kind := reader.read-line
+        if kind == "done": return REFERENCES-DONE
+        if kind == "refused": return REFERENCES-REFUSED
+        if kind != "reference": return REFERENCES-INCOMPLETE
+        // A reference consists of the path, the four coordinates of the
+        // range, and the declaration marker.
+        lines := []
+        while lines.size < 6:
+          line := reader.read-line
+          if not line: return REFERENCES-INCOMPLETE
+          lines.add line
         location := Location
-          --uri= translator.to-uri line --from-compiler
-          --range= read-range reader
-        references.add location
-
-      return references
+          --uri= translator.to-uri lines[0] --from-compiler
+          --range= Range
+              Position (int.parse lines[1]) (int.parse lines[2])
+              Position (int.parse lines[3]) (int.parse lines[4])
+        block.call location (lines[5] == "1")
     unreachable
 
   prepare-rename --project-uri/string? uri/string line-number/int column-number/int -> Map?:

@@ -145,10 +145,15 @@ class Compiler {
   /// @param source_path  The file containing the cursor (LspSelection target).
   /// @param entry_path   The compilation entry point (may differ for cross-file
   ///                     rename when the cursor file is a dependency).
+  ///
+  /// If [only_editable] is true, only reports references that the user can
+  /// edit (and thus rename): targets and references in the SDK or in
+  /// non-path packages are skipped.
   void lsp_references(const char* source_path,
                       const char* entry_path,
                       int line_number,
                       int column_number,
+                      bool only_editable,
                       const PipelineConfiguration& configuration);
 
   /// Checks whether the symbol at the given location can be renamed.
