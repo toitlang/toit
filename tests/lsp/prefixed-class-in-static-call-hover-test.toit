@@ -14,5 +14,9 @@ class Foo:
 main:
   prefix.Foo.bar
 /*         ^
+```toit
+class Foo
+```
+
 Doc for Foo.
 */

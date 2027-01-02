@@ -94,10 +94,14 @@ int main(int argc, char** argv) {
   } else {
     path = read_line();
     request += std::string("\n") + path;
-    if (strcmp(command, "COMPLETE") == 0 ||
-        strcmp(command, "GOTO DEFINITION") == 0) {
-      // Read two lines. One for the line number, one for the column number.
-      for (int i = 0; i < 2; i++) {
+    // The line number and the column number.
+    int parameter_count = 0;
+    if (strcmp(command, "COMPLETE") == 0) parameter_count = 2;
+    if (strcmp(command, "GOTO DEFINITION") == 0) parameter_count = 2;
+    // Also the path of the entry point.
+    if (strcmp(command, "REFERENCES") == 0) parameter_count = 3;
+    if (parameter_count > 0) {
+      for (int i = 0; i < parameter_count; i++) {
         char* line = read_line();
         request += std::string("\n") + line;
       }

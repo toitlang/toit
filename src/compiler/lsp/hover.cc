@@ -62,7 +62,15 @@ void HoverHandler::call_virtual(ir::CallVirtual* node,
   if (type.is_class()) {
     walk_class_hierarchy(type.klass(), classes, [&](ir::Class* current) -> bool {
       for (ir::MethodInstance* method : current->methods()) {
-        if (method->name() == selector && method->resolution_shape().accepts(node->shape())) {
+        if (method->name() != selector) continue;
+        // Signature help shows all overloads, and its calls are still being
+        // written. It thus doesn't matter whether the method accepts the
+        // arguments of the call. Taking the first method with that name
+        // yields the one that is closest to the class of the receiver. The
+        // overloads of the superclasses can then be found from there.
+        // For a hover, such a method would be presented as if it was the
+        // one that is called.
+        if (accepts_unresolved_calls_ || method->resolution_shape().accepts(node->shape())) {
           emit_hover(method, null);
           return true;
         }
@@ -111,6 +119,16 @@ void HoverHandler::call_static(ast::Node* node,
                                List<ir::Node*> candidates,
                                IterableScope* scope,
                                ir::Method* surrounding) {
+  if (accepts_unresolved_calls_ && candidates.length() > 0) {
+    // An instance method that is called without receiver. Like for virtual
+    // calls, signature help needs the method that is closest to the class
+    // of the receiver. The candidates of the class come before the ones of
+    // its superclasses.
+    auto first = candidates.first();
+    if (first != ClassScope::SUPER_CLASS_SEPARATOR && first->is_MethodInstance()) {
+      emit_hover(first, null);
+    }
+  }
   if (resolved1 != null && !resolved1->is_Error()) {
     emit_hover(resolved1, null);
   } else if (resolved2 != null && !resolved2->is_Error()) {

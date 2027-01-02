@@ -44,3 +44,4 @@ class ErrorCodes:
   // Defined by the protocol.
   static request-cancelled      ::= -32800
   static content-modified       ::= -32801
+  static request-failed         ::= -32803
