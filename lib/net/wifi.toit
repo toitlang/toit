@@ -109,9 +109,15 @@ open config/Map? -> Client
     --save/bool=false:
   service := service_
   if not service: throw "WiFi unavailable"
-  connection := service.connect config
-  if save: service.configure config
-  return Client service --name=name connection
+  network := Client service --name=name (service.connect config)
+  if save:
+    try:
+      service.configure config
+    finally: | is-exception _ |
+      // The caller doesn't get the network, so nobody else can close it. As long as
+      // it is open, the WiFi can't be used with other credentials.
+      if is-exception: critical-do: network.close
+  return network
 
 /**
 Establishes a soft AP with the given $ssid and $password credentials.
