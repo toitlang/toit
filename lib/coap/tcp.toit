@@ -28,9 +28,7 @@ class SizedReader_ extends io.Reader:
     if content-size == 0: done_.set null
 
   read_ -> ByteArray?:
-    if remaining_ == 0:
-      done_.set null
-      return null
+    if remaining_ == 0: return null
     // We loop so we get to return the socket's closed error instead
     // of some other one.
     try:
@@ -38,6 +36,8 @@ class SizedReader_ extends io.Reader:
         b := reader_.read --max-size=remaining_
         if not b: throw io.Reader.UNEXPECTED-END-OF-READER
         remaining_ -= b.size
+        // The reader might not come back to see the end of the payload.
+        if remaining_ == 0: done_.set null
         return b
     finally: | is-exception _ |
       if is-exception: transport_.close
