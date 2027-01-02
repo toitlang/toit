@@ -32,6 +32,8 @@ main:
   test-sdk-version
   test-prerelease-sdk-version
   test-fail-sdk-version
+  test-fail-many-versions
+  test-backtrack-over-many-versions
 
 make-pkg -> Description
     name-version/string
@@ -298,3 +300,42 @@ test-fail-sdk-version:
   output = test-ui.stdout-messages
   expect-equals 1 output.size
   expect-equals "Warning: SDK version '1.0.5' does not satisfy the minimal SDK requirement '^1.1.0'\n" output[0]
+
+/**
+Creates packages 'many0', 'many1', ... with many versions each.
+
+All of them can be combined, so a solver that tries all combinations needs
+  20^10 steps.
+*/
+make-many-pkgs -> List:
+  result := []
+  10.repeat: | i/int |
+    20.repeat: | minor/int |
+      result.add (make-pkg "many$(i)-1.$minor.0")
+  return result
+
+test-fail-many-versions:
+  many-deps := List 10: "many$it ^1.0.0"
+  a1 := make-pkg "a-1.7.0" (many-deps + ["b ^2.0.0"])
+  b1 := make-pkg "b-1.0.0"
+  registries := make-registries ([a1, b1] + make-many-pkgs)
+  solution := find-solution a1 registries
+  expect-null solution
+  expect-equals
+      "Warning: No version of 'b' satisfies constraint '^2.0.0'\n"
+      test-ui.stdout + test-ui.stderr
+
+test-backtrack-over-many-versions:
+  // The newest version of 'b' can't be used, but that's only noticed after all
+  // the other packages have been chosen.
+  many-deps := List 10: "many$it ^1.0.0"
+  a1 := make-pkg "a-1.7.0" (["b ^1.0.0"] + many-deps)
+  b10 := make-pkg "b-1.0.0"
+  b11 := make-pkg "b-1.1.0" ["c ^2.0.0"]
+  c1 := make-pkg "c-1.0.0"
+  many := make-many-pkgs
+  registries := make-registries ([a1, b10, b11, c1] + many)
+  solution := find-solution a1 registries
+  newest := many.filter: it.version.minor == 19
+  check-solution solution ([a1, b10] + newest)
+  expect-equals 12 solution.packages.size
