@@ -54,6 +54,75 @@ class SymbolKind:
   static TYPE-PARAMETER ::= 26
 
 /**
+Parameters for the workspace-symbol request.
+*/
+class WorkspaceSymbolParams extends MapWrapper:
+  constructor json-map/Map: super json-map
+
+  /**
+  A query string to filter symbols by.
+
+  Clients may send an empty string to request all symbols.
+  */
+  query -> string:
+    // The value comes from the client and isn't validated. Treat anything
+    // that isn't a string like a missing query.
+    value := lookup_ "query"
+    return value is string ? value : ""
+
+/**
+Information about programming constructs like variables, classes, interfaces etc.
+
+In contrast to $DocumentSymbol, the symbols are not hierarchical, and can
+  be in any document.
+*/
+class SymbolInformation extends MapWrapper:
+  /** The tag that marks a symbol as deprecated. */
+  static TAG-DEPRECATED ::= 1
+
+  constructor.from-map json-map/Map: super json-map
+
+  /**
+  Creates a symbol-information object.
+
+  Parameters:
+  - $name: the name of the symbol.
+  - $kind: the kind of the symbol.
+  - $deprecated: whether the symbol is deprecated.
+  - $location: the location of the symbol.
+  - $container-name: optional, the name of the symbol that contains this
+    symbol. For example, the class of a method.
+  */
+  constructor
+      --name / string
+      --kind / int  // A SymbolKind
+      --deprecated / bool = false
+      --location / Location
+      --container-name / string? = null:
+    map_["name"] = name
+    map_["kind"] = kind
+    if deprecated:
+      map_["tags"] = [TAG-DEPRECATED]
+      // Clients that don't support tags use the older property.
+      map_["deprecated"] = true
+    // Store the map, so that the $location getter also works for objects
+    // that weren't received as JSON.
+    map_["location"] = location.map_
+    if container-name: map_["containerName"] = container-name
+
+  name -> string:
+    return at_ "name"
+
+  kind -> int:
+    return at_ "kind"
+
+  location -> Location:
+    return at_ "location": Location.from-map it
+
+  container-name -> string?:
+    return lookup_ "containerName"
+
+/**
 Programming constructs like variables, classes, interfaces etc. that appear in a document.
 
 Document symbols can be hierarchical and they have two ranges:

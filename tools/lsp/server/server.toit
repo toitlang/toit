@@ -35,6 +35,7 @@ import .protocol.message
 import .protocol.server-capabilities
 import .protocol.semantic-tokens
 import .protocol.hover
+import .protocol.reference
 import .protocol-toit
 
 import .compiler
@@ -46,8 +47,11 @@ import .rpc
 import .uri-path-translator as translator
 import .utils
 import .verbose
-import .summary show Class Method Module
+import .workspace-symbols show WorkspaceSymbolFinder
+import .signature show SignatureRenderer
+import .summary show Class Method Module ToplevelRef
 import .toitdoc-markdown show ToitdocMarkdownVisitor
+import .toitdoc-node show Contents
 
 DEFAULT-SETTINGS /Map ::= {:}
 DEFAULT-TIMEOUT-MS ::= 10_000
@@ -210,8 +214,11 @@ class LspServer:
         "textDocument/definition": (:: goto-definition (TextDocumentPositionParams it)),
         "textDocument/rename":     (:: rename (RenameParams it)),
         "textDocument/prepareRename": (:: prepare-rename (TextDocumentPositionParams it)),
+        "textDocument/references": (:: references (ReferenceParams it)),
+        "textDocument/documentHighlight": (:: document-highlight (TextDocumentPositionParams it)),
         "textDocument/hover":      (:: hover      (TextDocumentPositionParams  it)),
         "textDocument/documentSymbol": (:: document-symbol (DocumentSymbolParams it)),
+        "workspace/symbol":        (:: workspace-symbol (WorkspaceSymbolParams it)),
         "textDocument/semanticTokens/full": (:: semantic-tokens (SemanticTokensParams it)),
         "textDocument/selectionRange": (:: selection-range it),
         "shutdown":                (:: shutdown),
@@ -271,7 +278,10 @@ class LspServer:
             --trigger-characters=[".", "-", "\$"]
         --definition-provider
         --hover-provider
+        --references-provider
+        --document-highlight-provider
         --document-symbol-provider
+        --workspace-symbol-provider
         --text-document-sync= TextDocumentSyncOptions
             --open-close
             --change=TextDocumentSyncKind.full
@@ -428,30 +438,18 @@ class LspServer:
     project-uri := documents_.project-uri-for --uri=uri --recompute
     new-name := params.new-name
 
-    // Find all compilation entry points that include this file in their
-    // import graph. This is necessary for cross-file rename: when the
-    // cursor is in a dependency file, we must compile from the importing
-    // ("root") files to discover references in those files.
-    entry-uris := compilation-entry-points-for_ --project-uri=project-uri --target-uri=uri
-
-    // Collect references from all entry points, deduplicating locations
-    // that appear in multiple compilations (e.g., the definition in
-    // a shared dependency file).
-    all-references := []
-    seen := {}
-    scheduler_.run --id="rename":
-      entry-uris.do: | entry-uri |
-        references := compiler_.find-references
-            --project-uri=project-uri
-            --entry-uri=entry-uri
-            uri
-            params.position.line
-            params.position.character
-        references.do: | location/Location |
-          key := "$location.uri:$(location.range.start.line):$(location.range.start.character):$(location.range.end.line):$(location.range.end.character)"
-          if not seen.contains key:
-            seen.add key
-            all-references.add location
+    ensure-projects-analyzed_
+    all-references := scheduler_.run --id="rename":
+      find-references_
+          --project-uri=project-uri
+          --only-editable
+          uri
+          params.position
+          --on-incomplete=: | message/string |
+            // Applying only some of the edits would break the user's code.
+            return ResponseError
+                --code=ErrorCodes.request-failed
+                --message="Can't rename: $message"
 
     if all-references.is-empty: return null
     // Group TextEdits by URI.
@@ -460,6 +458,153 @@ class LspServer:
       edits := changes.get location.uri --init=: []
       edits.add (TextEdit --range=location.range --new-text=new-name)
     return WorkspaceEdit --changes=changes
+
+  /**
+  The maximal number of programs that are analyzed when looking for
+    references, in addition to the document the request is for.
+
+  Every program is a full run of the compiler. The declaration of an
+    identifier of the SDK is imported by every program of the project.
+  */
+  static MAX-REFERENCE-ENTRY-POINTS_ ::= 20
+
+  /**
+  Finds all references to the identifier at the given $position of the
+    document with the given $uri.
+
+  If $include-declarations is true, the returned locations include the
+    declaration of the identifier, and the declarations that override it.
+
+  If $only-editable is true, only returns locations the user can edit. See
+    $Compiler.find-references. In this mode all programs that import one of
+    the declarations are analyzed, as a rename must not miss a location. If
+    that isn't possible, calls $on-incomplete with a message.
+    Otherwise, at most $MAX-REFERENCE-ENTRY-POINTS_ of them are analyzed.
+
+  If $only-in-document is true, only looks for references in the document
+    itself. This is significantly faster, as it doesn't need to analyze the
+    programs that import the document.
+
+  Must be called from within the compiler scheduler.
+  */
+  find-references_ -> List/*<Location>*/
+      --project-uri/string?
+      --only-editable/bool
+      --only-in-document/bool=false
+      --include-declarations/bool=true
+      uri/string
+      position/Position
+      [--on-incomplete]:
+    // The coordinates are sent to the compiler, which reads its input line
+    // by line.
+    if position.line is not int or position.character is not int: return []
+
+    // Collect references from all entry points, deduplicating locations
+    // that appear in multiple compilations (e.g., the definition in
+    // a shared dependency file).
+    all-references := []
+    seen := {}
+    // The declarations of the identifier, in the order they were found.
+    // The declarations of a method include the ones that override it. They can
+    // be in files that don't import each other.
+    declarations := []
+    declaration-keys := {}
+    // For each program ("$project-uri $entry-uri") the declarations it covers.
+    covered := {:}
+    search := : | search-project-uri/string? entry-uri/string cursor-uri/string cursor/Position |
+      covered-declarations/Set := covered.get "$search-project-uri $entry-uri" --init=: {}
+      compiler_.find-references cursor-uri cursor.line cursor.character
+          --project-uri=search-project-uri
+          --entry-uri=entry-uri
+          --only-editable=only-editable:
+        | location/Location is-declaration/bool |
+        range := location.range
+        key := "$location.uri:$range.start.line:$range.start.character:$range.end.line:$range.end.character"
+        if is-declaration:
+          covered-declarations.add key
+          if not declaration-keys.contains key:
+            declaration-keys.add key
+            declarations.add [key, location]
+        is-wanted := (include-declarations or not is-declaration)
+            and (not only-in-document or location.uri == uri)
+        if is-wanted and not seen.contains key:
+          seen.add key
+          all-references.add location
+
+    // The program that starts at the document contains the declaration of
+    // the identifier, but not necessarily all of its references.
+    status := search.call project-uri uri uri position
+    if only-editable:
+      if status == Compiler.REFERENCES-REFUSED: return []
+      if status == Compiler.REFERENCES-INCOMPLETE: on-incomplete.call "the compiler didn't finish"
+    if only-in-document: return all-references
+
+    // The references can be in any file that (transitively) imports a
+    // declaration, and not just in the files that import the document of the
+    // request: a call in one file must also find the calls in unrelated
+    // files. Analyze the programs ("roots") that cover all these files.
+    // A program can link the identifier to additional declarations. For
+    // example, if a class implements two interfaces. These are appended to
+    // the list, so that their programs are analyzed as well.
+    count := 0
+    for i := 0; i < declarations.size; i++:
+      key/string := declarations[i][0]
+      declaration/Location := declarations[i][1]
+      project-uris := documents_.project-uris-containing --uri=declaration.uri
+      // Start with the project of the request.
+      project-uris.sort --in-place: | a b |
+        a == b ? 0 : (a == project-uri ? -1 : (b == project-uri ? 1 : a.compare-to b))
+      project-uris.do: | search-project-uri/string |
+        entry-uris := compilation-entry-points-for_
+            --project-uri=search-project-uri
+            --target-uri=declaration.uri
+        entry-uris.do: | entry-uri/string |
+          covered-declarations := covered.get "$search-project-uri $entry-uri"
+          if covered-declarations and covered-declarations.contains key: continue.do
+          // Renames must be complete.
+          if not only-editable and count >= MAX-REFERENCE-ENTRY-POINTS_: return all-references
+          count++
+          status = search.call search-project-uri entry-uri declaration.uri declaration.range.start
+          if only-editable and status != Compiler.REFERENCES-DONE:
+            entry-path := translator.to-path entry-uri
+            on-incomplete.call
+                status == Compiler.REFERENCES-REFUSED
+                    ? "it is linked to a declaration that can't be changed in $entry-path"
+                    : "the compiler didn't finish for $entry-path"
+    return all-references
+
+  references params/ReferenceParams -> List?/*<Location>*/:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+    position := params.position
+    context := params.context
+    include-declaration := context != null and context.include-declaration
+
+    ensure-projects-analyzed_
+    result := scheduler_.run --id="references":
+      find-references_
+          --project-uri=project-uri
+          --no-only-editable
+          --include-declarations=include-declaration
+          uri
+          position
+          --on-incomplete=: unreachable
+    return result.is-empty ? null : result
+
+  document-highlight params/TextDocumentPositionParams -> List?/*<DocumentHighlight>*/:
+    uri := translator.canonicalize params.text-document.uri
+    project-uri := documents_.project-uri-for --uri=uri --recompute
+    locations := scheduler_.run --id="document-highlight":
+      find-references_
+          --project-uri=project-uri
+          --no-only-editable
+          --only-in-document
+          uri
+          params.position
+          --on-incomplete=: unreachable
+    if locations.is-empty: return null
+    return locations.map: | location/Location |
+      DocumentHighlight --range=location.range --kind=DocumentHighlightKind.text
 
   prepare-rename params/TextDocumentPositionParams -> any:
     uri := translator.canonicalize params.text-document.uri
@@ -490,8 +635,16 @@ class LspServer:
     reverse-deps are not re-traversed. This means callers can seed $result
     with previously-visited URIs to avoid redundant work across multiple
     invocations.
+
+  If $skip-missing is true, ignores the dependents that can't be compiled,
+    because they aren't open and their file doesn't exist (anymore). The
+    server isn't told when files are deleted or renamed.
   */
-  add-transitive-reverse-deps_ --analyzed/AnalyzedDocuments --start-uris/Collection --result/Set -> none:
+  add-transitive-reverse-deps_ -> none
+      --analyzed/AnalyzedDocuments
+      --start-uris/Collection
+      --result/Set
+      --skip-missing/bool=false:
     queue := []
     start-uris.do: | uri |
       if not result.contains uri:
@@ -502,21 +655,27 @@ class LspServer:
       document := analyzed.get --uri=current
       if not document: continue
       document.reverse-deps.do: | dep-uri |
-        if not result.contains dep-uri:
-          result.add dep-uri
-          queue.add dep-uri
+        if result.contains dep-uri: continue.do
+        if skip-missing and not document-exists_ dep-uri: continue.do
+        result.add dep-uri
+        queue.add dep-uri
+
+  /** Whether the document is open or exists on disk. */
+  document-exists_ uri/string -> bool:
+    return (documents_.get-opened --uri=uri) != null or file.is-file (translator.to-path uri)
 
   /**
-  Finds the minimal set of compilation entry points that together cover all
-    files which transitively import $target-uri.
+  Finds a minimal set of compilation entry points that together cover all
+    files which transitively import the $target-uri.
 
-  When the cursor is in a dependency file, the compiler must be invoked from
-    the importing ("root") files to discover call-site references in those
-    files. This method uses $add-transitive-reverse-deps_ to walk the
-    reverse-dependency graph upward from $target-uri to find those roots.
+  When a declaration is in a dependency file, the compiler must be invoked
+    from the importing ("root") files to discover call-site references in
+    those files. This method uses $add-transitive-reverse-deps_ to walk the
+    reverse-dependency graph upward from the $target-uri to find those
+    roots.
 
-  If $target-uri has no reverse dependencies (i.e., it is itself a top-level
-    entry point), the result is a list containing just $target-uri.
+  A target that has no reverse dependencies (i.e., it is itself a top-level
+    entry point) is its own root.
   */
   compilation-entry-points-for_ --project-uri/string --target-uri/string -> List:
     analyzed := documents_.analyzed-documents-for --project-uri=project-uri
@@ -524,25 +683,97 @@ class LspServer:
     // Collect the transitive closure of files that import the target, walking
     // up through reverse dependencies.
     closure := {}
-    add-transitive-reverse-deps_ --analyzed=analyzed --start-uris=[target-uri] --result=closure
+    add-transitive-reverse-deps_ --analyzed=analyzed --start-uris=[target-uri] --result=closure --skip-missing
+
+    // The dependencies inside the closure.
+    dependencies := {:}
+    closure.do: | closure-uri/string |
+      document := analyzed.get --uri=closure-uri
+      dependencies[closure-uri] = (document and document.summary)
+          ? document.summary.dependencies.filter: closure.contains it
+          : []
 
     // Among the closure, find roots — files not imported by any other file
-    // in the closure. These are the minimal compilation entry points.
+    // in the closure.
     imported := {}
-    closure.do: | closure-uri |
-      document := analyzed.get --uri=closure-uri
-      if document and document.summary:
-        document.summary.dependencies.do: | dep-uri |
-          if closure.contains dep-uri:
-            imported.add dep-uri
+    dependencies.do --values: imported.add-all it
 
     roots := []
-    closure.do: | closure-uri |
-      if not imported.contains closure-uri:
-        roots.add closure-uri
+    reached := {}
+    add-root := : | root-uri/string |
+      roots.add root-uri
+      reached.add root-uri
+      queue := [root-uri]
+      while not queue.is-empty:
+        dependencies[queue.remove-last].do: | dep-uri/string |
+          if not reached.contains dep-uri:
+            reached.add dep-uri
+            queue.add dep-uri
 
-    if roots.is-empty: return [ target-uri ]
+    closure.do: if not imported.contains it: add-root.call it
+    // Files that import each other don't have a root. Take any of them.
+    closure.do: if not reached.contains it: add-root.call it
     return roots
+
+  /**
+  Analyzes the document with the given $uri, if it has been edited since
+    its last analysis.
+
+  Editors send requests right after a change, when the analysis of the new
+    content is still pending. The positions in the summary are only valid
+    for the content that was analyzed.
+
+  Must not be called from within a $CompilerScheduler.run action.
+  */
+  ensure-analyzed_ --uri/string --analyzed-documents/AnalyzedDocuments -> none:
+    opened := documents_.get-opened --uri=uri
+    // The content of documents that aren't open is the one on disk.
+    if not opened or is-up-to-date_ opened analyzed-documents: return
+    scheduler_.run --id="ensure-analyzed":
+      // The analysis that was scheduled by the change might have run while
+      // we were waiting for the compiler.
+      if not is-up-to-date_ opened analyzed-documents:
+        analyze-projects_ { analyzed-documents.project-uri: [uri] } next-analysis-revision_++
+
+  /** Whether the summary of the $opened document is the one of its current content. */
+  is-up-to-date_ opened/OpenedDocument analyzed-documents/AnalyzedDocuments -> bool:
+    document := analyzed-documents.get --uri=opened.uri
+    return document != null
+        and document.summary != null
+        and document.analysis-revision >= opened.revision
+
+  /**
+  Analyzes the opened documents that have been edited since their last
+    analysis. Covers all projects.
+
+  Must not be called from within a $CompilerScheduler.run action.
+  */
+  ensure-projects-analyzed_ -> none:
+    all-documents := documents_.all-project-uris.map: documents_.analyzed-documents-for --project-uri=it
+    ensure-opened-analyzed_ all-documents: | opened/OpenedDocument analyzed-documents/AnalyzedDocuments |
+      (analyzed-documents.get --uri=opened.uri) != null
+
+  /**
+  Analyzes the opened documents that are out of date in one of the given
+    $all-documents (a list of $AnalyzedDocuments).
+
+  The $is-relevant block is called with an $OpenedDocument and an
+    $AnalyzedDocuments, and must return whether the document is needed.
+  */
+  ensure-opened-analyzed_ all-documents/List [is-relevant] -> none:
+    find-stale := :
+      stale := {:}
+      all-documents.do: | analyzed-documents/AnalyzedDocuments |
+        documents_.do-opened: | opened/OpenedDocument |
+          if (is-relevant.call opened analyzed-documents) and not is-up-to-date_ opened analyzed-documents:
+            (stale.get analyzed-documents.project-uri --init=: []).add opened.uri
+      stale
+    if find-stale.call.is-empty: return
+    scheduler_.run --id="ensure-analyzed":
+      // The analysis that was scheduled by the change might have run while
+      // we were waiting for the compiler.
+      stale/Map := find-stale.call
+      if not stale.is-empty: analyze-projects_ stale next-analysis-revision_++
 
   hover params/TextDocumentPositionParams -> Hover?:
     uri := translator.canonicalize params.text-document.uri
@@ -557,6 +788,10 @@ class LspServer:
 
     analyzed-documents := documents_.analyzed-documents-for --project-uri=project-uri
     element-uri := translator.to-uri definition.path --from-compiler
+    // The compiler computed the definition with the current content. The
+    // summary must be of the same content, as its positions are otherwise
+    // the ones of a different element.
+    ensure-analyzed_ --uri=element-uri --analyzed-documents=analyzed-documents
 
     document := analyzed-documents.get --uri=element-uri
     if not document or not document.summary: return null
@@ -568,35 +803,45 @@ class LspServer:
       element = document.summary.element-at --start=definition.start --end=definition.end
     if not element: return null
 
-    toitdoc := element.toitdoc
-    if not toitdoc and is-constructor_ element:
-      // Undocumented constructors show the documentation of their class.
-      klass := class-of_ element --module=document.summary
-      if klass: toitdoc = klass.toitdoc
-    if not toitdoc: return null
+    if element is Module:
+      // Modules (reached through imports) only show their documentation.
+      return hover-for_ --signature=null --toitdoc=element.toitdoc
 
-    visitor := ToitdocMarkdownVisitor
-    visitor.visit-Contents toitdoc
-    return Hover --contents=visitor.build
+    holder/Class? := element is Class ? null : document.summary.holder-of element
+    renderer := SignatureRenderer:: | ref/ToplevelRef |
+      ref-document := analyzed-documents.get --uri=ref.module-uri
+      (ref-document and ref-document.summary)
+          ? ref-document.summary.toplevel-element-with-id ref.id --if-absent=: null
+          : null
+    signature := renderer.render element --holder=holder
+
+    toitdoc := element.toitdoc
+    if not toitdoc and holder and is-constructor_ element:
+      // Undocumented constructors show the documentation of their class.
+      toitdoc = holder.toitdoc
+    return hover-for_ --signature=signature --toitdoc=toitdoc
+
+  /**
+  Builds the hover response for an element with the given $signature and
+    $toitdoc.
+
+  Returns null if there is nothing to show.
+  */
+  static hover-for_ --signature/string? --toitdoc/Contents? -> Hover?:
+    chunks := []
+    if signature: chunks.add "```toit\n$signature\n```"
+    if toitdoc:
+      visitor := ToitdocMarkdownVisitor
+      visitor.visit-Contents toitdoc
+      documentation := visitor.build
+      if documentation != "": chunks.add documentation
+    if chunks.is-empty: return null
+    return Hover --contents=(chunks.join "\n\n")
 
   static is-constructor_ element/any -> bool:
     if element is not Method: return false
     kind := (element as Method).kind
     return kind == Method.CONSTRUCTOR-KIND or kind == Method.FACTORY-KIND
-
-  /**
-  Returns the class of the $module that declares the given constructor or
-    factory $element.
-
-  Named constructors and factories are in the statics of the class.
-  */
-  static class-of_ element/Method --module/Module -> Class?:
-    module.classes.do: | klass/Class |
-      if klass.constructors.contains element
-          or klass.factories.contains element
-          or klass.statics.contains element:
-        return klass
-    return null
 
   document-symbol params/DocumentSymbolParams -> List/*<DocumentSymbol>*/:
     uri := translator.canonicalize params.text-document.uri
@@ -608,16 +853,57 @@ class LspServer:
         analyze --project-uri=project-uri [uri] next-analysis-revision_++
       document = analyzed-documents.get-existing --uri=uri
       if not document.summary: return []
-    opened-document := documents_.get-opened --uri=uri
-    content/string? := null
-    if opened-document:
-      content = opened-document.content
-    else:
-      path := translator.to-path uri
-      if file.is-file path:
-        content = (file.read-contents path).to-string
+    content := content-for_ --uri=uri
     if not content: return []
     return document.summary.to-lsp-document-symbol content
+
+  /**
+  Returns the current content of the document with the given $uri.
+
+  Uses the content of the editor if the document is open, and reads the file
+    otherwise. Returns null, if the document doesn't exist.
+  */
+  content-for_ --uri/string -> string?:
+    opened-document := documents_.get-opened --uri=uri
+    if opened-document: return opened-document.content
+    path := translator.to-path uri
+    // The file might have been removed, be unreadable, or contain invalid
+    // UTF-8 since it was analyzed.
+    catch:
+      if not file.is-file path: return null
+      return (file.read-contents path).to-string
+    return null
+
+  /**
+  Finds the symbols that match the query of the given $params.
+
+  Only finds symbols in documents that have been analyzed. See
+    $WorkspaceSymbolFinder.
+  */
+  workspace-symbol params/WorkspaceSymbolParams -> List/*<SymbolInformation>*/:
+    // Editors send the request while the user is typing. The positions of a
+    // summary are only valid for the content that was analyzed, so documents
+    // with a pending analysis must be analyzed first.
+    all-documents := {:}
+    documents_.do-opened: | opened/OpenedDocument |
+      project-uri := documents_.project-uri-for --uri=opened.uri
+      all-documents[project-uri] = documents_.analyzed-documents-for --project-uri=project-uri
+    ensure-opened-analyzed_ all-documents.values: | opened/OpenedDocument analyzed-documents/AnalyzedDocuments |
+      analyzed-documents.project-uri == (documents_.project-uri-for --uri=opened.uri)
+    // A document can be in multiple projects. Each document is only searched
+    // once. Take the most recent summary, as the others can be out of date.
+    summaries := {:}
+    revisions := {:}
+    documents_.all-project-uris.do: | project-uri/string |
+      analyzed := documents_.analyzed-documents-for --project-uri=project-uri
+      analyzed.do: | uri/string document/AnalyzedDocument |
+        if document.summary and document.analysis-revision > (revisions.get uri --if-absent=: -1):
+          summaries[uri] = document.summary
+          revisions[uri] = document.analysis-revision
+    sdk-uri/string? := null
+    catch: sdk-uri = translator.to-uri sdk-path_
+    return WorkspaceSymbolFinder.find params.query --summaries=summaries --sdk-uri=sdk-uri: | uri/string |
+      content-for_ --uri=uri
 
   semantic-tokens params/SemanticTokensParams -> SemanticTokens:
     uri := translator.canonicalize params.text-document.uri
@@ -657,7 +943,18 @@ class LspServer:
       project-uri := documents_.project-uri-for --uri=uri --recompute
       list := project-uris.get project-uri --init=:[]
       list.add uri
+    analyze-projects_ project-uris revision
 
+  /**
+  Analyzes the documents in the given $project-uris.
+
+  The $project-uris map goes from a project URI to the list of URIs that
+    should be analyzed in that project. It is modified by this function.
+
+  If the summary of a document changes, then the document is also analyzed
+    in the other projects that contain it.
+  */
+  analyze-projects_ project-uris/Map revision/int -> none:
     changed-summary-documents := {}
     while true:
       old-changed-size := changed-summary-documents.size

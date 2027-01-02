@@ -89,7 +89,7 @@ class Documents:
   If the object doesn't exist yet, it is created.
   */
   analyzed-documents-for --project-uri/string -> AnalyzedDocuments:
-    return analyzed-documents_.get project-uri --init=: (AnalyzedDocuments --error-reporter=error-reporter_)
+    return analyzed-documents_.get project-uri --init=: (AnalyzedDocuments --project-uri=project-uri --error-reporter=error-reporter_)
 
   all-project-uris -> List:
     return analyzed-documents_.keys
@@ -154,9 +154,12 @@ class AnalyzedDocuments:
   // Note that URIs might be in more than one project and thus $AnalyzedDocuments object.
   documents_ /Map/*<Map<string, AnalyzedDocument>>*/ ::= {:}
 
+  /** The project these documents were analyzed in. */
+  project-uri / string
+
   error-reporter_ / Lambda ::= ?
 
-  constructor --error-reporter/Lambda:
+  constructor --.project-uri --error-reporter/Lambda:
     error-reporter_ = error-reporter
 
   /**
@@ -243,6 +246,10 @@ class AnalyzedDocuments:
 
   get --uri/string -> AnalyzedDocument?: return documents_.get uri
   get --path/string -> AnalyzedDocument?: return get --uri=(translator.to-uri path)
+
+  /** Calls the given $block with the URI and the $AnalyzedDocument of each document. */
+  do [block] -> none:
+    documents_.do block
 
   /**
   Extracts the summaries of the documents.
