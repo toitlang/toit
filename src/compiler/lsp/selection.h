@@ -62,6 +62,26 @@ Source::Range target_range(ir::Node* target);
 /// Returns whether the given target node is defined in the SDK.
 bool is_sdk_target(ir::Node* target, SourceManager* source_manager);
 
+/// Returns whether the [text] starts with the given [name].
+///
+/// Underscores and dashes are interchangeable in identifiers.
+/// The [text] must have at least [name_length] characters.
+bool text_is_name(const uint8* text, const char* name, int name_length);
+
+/// Returns the part of the [range] whose source text is the given [name].
+///
+/// The ranges of IR nodes aren't always the ranges of their names. Some
+/// include additional syntax: the "." of a dot-access, the "prefix." of
+/// prefixed identifiers, the "--" of named arguments and parameters, or the
+/// "=" of setter declarations. Others cover a different token altogether,
+/// like the 'super' keyword of a super call or the '=' of an assignment.
+///
+/// Returns an invalid range if the [range] doesn't contain the name. Renaming
+/// replaces the text of the ranges, so the text must be checked.
+Source::Range find_name_in_range(const Source::Range& range,
+                                 const char* name,
+                                 SourceManager* source_manager);
+
 /// For some operations, the LSP client sends the server a selection for which it
 /// wants information. This selection is given to the compiler which then detects
 /// it during the compilation process.
