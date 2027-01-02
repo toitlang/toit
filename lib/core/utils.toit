@@ -80,13 +80,21 @@ round-up 17 10  // => 20
 round-up 7 2    // => 8
 round-up -13 10 // => OUT_OF_RANGE error
 ```
+
+Throws "OUT_OF_RANGE" if the result is greater than $int.MAX.
 */
 round-up value/int divisor/int -> int:
   if not (value >= 0 and divisor > 0): throw "OUT_OF_RANGE"
   mask ::= divisor - 1
+  result/int := ?
   if mask & divisor == 0:
-    return (value + mask) & ~mask
-  return ((value + mask) / divisor) * divisor
+    result = (value + mask) & ~mask
+  else:
+    // The sum of the value and the mask could overflow, although the result fits.
+    remainder := value % divisor
+    result = remainder == 0 ? value : value - remainder + divisor
+  if result < 0: throw "OUT_OF_RANGE"  // Overflow.
+  return result
 
 /**
 Rounds a non-negative $value down to the previous multiple of the $divisor.

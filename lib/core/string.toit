@@ -283,9 +283,11 @@ abstract class string implements Comparable io.Data:
           byte-array.replace position replacement
           position += replacement.size
       else if replacement is int:
-        if position + (utf-8-bytes replacement) > byte-array.size:
+        replacement-size := utf-8-bytes replacement
+        if position + replacement-size > byte-array.size:
           prefix += byte-array.to-string 0 position
-          byte-array = ByteArray (byte-array.size * 1.5).to-int
+          byte-array = ByteArray
+              max replacement-size (byte-array.size * 1.5).to-int
           position = 0
         position += write-utf-8-to-byte-array byte-array position replacement
       else if replacement != null:
@@ -443,7 +445,11 @@ abstract class string implements Comparable io.Data:
     if alignment-width < meat-size: return meat
     padding := alignment-width - meat-size
     if alignment-type == '-': return meat.pad_ 0 padding ' '
-    if alignment-type == '>': return meat.pad_ padding 0 (zero-pad ? '0' : ' ')
+    if alignment-type == '>':
+      if zero-pad and type != 's' and type != 'c' and meat[0] == '-':
+        // The zeros go between the sign and the digits.
+        return "-$(meat[1..].pad_ padding 0 '0')"
+      return meat.pad_ padding 0 (zero-pad ? '0' : ' ')
     assert: alignment-type == '^'
     return meat.pad_ (padding / 2) (padding - padding / 2) ' '
 
@@ -710,29 +716,37 @@ abstract class string implements Comparable io.Data:
 
   glob_ pattern/string --position/int -> bool:
     pattern-pos := 0
-    while pattern-pos < pattern.size or position < size:
+    // Where to continue if the rest doesn't match. It is enough to remember the
+    // last '*': an earlier one can't match anything that the last one can't.
+    star-pattern-pos := -1
+    star-position := 0
+    while true:
       if pattern-pos < pattern.size:
         pattern-char := pattern[pattern-pos]
-        if pattern-char == '?':
-          if position < size:
-            pattern-pos += utf-8-bytes pattern-char
-            position += utf-8-bytes this[position]
-            continue
-        else if pattern-char == '*':
-          sub-pattern := pattern.copy pattern-pos + 1
-          while position <= size:
-            if glob_ sub-pattern --position=position: return true
-            position += position == size ? 1 : utf-8-bytes this[position]
-        else if position < size and ((pattern-char == '\\') or (this[position] == pattern-char)):
-          if pattern-char == '\\':
-            if pattern-pos >= pattern.size: return false
-            pattern-pos++
-            if this[position] != pattern[pattern-pos]: return false
-          pattern-pos += utf-8-bytes pattern-char
-          position += utf-8-bytes this[position]
+        if pattern-char == '*':
+          pattern-pos++
+          star-pattern-pos = pattern-pos
+          star-position = position
           continue
-      return false
-    return true
+        if position < size:
+          char := this[position]
+          is-match := pattern-char == '?'
+          if pattern-char == '\\':
+            pattern-pos++
+            is-match = pattern-pos < pattern.size and pattern[pattern-pos] == char
+          else if not is-match:
+            is-match = pattern-char == char
+          if is-match:
+            pattern-pos += utf-8-bytes pattern[pattern-pos]
+            position += utf-8-bytes char
+            continue
+      else if position == size:
+        return true
+      if star-pattern-pos < 0 or star-position == size: return false
+      // Let the '*' match one more character.
+      star-position += utf-8-bytes this[star-position]
+      position = star-position
+      pattern-pos = star-pattern-pos
 
   /**
   Searches for $needle in the range $from (inclusive) - $to (exclusive).
@@ -1177,6 +1191,7 @@ abstract class string implements Comparable io.Data:
   Replaces the given $needle with the $replacement string.
 
   If $all is true, replaces all occurrences of $needle. Otherwise, only replaces the first occurrence.
+    The $needle must not be empty in this case.
 
   Does nothing, if this instance doesn't contain the $needle.
 
@@ -1189,7 +1204,8 @@ abstract class string implements Comparable io.Data:
   Replaces the given $needle with the result of calling $replacement-callback.
 
   If $all is true, replaces all occurrences of $needle. For each found occurrence calls the
-    $replacement-callback with the matched string as argument.
+    $replacement-callback with the matched string as argument. The $needle must not be
+    empty in this case.
 
   If $all is false (the default), only replaces the first occurrence with the result
     of calling $replacement-callback with the matched string.
@@ -1199,6 +1215,7 @@ abstract class string implements Comparable io.Data:
   This operation only replaces occurrences of $needle that are fully contained in $from-$to.
   */
   replace --all/bool=false needle/string from/int=0 to/int=size [replacement-callback] -> string:
+    if all and needle == "": throw "INVALID_ARGUMENT"
     first-index := index-of needle from to
     if first-index < 0: return this
     if not all:

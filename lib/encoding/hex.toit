@@ -61,7 +61,11 @@ Takes an input string consisting only of valid hexadecimal digits
 */
 decode str/string -> ByteArray:
   if str.size == 0: return #[]
-  if str.size <= 2: return #[int.parse --radix=16 str]
+  if str.size <= 2:
+    value := 0
+    str.size.repeat:
+      value = value * 16 + (hex-char-to-value (str.at --raw it) --if-error=: throw "INTEGER_PARSING_ERROR")
+    return #[value]
   checker := #[0]
   blit str checker str.size
       --destination-pixel-stride=0
