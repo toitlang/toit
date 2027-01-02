@@ -21,6 +21,9 @@ main:
   test-with-reader
   test-multiple-objects
   test-stream
+  test-stream-errors
+  test-stream-reads-only-one-value
+  test-stream-long-string
 
 test-stringify:
   expect-equals "\"testing\"" (json.stringify "testing")
@@ -487,6 +490,53 @@ test-stream:
 
   expect-equals ("{\"foo\":42}".to-byte-array) encoded
   expect-equals writer.ba encoded
+
+/** A reader that continues with garbage after the given chunks. */
+class CountingReader extends io.Reader:
+  chunks_/List
+  reads/int := 0
+  constructor .chunks_:
+  read_ -> ByteArray?:
+    if reads == 100: return null
+    reads++
+    if reads <= chunks_.size: return chunks_[reads - 1].to-byte-array
+    return ByteArray 1000 --initial=' '
+
+test-stream-errors:
+  // The decoder must not read (and buffer) the rest of the input to find out
+  // that more bytes don't fix a syntax error.
+  [
+    ["<html>"],
+    ["{\"a\": x}"],
+    ["{\"a\"", " x}"],
+    ["[1, 2 3]"],
+    ["[1, 2 ", "3]"],
+    ["[tr", "ie]"],
+    ["[[{\"a\":[1 ", "12]}]]"],
+  ].do: | chunks/List |
+    reader := CountingReader chunks
+    expect-throw "INVALID_JSON_CHARACTER": json.decode-stream reader
+    expect-equals chunks.size reader.reads
+
+  ["[", "[1", "[1,", "{", "{\"a\"", "{\"a\":", "{\"a\": 1", "[tru"].do: | chunk/string |
+    expect-throw "OUT_OF_BOUNDS": json.decode-stream (io-reader-for [chunk])
+  ["\"", "[\"a", "[\"a\\", "[\"\\u12"].do: | chunk/string |
+    expect-throw "UNTERMINATED_JSON_STRING": json.decode-stream (io-reader-for [chunk])
+
+test-stream-reads-only-one-value:
+  // A top-level number ends at the first byte that isn't part of it.
+  reader := CountingReader ["12", "3 ", "true"]
+  expect-equals 123 (json.decode-stream reader)
+  expect-equals 2 reader.reads
+  expect-equals true (json.decode-stream reader)
+  expect-equals 3 reader.reads
+
+test-stream-long-string:
+  // With a decoder that starts from scratch for every chunk, this takes minutes.
+  chunks := List 3000: "0123456789é" * 20
+  expected := chunks.join ""
+  expect-equals expected
+      (json.decode-stream (io-reader-for (["[\""] + chunks + ["\"]"])))[0]
 
 class TestWriter extends io.Writer:
   ba := #[]

@@ -224,7 +224,6 @@ class Decoder:
   tmp-buffer_ ::= io.Buffer
   utf-8-buffer_/ByteArray? := null
   seen-strings_/Set? := null
-  buffered-reader_/io.Reader? := null
   static MAX-DEDUPED-STRING-SIZE_ ::= 128
   static MAX-DEDUPED-STRINGS_ ::= 128
 
@@ -239,8 +238,7 @@ class Decoder:
     return result
 
   decode_:
-    offset_ = skip-whitespaces_ bytes_ offset_
-    c := bytes_[offset_]
+    c := skip-to-next_
     if c == '"': return decode-string_
     else if c == '{': return decode-map_
     else if c == '[': return decode-list_
@@ -295,9 +293,8 @@ class Decoder:
   slow-decode-string_:
     buffer := tmp-buffer_
     buffer.clear
-    bytes-size := bytes_.size
     while true:
-      if offset_ >= bytes-size: throw "UNTERMINATED_JSON_STRING"
+      ensure-in-string_ 1
 
       c := bytes_[offset_]
 
@@ -305,6 +302,7 @@ class Decoder:
         break
       else if c == '\\':
         offset_++
+        ensure-in-string_ 1
         c = bytes_[offset_]
         if      c == 'b': c = '\b'
         else if c == 'f': c = '\f'
@@ -314,11 +312,11 @@ class Decoder:
         else if c == 'u':
           offset_++
           // Read 4 hex digits.
-          if offset_ + 4 > bytes-size: throw "UNTERMINATED_JSON_STRING"
+          ensure-in-string_ 4
           c = read-four-hex-digits_
           if 0xd800 <= c <= 0xdbff:
             // First part of a surrogate pair.
-            if offset_ + 6 > bytes-size: throw "UNTERMINATED_JSON_STRING"
+            ensure-in-string_ 6
             if bytes_[offset_] != '\\' or bytes_[offset_ + 1] != 'u': throw "UNPAIRED_SURROGATE"
             offset_ += 2
             part-2 := read-four-hex-digits_
@@ -357,25 +355,18 @@ class Decoder:
     map := {:}
 
     while true:
-      checkpoint := offset_
+      if skip-to-next_ == '}': break
 
-      error := catch:
-        offset_ = skip-whitespaces_ bytes_ offset_
+      if map.size > 0: expect_ ','
 
-        if bytes_[offset_] == '}': break
+      skip-to-next_
+      key := decode-string_
 
-        if map.size > 0: expect_ ','
+      skip-to-next_
+      expect_ ':'
 
-        offset_ = skip-whitespaces_ bytes_ offset_
-        key := decode-string_
-
-        offset_ = skip-whitespaces_ bytes_ offset_
-        expect_ ':'
-
-        value := decode_
-        map[key] = value
-
-      if error != null: handle-error_ error checkpoint
+      value := decode_
+      map[key] = value
 
     offset_++
     return map
@@ -386,26 +377,40 @@ class Decoder:
     list := []
 
     while true:
-      checkpoint := offset_
+      if skip-to-next_ == ']': break
 
-      error := catch:
-        offset_ = skip-whitespaces_ bytes_ offset_
+      if list.size > 0: expect_ ','
 
-        if bytes_[offset_] == ']': break
-
-        if list.size > 0: expect_ ','
-
-        value := decode_
-        list.add value
-
-      if error != null: handle-error_ error checkpoint
+      value := decode_
+      list.add value
 
     offset_++
     return list
 
-  // Overridden by StreamingDecoder
-  handle-error_ error checkpoint/int -> none:
-    throw error
+  /**
+  Appends more input to $bytes_, and drops the bytes before $offset_.
+
+  Returns false if there is no more input.
+  Overridden by $StreamingDecoder.
+  */
+  get-more_ -> bool:
+    return false
+
+  /**
+  Skips whitespace and returns the byte at the new $offset_.
+  */
+  skip-to-next_ -> int:
+    while true:
+      offset_ = skip-whitespaces_ bytes_ offset_
+      if offset_ < bytes_.size: return bytes_[offset_]
+      if not get-more_: throw "OUT_OF_BOUNDS"
+
+  /**
+  Ensures that the next $count bytes are available.
+  */
+  ensure-in-string_ count/int -> none:
+    while offset_ + count > bytes_.size:
+      if not get-more_: throw "UNTERMINATED_JSON_STRING"
 
   // An int used as a 32-entry bitmap that distinguishes between
   // characters that can continue a number and characters that
@@ -431,12 +436,12 @@ class Decoder:
 
   decode-number_:
     o/int := simple-size-of-number bytes_ offset_
+    // If the number ends at the end of the buffer we need to read more to
+    // see if it continues in the next byte array.
+    while o.abs == bytes_.size and get-more_:
+      o = simple-size-of-number bytes_ offset_
     start := offset_
     offset_ = o.abs
-    // If the number ends at the end of the buffer we need to read more to
-    // see if it continues in the next byte array.  (The throw triggers
-    // another read in streaming mode.)
-    if offset_ == bytes_.size and buffered-reader_: throw "UNEXPECTED_END_OF_INPUT"
 
     data := bytes_ is StringView_ ? bytes_.str_ : bytes_
     if o < 0: return float.parse_ data start -o --if-error=: throw it
@@ -455,6 +460,7 @@ class Decoder:
     return null
 
   expect_ byte:
+    if offset_ == bytes_.size and not get-more_: throw "OUT_OF_BOUNDS"
     if bytes_[offset_++] != byte: throw "INVALID_JSON_CHARACTER"
 
   static skip-whitespaces_ bytes offset -> int:
@@ -468,6 +474,8 @@ class Decoder:
 
 
 class StreamingDecoder extends Decoder:
+  buffered-reader_/io.Reader? := null
+
   /// $reader can be either an $io.Reader, $Reader or a $BufferedReader.
   /// Support for $Reader and $BufferedReader will be removed in a future.
   decode-stream reader -> any:
@@ -476,67 +484,32 @@ class StreamingDecoder extends Decoder:
     else:
       buffered-reader_ = reader as io.Reader
     seen-strings_ = {}
-    // Skip whitespace to get to the first data, which might be
-    // a top-level number.
-    while true:
-      offset_ = 0
-      bytes_ = reader.read
-      if not bytes_: throw "EMPTY_READER"
-      offset_ = Decoder.skip-whitespaces_ bytes_ offset_
-      if offset_ != bytes_.size:
-        break
-    c := bytes_[offset_]
-    if c == '-' or '0' <= c <= '9':
-      // Top level number is a tricky case for the reader-based
-      // JSON parser.  This is the only case where a number can
-      // end at the end of the file.  Normally if a number ends
-      // at the end of a file then we should read more data from
-      // the reader to see if it continues.  Numbers are not
-      // terminated in a visible way.  To solve this, read the
-      // whole stream - it can't be so big if it consists of one
-      // number.
-      while get-more_:
-        // Slurp up whole stream.
-      buffered-reader_ = null  // Use non-incremental parsing.
-
-    while true:
-      error := catch:
-        result := decode_
-        if offset_ != bytes_.size:
-          buffered-reader_.unget bytes_[offset_..]
-          if reader is BufferedReader and buffered-reader_.buffered-size != 0:
-            // Copy over the buffered data to the reader that was passed in.
-            (reader as BufferedReader).unget (buffered-reader_.peek-bytes buffered-reader_.buffered-size)
-        bytes_ = null
-        offset_ = 0
-        return result
-      if error is WrappedException_:
-        throw error.inner
-      offset_ = 0
-      if not get-more_:
-        throw error
-
-  // Returns true if we still have input.
-  get-more_ -> bool:
-    if not buffered-reader_: return false
-    old-bytes := bytes_
-    next-bytes/ByteArray? := #[]
-    while next-bytes.size == 0:
-      error := catch:
-        next-bytes = buffered-reader_.read
-      if error:
-        throw (WrappedException_ error)
-      if not next-bytes: return false
-    bytes_ = old-bytes + next-bytes
-    return true
-
-  handle-error_ error checkpoint/int -> none:
-    if error is WrappedException_: throw error
-    bytes_ = bytes_[checkpoint..]
+    bytes_ = #[]
     offset_ = 0
-    if not get-more_:
-      throw (WrappedException_ error)
-    offset_ = Decoder.skip-whitespaces_ bytes_ offset_
+    // Skip whitespace to get to the first data.
+    while offset_ == bytes_.size:
+      if not get-more_: throw "EMPTY_READER"
+      offset_ = Decoder.skip-whitespaces_ bytes_ offset_
+
+    result := decode_
+    if offset_ != bytes_.size:
+      buffered-reader_.unget bytes_[offset_..]
+      if reader is BufferedReader and buffered-reader_.buffered-size != 0:
+        // Copy over the buffered data to the reader that was passed in.
+        (reader as BufferedReader).unget (buffered-reader_.peek-bytes buffered-reader_.buffered-size)
+    bytes_ = null
+    offset_ = 0
+    return result
+
+  get-more_ -> bool:
+    next-bytes/ByteArray? := null
+    while true:
+      next-bytes = buffered-reader_.read
+      if not next-bytes: return false
+      if next-bytes.size != 0: break
+    bytes_ = offset_ == bytes_.size ? next-bytes : bytes_[offset_..] + next-bytes
+    offset_ = 0
+    return true
 
 class StringView_:
   str_ ::= ?
@@ -554,8 +527,3 @@ class StringView_:
 
   size:
     return str_.size
-
-class WrappedException_:
-  inner ::= ?
-
-  constructor .inner:
