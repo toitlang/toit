@@ -121,11 +121,16 @@ class Pwm:
   // __TYPE-MIGRATION__ pin: Pin. Deprecated. Provide an integer instead.
   // __TYPE-MIGRATION__ pin: int
   start pin/any --duty-factor/num=0.0 -> PwmChannel:
-    channel := pwm-start_ pwm_ (to-pin-num_ pin) duty-factor.to-float
-    return PwmChannel.from-pwm_ this channel
+    if not pwm_: throw "CLOSED"
+    // Allocated first, since nobody could close the native channel if there weren't
+    // enough memory for the object.
+    channel := PwmChannel.from-pwm_ this
+    channel.channel_ = pwm-start_ pwm_ (to-pin-num_ pin) duty-factor.to-float
+    return channel
 
   /** The frequency of this PWM. */
   frequency -> int:
+    if not pwm_: throw "CLOSED"
     return pwm-frequency_ pwm_
 
   /**
@@ -137,6 +142,7 @@ class Pwm:
   It may not be too far below the max frequency, either.
   */
   frequency= value/int:
+    if not pwm_: throw "CLOSED"
     pwm-set-frequency_ pwm_ value
 
   /**
@@ -155,14 +161,15 @@ Each channel has an individual duty cycle, configured as a duty factor
 */
 class PwmChannel:
   pwm_/Pwm
-  channel_ := ?
+  channel_ := null
 
-  constructor.from-pwm_ .pwm_ .channel_:
+  constructor.from-pwm_ .pwm_:
 
   /**
   Gets the current duty factor.
   */
   duty-factor -> float:
+    check-open_
     return pwm-factor_ pwm_.pwm_ channel_
 
   /**
@@ -173,6 +180,7 @@ class PwmChannel:
     stay high for one quarter of the cycle, low for the remaining 3 quarters.
   */
   set-duty-factor duty-factor/num:
+    check-open_
     pwm-set-factor_ pwm_.pwm_ channel_ duty-factor.to-float
 
   /**
@@ -182,6 +190,10 @@ class PwmChannel:
     if not channel_: return
     pwm-close-channel_ pwm_.pwm_ channel_
     channel_ = null
+
+  check-open_ -> none:
+    // Closing the PWM also closes its channels.
+    if not channel_ or not pwm_.pwm_: throw "CLOSED"
 
 pwm-init_ frequency max-frequency:
   #primitive.pwm.init

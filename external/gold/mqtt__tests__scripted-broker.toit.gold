@@ -1,0 +1,3 @@
+mqtt/tests/scripted-broker.toit:39:12: warning: Condition always evaluates to false
+        if not socket: continue
+           ^~~

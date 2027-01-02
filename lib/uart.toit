@@ -41,8 +41,8 @@ class Port extends Object with io.InMixin implements reader.Reader:
   /** IRDA UART mode. */
   static MODE-IRDA ::= 2
 
-  uart_ := ?
-  state_/ResourceState_
+  uart_ := null
+  state_/ResourceState_? := null
 
   out_/UartWriter? := null
 
@@ -128,21 +128,20 @@ class Port extends Object with io.InMixin implements reader.Reader:
     if large-buffers == null: large-buffers = high-priority
     if large-buffers:
       tx-flags |= 16
-    uart_ = uart-create_
-      resource-group_
-      gpio.to-pin-num_ tx
-      gpio.to-pin-num_ rx
-      gpio.to-pin-num_ rts
-      gpio.to-pin-num_ cts
-      baud-rate
-      data-bits
-      stop-bits.value_
-      parity
-      tx-flags
-      mode
-    state_ = ResourceState_ resource-group_ uart_
-
-    add-finalizer this:: close
+    uart_ = create-with-finalizer_ this (:: close):
+      uart-create_
+          resource-group_
+          gpio.to-pin-num_ tx
+          gpio.to-pin-num_ rx
+          gpio.to-pin-num_ rts
+          gpio.to-pin-num_ cts
+          baud-rate
+          data-bits
+          stop-bits.value_
+          parity
+          tx-flags
+          mode
+    create-state_
 
   /**
   Constructs a UART port for the console UART.
@@ -172,10 +171,9 @@ class Port extends Object with io.InMixin implements reader.Reader:
   constructor.console --large-buffers/bool=false:
     rx-buffer-size := large-buffers ? 4096 : 768
     tx-buffer-size := 1024
-    uart_ = uart-create-console_ resource-group_ rx-buffer-size tx-buffer-size
-    state_ = ResourceState_ resource-group_ uart_
-
-    add-finalizer this:: close
+    uart_ = create-with-finalizer_ this (:: close):
+      uart-create-console_ resource-group_ rx-buffer-size tx-buffer-size
+    create-state_
 
   /**
   Constructs a UART port using a $device path.
@@ -197,10 +195,21 @@ class Port extends Object with io.InMixin implements reader.Reader:
       --stop-bits/StopBits=STOP-BITS-1
       --parity/int=PARITY-DISABLED:
     group := resource-group_
-    uart_ = uart-create-path_ group device baud-rate data-bits stop-bits.value_ parity
-    state_ = ResourceState_ group uart_
+    uart_ = create-with-finalizer_ this (:: close):
+      uart-create-path_ group device baud-rate data-bits stop-bits.value_ parity
+    create-state_
 
-    add-finalizer this:: close
+  /**
+  Creates the state for the native port. Closes this port if that fails.
+
+  If there isn't enough memory, then closing it often fails, too. Then the finalizer does it
+    later. That's why it is added before the native port is created.
+  */
+  create-state_ -> none:
+    try:
+      state_ = ResourceState_ resource-group_ uart_
+    finally:
+      if not state_: close
 
   out -> UartWriter:
     if not out_: out_ = UartWriter.private_ this
@@ -220,10 +229,12 @@ class Port extends Object with io.InMixin implements reader.Reader:
   On macOS the baud rate can be set to arbitrary values.
   */
   baud-rate= new-rate/int:
+    if not uart_: throw "CLOSED"
     uart-set-baud-rate_ uart_ new-rate
 
   /** The current baud rate. */
   baud-rate -> int:
+    if not uart_: throw "CLOSED"
     return uart-get-baud-rate_ uart_
 
   /**
@@ -234,7 +245,7 @@ class Port extends Object with io.InMixin implements reader.Reader:
     mark-reader-closed_
     if out_: out_.mark-closed_
     critical-do:
-      state_.dispose
+      if state_: state_.dispose
       uart-close_ resource-group_ uart_
       uart_ = null
       remove-finalizer this
@@ -326,6 +337,7 @@ class Port extends Object with io.InMixin implements reader.Reader:
     time, and the UART hardware has lost data.
   */
   errors -> int:
+    if not uart_: throw "CLOSED"
     return uart-errors_ uart_
 
   /**
@@ -338,7 +350,9 @@ class Port extends Object with io.InMixin implements reader.Reader:
     state_.clear-state BREAK-STATE_
     while true:
       if not uart_: throw "CLOSED"
-      state-bits := state_.wait-for-state BREAK-STATE_ | ERROR-STATE_
+      // Don't wait for errors. Nothing here clears their state, so after a parity
+      // error or an overflow the wait would return immediately, again and again.
+      state-bits := state_.wait-for-state BREAK-STATE_
       if (state-bits & BREAK-STATE_) != 0: return
 
 /**
@@ -372,30 +386,32 @@ class HostPort extends Port:
   Returns the state of the $flag
   */
   read-control-flag flag/int -> bool:
-    return (uart-get-control-flags_ uart_) & flag != 0
+    return read-control-flags & flag != 0
 
   /**
   Read the value of all the control flags. Each bit in the returned value corresponds to the bit position indicated
   by the CONTROL_ constants.
   */
   read-control-flags -> int:
+    if not uart_: throw "CLOSED"
     return uart-get-control-flags_ uart_
 
   /**
   Sets the $state of a control $flag. $flag must be one of the CONTROL_ constants.
   */
   set-control-flag flag/int state/bool:
-    flags := uart-get-control-flags_ uart_
+    flags := read-control-flags
     if state:
       flags |= flag
     else:
       flags &= ~flag
-    uart-set-control-flags_ uart_ flags
+    set-control-flags flags
 
   /**
   Sets all control $flags to the specified value. Each bit in the $flags corresponds to one of the CONTROL_ constants.
   */
   set-control-flags flags/int:
+    if not uart_: throw "CLOSED"
     uart-set-control-flags_ uart_ flags
 
 class UartWriter extends io.Writer:

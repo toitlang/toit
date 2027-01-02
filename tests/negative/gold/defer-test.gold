@@ -1,0 +1,122 @@
+tests/negative/defer-test.toit:86:3: error: Missing body for 'defer'
+  defer:
+  ^~~~~
+tests/negative/defer-test.toit:9:10: error: 'return' can't leave the body of a 'defer'
+  defer: return
+         ^~~~~~
+tests/negative/defer-test.toit:14:10: error: 'return' can't leave the body of a 'defer'
+    run: return 499
+         ^~~~~~
+tests/negative/defer-test.toit:20:5: error: 'return' can't leave the body of a 'defer'
+    return
+    ^~~~~~
+tests/negative/defer-test.toit:25:9: error: Can't explicitly return from within a lambda
+    (:: return 499).call
+        ^~~~~~
+tests/negative/defer-test.toit:30:12: error: 'break' can't leave the body of a 'defer'
+    defer: break
+           ^~~~~
+tests/negative/defer-test.toit:36:12: error: 'continue' can't leave the body of a 'defer'
+      run: continue
+           ^~~~~~~~
+tests/negative/defer-test.toit:41:16: error: 'continue' can't leave the body of a 'defer'
+    defer: (:: continue).call
+               ^~~~~~~~
+tests/negative/defer-test.toit:46:12: error: 'continue.run' can't leave the body of a 'defer'
+    defer: continue.run 42
+           ^~~~~~~~
+tests/negative/defer-test.toit:52:15: error: 'continue.run' can't leave the body of a 'defer'
+      [1].do: continue.run 42
+              ^~~~~~~~
+tests/negative/defer-test.toit:57:12: error: Non local breaks not yet implemented
+    defer: break.run 42
+           ^~~~~
+tests/negative/defer-test.toit:57:12: error: 'break.run' can't leave the body of a 'defer'
+    defer: break.run 42
+           ^~~~~
+tests/negative/defer-test.toit:63:7: error: Can't return a block from a block
+    b := : 42
+      ^~
+tests/negative/defer-test.toit:73:3: warning: This 'defer' runs immediately, as there is no code after it in the same block
+  defer: foo
+  ^~~~~
+tests/negative/defer-test.toit:76:11: warning: This 'defer' runs immediately, as there is no code after it in the same block
+  if foo: defer: foo
+          ^~~~~
+tests/negative/defer-test.toit:80:12: error: There must be either 0 or 2 handler parameters
+  defer: | a | foo
+           ^
+tests/negative/defer-test.toit:81:12: error: There must be either 0 or 2 handler parameters
+  defer: | a b c | foo
+           ^
+tests/negative/defer-test.toit:82:14: error: Duplicate parameter 'a'
+  defer: | a a | foo
+             ^
+tests/negative/defer-test.toit:90:8: error: Unresolved identifier: 'defer'
+  x := defer: foo
+       ^~~~~
+tests/negative/defer-test.toit:90:8: note: A 'defer' must be a statement followed by ':'
+  x := defer: foo
+       ^~~~~
+tests/negative/defer-test.toit:91:7: error: Unresolved identifier: 'defer'
+  run defer: foo
+      ^~~~~
+tests/negative/defer-test.toit:91:7: note: A 'defer' must be a statement followed by ':'
+  run defer: foo
+      ^~~~~
+tests/negative/defer-test.toit:91:3: error: Argument mismatch for 'run'
+Method does not take any arguments, but one was provided
+  run defer: foo
+  ^~~
+tests/negative/defer-test.toit:92:3: error: Unresolved identifier: 'defer'
+  defer
+  ^~~~~
+tests/negative/defer-test.toit:92:3: note: A 'defer' must be a statement followed by ':'
+  defer
+  ^~~~~
+tests/negative/defer-test.toit:93:3: error: Unresolved identifier: 'defer'
+  defer --other: foo
+  ^~~~~
+tests/negative/defer-test.toit:93:3: note: A 'defer' must be a statement followed by ':'
+  defer --other: foo
+  ^~~~~
+tests/negative/defer-test.toit:94:3: error: Unresolved identifier: 'defer'
+  defer:: foo
+  ^~~~~
+tests/negative/defer-test.toit:94:3: note: A 'defer' must be a statement followed by ':'
+  defer:: foo
+  ^~~~~
+tests/negative/defer-test.toit:98:10: error: Unresolved identifier: 'later'
+  defer: later
+         ^~~~~
+tests/negative/defer-test.toit:115:3: error: Primitive calls can't be combined with 'defer'
+  #primitive.core.string-length
+  ^~~~~~~~~~
+tests/negative/defer-test.toit:118:10: error: Primitive calls can't be combined with 'defer'
+  defer: #primitive.core.string-length
+         ^~~~~~~~~~
+tests/negative/defer-test.toit:122:3: warning: This 'defer' runs immediately, as there is no code after it in the same block
+  defer: foo
+  ^~~~~
+tests/negative/defer-test.toit:12:1: error: Method doesn't return a value
+return-in-block:
+^~~~~~~~~~~~~~~
+tests/negative/defer-test.toit:23:1: error: Method doesn't return a value
+return-in-lambda-in-cleanup:
+^~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/negative/defer-test.toit:104:16: error: Local 'x' must be initialized before first use
+  defer: print x
+               ^
+tests/negative/defer-test.toit:110:14: error: Can't assign to final local multiple times
+    defer: x = 1
+             ^
+tests/negative/defer-test.toit:113:1: error: Method doesn't return a value
+primitive x:
+^~~~~~~~~
+tests/negative/defer-test.toit:117:1: error: Method doesn't return a value
+primitive-in-cleanup x:
+^~~~~~~~~~~~~~~~~~~~
+tests/negative/defer-test.toit:121:1: error: Method doesn't return a value
+missing-return -> int:
+^~~~~~~~~~~~~~
+Compilation failed

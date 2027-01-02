@@ -42,7 +42,7 @@ class Dac:
   static COSINE-WAVE-PHASE-180/int ::= 180
 
   pin/any
-  resource_ := ?
+  resource_ := null
 
   /**
   Initializes a DAC channel.
@@ -60,8 +60,15 @@ class Dac:
   // __TYPE-MIGRATION__ pin: int
   constructor .pin --initial-voltage/float=0.0:
     group := resource-group_
+    // Before the pin is reserved, since it throws if the voltage is out of range.
+    initial-value := voltage-to-dac-value_ initial-voltage
     resource_ = dac-use_ group (to-pin-num_ pin)
-    set initial-voltage
+    // Not with $set: if there isn't enough memory for that call, then there isn't enough
+    // for closing the DAC either.
+    try:
+      dac-set_ resource_ initial-value
+    finally: | is-exception _ |
+      if is-exception: close
 
 
   /**
@@ -81,10 +88,9 @@ class Dac:
   Closes the DAC channel releases the associated resources.
   */
   close:
-    resource := resource_
-    if resource:
+    if resource_:
+      dac-unuse_ resource-group_ resource_
       resource_ = null
-      dac-unuse_ resource-group_ resource
 
   /**
   Starts a cosine wave generator on the DAC channel.
@@ -108,6 +114,7 @@ class Dac:
     if not COSINE-WAVE-SCALE-1 <= scale <= COSINE-WAVE-SCALE-8: throw "INVALID_ARGUMENT"
     if phase != COSINE-WAVE-PHASE-0 and phase != COSINE-WAVE-PHASE-180: throw "INVALID_ARGUMENT"
     if not -1.0 <= offset <= 1.0: throw "INVALID_ARGUMENT"
+    if is-closed: throw "CLOSED"
     int-offset := (offset < 0.0 ? 128 * offset : 127 * offset).to-int
     dac-cosine-wave resource_ scale phase frequency int-offset
 

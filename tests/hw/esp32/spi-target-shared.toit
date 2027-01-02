@@ -82,9 +82,13 @@ test-board1:
   if not is-classic-esp32: test-mode2-setup port
   bus := spi.Bus --clock=SCLK --mosi=MOSI --miso=MISO
 
-  cases := []
+  // Run each case immediately rather than accumulating all test buffers in a
+  // list so classic ESP32 does not hold >100 KB of DMA boundary buffers at once.
+  run := : | current/Case |
+    run-case port bus is-classic-esp32 current
+
   4.repeat: | mode/int |
-    cases.add (Case "mode-$(mode)-full-duplex-no-dma"
+    run.call (Case "mode-$(mode)-full-duplex-no-dma"
         --frequency=400_000
         --mode=mode
         --transmit=(pattern 16 (0x40 + mode))
@@ -93,7 +97,7 @@ test-board1:
         --dma=false)
     if not is-classic-esp32:
       [1, 3, 16].do: | size/int |
-        cases.add (Case "mode-$(mode)-full-duplex-dma-$size"
+        run.call (Case "mode-$(mode)-full-duplex-dma-$size"
             --frequency=400_000
             --mode=mode
             --transmit=(pattern size 7)
@@ -102,7 +106,7 @@ test-board1:
     [false, true].do: | dma/bool |
       suffix := dma ? "dma" : "no-dma"
       if not dma or (mode & 1) == 0:
-        cases.add (Case "mode-$(mode)-receive-$suffix"
+        run.call (Case "mode-$(mode)-receive-$suffix"
             --frequency=400_000
             --mode=mode
             --transmit=#[ ]
@@ -110,7 +114,7 @@ test-board1:
             --max-transfer-size=(dma ? 16 : 64)
             --dma=dma
             --use-miso=false)
-      cases.add (Case "mode-$(mode)-transmit-$suffix"
+      run.call (Case "mode-$(mode)-transmit-$suffix"
           --frequency=400_000
           --mode=mode
           --transmit=(pattern 16 (0x40 + mode))
@@ -122,14 +126,14 @@ test-board1:
 
   [50_000, 100_000, 400_000, 1_000_000, 2_000_000].do: | frequency/int |
     if is-classic-esp32:
-      cases.add (Case "frequency-$(frequency)-receive"
+      run.call (Case "frequency-$(frequency)-receive"
           --frequency=frequency
           --transmit=#[ ]
           --controller-data=(pattern 32 0x15)
           --max-transfer-size=64
           --dma=false
           --use-miso=false)
-      cases.add (Case "frequency-$(frequency)-transmit"
+      run.call (Case "frequency-$(frequency)-transmit"
           --frequency=frequency
           --transmit=(pattern 32 0x51)
           --controller-data=(pattern 32 0x15)
@@ -138,14 +142,14 @@ test-board1:
           --dma=false
           --use-mosi=false)
     else:
-      cases.add (Case "frequency-$frequency"
+      run.call (Case "frequency-$frequency"
           --frequency=frequency
           --transmit=(pattern 32 0x51)
           --controller-data=(pattern 32 0x15)
           --max-transfer-size=64
           --dma=false)
 
-  cases.add (Case "transmit-lsb-first"
+  run.call (Case "transmit-lsb-first"
       --frequency=1_000_000
       --transmit=#[0x01, 0x96, 0xe3, 0x55]
       --controller-data=#[0x12, 0x34, 0x56, 0x78]
@@ -154,7 +158,7 @@ test-board1:
       --dma=false
       --use-mosi=false
       --transmit-lsb-first)
-  cases.add (Case "receive-lsb-first"
+  run.call (Case "receive-lsb-first"
       --frequency=1_000_000
       --transmit=#[ ]
       --controller-data=#[0x12, 0x34, 0x56, 0x78]
@@ -162,7 +166,7 @@ test-board1:
       --dma=false
       --use-miso=false
       --receive-lsb-first)
-  cases.add (Case "both-lsb-first"
+  run.call (Case "both-lsb-first"
       --frequency=1_000_000
       --transmit=#[0x01, 0x96, 0xe3, 0x55]
       --controller-data=#[0x12, 0x34, 0x56, 0x78]
@@ -172,7 +176,7 @@ test-board1:
       --receive-lsb-first)
 
   [1, 3, 4, 17, 64].do: | size/int |
-    cases.add (Case "non-dma-$size"
+    run.call (Case "non-dma-$size"
         --frequency=1_000_000
         --transmit=(pattern size 0x62)
         --controller-data=(pattern size 0x26)
@@ -182,13 +186,13 @@ test-board1:
   [1, 3, 4, 17, 257, 4_092].do: | size/int |
     frequency := size > 1_000 ? 5_000_000 : 1_000_000
     if is-classic-esp32:
-      cases.add (Case "dma-receive-$size"
+      run.call (Case "dma-receive-$size"
           --frequency=frequency
           --transmit=#[ ]
           --controller-data=(pattern size 0x37)
           --max-transfer-size=4_092
           --use-miso=false)
-      cases.add (Case "dma-transmit-$size"
+      run.call (Case "dma-transmit-$size"
           --frequency=frequency
           --transmit=(pattern size 0x73)
           --controller-data=(pattern size 0x37)
@@ -196,7 +200,7 @@ test-board1:
           --max-transfer-size=4_092
           --use-mosi=false)
     else:
-      cases.add (Case "dma-$size"
+      run.call (Case "dma-$size"
           --frequency=frequency
           --transmit=(pattern size 0x73)
           --controller-data=(pattern size 0x37)
@@ -207,7 +211,7 @@ test-board1:
   [4_088, 4_092, 4_096, 4_100, 4_104, 8_192].do: | size/int |
     [0, 2].do: | mode/int |
       [23, 91].do: | seed/int |
-        cases.add (Case "dma-boundary-$(size)-$(mode)-$seed"
+        run.call (Case "dma-boundary-$(size)-$(mode)-$seed"
             --frequency=125_000
             --mode=mode
             --transmit=#[ ]
@@ -216,7 +220,7 @@ test-board1:
             --max-transfer-size=size
             --use-miso=false)
 
-  cases.add (Case "fill"
+  run.call (Case "fill"
       --frequency=1_000_000
       --transmit=#[1, 2, 3]
       --controller-data=(pattern 12 0x48)
@@ -225,7 +229,7 @@ test-board1:
       --dma=false
       --fill-byte=0xa5)
 
-  cases.add (Case "controller-ends-early"
+  run.call (Case "controller-ends-early"
       --frequency=1_000_000
       --transmit=(pattern 32 0x84)
       --controller-data=(pattern 7 0x49)
@@ -233,7 +237,7 @@ test-board1:
       --max-transfer-size=64
       --dma=false)
 
-  cases.add (Case "target-transmit-only"
+  run.call (Case "target-transmit-only"
       --frequency=1_000_000
       --transmit=(pattern 19 0x95)
       --controller-data=(pattern 19 0x59)
@@ -241,61 +245,13 @@ test-board1:
       --max-transfer-size=19
       --use-mosi=false)
 
-  cases.add (Case "target-receive-only"
+  run.call (Case "target-receive-only"
       --frequency=1_000_000
       --transmit=#[ ]
       --controller-data=(pattern 19 0x6a)
       --receive-size=19
       --max-transfer-size=19
       --use-miso=false)
-
-  cases.do: | current/Case |
-    print "SPI target: $(current.name)"
-    device := bus.device
-        --cs=CS
-        --frequency=current.frequency
-        --mode=current.mode
-        --cs-setup-cycles=1
-    // Keep CS at its inactive level before the target arms the peripheral.
-    // A floating CS can otherwise look like an immediate zero-bit transfer.
-    prepare-target port current
-
-    controller-result := current.controller-data.copy
-    if controller-result.size <= spi.DEFAULT-TARGET-MAX-TRANSFER-SIZE:
-      device.transfer controller-result --read=true
-    else:
-      // The ESP32 controller driver also defaults to a 4092-byte DMA limit.
-      // Keep CS asserted across chunks so the target sees one full transfer.
-      device.with-reserved-bus:
-        from := 0
-        while from < controller-result.size:
-          to := min (from + spi.DEFAULT-TARGET-MAX-TRANSFER-SIZE) controller-result.size
-          device.transfer controller-result --from=from --to=to --read
-              --keep-cs-active=(to < controller-result.size)
-          from = to
-    device.close
-
-    target-result := read-target-result port
-    expected-target := current.controller-data.copy
-    if current.receive-lsb-first: reverse-bits-in-place expected-target
-    expected-size := current.receive-size < expected-target.size
-        ? current.receive-size
-        : expected-target.size
-    // ESP-IDF documents that classic ESP32 target DMA only commits complete
-    // words and discards a controller transaction's trailing bytes.
-    if is-classic-esp32 and current.dma: expected-size &= ~3
-    expected-target = expected-target.copy 0 expected-size
-    expect-equals expected-target target-result
-
-    if current.use-miso:
-      expected-controller := ByteArray current.controller-data.size
-      expected-controller.fill current.fill-byte
-      copy-size := current.transmit.size < expected-controller.size
-          ? current.transmit.size
-          : expected-controller.size
-      expected-controller.replace 0 (current.transmit.copy 0 copy-size)
-      if current.transmit-lsb-first: reverse-bits-in-place expected-controller
-      expect-equals expected-controller controller-result
 
   3.repeat:
     [false, true].do: | dma/bool |
@@ -339,6 +295,54 @@ test-board1:
           --mode=0
           --dma=true
   port.close
+
+run-case port/uart.Port bus/spi.Bus is-classic-esp32/bool current/Case -> none:
+  print "SPI target: $(current.name)"
+  device := bus.device
+      --cs=CS
+      --frequency=current.frequency
+      --mode=current.mode
+      --cs-setup-cycles=1
+  // Keep CS at its inactive level before the target arms the peripheral.
+  // A floating CS can otherwise look like an immediate zero-bit transfer.
+  prepare-target port current
+
+  controller-result := current.controller-data.copy
+  if controller-result.size <= spi.DEFAULT-TARGET-MAX-TRANSFER-SIZE:
+    device.transfer controller-result --read=true
+  else:
+    // The ESP32 controller driver also defaults to a 4092-byte DMA limit.
+    // Keep CS asserted across chunks so the target sees one full transfer.
+    device.with-reserved-bus:
+      from := 0
+      while from < controller-result.size:
+        to := min (from + spi.DEFAULT-TARGET-MAX-TRANSFER-SIZE) controller-result.size
+        device.transfer controller-result --from=from --to=to --read
+            --keep-cs-active=(to < controller-result.size)
+        from = to
+  device.close
+
+  target-result := read-target-result port
+  expected-target := current.controller-data.copy
+  if current.receive-lsb-first: reverse-bits-in-place expected-target
+  expected-size := current.receive-size < expected-target.size
+      ? current.receive-size
+      : expected-target.size
+  // ESP-IDF documents that classic ESP32 target DMA only commits complete
+  // words and discards a controller transaction's trailing bytes.
+  if is-classic-esp32 and current.dma: expected-size &= ~3
+  expected-target = expected-target.copy 0 expected-size
+  expect-equals expected-target target-result
+
+  if current.use-miso:
+    expected-controller := ByteArray current.controller-data.size
+    expected-controller.fill current.fill-byte
+    copy-size := current.transmit.size < expected-controller.size
+        ? current.transmit.size
+        : expected-controller.size
+    expected-controller.replace 0 (current.transmit.copy 0 copy-size)
+    if current.transmit-lsb-first: reverse-bits-in-place expected-controller
+    expect-equals expected-controller controller-result
 
 main-board2:
   run-test --background: test-board2

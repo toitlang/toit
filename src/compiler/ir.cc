@@ -662,7 +662,7 @@ class Printer : public Visitor {
 
   void visit_TryFinally(TryFinally* node) {
     indent();
-    printf("(try:\n");
+    printf(node->is_defer() ? "(defer:\n" : "(try:\n");
     indentation_++;
     visit(node->body());
     indentation_--;
@@ -850,6 +850,7 @@ class Printer : public Visitor {
       case Builtin::STORE_GLOBAL: name = "store_global"; break;
       case Builtin::LOAD_GLOBAL: name = "load_global"; break;
       case Builtin::INVOKE_INITIALIZER: name = "invoke_initializer"; break;
+      case Builtin::RESERVE_STACK: name = "reserve_stack"; break;
       case Builtin::GLOBAL_ID: name = "global_id"; break;
       case Builtin::IDENTICAL: name = "identical"; break;
     }
