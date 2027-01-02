@@ -1,0 +1,15 @@
+tests/binary-helpers-test.toit:16:34: warning: Deprecated 'INT24-MIN'. Use 'int.MIN-24' instead
+  expect-equals int.MIN-24 binary.INT24-MIN
+                                 ^~~~~~~~~~
+tests/binary-helpers-test.toit:17:34: warning: Deprecated 'INT24-MAX'. Use 'int.MAX-24' instead
+  expect-equals int.MAX-24 binary.INT24-MAX
+                                 ^~~~~~~~~~
+tests/binary-helpers-test.toit:18:35: warning: Deprecated 'UINT24-MAX'. Use 'int.MAX-U24' instead
+  expect-equals int.MAX-U24 binary.UINT24-MAX
+                                  ^~~~~~~~~~~
+tests/binary-helpers-test.toit:50:15: warning: Class 'BufferedReader' is deprecated. Use 'io.Reader' instead
+  buffered := BufferedReader (TestReader chunks)
+              ^~~~~~~~~~~~~~
+tests/binary-helpers-test.toit:53:14: warning: Class 'BufferedReader' is deprecated. Use 'io.Reader' instead
+  buffered = BufferedReader (TestReader chunks)
+             ^~~~~~~~~~~~~~

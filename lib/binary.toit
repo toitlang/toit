@@ -27,7 +27,7 @@ INT16-MIN ::= -32_768
 /** Deprecated. Use $int.MAX-16 instead. */
 INT16-MAX ::= 32_767
 /** Deprecated. Use $int.MIN-24 instead. */
-INT24-MIN ::= -8_388_606
+INT24-MIN ::= -8_388_608
 /** Deprecated. Use $int.MAX-24 instead. */
 INT24-MAX ::= 8_388_607
 /** Deprecated. Use $int.MIN-32 instead. */
@@ -40,7 +40,7 @@ UINT8-MAX ::= 255
 /** Deprecated. Use $int.MAX-U16 instead. */
 UINT16-MAX ::= 65_535
 /** Deprecated. Use $int.MAX-U24 instead. */
-UINT24-MAX ::= 16777216
+UINT24-MAX ::= 16_777_215
 /** Deprecated. Use $int.MAX-U32 instead. */
 UINT32-MAX ::= 4_294_967_295
 
