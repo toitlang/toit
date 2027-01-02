@@ -8,6 +8,7 @@ Tests some WiFi functionality
 Uses the UART to communicate between the two devices.
 */
 
+import esp32
 import expect show *
 import gpio
 import monitor
@@ -101,6 +102,7 @@ test-board1:
         throw "Failed to connect"
       sleep --ms=RETRY-WAIT
     print "Connected"
+    test-wifi-time
     socket := network.tcp-connect SOFTAP-ADDRESS PORT
     print "Sending 'ok'"
     socket.out.write "ok" --flush
@@ -109,6 +111,23 @@ test-board1:
     expect-equals 'd' port.in.read-byte
     socket.close
     network.close
+
+/** Tests that the clock of the access point runs as fast as the one of this device. */
+test-wifi-time:
+  read-time := :
+    esp32.wifi-time: | wifi-us/int local-us/int duration-us/int |
+      expect 0 <= duration-us < 10_000
+      [wifi-us, local-us]
+  first/List := read-time.call
+  // The device learns the time from a beacon.
+  for i := 0; first[0] == 0 and i < 50; i++:
+    sleep --ms=100
+    first = read-time.call
+  expect first[0] > 0
+  sleep --ms=500
+  second/List := read-time.call
+  print "Time of the access point: $second[0], drift: $((second[0] - first[0]) - (second[1] - first[1])) us"
+  expect ((second[0] - first[0]) - (second[1] - first[1])).abs < 500
 
 main-board2:
   run-test: test-board2
