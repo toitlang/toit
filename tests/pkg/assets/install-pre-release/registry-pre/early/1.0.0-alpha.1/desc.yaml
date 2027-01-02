@@ -1,0 +1,5 @@
+name: early
+description: A package with pre-releases.
+url: localhost:<[*PORT*]>/pkg/early
+version: 1.0.0-alpha.1
+hash: deadbeef1234567890abcdef1234567890abcdef

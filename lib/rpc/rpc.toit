@@ -39,9 +39,14 @@ class Rpc implements SystemMessageHandler_:
     assert: type == SYSTEM-RPC-REPLY_
     if reply is not List or reply.size < 3 or reply[0] is not int: return
     id/int := reply[0]
-    if not (synchronizer_.expects id pid): return
     if reply[1] is not bool: return
     is-exception/bool := reply[1]
+    if not (synchronizer_.expects id pid):
+      // The caller gave up. Usually it has told the other side, but that can fail. The
+      // other side would then keep the resources it created for the call. Being told
+      // twice is harmless.
+      if not is-exception: process-send_ pid SYSTEM-RPC-CANCEL_ [ id ]
+      return
     if is-exception and reply.size < 4: return
     result/any := reply[2]
     if is-exception: result = RpcException_ result reply[3]
