@@ -84,6 +84,7 @@ class FixedPoint implements Comparable:
     throw "INVALID_TYPE"
 
   operator == other -> bool:
+    if other is not num and other is not FixedPoint: return false
     return common_ other: | a b | a == b
 
   operator < other -> bool:
