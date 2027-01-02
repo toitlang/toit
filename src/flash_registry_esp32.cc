@@ -103,6 +103,10 @@ bool FlashRegistry::write_chunk(const void* chunk, word offset, word size) {
   return result == ESP_OK;
 }
 
+uword FlashRegistry::flash_address(word offset) {
+  return allocations_partition->address + offset;
+}
+
 bool FlashRegistry::erase_flash_registry() {
   ASSERT(allocations_partition != null);
   esp_err_t result = esp_partition_erase_range(allocations_partition, 0, allocations_partition->size);

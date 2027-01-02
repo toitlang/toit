@@ -52,6 +52,11 @@ class FlashRegistry {
     return offset;
   }
 
+#ifdef TOIT_ESP32
+  // Get the address in the flash chip for an offset.
+  static uword flash_address(word offset);
+#endif
+
   // Flash erasing support.
   static bool is_erased(word offset, word size);
   static int erase_chunk(word offset, word size);
