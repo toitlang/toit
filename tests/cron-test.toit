@@ -28,6 +28,7 @@ main:
   test-leap-year
   test-no-match-1
   test-no-match-2
+  test-large-steps
 
 validate-next-run start/Time expected-next/Time? schedule-from-text/CronSchedule schedule-from-console/CronSchedule:
   expect-equals expected-next (schedule-from-console.next start)
@@ -179,3 +180,11 @@ test-no-match-2:
     null
     CronSchedule.parse "0 0 0 31 4 *"  // Apr
     CronSchedule 1 1 1 2147483648 16 -9223372036854775681
+
+test-large-steps:
+  ["60", "$int.MAX", "$(int.MAX - 7)"].do: | step/string |
+    expect-equals (1 << 5) (CronSchedule.parse "5/$step * * * * *").second
+    expect-equals 1 (CronSchedule.parse "0 */$step * * * *").minute
+    expect-equals (1 << 31) (CronSchedule.parse "0 0 0 31/$step * *").dom
+  expect-throw "Cron: step of range should be a positive number 0":
+    CronSchedule.parse "5/0 * * * * *"
