@@ -4,6 +4,7 @@
 
 import coap
 import coap.message as coap
+import coap.option as coap
 import coap.transport as coap
 import io
 import expect show *
@@ -22,6 +23,8 @@ main:
   test-abort-on-disconnect-delayed
 
   test-error-response
+
+  test-close-with-pending-response
 
 test-close-on-error:
   t := TestTransport
@@ -76,6 +79,32 @@ test-error-response:
     client.get "/" --token-id=token
 
   t.close
+
+/// The client must notice that it is closed after it has read all responses.
+test-close-with-pending-response:
+  t := TestTransport
+  client := coap.Client t
+
+  token := #[1, 2, 3, 4]
+  task::
+    2.repeat:
+      msg := coap.Message
+      msg.code = coap.CODE-CONTENT
+      msg.token = coap.Token token
+      msg.options.add (coap.Option.uint coap.OPTION-OBSERVE it)
+      msg.payload = io.Reader #[]
+      t.set-response (coap.Response.message msg)
+      sleep --ms=10
+    t.close
+
+  messages := 0
+  expect-exception coap.CLOSED-ERROR:
+    with-timeout --ms=5_000:
+      client.observe "/" --token-id=token:
+        messages++
+        // The second message arrives, and the transport closes.
+        sleep --ms=50
+  expect-equals 2 messages
 
 monitor TestTransport implements coap.Transport:
   expect_ := null

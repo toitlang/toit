@@ -85,7 +85,8 @@ class Client:
 
   stream-end token/Token -> none:
     logger_.debug "stream ended"
-    sessions_.leave token
+    pending := sessions_.leave token
+    if pending and pending.message: discard-payload_ pending.message
 
   oneway msg/Message -> none:
     logger_.debug "sending oneway request" --tags={"path": msg.path}
@@ -117,32 +118,67 @@ class Client:
     // estimate.
     return transport_.mtu - 32
 
+  /**
+  Observes the resource at the given $path.
+
+  Calls $on-message with the current state of the resource, and then again with
+    each notification of the server. The observation ends when $on-message
+    throws or leaves the block with a non-local return, or when the task is
+    canceled. The method then tells the server that the client isn't interested
+    anymore.
+
+  Throws "OBSERVE_FAILED" if the server doesn't support observing the resource,
+    or if it ends the observation.
+  */
   observe path --token-id=null [on-message]:
-    observing := 0
+    msg := transport_.new-message
+    msg.code = CODE-GET
+    msg.options.add
+      Option.uint OPTION-OBSERVE 0
+    msg.add-path path
     unsubscribe := false
     try:
-      msg := transport_.new-message
-      msg.code = CODE-GET
-      msg.options.add
-        Option.uint OPTION-OBSERVE 0
-      msg.add-path path
       stream_ --token-id=token-id msg --no-use-max-progress-delay: | reply |
-        num := reply.options.reduce --initial=-1: | v o | o.number == OPTION-OBSERVE ? o.as-uint : v
+        // The sequence number can start anywhere. It is only needed to detect
+        // reordered notifications, which don't exist on reliable transports.
+        if not is-notification_ reply: throw "OBSERVE_FAILED"
         unsubscribe = true
-        // TODO: This is too strict by the spec.
-        if num != observing: throw "OBSERVE_FAILED"
-        observing++
         on-message.call reply
         unsubscribe = false
-    finally:
-      // Unsubscribe when done.
-      if unsubscribe and observing > 0:
-        msg := transport_.new-message
-        msg.code = CODE-GET
-        msg.options.add
-          Option.uint OPTION-OBSERVE 1
-        msg.add-path path
-        unary --token-id=token-id msg
+    finally: | is-exception exception |
+      // Canceling the task is the usual way to stop, and mostly happens between two
+      // notifications. Without a token the request hasn't been sent.
+      is-canceled := is-exception and exception.value == CANCELED-ERROR
+      if msg.token and not is-closed and (unsubscribe or is-canceled):
+        // This has its own timeouts, so it always ends.
+        critical-do --no-respect-deadline:
+          if is-exception: catch: unsubscribe_ path msg.token
+          else: unsubscribe_ path msg.token
+
+  /**
+  Ends the observation of the $path on the server.
+
+  The server finds the observation by its $token.
+  */
+  unsubscribe_ path/string token/Token -> none:
+    msg := transport_.new-message
+    msg.code = CODE-GET
+    msg.options.add
+      Option.uint OPTION-OBSERVE 1
+    msg.add-path path
+    give-up-us := Time.monotonic-us + max-progress-delay.in-us
+    stream_ --token-id=token.bytes msg: | reply |
+      // Notifications that were already on their way have the same token. They
+      // arrive before the response, which isn't a notification.
+      is-response := not is-notification_ reply
+      if reply.payload: reply.payload.drain
+      if is-response: return
+      // Each notification counts as progress. Don't wait forever for a server that
+      // continues to send them and doesn't answer.
+      if Time.monotonic-us >= give-up-us: return
+
+  static is-notification_ message/Message -> bool:
+    return message.options.any: it.number == OPTION-OBSERVE
 
   on-read-write-error_ error:
     // Always close the CoAP client, but allow timeout errors
@@ -157,13 +193,28 @@ class Client:
   stream_ msg/Message --token-id=null --use-max-progress-delay=true [on-message]:
     token := stream-start --token-id=token-id
     msg.token = token
+    reply/Message? := null
     try:
       send_ msg
       while true:
-        reply := read-response_ token --use-max-progress-delay=use-max-progress-delay
+        reply = read-response_ token --use-max-progress-delay=use-max-progress-delay
         on-message.call reply
-    finally:
-      stream-end token
+    finally: | is-exception _ |
+      // Canceling the task is the normal way to stop an observation. If the session
+      // stays, then the next responses for it block the client. The transport has
+      // its own timeout for reading a payload.
+      critical-do --no-respect-deadline:
+        if is-exception and reply: discard-payload_ reply
+        stream-end token
+
+  /**
+  Discards the payload of a $message that nobody is going to read.
+
+  The transport can't deliver other messages until the payload has been read.
+  */
+  discard-payload_ message/Message -> none:
+    // If the transport is closed, then there isn't anything to discard.
+    catch: if message.payload: message.payload.drain
 
   read-response_ token/Token --use-max-progress-delay=true -> Message:
     // If enabled, cap the delay between each response.
@@ -204,15 +255,24 @@ monitor Sessions_:
 
   sequence-number_ := 0
 
+  /// The error for all sessions, once the client is closed.
+  closed-error_ := null
+
   enter token:
     sessions_.update token --if-absent=null: throw "INVALID_TOKEN"
 
-  leave token:
+  /** Ends the session. Returns the response that wasn't read yet, if any. */
+  leave token -> Response?:
+    pending := sessions_.get token
     sessions_.remove token
+    return pending
 
   get-response token:
     response := null
-    await: response = sessions_.get token --if-absent=: Response.error null SESSION-CLOSED-ERROR
+    await:
+      response = sessions_.get token --if-absent=: Response.error null SESSION-CLOSED-ERROR
+      response or closed-error_
+    if not response: return Response.error null closed-error_
     if sessions_.contains token: sessions_[token] = null
     return response
 
@@ -223,7 +283,6 @@ monitor Sessions_:
     sessions_.update response.token --if-absent=(:return false): response
     return true
 
+  /** Terminates all sessions with the $error, once their pending responses are read. */
   abort error:
-    // Terminate non-completed sessions with an closed error.
-    sessions_.map --in-place: | token response |
-      response ? response : Response.error null error
+    closed-error_ = error
