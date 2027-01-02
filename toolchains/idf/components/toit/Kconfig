@@ -323,6 +323,25 @@ menu "Toit"
                 Not used when the Toit heap is in SPIRAM.  Set to 0 to let the
                 Toit heap use all internal memory.
 
+        config TOIT_SCHEDULER_STACK_SIZE
+            int "Stack size (bytes) of the threads that run Toit code"
+            default 8192
+            range 4096 32768
+            help
+                The size of the native stack of each scheduler thread. There is
+                one such thread per core.  Toit code has its own stacks in the
+                Toit heap; this stack is used by the interpreter, the garbage
+                collector and all primitives, including TLS handshakes and
+                mounting SD cards.
+
+                A stack that is too small leads to memory corruption or a
+                crash.  Only reduce the size after measuring the use of the
+                stack with the primitives the application needs.
+
+                The stack is allocated from internal memory. Sizes that aren't
+                a multiple of 4096 only save memory if the allocator doesn't
+                round them up to full pages.
+
         config TOIT_SYSTEM_SOURCE
             string "Toit source file for system"
             default "system/extensions/esp32/boot.toit"
