@@ -134,6 +134,47 @@ menu "Toit"
             processing, but requires more flash, RAM, and CPU on targets
             without a floating-point unit.
 
+    config TOIT_TENSOR
+        bool "Include quantized tensor primitives"
+        default "n"
+        help
+            If selected, embedded platforms include a compact native primitive
+            for quantized (8-bit) 2D convolutions. Together with Toit code
+            that is enough to run small neural networks, for example to
+            detect something in a camera picture.
+
+            Disable this option when the firmware doesn't run neural networks
+            to save flash space.
+
+    config TOIT_TENSOR_ESP_NN
+        bool "Use ESP-NN for the tensor primitives"
+        default "n"
+        depends on TOIT_TENSOR
+        help
+            If selected, the convolutions use Espressif's library ESP-NN,
+            which has kernels for the vector instructions of the ESP32-S3 and
+            the ESP32-P4, and for the MAC16 unit of the ESP32. The results are
+            the same, but it needs more flash space, and more working memory
+            from the caller.
+
+            Requires the submodule third_party/esp-nn.
+
+    config TOIT_TENSOR_TWO_CORES
+        bool "Use both cores for large convolutions"
+        default "n"
+        depends on TOIT_TENSOR && !FREERTOS_UNICORE
+        depends on !(TOIT_TENSOR_ESP_NN && IDF_TARGET_ESP32)
+        help
+            If selected, a helper thread on the other core computes half of
+            the rows of a large convolution. The helper only exists after the
+            first such convolution, and then needs about 5 KB of memory.
+
+            With ESP-NN this uses the worker of that library, which is only
+            available on the ESP32-S3 and the ESP32-P4. It always runs on the
+            same core, and so it can't help a program that is on that core.
+
+            Disable this option if other programs need the second core more.
+
     config TOIT_REPORT_UART_DATA_LOSS
         bool "Report when UART data is lost"
         default "y"
