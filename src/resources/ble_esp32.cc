@@ -3606,7 +3606,9 @@ PRIMITIVE(notify_characteristics_value) {
     }
   }
 
-  if (!subscription) FAIL(INVALID_ARGUMENT);
+  // The client may have disconnected or unsubscribed since the caller asked for
+  // the subscribed clients. That is not an error, just like BLE_HS_ENOTCONN below.
+  if (!subscription) return process->null_object();
 
   os_mbuf* om = null;
   Object* error = object_to_mbuf(process, value, &om);
