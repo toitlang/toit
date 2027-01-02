@@ -37,6 +37,9 @@ TYPE_PRIMITIVE_SMI(gcc_phat_delay)
 TYPE_PRIMITIVE_SMI(fir)
 TYPE_PRIMITIVE_SMI(biquad)
 TYPE_PRIMITIVE_SMI(resample_linear)
+TYPE_PRIMITIVE_SMI(pcm_amplify)
+TYPE_PRIMITIVE_NULL(filterbank)
+TYPE_PRIMITIVE_NULL(normalize_bands)
 
 }  // namespace toit::compiler
 }  // namespace toit
