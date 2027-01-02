@@ -26,6 +26,8 @@ class DiagnosticSeverity:
 A diagnostic, such as a compiler error or warning.
 */
 class Diagnostic extends MapWrapper:
+  severity -> int?:
+    return map_.get "severity"
 
   related-information= new-value/List/*<DiagnosticRelatedInformation>*/:
     return map_["relatedInformation"] = new-value
