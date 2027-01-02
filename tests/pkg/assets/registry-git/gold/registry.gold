@@ -24,3 +24,17 @@ OK
 Aborted
 [pkg, registry, add, test-reg, different-url]
 Error: Registry test-reg already exists with a different URL or path.
+==================
+// A registry that can't be downloaded isn't added.
+==================
+Aborted
+[pkg, registry, add, missing, http://localhost:<[*PORT*]>/registry/missing]
+Error: Failed to download registry 'missing' from 'http://localhost:<[*PORT*]>/registry/missing': Invalid refs response for http://localhost:<[*PORT*]>/registry/missing
+==================
+OK
+[pkg, registry, list]
+┌┬┬┐
+│ Name Type Url/Path │
+├┼┼┤
+│ test-reg git http://localhost:<[*PORT*]>/registry/git-pkgs │
+└┴┴┘

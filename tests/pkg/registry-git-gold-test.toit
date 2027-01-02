@@ -19,4 +19,7 @@ test tester/GoldTester:
     ["pkg", "registry", "add", "test-reg", registry-url],
     ["// Adding the registry with a different value doesn't work."],
     ["pkg", "registry", "add", "test-reg", "different-url"],
+    ["// A registry that can't be downloaded isn't added."],
+    ["pkg", "registry", "add", "missing", "http://localhost:$tester.port/registry/missing"],
+    ["pkg", "registry", "list"],
   ]
