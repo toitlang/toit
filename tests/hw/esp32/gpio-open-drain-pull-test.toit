@@ -36,7 +36,8 @@ test:
     level-pin.configure --input
     test-pin.set 0
     expect-equals 0 measure-pin.get
-    test-pin.configure --input --output --value=1 --open-drain
+    // Without the pull-up nothing holds the level, and the 1MOhm resistor drains the pin.
+    test-pin.configure --input --output --value=1 --open-drain --pull-up
     expect-equals 1 measure-pin.get
 
   finally:
