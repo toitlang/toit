@@ -50,6 +50,13 @@ bool mark_non_blocking(int fd) {
    return fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1;
 }
 
+// Makes sure that subprocesses don't inherit the socket.
+static bool mark_close_on_exec(int fd) {
+  int flags = fcntl(fd, F_GETFD, 0);
+  if (flags == -1) return false;
+  return fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != -1;
+}
+
 void close_keep_errno(int fd) {
   int err = errno;
   close(fd);
@@ -69,7 +76,7 @@ class TcpResourceGroup : public ResourceGroup {
     int id = socket(unix_domain, unix_type, 0);
     if (id == -1) return -1;
 
-    if (!mark_non_blocking(id)) {
+    if (!mark_non_blocking(id) || !mark_close_on_exec(id)) {
       close_keep_errno(id);
       return -1;
     }
@@ -197,18 +204,25 @@ PRIMITIVE(connect) {
   addr.sin_family = AF_INET;
   memcpy(&addr.sin_addr.s_addr, address.address(), address.length());
   addr.sin_port = htons(port);
-  int result = connect(id, reinterpret_cast<struct sockaddr*>(&addr), size);
-  if (result != 0 && errno != EINPROGRESS) {
-    close_keep_errno(id);
-    ASSERT(errno > 0);
-    return Primitive::os_error(errno, process);
-  }
 
-  IntResource* resource = resource_group->register_id(id);
+  // Allocated first. If there wasn't enough memory after connecting, then the
+  // primitive would run again, and the server would get two connections.
+  IntResource* resource = _new IntResource(resource_group, id);
   if (!resource) {
-    close_keep_errno(id);
+    close(id);
     FAIL(MALLOC_FAILED);
   }
+
+  int result = connect(id, reinterpret_cast<struct sockaddr*>(&addr), size);
+  if (result != 0 && errno != EINPROGRESS) {
+    int error = errno;
+    ASSERT(error > 0);
+    close(id);
+    delete resource;
+    return Primitive::os_error(error, process);
+  }
+
+  resource_group->register_resource(resource);
 
   resource_proxy->set_external_address(resource);
   return resource_proxy;
@@ -222,27 +236,32 @@ PRIMITIVE(accept) {
 
   int listen_fd = listen_fd_resource->id();
 
+  // Allocated first. If there wasn't enough memory after accepting the connection,
+  // then it would have to be closed, and nobody would ever learn about it.
+  IntResource* resource = _new IntResource(resource_group, -1);
+  if (!resource) FAIL(MALLOC_FAILED);
+
   int fd = resource_group->accept(listen_fd);
   if (fd == -1) {
-    if (errno == EWOULDBLOCK) {
+    int error = errno;
+    delete resource;
+    if (error == EWOULDBLOCK) {
       return process->null_object();
     }
-    return Primitive::os_error(errno, process);
+    return Primitive::os_error(error, process);
   }
 
-  IntResource* resource = resource_group->register_id(fd);
-  if (!resource) {
+  if (!mark_non_blocking(fd) || !mark_close_on_exec(fd)) {
+    int error = errno;
     close(fd);
-    FAIL(MALLOC_FAILED);
-  }
-  AutoUnregisteringResource<IntResource> resource_manager(resource_group, resource);
-
-  if (!mark_non_blocking(fd)) {
-    close_keep_errno(fd);
-    return Primitive::os_error(errno, process);
+    delete resource;
+    return Primitive::os_error(error, process);
   }
 
-  resource_manager.set_external_address(resource_proxy);
+  resource->set_id(fd);
+  resource_group->register_resource(resource);
+
+  resource_proxy->set_external_address(resource);
   return resource_proxy;
 }
 

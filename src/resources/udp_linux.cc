@@ -43,12 +43,6 @@
 
 namespace toit {
 
-static bool mark_non_blocking(int fd) {
-  int flags = fcntl(fd, F_GETFL, 0);
-  if (flags == -1) return false;
-  return fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1;
-}
-
 static void close_keep_errno(int fd) {
   int err = errno;
   close(fd);
@@ -63,15 +57,11 @@ class UdpResourceGroup : public ResourceGroup {
   int create_socket() {
     // TODO: Get domain from address.
     int unix_domain = AF_INET;
-    int unix_type = SOCK_DGRAM;
+    // Subprocesses must not inherit the socket.
+    int unix_type = SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC;
 
     int id = socket(unix_domain, unix_type, 0);
     if (id == -1) return -1;
-
-    if (!mark_non_blocking(id)) {
-      close_keep_errno(id);
-      return -1;
-    }
 
     return id;
   }

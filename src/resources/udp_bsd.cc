@@ -49,6 +49,13 @@ static bool mark_non_blocking(int fd) {
   return fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1;
 }
 
+// Makes sure that subprocesses don't inherit the socket.
+static bool mark_close_on_exec(int fd) {
+  int flags = fcntl(fd, F_GETFD, 0);
+  if (flags == -1) return false;
+  return fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != -1;
+}
+
 static void close_keep_errno(int fd) {
   int err = errno;
   close(fd);
@@ -68,7 +75,7 @@ class UdpResourceGroup : public ResourceGroup {
     int id = socket(unix_domain, unix_type, IPPROTO_UDP);
     if (id == -1) return -1;
 
-    if (!mark_non_blocking(id)) {
+    if (!mark_non_blocking(id) || !mark_close_on_exec(id)) {
       close_keep_errno(id);
       return -1;
     }
