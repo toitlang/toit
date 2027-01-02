@@ -220,14 +220,14 @@ class Unit:
   The unit must not be closed.
   */
   value -> int:
-    if is-closed: throw "ALREADY_CLOSED"
+    if is-closed: throw "CLOSED"
     return pcnt-get-count_ unit-resource_
 
   /**
   Resets the counter to 0.
   */
   clear -> none:
-    if is-closed: throw "ALREADY_CLOSED"
+    if is-closed: throw "CLOSED"
     pcnt-clear_ unit-resource_
 
   /**
@@ -238,7 +238,7 @@ class Unit:
   The unit must not be closed.
   */
   start -> none:
-    if is-closed: throw "ALREADY_CLOSED"
+    if is-closed: throw "CLOSED"
     if is-started: return
     pcnt-start_ unit-resource_
     state_ = STATE_STARTED_
@@ -253,7 +253,7 @@ class Unit:
   The unit must not be closed.
   */
   stop -> none:
-    if is-closed: throw "ALREADY_CLOSED"
+    if is-closed: throw "CLOSED"
     if not is-started: return
     pcnt-stop_ unit-resource_
     state_ = STATE_STOPPED_
