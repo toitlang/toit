@@ -1,0 +1,3 @@
+OK
+[pkg, install]
+Warning: Removing stale lock '<[*WORKING-DIR*]>/.packages/.lock'.
