@@ -96,7 +96,9 @@ void KQueueEventSource::on_unregister_resource(Locker& locker, Resource* r) {
   struct kevent event;
   EV_SET(&event, id, EVFILT_READ, EV_DELETE, 0, 0, null);
   int ret = kevent(kqueue_fd_, &event, 1, null, 0, null);
-  if (ret != 0) FATAL("failed removing event/read: %d for id %d (errno %d)", ret, id, errno);
+  // The system removes the events itself if it revokes the file descriptor, for
+  // example when a terminal is closed.
+  if (ret != 0 && errno != ENOENT) FATAL("failed removing event/read: %d for id %d (errno %d)", ret, id, errno);
 
   if (is_writable_fd(id)) {
     EV_SET(&event, id, EVFILT_WRITE, EV_DELETE, 0, 0, null);
