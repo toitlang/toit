@@ -4,6 +4,7 @@
 
 import .lsp-client show LspClient run-client-test
 import .mock-compiler
+import encoding.json
 import expect show *
 import monitor
 
@@ -34,7 +35,7 @@ test client/LspClient mock-compiler/MockCompiler:
   // The compiler waits for us at the rendezvous, so the cancel is guaranteed
   // to arrive while the request is still running.
   mock-compiler.set-completion-result --sync
-      "\n0\n0\n0\n0\nfoo\n-1\nbar\n-1\n"
+      "\n0\n0\n0\n0\nfoo\n-1\n\n-1\n-1\nbar\n-1\n\n-1\n-1\n"
   client.wait-for-idle
 
   completions := client.send-completion-request --uri=uri 1 2 --id-callback=: | id |
@@ -50,7 +51,7 @@ test client/LspClient mock-compiler/MockCompiler:
 
   // Now try to cancel a request where we were too slow for the cancel.
   mock-compiler.set-completion-result
-    "\n0\n0\n0\n0\nfoo\n-1\nbar\n-1\n"
+    "\n0\n0\n0\n0\nfoo\n-1\n\n-1\n-1\nbar\n-1\n\n-1\n-1\n"
   id := null
   completions = client.send-completion-request --uri=uri 1 2 --id-callback=:
     id = it
@@ -60,5 +61,19 @@ test client/LspClient mock-compiler/MockCompiler:
   client.wait-for-idle
 
   // The server must still work afterwards.
+  // The second completion refers to a declaration. The output is cut in the
+  // middle of the third one, which is then dropped.
+  mock-compiler.set-completion-result
+    "\n0\n0\n0\n0\nfoo\n-1\n\n-1\n-1\nbar\n3\n/non-existing/declaration.toit\n10\n20\nbaz\n3\n\n-1\n-"
   completions = client.send-completion-request --uri=uri 1 2
   expect-equals 2 completions.size
+  expect-equals "foo" completions[0]["label"]
+  expect-not (completions[0].contains "data")
+  expect-equals "bar" completions[1]["label"]
+  data := completions[1]["data"]
+  expect-equals 4 data.size
+  expect-equals [0, 10, 20] data[1..]
+
+  // The declaration doesn't exist. The item is returned unchanged.
+  resolved := client.send-completion-resolve-request completions[1]
+  expect-equals (json.stringify completions[1]) (json.stringify resolved)
