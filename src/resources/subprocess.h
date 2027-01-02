@@ -46,8 +46,12 @@ class SubprocessResource : public WindowsResource {
 
   void set_killed() { killed_ = true; }
   bool killed() const { return killed_; }
+  // The handle is null when the process has ended.
   HANDLE handle() const { return handle_; }
   bool is_event_enabled(HANDLE event) override { return stopped_state_ == 0; }
+  // The process has ended, so its handle isn't needed anymore. The resource
+  // itself stays alive until the Toit process ends.
+  void on_event_removed(HANDLE event) override { do_close(); }
 
  private:
   HANDLE handle_;
