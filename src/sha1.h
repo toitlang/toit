@@ -51,7 +51,7 @@ class Sha1 : public SimpleResource {
   uint8 data_[BLOCK_SIZE];
   uint32_t h_[5];
   uint32_t block_posn_;
-  intptr_t length_;
+  int64 length_;
 };
 
 }
