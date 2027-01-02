@@ -88,6 +88,9 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
     ssid/string? := effective.get wifi.CONFIG-SSID
     if not ssid or ssid.is-empty: throw "wifi ssid not provided"
     password/string := effective.get wifi.CONFIG-PASSWORD --if-absent=: ""
+    check-ssid_ ssid
+    // A password with 64 characters is the key itself, in hexadecimal.
+    if password.size > 64: throw "wifi password must be at most 64 characters"
 
     module ::= (state_.up: WifiModule.sta this ssid password) as WifiModule
     try:
@@ -116,6 +119,8 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
     password/string := config.get wifi.CONFIG-PASSWORD --if-absent=: ""
     if password.size != 0 and password.size < 8:
       throw "wifi password must be at least 8 characters"
+    if password.size > 63: throw "wifi password must be at most 63 characters"
+    check-ssid_ ssid
     channel/int := config.get wifi.CONFIG-CHANNEL --if-absent=: 1
     // The safe world mode only allows channels 1-11.
     // Most of the world uses channels 1-13.
@@ -146,6 +151,9 @@ class WifiServiceProvider extends NetworkServiceProviderBase implements udp.Inte
       // must take care to decrement the usage count correctly.
       if is-exception:
         critical-do: state_.down
+
+  static check-ssid_ ssid/string -> none:
+    if ssid.size > 32: throw "wifi ssid must be at most 32 bytes"
 
   address resource/NetworkResource -> ByteArray:
     return (state_.module as WifiModule).address.to-byte-array
@@ -329,7 +337,13 @@ class WifiModule implements NetworkModule:
       logger_.info "dns server address not supplied by network; using fallback dns servers"
 
   ap-info -> List:
-    return wifi-get-ap-info_ resource-group_
+    info := wifi-get-ap-info_ resource-group_
+    info[wifi.WIFI-SCAN-SSID_] = ssid-to-string_ info[wifi.WIFI-SCAN-SSID_]
+    return info
+
+  /** Replaces the bytes of an SSID that aren't valid UTF-8. */
+  static ssid-to-string_ ssid/any -> string:
+    return ssid is ByteArray ? (ssid as ByteArray).to-string-non-throwing : ssid
 
   scan channels/ByteArray passive/bool period/int --close/bool=false -> List:
     if ap or not resource-group_:
@@ -345,6 +359,10 @@ class WifiModule implements NetworkModule:
         if (state & WIFI-SCAN-DONE) == 0: throw "WIFI_SCAN_ERROR"
         scan-events.clear-state WIFI-SCAN-DONE
         array := wifi-read-scan_ resource-group_
+        // The access points come one after the other in a flat list.
+        for i := 0; i < array.size; i += wifi.WIFI-SCAN-ELEMENT-COUNT_:
+          index := i + wifi.WIFI-SCAN-SSID_
+          array[index] = ssid-to-string_ array[index]
         result.add-all array
       return result
     finally:
