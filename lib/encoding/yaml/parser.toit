@@ -67,11 +67,6 @@ flatten-list_ list/List -> List:
 
 EMPTY-NODE_ ::= ValueNode_ null
 
-one-element-queue_ elm -> Deque:
-  q := Deque
-  q.add elm
-  return q
-
 keys-as-set_ map/Map -> Set:
    set := Set
    map.do --keys: set.add it
@@ -221,7 +216,9 @@ abstract class PegParserBase_:
     null and false are considered false values, everything else is true.
   */
   lookahead [block] -> bool:
-    result := try-parse block
+    rollback-mark := mark
+    result := block.call
+    rollback rollback-mark
     return not (not result) // Boolify the result.
 
   /**
@@ -819,7 +816,7 @@ class Parser_ extends PegParserBase_:
         optional: s-separate n c
         res := in-flow n c
         if match-char C-SEQUENCE-END_:
-          return ValueNode_ ( res ? List.from res : [] )
+          return ValueNode_ (res or [])
     return null
 
   c-flow-mapping n/int c/int -> ValueNode_?:
@@ -828,44 +825,48 @@ class Parser_ extends PegParserBase_:
         optional: s-separate n c
         map-entries := in-flow-map n c // See https://github.com/yaml/yaml-spec/issues/299.
         if match-char C-MAPPING-END_:
-          return ValueNode_.map-from-collection (flatten-list_ (List.from (map-entries or [])))
+          return ValueNode_.map-from-collection (flatten-list_ (map-entries or []))
     return null
 
-  in-flow n/int c/int -> Deque?:
+  in-flow n/int c/int -> List?:
     if c == FLOW-OUT_ or c == FLOW-IN_: return ns-s-flow-seq-entries n FLOW-IN_
     return ns-s-flow-seq-entries n FLOW-KEY_
 
-  in-flow-map n/int c/int -> Deque?:
+  in-flow-map n/int c/int -> List?:
     if c == FLOW-OUT_ or c == FLOW-IN_: return ns-s-flow-map-entries n FLOW-IN_
     return ns-s-flow-map-entries n FLOW-KEY_
 
-  flow-entries n/int c/int [--head] [--tail] -> Deque?:
-    try-parse:
-      if head-entry := head.call:
-        s-separate n c
-        try-parse:
-          if match-char C-COLLECT-ENTRY_:
-            s-separate n c
-            if tail-entries := tail.call:
-              tail-entries.add-first head-entry
-              return tail-entries
-            return one-element-queue_ head-entry
-        return one-element-queue_ head-entry
-    return null
+  flow-entries n/int c/int [block] -> List?:
+    entries := []
+    while entry := block.call:
+      entries.add entry
+      s-separate n c
+      if not match-char C-COLLECT-ENTRY_: break
+      s-separate n c
+    return entries.is-empty ? null : entries
 
+  ns-s-flow-seq-entries n/int c/int -> List?:
+    return flow-entries n c: ns-flow-seq-entry n c
 
-  ns-s-flow-seq-entries n/int c/int -> Deque?:
-    return flow-entries n c
-      --head=: ns-flow-seq-entry n c
-      --tail=: ns-s-flow-seq-entries n c
-
-  ns-s-flow-map-entries n/int c/int -> Deque?:
-    return flow-entries n c
-      --head=: ns-flow-map-entry n c
-      --tail=: ns-s-flow-map-entries n c
+  ns-s-flow-map-entries n/int c/int -> List?:
+    return flow-entries n c: ns-flow-map-entry n c
 
   ns-flow-seq-entry n/int c/int -> ValueNode_?:
+    if is-at-flow-collection n c:
+      // Collections can't be keys. Don't try to parse this one as the key of a
+      // pair first, as it would have to be parsed again when that fails. For
+      // nested collections the time would double with each level.
+      node := ns-flow-node n c
+      if node and (lookahead: s-separate-in-line; match-char C-MAPPING-VALUE_):
+        check-valid-key node
+      return node
     return ns-flow-pair n c or ns-flow-node n c
+
+  /** Whether the next node is a flow sequence or a flow mapping. */
+  is-at-flow-collection n/int c/int -> bool:
+    return lookahead:
+      optional --or-null: c-ns-properties n c and s-separate n c
+      match-char C-SEQUENCE-START_ or match-char C-MAPPING-START_
 
   ns-flow-map-entry n/int c/int -> List?:
     return try-parse:
@@ -1314,20 +1315,18 @@ class Parser_ extends PegParserBase_:
 
 
   s-single-next-line n/int -> List?:
-    try-parse:
-      if folded := s-flow-folded n:
-        try-parse:
-          start-mark := mark
-          if first := ns-single-char:
-            line := nb-ns-single-in-line
-            rest/any := s-single-next-line n
-            if not rest:
-              start-mark = mark
-              repeat: s-white
-              rest = string-since start-mark
-            return flatten-list_ [ folded, string.from-rune first, line, rest ]
-        return [folded]
-    return null
+    lines := []
+    while folded := s-flow-folded n:
+      lines.add folded
+      first := ns-single-char
+      if not first: return lines
+      lines.add (string.from-rune first)
+      lines.add nb-ns-single-in-line
+    if lines.is-empty: return null
+    mark := mark
+    repeat: s-white
+    lines.add (string-since mark)
+    return lines
 
   nb-ns-double-in-line -> string:
     runes/List := []
@@ -1341,20 +1340,18 @@ class Parser_ extends PegParserBase_:
     return string.from-runes runes
 
   s-double-next-line n/int -> List?:
-    try-parse:
-      if breaks := s-double-break n:
-        try-parse:
-          if first-rune := ns-double-char:
-            line := nb-ns-double-in-line
-            first := "$(string.from-runes (flatten-list_ [breaks, first-rune]))$line"
-            rest/any := s-double-next-line n
-            if not rest:
-              mark := mark
-              repeat: s-white
-              rest = string-since mark
-            return flatten-list_ [ first, rest ]
-        return [string.from-runes breaks]
-    return null
+    lines := []
+    while breaks := s-double-break n:
+      lines.add (string.from-runes breaks)
+      first := ns-double-char
+      if not first: return lines
+      lines.add (string.from-rune first)
+      lines.add nb-ns-double-in-line
+    if lines.is-empty: return null
+    mark := mark
+    repeat: s-white
+    lines.add (string-since mark)
+    return lines
 
   s-double-break n/int -> List?:
     if rune := s-double-escaped n: return rune
