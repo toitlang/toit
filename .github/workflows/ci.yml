@@ -107,9 +107,7 @@ env:
   TOIT_VERSION: ${{ github.event.inputs.do-release || github.event.release.tag_name || '' }}
   DO_RELEASE: ${{ github.event_name == 'release' || startsWith(github.event.inputs.do-release, 'v') }}
   DO_MORE_TESTS: ${{ github.event_name == 'schedule' || github.event.inputs.tests == 'more' }}
-  # The runner for the hardware tests is offline. Without it, the 'serial' job blocks the
-  # CI of the branch for 24 hours, so it only runs if it's requested explicitly.
-  DO_HW_TESTS: ${{ github.event.inputs.run-hw-tests == 'true' }}
+  DO_HW_TESTS: ${{ github.event_name == 'schedule' || github.event.inputs.tests == 'more' || github.event.inputs.run-hw-tests == 'true' }}
   DO_TESTS: ${{ github.event.inputs.tests != 'none' }}
   SIGN_MACOS: ${{ github.event.inputs.sign == 'macos' || github.event.inputs.sign == 'macos+windows' }}
   SIGN_WINDOWS: ${{ github.event.inputs.sign == 'windows' || github.event.inputs.sign == 'macos+windows' }}
@@ -447,7 +445,7 @@ jobs:
             build/partition-size-jaguar.snapshot
 
   # The raspbian executable is also built on the 'cross' job, but we want to
-  # run the serial test as fast as possible and don't want to wait for the
+  # start the hardware tests as fast as possible and don't want to wait for the
   # 'cross' job to finish.
   rpi:
     runs-on: ubuntu-latest
@@ -1162,80 +1160,28 @@ jobs:
           version: ${{ env.TOIT_VERSION }}
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
 
-  serial:
+  # Starts the hardware tests in their own workflow. They need a self-hosted
+  # runner, and a job that waits for a runner that is offline would keep this
+  # run alive for a day. All other runs of the branch would have to wait for it,
+  # because of the concurrency group.
+  start-hardware-tests:
     needs: [prereqs, rpi, esp32]
     if: needs.prereqs.outputs.DO_HW_TESTS == 'true'
 
-    runs-on: serial
+    runs-on: ubuntu-latest
+
+    permissions:
+      actions: write
 
     steps:
-      - name: Clean workspace
-        run: |
-          rm -rf ${{ github.workspace }}/*
-
-      - uses: actions/checkout@v7
-
-      # We need a more recent version of cmake than is installed globally.
-      - name: Add local bin to PATH
-        run: |
-          echo "$HOME/local/bin" >> $GITHUB_PATH
-
-      # Download the Pi artifact.
-      - name: Download the SDK
-        uses: actions/download-artifact@v8
-        with:
-          name: rpi-build
-
-      - name: Unpack the Toit SDK
-        run: |
-          mkdir -p rpi
-          tar x -zf rpi.tar.gz -C rpi
-
-      - name: Test Raspberry Pi
+      - name: Start the hardware tests
         env:
-          TOIT_EXE_HW: ${{ github.workspace }}/rpi/toit/bin/toit
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          source $HOME/pi-test.env
-          make test-hw-pi
-
-      - name: Download esptool
-        # The Toit SDK we got is not yet combined and thus missing the esptool.
-        run: |
-          export ESPTOOL_ARCH=linux-armv7
-          curl --fail --retry 3 -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH.tar.gz
-          tar x -zvf esptool-$ESPTOOL_ARCH.tar.gz
-          cp esptool-$ESPTOOL_ARCH/esptool$EXTENSION rpi/toit/lib/toit/bin/esptool$EXTENSION
-          chmod +x rpi/toit/lib/toit/bin/esptool$EXTENSION
-
-      - name: Download ESP32 envelopes
-        uses: actions/download-artifact@v8
-        with:
-          name: firmwares
-
-      - name: Unpack the ESP32 firmware
-        run: |
-          gunzip firmware-esp32.gz
-          gunzip firmware-esp32-ulp.gz
-          gunzip firmware-esp32s3.gz
-
-      - name: Test ESP32 rig
-        env:
-          TOIT_EXE_HW: ${{ github.workspace }}/rpi/toit/bin/toit
-          ESP32_ENVELOPE: ${{ github.workspace }}/firmware-esp32
-          ESP32S3_ENVELOPE: ${{ github.workspace }}/firmware-esp32s3
-        run: |
-          # Get the esp32 port and wifi configuration from the file in the runner's home.
-          source $HOME/esp32-test.env
-
-          make test-hw-esp32
-
-      # Uses the same boards, but flashes a firmware that supports the ULP.
-      - name: Test the ULP of the ESP32
-        if: ${{ !cancelled() }}
-        env:
-          TOIT_EXE_HW: ${{ github.workspace }}/rpi/toit/bin/toit
-          ESP32_ULP_ENVELOPE: ${{ github.workspace }}/firmware-esp32-ulp
-        run: |
-          source $HOME/esp32-test.env
-
-          make test-hw-esp32-ulp
+          gh workflow run hardware-tests.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$REF_NAME" \
+            -f run-id="$GITHUB_RUN_ID" \
+            -f sha="$GITHUB_SHA" \
+            -f esptool-version="$ESPTOOL_VERSION"

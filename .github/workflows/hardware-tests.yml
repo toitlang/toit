@@ -1,0 +1,126 @@
+# Zero-Clause BSD License
+
+# Copyright (C) 2025 Toit contributors.
+
+# Permission to use, copy, modify, and/or distribute this software for any
+# purpose with or without fee is hereby granted.
+
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+# REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+# FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+# INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+# LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+# OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+# PERFORMANCE OF THIS SOFTWARE.
+
+name: Hardware tests
+run-name: Hardware tests for CI run ${{ inputs.run-id }}
+
+# Tests the SDK and the firmware of a CI run on real hardware.
+#
+# Started by the job 'start-hardware-tests' of ci.yml. Can also be started by
+# hand for any CI run that has the artifacts 'rpi-build' and 'firmwares'.
+on:
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: "ID of the CI run that built the artifacts"
+        required: true
+        type: string
+      sha:
+        description: "Full hash of the commit that the CI run built"
+        required: true
+        type: string
+      esptool-version:
+        description: "Release of toitlang/esptool (URL-encoded)"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  ESPTOOL_VERSION: ${{ inputs.esptool-version }}
+
+jobs:
+  serial:
+    runs-on: serial
+
+    steps:
+      - name: Clean workspace
+        run: |
+          rm -rf ${{ github.workspace }}/*
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+
+      # We need a more recent version of cmake than is installed globally.
+      - name: Add local bin to PATH
+        run: |
+          echo "$HOME/local/bin" >> $GITHUB_PATH
+
+      # Download the Pi artifact.
+      - name: Download the SDK
+        uses: actions/download-artifact@v8
+        with:
+          name: rpi-build
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Unpack the Toit SDK
+        run: |
+          mkdir -p rpi
+          tar x -zf rpi.tar.gz -C rpi
+
+      - name: Test Raspberry Pi
+        env:
+          TOIT_EXE_HW: ${{ github.workspace }}/rpi/toit/bin/toit
+        run: |
+          source $HOME/pi-test.env
+          make test-hw-pi
+
+      - name: Download esptool
+        # The Toit SDK we got is not yet combined and thus missing the esptool.
+        run: |
+          export ESPTOOL_ARCH=linux-armv7
+          curl --fail --retry 3 -O -L https://github.com/toitlang/esptool/releases/download/$ESPTOOL_VERSION/esptool-$ESPTOOL_ARCH.tar.gz
+          tar x -zvf esptool-$ESPTOOL_ARCH.tar.gz
+          cp esptool-$ESPTOOL_ARCH/esptool$EXTENSION rpi/toit/lib/toit/bin/esptool$EXTENSION
+          chmod +x rpi/toit/lib/toit/bin/esptool$EXTENSION
+
+      - name: Download ESP32 envelopes
+        uses: actions/download-artifact@v8
+        with:
+          name: firmwares
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Unpack the ESP32 firmware
+        run: |
+          gunzip firmware-esp32.gz
+          gunzip firmware-esp32-ulp.gz
+          gunzip firmware-esp32s3.gz
+
+      - name: Test ESP32 rig
+        env:
+          TOIT_EXE_HW: ${{ github.workspace }}/rpi/toit/bin/toit
+          ESP32_ENVELOPE: ${{ github.workspace }}/firmware-esp32
+          ESP32S3_ENVELOPE: ${{ github.workspace }}/firmware-esp32s3
+        run: |
+          # Get the esp32 port and wifi configuration from the file in the runner's home.
+          source $HOME/esp32-test.env
+
+          make test-hw-esp32
+
+      # Uses the same boards, but flashes a firmware that supports the ULP.
+      - name: Test the ULP of the ESP32
+        if: ${{ !cancelled() }}
+        env:
+          TOIT_EXE_HW: ${{ github.workspace }}/rpi/toit/bin/toit
+          ESP32_ULP_ENVELOPE: ${{ github.workspace }}/firmware-esp32-ulp
+        run: |
+          source $HOME/esp32-test.env
+
+          make test-hw-esp32-ulp

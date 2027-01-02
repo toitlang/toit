@@ -2,14 +2,16 @@
 
 This directory contains tests that run on real hardware. This document
 describes how to run the ESP32 tests against attached boards, and how to
-reproduce failures from the daily `serial` CI job locally.
+reproduce failures from the daily `serial` job locally.
 
 ## Overview
 
 The "serial" tests cover Raspberry Pi peripherals and real ESP32 boards over USB.
-The CI workflow runs them on a self-hosted runner (label `serial`) once a day
-from `.github/workflows/ci.yml` (job `serial`). Locally you can reproduce them on
-any Linux machine with the boards plugged in.
+They run on a self-hosted runner (label `serial`) in their own workflow,
+`.github/workflows/hardware-tests.yml` (job `serial`). The daily run of
+`.github/workflows/ci.yml` builds the SDK and the firmware, and starts that
+workflow. Locally you can reproduce the tests on any Linux machine with the
+boards plugged in.
 
 The tests live in two trees:
 - [`pi/`](pi/) — Raspberry Pi tests. Skip locally unless you actually have a Pi.
@@ -143,8 +145,8 @@ replace it again. Use `-C esp32-ulp` to run a single test with `ctest`.
   `ctest` invocation) and `LastTestsFailed.log` (just failures).
 - CI logs: `gh run view --repo toitlang/toit --job <id> --log` for the
   `serial` job. Use
-  `gh run list --repo toitlang/toit --workflow CI --event schedule` to find
-  recent daily runs.
+  `gh run list --repo toitlang/toit --workflow hardware-tests.yml` to find
+  recent runs.
 
 ## CI quirks
 
