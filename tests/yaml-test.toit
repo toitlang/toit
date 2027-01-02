@@ -24,6 +24,8 @@ main:
   test-reserved
   test-indented-block
   test-implicit-key
+  test-round-trip-strings
+  test-round-trip-floats
 
 test-stringify:
   expect-equals "testing" (yaml.stringify "testing")
@@ -36,9 +38,9 @@ test-stringify:
 
   expect-equals "\"a: \"" (yaml.stringify "a: ")
   expect-equals "\": a\"" (yaml.stringify ": a")
-  expect-equals "a- " (yaml.stringify "a- ")
+  expect-equals "\"a- \"" (yaml.stringify "a- ")
   expect-equals "\"- a\"" (yaml.stringify "- a")
-  expect-equals "a& " (yaml.stringify "a& ")
+  expect-equals "\"a& \"" (yaml.stringify "a& ")
   expect-equals "\"& a\"" (yaml.stringify "& a")
   expect-equals "\"a: \"" (yaml.stringify "a: ")
   expect-equals "\" [a\"" (yaml.stringify " [a")
@@ -49,10 +51,10 @@ test-stringify:
   expect-equals "\"#\"" (yaml.stringify "#")
 
   expect-equals "5" (yaml.stringify 5)
-  expect-equals "5.00" (yaml.stringify 5.0)
+  expect-equals "5.0" (yaml.stringify 5.0)
   expect-equals "0" (yaml.stringify 0)
-  expect-equals "0.00" (yaml.stringify 0.0)
-  expect-equals "-0.00" (yaml.stringify -0.00001)
+  expect-equals "0.0" (yaml.stringify 0.0)
+  expect-equals "-0.00001" (yaml.stringify -0.00001)
 
   expect-equals "true" (yaml.stringify true)
   expect-equals "false" (yaml.stringify false)
@@ -649,3 +651,28 @@ test-implicit-key:
   expect-structural-equals {
     "foo/{bar}": "the '{' and '}' is valid in an implicit key."
   } result
+
+expect-round-trip obj:
+  expect-structural-equals obj (yaml.parse (yaml.stringify obj))
+
+test-round-trip-strings:
+  [
+    " a", "a ", "\ta", "a\t", " ", "a #b", "#a", "a: b", "a:", "- a", "? a",
+    "&a b", "!a b", "|", ">", "12", "true", "null", "~", "'a'", "", "---", "a b", "a:b",
+  ].do:
+    expect-round-trip it
+    expect-round-trip [it, it]
+    expect-round-trip { it: it }
+
+  // Only quote when necessary.
+  expect-equals "a b" (yaml.stringify "a b")
+  expect-equals "a#b" (yaml.stringify "a#b")
+
+test-round-trip-floats:
+  [1.0, -0.0, 0.001, 1.2345, 123456789.125, 1e100, 1e-10, 5e-324, float.INFINITY, -float.INFINITY].do:
+    result := yaml.parse (yaml.stringify it)
+    expect result is float
+    expect-equals it.bits result.bits
+  expect (yaml.parse (yaml.stringify float.NAN)).is-nan
+  expect-equals ".nan" (yaml.stringify float.NAN)
+  expect-equals "-.inf" (yaml.stringify -float.INFINITY)
