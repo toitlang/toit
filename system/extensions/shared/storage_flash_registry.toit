@@ -99,17 +99,14 @@ class FlashBucket:
     update_ --no-extend: it.remove key --if-absent=: return
 
   update_ --extend/bool [block] -> none:
-    entries := cache-entries_
-    if not entries:
-      if not extend: return
-      entries = {:}
-      cache-entries_ = entries
+    if not cache-entries_ and not extend: return
+    // Change a copy: if the new allocation can't be written, then the cache must
+    // still match the flash.
+    entries := cache-entries_ ? cache-entries_.copy : {:}
     block.call entries
     existing := cache-allocation_
-    if entries.is-empty:
-      cache-entries_ = null
-      cache-allocation_ = null
-    else:
+    allocation/FlashAllocation? := null
+    if not entries.is-empty:
       encoded := assets.encode entries
       size := FLASH-ALLOCATION-HEADER-SIZE + encoded.size
       reservation := registry.reserve size
@@ -120,11 +117,13 @@ class FlashBucket:
         flash-write-non-header-pages_ reservation.offset encoded[cutoff..]
       else:
         cutoff = encoded.size
-      cache-allocation_ = registry.allocate reservation
+      allocation = registry.allocate reservation
           --type=FLASH-ALLOCATION-TYPE-REGION
           --id=id
           --metadata=metadata
           --content=encoded[..cutoff]
+    cache-entries_ = entries.is-empty ? null : entries
+    cache-allocation_ = allocation
     if existing: registry.free existing
 
   static find-allocation_ --id/Uuid --registry/FlashRegistry -> FlashAllocation?:

@@ -117,7 +117,8 @@ Object** Interpreter::gc(
     snprintf(buffer, BUFFER_SIZE, "out of memory in %s %d:%d", reason, parameter1, parameter2);
     buffer[BUFFER_SIZE - 1] = '\0';
     OS::heap_summary_report(0, buffer, process_);
-    if (VM::current()->scheduler()->is_boot_process(process_)) {
+    if (VM::current()->scheduler()->is_boot_process(process_) &&
+        !process_->object_heap()->allocation_failure_recoverable()) {
       OS::out_of_memory("Out of memory in system process");
     }
     return sp;
