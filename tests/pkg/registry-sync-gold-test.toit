@@ -133,6 +133,21 @@ test tester/GoldTester:
     new-contents := file.read-contents registry-cache-path
     expect-not new-contents.is-empty
 
+  // A damaged cache is replaced automatically.
+  cache-path := tester.registry-cache-path "git-pkgs"
+  good-contents := file.read-contents cache-path
+  [0, 100, good-contents.size / 2, good-contents.size - 1].do: | size/int |
+    file.write-contents --path=cache-path good-contents[..size]
+    outputs := tester.run [["pkg", "list"]]
+    expect (outputs[0].contains "Invalid cache entry for registry git-pkgs")
+    expect (outputs[0].contains "pkg1 - 1.0.0")
+    expect-equals good-contents (file.read-contents cache-path)
+
+    file.write-contents --path=cache-path good-contents[..size]
+    outputs = tester.run [["pkg", "sync"]]
+    expect (outputs[0].starts-with "OK")
+    expect-equals good-contents (file.read-contents cache-path)
+
   tester.gold "99-registry-sync-bad" [
     ["pkg", "registry", "sync", "bad"],
   ]

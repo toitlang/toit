@@ -144,8 +144,9 @@ class GitRegistry extends Registry:
         current-hash = repository.head
       old-contents := file.read-contents old-path
       old-hash/string := ?
-      reader := ArReader (io.Reader old-contents)
-      hash-file := reader.find HASH-FILE_
+      hash-file/ArFile? := null
+      // Reading a damaged file throws.
+      catch: hash-file = (ArReader (io.Reader old-contents)).find HASH-FILE_
       if not hash-file:
         ui_.emit --warning "Invalid cache entry for registry $name at $old-path (missing $HASH-FILE_)"
       else:
@@ -181,6 +182,14 @@ class GitRegistry extends Registry:
       ar-contents = cache.get key: | store/FileStore |
         update-cache_ --clear-cache=clear-cache --sync=sync null store
 
+    // The file might be damaged. For example, because the computer crashed.
+    // If it was just downloaded, then loading it again wouldn't help.
+    exception := catch --unwind=clear-cache:
+      return load-from-ar_ ar-contents --key=key
+    ui_.emit --warning "Invalid cache entry for registry $name at $key ($exception)"
+    return load_ --clear-cache
+
+  load-from-ar_ ar-contents/ByteArray --key/string -> FileSystemView:
     ar-reader := ArReader (io.Reader ar-contents)
     has-checked-version := false
 

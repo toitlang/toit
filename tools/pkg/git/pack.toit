@@ -145,9 +145,12 @@ class Pack:
       written := 0
 
       while true:
-        written += decoder.out.try-write input[written..]
-        buffer.write (decoder.in.read --no-wait)
+        accepted := decoder.out.try-write input[written..]
+        written += accepted
+        chunk := decoder.in.read --no-wait
+        buffer.write chunk
         if buffer.size >= uncompressed-size: break
+        if accepted == 0 and chunk.is-empty: throw "Premature end of pack file"
 
       if buffer.size != uncompressed-size:
         throw "Invalid entry, expected $uncompressed-size bytes, but got $buffer.size"
