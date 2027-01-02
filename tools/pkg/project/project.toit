@@ -134,7 +134,7 @@ class Project:
 
   save -> none:
     specification.save
-    lock-file.save
+    if lock-file: lock-file.save
 
   same-major-version_ version/SemanticVersion -> SemanticVersion:
     // A pre-release is lower than its version. That is, '^2.0.0' doesn't accept '2.0.0-alpha'.
@@ -212,7 +212,7 @@ class Project:
 
   uninstall prefix/string -> none:
     specification.remove-dependency prefix
-    lock-file.update --remove-prefix=prefix
+    if lock-file: lock-file.update --remove-prefix=prefix
     save
 
   update prefixes/List --major/bool=false --registries/Registries -> none:
@@ -321,6 +321,8 @@ class Project:
       stream.close
 
   clean -> none:
+    if not lock-file:
+      ui_.abort "Project has no package.lock file. Run 'toit pkg install' first."
     with-package-cache-lock_: | fs-lock-token |
       clean_ --fs-lock-token=fs-lock-token
 
