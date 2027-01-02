@@ -77,6 +77,10 @@ A touch pad can be used to wake the device from deep sleep. See the 'esp32' libr
 
 RAW-RISES-ON-TOUCH_/bool ::= (system.architecture == system.ARCHITECTURE-ESP32S2) or (system.architecture == system.ARCHITECTURE-ESP32S3)
 
+// A scan takes a few milliseconds. It doesn't finish if a pad is connected to a
+//   voltage or to ground.
+READ-ATTEMPTS_ ::= 200
+
 /**
 Touch sensor.
 */
@@ -112,8 +116,13 @@ class Touch:
   */
   read --raw/bool -> int:
     if not raw: throw "INVALID_ARGUMENT"
-    if is-closed: throw "CLOSED"
-    return touch-read_ resource_
+    READ-ATTEMPTS_.repeat:
+      if is-closed: throw "CLOSED"
+      value := touch-read_ resource_
+      if value: return value
+      // The first scan isn't finished yet.
+      sleep --ms=1
+    throw "DEADLINE_EXCEEDED"
 
   /**
   Calibrates the touch pad.
@@ -217,6 +226,7 @@ touch-use_ group pin-num threshold:
 touch-unuse_ group resource:
   #primitive.touch.unuse
 
+// Returns null if there isn't any value yet.
 touch-read_ resource:
   #primitive.touch.read
 

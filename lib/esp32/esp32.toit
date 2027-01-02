@@ -192,8 +192,15 @@ ext1-wakeup-status pin-mask/int -> int:
 
 /**
 Enables waking up from touchpad triggers.
-The ESP32 wakes up if any configured pin has its value drop below their threshold.
+The ESP32 wakes up if any configured touch pad with a threshold other than 0 is
+  touched. See the `gpio.touch` library for the meaning of the threshold.
 Use $touchpad-wakeup-status to find which pin has triggered the wakeup.
+
+# ESP32-S2 and ESP32-S3
+Use only one touch pad with a threshold when going into deep sleep. These chips
+  have a single touch channel that is meant for deep sleep. If there are more
+  touch pads with a threshold, then the chip might not wake up, and
+  $touchpad-wakeup-status can't tell which pad was touched.
 
 If the ESP32 wakes up due to the touchpad, then $reset-reason is set to
   $RESET-DEEPSLEEP and $wakeup-cause is set to $WAKEUP-TOUCHPAD.
@@ -204,7 +211,9 @@ enable-touchpad-wakeup -> none:
 /**
 Returns the pin number that triggered the wakeup.
 
-Returns -1 if the wakeup wasn't caused by a touchpad.
+Returns -1 if the wakeup wasn't caused by a touchpad, or if the pin isn't known.
+
+Must be called before a touch pad is opened, as that resets the status.
 */
 touchpad-wakeup-status -> int:
   #primitive.esp32.touchpad-wakeup-status

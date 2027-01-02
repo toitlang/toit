@@ -46,6 +46,7 @@
 #include "flash_registry.h"
 #include "scheduler.h"
 #include "rtc_memory_esp32.h"
+#include "resources/touch_esp32.h"
 #include "ulp_esp32.h"
 #include "vm.h"
 #include "objects_inline.h"
@@ -187,12 +188,20 @@ static void start() {
   for (int i = 0; i < SOC_GPIO_PIN_COUNT; i++) {
     gpio_num_t pin = static_cast<gpio_num_t>(i);
     // Pins that are used by the ULP must keep their configuration.
-    if (rtc_gpio_is_valid_gpio(pin) && !Ulp::owns_pin(i)) {
+    if (Ulp::owns_pin(i)) continue;
+#ifdef TOIT_TOUCH_WAKEUP
+    // So must the touch pads that wake up the chip.
+    if (is_touch_wakeup_pin(i)) continue;
+#endif
+    if (rtc_gpio_is_valid_gpio(pin)) {
       rtc_gpio_deinit(pin);
       rtc_gpio_pullup_dis(pin);
       rtc_gpio_pulldown_dis(pin);
     }
   }
+#endif
+#ifdef TOIT_TOUCH_WAKEUP
+  touch_on_deep_sleep_start();
 #endif
   Ulp::on_deep_sleep_start();
   RtcMemory::on_deep_sleep_start();

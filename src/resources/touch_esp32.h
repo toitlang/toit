@@ -26,6 +26,8 @@
 #include <driver/touch_sensor.h>
 #pragma GCC diagnostic pop
 
+#define TOIT_TOUCH_WAKEUP 1
+
 namespace toit {
 
 int touch_pad_to_pin_num(touch_pad_t pad);
@@ -33,6 +35,12 @@ int touch_pad_to_pin_num(touch_pad_t pad);
 // Signals the touch-pad peripheral that it should not deinit when not used anymore.
 // This is primarily used to allow wakeup from deep-sleep.
 void keep_touch_active();
+
+// Whether the pin is a touch pad that can wake up the chip from deep sleep.
+bool is_touch_wakeup_pin(int num);
+
+// Must be called before going into deep sleep, when no program is running anymore.
+void touch_on_deep_sleep_start();
 
 } // namespace toit
 
