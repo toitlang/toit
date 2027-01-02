@@ -21,6 +21,9 @@ import esp32
 import ..shared.firmware show EmbeddedFirmwareServiceProviderBase
 
 class FirmwareServiceProvider extends EmbeddedFirmwareServiceProviderBase:
+  // There is only one OTA process. It belongs to the writer that was opened last.
+  current-writer_/FirmwareWriter_? := null
+
   constructor:
     super "system/firmware/esp32"
 
@@ -49,7 +52,9 @@ class FirmwareServiceProvider extends EmbeddedFirmwareServiceProviderBase:
     // While the validation is pending, the other partition holds the last good
     // firmware. If we overwrite it, then the device can't go back to it anymore.
     if is-validation-pending: throw "FIRMWARE_NOT_VALIDATED"
-    return FirmwareWriter_ this client from to
+    writer := FirmwareWriter_ this client from to
+    current-writer_ = writer
+    return writer
 
 /**
 The $FirmwareWriter_ uses the OTA support of the ESP32 to let you
@@ -63,8 +68,10 @@ class FirmwareWriter_ extends ServiceResource implements FirmwareWriter:
   buffer_/ByteArray? := ByteArray PAGE-SIZE
   fullness_/int := 0
   written_/int := ?
+  provider_/FirmwareServiceProvider
 
-  constructor provider/ServiceProvider client/int from/int to/int:
+  constructor provider/FirmwareServiceProvider client/int from/int to/int:
+    provider_ = provider
     ota-begin_ from to
     written_ = from
     super provider client
@@ -77,7 +84,15 @@ class FirmwareWriter_ extends ServiceResource implements FirmwareWriter:
     return write_ size: | index from to |
       buffer_.fill --from=index --to=(index + to - from) value
 
+  is-current_ -> bool:
+    return identical this provider_.current-writer_
+
+  check-current_ -> none:
+    // A newer writer has started over.
+    if not is-current_: throw "ALREADY_CLOSED"
+
   write_ size [block] -> int:
+    check-current_
     // We try to write just enough to get back to writing full pages
     // after an early flush. We do this by computing the fullness level
     // at which we want to flush. If we're already page aligned, we will
@@ -92,6 +107,7 @@ class FirmwareWriter_ extends ServiceResource implements FirmwareWriter:
         fullness-flush = PAGE-SIZE
 
   flush -> int:
+    check-current_
     flushable := round-down fullness_ REQUIRED-WRITE-ALIGNMENT
     if flushable == 0: return 0
     written_ = ota-write_ buffer_[..flushable]
@@ -104,11 +120,16 @@ class FirmwareWriter_ extends ServiceResource implements FirmwareWriter:
     flush
     ota-end_ written_ checksum
     buffer_ = null
+    provider_.current-writer_ = null
 
   on-closed -> none:
     if not buffer_: return
-    ota-end_ 0 null  // Ensure that the OTA process is cleared so a new one can start.
     buffer_ = null
+    // The writer can be closed long after its last use, for example by a
+    // finalizer. Don't stop the OTA process of a newer writer.
+    if not is-current_: return
+    provider_.current-writer_ = null
+    ota-end_ 0 null  // Ensure that the OTA process is cleared so a new one can start.
 
 // ----------------------------------------------------------------------------
 
