@@ -815,7 +815,13 @@ abstract class string implements Comparable io.Data:
     if not 0 <= from <= to <= size: throw "BAD ARGUMENTS"
     limit := to - needle.size
     if not last:
+      if needle.size == 0: return from <= limit ? from : if-absent.call this
+      // Use the primitive to find candidates. This is a lot faster than
+      // looking at each position.
+      first-byte := needle.at --raw 0
       for i := from; i <= limit; i++:
+        i = blob-index-of_ this first-byte i (limit + 1)
+        if i < 0: break
         if matches needle --at=i: return i
     else:
       for i := limit; i >= from; i--:
@@ -1443,3 +1449,6 @@ printf-style-int-stringify_ value/int base/int -> string:
 
 string-from-utf-16_ byte-array/ByteArray -> string:
   #primitive.core.utf-16-to-string
+
+blob-index-of_ data/string byte/int from/int to/int -> int:
+  #primitive.core.blob-index-of
