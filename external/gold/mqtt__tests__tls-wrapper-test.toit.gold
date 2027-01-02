@@ -1,0 +1,12 @@
+mqtt/tests/tls-wrapper-test.toit:65:8: warning: Condition always evaluates to true
+    if socket:
+       ^~~~~~
+mqtt/tests/tls-wrapper-test.toit:88:8: warning: Condition always evaluates to true
+    if socket: socket.close
+       ^~~~~~
+mqtt/tests/tls-wrapper-test.toit:103:8: warning: Condition always evaluates to true
+    if socket: return socket
+       ^~~~~~
+mqtt/tests/tls-wrapper-test.toit:145:8: warning: Condition always evaluates to true
+    if socket:
+       ^~~~~~

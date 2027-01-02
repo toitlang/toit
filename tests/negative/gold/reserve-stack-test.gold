@@ -1,0 +1,16 @@
+tests/negative/reserve-stack-test.toit:8:3: error: The number of stack slots must be an integer literal between 0 and 252
+  __reserve-stack__ count
+  ^~~~~~~~~~~~~~~~~
+tests/negative/reserve-stack-test.toit:9:3: error: The number of stack slots must be an integer literal between 0 and 252
+  __reserve-stack__ -1
+  ^~~~~~~~~~~~~~~~~
+tests/negative/reserve-stack-test.toit:10:3: error: The number of stack slots must be an integer literal between 0 and 252
+  __reserve-stack__ 100_000
+  ^~~~~~~~~~~~~~~~~
+tests/negative/reserve-stack-test.toit:11:3: error: The number of stack slots must be an integer literal between 0 and 252
+  __reserve-stack__ "5"
+  ^~~~~~~~~~~~~~~~~
+tests/negative/reserve-stack-test.toit:12:3: error: Builtin call argument mismatch
+  __reserve-stack__
+  ^~~~~~~~~~~~~~~~~
+Compilation failed

@@ -143,6 +143,7 @@ class Adc:
     return result
 
   get-locked_ samples/int -> float:
+    if not resource_: throw "CLOSED"
     if samples < 1: throw "OUT_OF_BOUNDS"
     if samples <= MAX-SAMPLES-PER-CALL_: return get-chunk_ samples
     // Keep each native request bounded. An asynchronous platform may return
@@ -203,6 +204,7 @@ class Adc:
 
   get-raw-locked_ raw/bool -> int:
     if not raw: throw "INVALID_ARGUMENT"
+    if not resource_: throw "CLOSED"
     completed := false
     try:
       while true:
@@ -219,13 +221,16 @@ class Adc:
   Closes the ADC unit and releases the associated resources.
   */
   close:
-    mutex_.do:
-      if resource_:
-        if events_:
-          events_.dispose
-          events_ = null
-        adc-close_ resource_
-        resource_ = null
+    // Taking the mutex would throw in a canceled task, or when another task uses the
+    // peripheral and the deadline has expired. Nobody would close it then.
+    critical-close-do_:
+      mutex_.do:
+        if resource_:
+          if events_:
+            events_.dispose
+            events_ = null
+          adc-close_ resource_
+          resource_ = null
 
 adc-init_ group num allow-restricted max:
   #primitive.adc.init

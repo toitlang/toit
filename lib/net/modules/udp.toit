@@ -275,7 +275,8 @@ class Socket implements udp.Socket udp.MulticastSocket:
         // The cached state bits are sticky. Clear NEEDS_GC so we don't loop
         // on it; the VM reports it again if another GC is needed.
         state.clear-state TOIT-UDP-NEEDS-GC_
-        udp-gc_ state.group
+        // The socket might have been closed in the meantime, so don't use its state.
+        udp-gc_ udp-resource-group_
     if not state_: return null  // Closed from a different task.
     assert: state-bits != 0
     if (state-bits & TOIT-UDP-ERROR_) == 0:

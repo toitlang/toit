@@ -19,15 +19,37 @@ import system.base.network show NetworkResourceProxy
 
 export IpAddress SocketAddress
 
-service_/NetworkServiceClient? ::= (NetworkServiceClient).open
-    --if-absent=: null
+service-cache_/NetworkServiceClient? := null
 
-/// Gets the default network interface.
+service_ -> NetworkServiceClient?:
+  if not service-cache_:
+    service-cache_ = (NetworkServiceClient).open --if-absent=: null
+  return service-cache_
+
+/**
+Gets the default network interface.
+
+Uses the installed network service with the highest priority. Network providers
+  installed by a separate container (such as Ethernet or cellular) may not be
+  available immediately after boot; if a program specifically requires one, use
+  its dedicated open function (such as `ethernet.open` from `net.ethernet`),
+  which waits for the provider.
+
+The service is remembered for later calls. If no connection can be
+  established, then the next call looks for the best service again.
+*/
 open -> Client
     --name/string?=null
     --service/NetworkServiceClientBase?=service_:
   if not service: throw "Network unavailable"
-  return Client service --name=name service.connect
+  connection/List? := null
+  try:
+    connection = service.connect
+  finally: | is-exception _ |
+    // A better service might be available when the caller tries again. Networks
+    // that already use the service keep it alive.
+    if is-exception and identical service service-cache_: service-cache_ = null
+  return Client service --name=name connection
 
 interface Interface implements udp.Interface tcp.Interface:
   name -> string
@@ -43,6 +65,16 @@ interface Interface implements udp.Interface tcp.Interface:
   tcp-connect address/SocketAddress -> tcp.Socket
   tcp-listen port/int -> tcp.ServerSocket
 
+  /**
+  Calls the $lambda when this network is closed.
+
+  The network can be closed by this program (see $close), or because the network
+    itself is gone. For example, because the connection to the access point is lost, or
+    because the process that provides the network has stopped.
+
+  If this network is already closed, calls the $lambda immediately. There can be only
+    one $lambda. If it is null, removes the current one.
+  */
   on-closed lambda/Lambda? -> none
 
   close -> none
@@ -146,7 +178,12 @@ class Client extends NetworkResourceProxy implements Interface udp.MulticastInte
         --reuse-port=reuse-port
         --loopback=loopback
         --ttl=ttl
-    socket.multicast-add-membership address
+    is-member := false
+    try:
+      socket.multicast-add-membership address
+      is-member = true
+    finally:
+      if not is-member: socket.close
     return socket
 
   tcp-connect host/string port/int -> tcp.Socket:

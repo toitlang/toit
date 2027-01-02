@@ -1,0 +1,74 @@
+main tests/type_propagation/nullable-field-test.toit
+  0[042] - allocate instance Holder
+  2[042] - allocate instance A
+  4[026] - load smi 42
+  6[053] - invoke static A tests/type_propagation/nullable-field-test.toit // [{A}, {SmallInteger_}] -> {A}
+  9[042] - allocate instance B
+ 11[020] - load literal str
+ 13[053] - invoke static B tests/type_propagation/nullable-field-test.toit // [{B}, {String_}] -> {B}
+ 16[053] - invoke static Holder tests/type_propagation/nullable-field-test.toit // [{Holder}, {A}, {B}] -> {Holder}
+ 19[014] - load local 0
+ 20[053] - invoke static test-a tests/type_propagation/nullable-field-test.toit // [{Holder}] -> {Null_}
+ 23[002] - pop, load local S0
+ 25[053] - invoke static test-b tests/type_propagation/nullable-field-test.toit // [{Holder}] -> {Null_}
+ 28[092] - return null S2 0
+
+test-a tests/type_propagation/nullable-field-test.toit
+ - argument 0: {Holder}
+  0[052] - load local, as class, pop 2 - Holder(50 - 51) // {True}
+  2[009] - load field local 2 // [{Holder}] -> {Null_|A}
+  4[026] - load smi 43
+  6[013] - store field, pop 0
+  8[009] - load field local 2 // [{Holder}] -> {Null_|A}
+ 10[007] - load field 0 // [{Null_|A}] -> {Null_|SmallInteger_}
+ 12[053] - invoke static id tests/type_propagation/nullable-field-test.toit // [{Null_|SmallInteger_}] -> {Null_|SmallInteger_}
+ 15[092] - return null S1 1
+
+test-b tests/type_propagation/nullable-field-test.toit
+ - argument 0: {Holder}
+  0[052] - load local, as class, pop 2 - Holder(50 - 51) // {True}
+  2[009] - load field local 18 // [{Holder}] -> {Null_|B}
+  4[020] - load literal other
+  6[013] - store field, pop 0
+  8[009] - load field local 18 // [{Holder}] -> {Null_|B}
+ 10[007] - load field 0 // [{Null_|B}] -> {String_|Null_}
+ 12[053] - invoke static id tests/type_propagation/nullable-field-test.toit // [{String_|Null_}] -> {String_|Null_}
+ 15[092] - return null S1 1
+
+id tests/type_propagation/nullable-field-test.toit
+ - argument 0: {String_|Null_|SmallInteger_}
+  0[016] - load local 2
+  1[091] - return S1 1
+
+Holder tests/type_propagation/nullable-field-test.toit
+ - argument 0: {Holder}
+ - argument 1: {A}
+ - argument 2: {B}
+  0[018] - load local 4
+  1[018] - load local 4
+  2[048] - as class A(49 - 50) // {True}
+  4[013] - store field, pop 0
+  6[018] - load local 4
+  7[017] - load local 3
+  8[048] - as class B(48 - 49) // {True}
+ 10[013] - store field, pop 1
+ 12[018] - load local 4
+ 13[091] - return S1 3
+
+A tests/type_propagation/nullable-field-test.toit
+ - argument 0: {A}
+ - argument 1: {SmallInteger_}
+  0[017] - load local 3
+  1[017] - load local 3
+  2[013] - store field, pop 0
+  4[017] - load local 3
+  5[091] - return S1 2
+
+B tests/type_propagation/nullable-field-test.toit
+ - argument 0: {B}
+ - argument 1: {String_}
+  0[017] - load local 3
+  1[017] - load local 3
+  2[013] - store field, pop 0
+  4[017] - load local 3
+  5[091] - return S1 2
