@@ -1607,6 +1607,24 @@ class float extends num:
     #primitive.core.float-mod:
       return other.mod-from-float_ this
 
+  /**
+  The hash code of this number.
+
+  A float that is equal to an integer has the same hash code as the integer.
+  */
+  hash-code -> int:
+    integer := to-int-or-null_
+    if integer == this: return integer
+    // Short fractions only differ in the top bits, but maps use the lowest ones. The
+    // divisor is a prime that isn't close to a power of two, so all bits matter. The
+    // result fits in a small integer on all platforms.
+    return bits % 1_000_000_007
+
+  /** Variant of $to-int that returns null for numbers that aren't in the range of integers. */
+  to-int-or-null_ -> int?:
+    #primitive.core.number-to-integer:
+      return null
+
   /** See $super. */
   operator == other -> bool:
     #primitive.core.float-equals:
