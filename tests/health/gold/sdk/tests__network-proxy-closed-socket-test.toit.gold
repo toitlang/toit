@@ -1,0 +1,9 @@
+tests/network-proxy-closed-socket-test.toit:40:34: warning: Deprecated 'Socket.read'. Use 'in'.read instead
+    expect-not-connected: socket.read
+                                 ^~~~
+tests/network-proxy-closed-socket-test.toit:42:34: warning: Deprecated 'Socket.write'. Use 'out'.write or 'out'.try-write instead
+    expect-not-connected: socket.write "x"
+                                 ^~~~~
+tests/network-proxy-closed-socket-test.toit:75:43: warning: Deprecated 'Socket.read'. Use 'in'.read instead
+        result-when-closed socket: socket.read
+                                          ^~~~
