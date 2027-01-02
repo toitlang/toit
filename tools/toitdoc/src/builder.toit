@@ -506,7 +506,9 @@ class DocsBuilder implements lsp.ToitdocVisitor:
   module-path-segments uri/string? --trim-extension/bool=false -> List?:
     if not uri: return null
     path := lsp.to-path uri
-    inside-root-path := path.starts-with root-path
+    // Don't treat '/dir/foo-utils' as if it was inside of '/dir/foo'.
+    root-prefix := root-path.ends-with fs.SEPARATOR ? root-path : "$root-path$fs.SEPARATOR"
+    inside-root-path := path == root-path or path.starts-with root-prefix
     if inside-root-path:
       path = path.trim --left root-path
     path = path.trim --left fs.SEPARATOR
