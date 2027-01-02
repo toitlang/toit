@@ -134,6 +134,18 @@ menu "Toit"
             processing, but requires more flash, RAM, and CPU on targets
             without a floating-point unit.
 
+    config TOIT_TENSOR
+        bool "Include quantized tensor primitives"
+        default "n"
+        help
+            If selected, embedded platforms include a compact native primitive
+            for quantized (8-bit) 2D convolutions. Together with Toit code
+            that is enough to run small neural networks, for example to
+            detect something in a camera picture.
+
+            Disable this option when the firmware doesn't run neural networks
+            to save flash space.
+
     config TOIT_REPORT_UART_DATA_LOSS
         bool "Report when UART data is lost"
         default "y"
