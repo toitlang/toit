@@ -137,7 +137,15 @@ class Duration implements Comparable:
             current-unit != NANOSECONDS-PER-MILLISECOND and
             current-unit != NANOSECONDS-PER-MICROSECOND:
           return if-error.call "INVALID_FRACTION"
-        ns += current-number * current-unit / current-power
+        // Add up the digits from the left. Digits that are too small for a
+        // nanosecond don't contribute, and can't overflow the number.
+        digit-value := current-unit
+        for j := i + 1; digit-value > 1; j++:
+          digit := str.at --raw j
+          if digit == ' ': continue
+          if not '0' <= digit <= '9': break
+          digit-value /= 10
+          ns += (digit - '0') * digit-value
         current-number = 0
         current-power = 1
         continue
@@ -856,7 +864,7 @@ class Time implements Comparable:
     return parse str
 
   /** Deprecated. Use $(parse str [--if-error]) instead. */
-  static parse str/string [--on-error] -> Time:
+  static parse str/string [--on-error] -> Time?:
     return parse str --if-error=on-error
 
   /**
@@ -872,11 +880,13 @@ class Time implements Comparable:
   Calls $if-error if there is an error parsing the string. Then returns the
     result of $if-error.
   */
-  static parse str/string [--if-error] -> Time:
+  static parse str/string [--if-error] -> Time?:
     zone-is-adjusted := str.ends-with "Z"
     str = str.trim --right "Z"
     str-to-int ::= : | s/string |
-      if s[0] == '-': return if-error.call
+      if s == "": return if-error.call
+      // Don't accept signs, underscores or prefixes like "0x".
+      s.do --runes: if not '0' <= it <= '9': return if-error.call
       int.parse s --if-error=: return if-error.call
     zone-minutes := 0
     if not zone-is-adjusted:
@@ -916,10 +926,23 @@ class Time implements Comparable:
     else:
       time-string-parts.add "0"
     time-parts := time-string-parts.map str-to-int
+    year/int := date-parts[0]
+    month/int := date-parts[1]
+    day/int := date-parts[2]
+    if not 1 <= month <= 12: return if-error.call
+    days-in-month := DAYS-BEFORE[month] - DAYS-BEFORE[month - 1]
+    if month == 2 and is-leap year: days-in-month++
+    if not 1 <= day <= days-in-month: return if-error.call
+    // ISO 8601 allows "24:00:00" for the end of the day, and 60 for leap seconds.
+    // Both are carried over.
+    is-end-of-day := time-parts[0] == 24 and time-parts[1] == 0 and time-parts[2] == 0
+    if not (time-parts[0] <= 23 or is-end-of-day): return if-error.call
+    if not time-parts[1] <= 59: return if-error.call
+    if not time-parts[2] <= 60: return if-error.call
     return Time.local-or-utc_
-      date-parts[0]
-      date-parts[1]
-      date-parts[2]
+      year
+      month
+      day
       time-parts[0]
       time-parts[1] + zone-minutes
       time-parts[2]
