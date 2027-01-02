@@ -94,8 +94,11 @@ class SystemServiceManager extends ServiceProvider
 
     // If anyone is waiting for this service, signal them.
     waiting_.get uuid --if-present=: | resources/List |
-      resources.do: | resource/DiscoveryResource |
-        resource.notify_ (array-of-services_ [service])
+      // The notifications must not yield. Clients close their resources as soon as they
+      // learn about the service, and that changes the list.
+      critical-do:
+        resources.do: | resource/DiscoveryResource |
+          resource.notify_ (array-of-services_ [service])
 
     // Register the process as a service manager and signal
     // anyone waiting for services to appear.
