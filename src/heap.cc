@@ -397,7 +397,7 @@ bool ObjectHeap::add_vm_finalizer(HeapObject* key) {
 }
 
 Object* ObjectHeap::next_finalizer_to_run() {
-  ToitFinalizerNode* node = static_cast<ToitFinalizerNode*>(runnable_finalizers_.remove_first());
+  CallableFinalizerNode* node = static_cast<CallableFinalizerNode*>(runnable_finalizers_.remove_first());
   if (node == null) {
     return program()->null_object();
   }
