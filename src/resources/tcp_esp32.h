@@ -97,6 +97,16 @@ class LwipSocket : public Resource, public BacklogSocketList::Element {
     *offset_return = read_offset_;
     return read_buffer_;
   }
+  // Closes the write side, after all data was sent.
+  err_t shutdown_write();
+
+  // The addresses of a connection. They stay available when the tpcb is gone.
+  void remember_addresses();
+  uint32 local_ip() const { return local_ip_; }
+  uint32 peer_ip() const { return peer_ip_; }
+  uint16 local_port() const { return local_port_; }
+  uint16 peer_port() const { return peer_port_; }
+
   bool read_closed() { return read_closed_; }
   void mark_read_closed() { read_closed_ = true; }
 
@@ -104,12 +114,21 @@ class LwipSocket : public Resource, public BacklogSocketList::Element {
   LwipSocket* accept();
 
  private:
+  void release_closed_tpcb();
+
   Kind kind_;
+  // Null if the connection is gone, or if it is closed in both directions.
   tcp_pcb* tpcb_ = null;
   err_t error_ = ERR_OK;
 
   int send_pending_ = 0;
   bool send_closed_ = false;
+  bool is_write_shut_down_ = false;
+
+  uint32 local_ip_ = 0;
+  uint32 peer_ip_ = 0;
+  uint16 local_port_ = 0;
+  uint16 peer_port_ = 0;
 
   pbuf* read_buffer_ = null;
   int read_offset_ = 0;
