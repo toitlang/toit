@@ -525,7 +525,7 @@ class Channel:
     output) is enabled. When set to 1 transmits on low output level, and when equal to 0
     transmits on high output level.
 
-  The $idle-level is the level that the channel is set to when it is idle.
+  The $idle-level is the level that the channel is set to when it is idle. If null, uses 0.
   */
   configure --output/bool
       --clk-div /int = DEFAULT-OUT-CLK-DIV
@@ -549,7 +549,7 @@ class Channel:
     carrier-frequency-hz_ = carrier-frequency-hz
     carrier-level_ = carrier-level
     carrier-duty-percent_ = carrier-duty-percent
-    idle-level_ = idle-level
+    idle-level_ = idle-level or 0
     open-drain_ = false
 
     create-new-channel_
