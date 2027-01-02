@@ -300,13 +300,21 @@ class LspClient:
     }
     if always-wait-for-idle: wait-for-idle
 
-  send-did-save --path -> none:
+  /**
+  Notifies the server that the document at $path was saved.
+
+  The $text is the saved content. Editors include it, if the server asks
+    for it.
+  */
+  send-did-save --path --text/string?=null -> none:
     uri := to-uri path
-    connection_.send "textDocument/didSave" {
+    params := {
       "textDocument": {
         "uri": uri,
       }
     }
+    if text: params["text"] = text
+    connection_.send "textDocument/didSave" params
     if always-wait-for-idle: wait-for-idle
 
   send-did-change --path/string content -> none:
@@ -322,6 +330,41 @@ class LspClient:
       "contentChanges": [
         { "text": content },
       ]
+    }
+    if always-wait-for-idle: wait-for-idle
+
+  /**
+  Sends incremental changes for the document at the given $path.
+
+  Each entry of $changes is a list with 5 entries: the start line, start
+    character, end line, end character, and the new text for that range.
+  */
+  send-did-change-incremental --path/string changes/List -> none:
+    send-did-change-raw --path=path
+        changes.map: | change/List |
+          {
+            "range": {
+              "start": { "line": change[0], "character": change[1] },
+              "end": { "line": change[2], "character": change[3] },
+            },
+            "text": change[4],
+          }
+
+  /**
+  Sends the given $content-changes for the document at the given $path.
+
+  The $content-changes are sent as is. This makes it possible to mix full
+    and ranged changes, and to send malformed changes.
+  */
+  send-did-change-raw --path/string content-changes/List -> none:
+    uri := to-uri path
+    version := version-map_.update uri --if-absent=(: 0): it + 1
+    connection_.send "textDocument/didChange" {
+      "textDocument": {
+        "uri": uri,
+        "version": version,
+      },
+      "contentChanges": content-changes,
     }
     if always-wait-for-idle: wait-for-idle
 
@@ -367,6 +410,49 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  /**
+  Requests the code actions for the given $diagnostics (as received from
+    the server) of the document at the given $path.
+
+  If $only is given, it is the list of action kinds the client is
+    interested in.
+  */
+  send-code-action-request --path/string diagnostics/List --only/List?=null -> any:
+    range := diagnostics.is-empty
+        ? { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }
+        : diagnostics.first["range"]
+    context := { "diagnostics": diagnostics }
+    // An empty list is sent as such.
+    if only != null: context["only"] = only
+    result := connection_.request "textDocument/codeAction" {
+      "textDocument": {
+        "uri": to-uri path
+      },
+      "range": range,
+      "context": context,
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
+  send-type-definition-request --path/string line column -> any:
+    return send-position-request_ "textDocument/typeDefinition" --uri=(to-uri path) line column
+
+  send-implementation-request --path/string line column -> any:
+    return send-position-request_ "textDocument/implementation" --uri=(to-uri path) line column
+
+  send-position-request_ method/string --uri/string line column -> any:
+    result := connection_.request method {
+      "textDocument": {
+        "uri": uri
+      },
+      "position": {
+        "line": line,
+        "character": column,
+      }
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-rename-request --path/string line column new-name/string -> any:
     return send-rename-request --uri=(to-uri path) line column new-name
 
@@ -384,11 +470,68 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  send-references-request --path/string line column --include-declaration/bool -> any:
+    return send-references-request --uri=(to-uri path) line column --include-declaration=include-declaration
+
+  send-references-request --uri/string line column --include-declaration/bool -> any:
+    result := connection_.request "textDocument/references" {
+      "textDocument": {
+        "uri": uri,
+      },
+      "position": {
+        "line": line,
+        "character": column,
+      },
+      "context": {
+        "includeDeclaration": include-declaration,
+      },
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
+  send-document-highlight-request --path/string line column -> any:
+    return send-document-highlight-request --uri=(to-uri path) line column
+
+  send-document-highlight-request --uri/string line column -> any:
+    result := connection_.request "textDocument/documentHighlight" {
+      "textDocument": {
+        "uri": uri,
+      },
+      "position": {
+        "line": line,
+        "character": column,
+      },
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-prepare-rename-request --path/string line column -> any:
     return send-prepare-rename-request --uri=(to-uri path) line column
 
   send-prepare-rename-request --uri/string line column -> any:
     result := connection_.request "textDocument/prepareRename" {
+      "textDocument": {
+        "uri": uri,
+      },
+      "position": {
+        "line": line,
+        "character": column,
+      },
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
+  /** Resolves the given completion $item, as returned by a completion request. */
+  send-completion-resolve-request item/Map -> any:
+    result := connection_.request "completionItem/resolve" item
+    if always-wait-for-idle: wait-for-idle
+    return result
+
+  send-signature-help-request --path/string line column -> any:
+    return send-signature-help-request --uri=(to-uri path) line column
+
+  send-signature-help-request --uri/string line column -> any:
+    result := connection_.request "textDocument/signatureHelp" {
       "textDocument": {
         "uri": uri,
       },
@@ -427,6 +570,25 @@ class LspClient:
     if always-wait-for-idle: wait-for-idle
     return result
 
+  /**
+  Notifies the server that the configuration changed.
+
+  The $settings are sent with the notification. Servers that fetch their
+    configuration with a 'workspace/configuration' request ignore them.
+  */
+  send-did-change-configuration settings/Map? -> none:
+    connection_.send "workspace/didChangeConfiguration" {
+      "settings": settings,
+    }
+    if always-wait-for-idle: wait-for-idle
+
+  send-workspace-symbol-request query/string -> any:
+    result := connection_.request "workspace/symbol" {
+      "query": query,
+    }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
   send-semantic-tokens-request --path/string -> any:
     return send-semantic-tokens-request --uri=(to-uri path)
 
@@ -436,6 +598,20 @@ class LspClient:
         "uri": uri
       }
     }
+    if always-wait-for-idle: wait-for-idle
+    return result
+
+  send-inlay-hint-request --path/string --range/Map?=null -> any:
+    return send-inlay-hint-request --uri=(to-uri path) --range=range
+
+  send-inlay-hint-request --uri/string --range/Map?=null -> any:
+    params := {
+      "textDocument": {
+        "uri": uri
+      },
+    }
+    if range: params["range"] = range
+    result := connection_.request "textDocument/inlayHint" params
     if always-wait-for-idle: wait-for-idle
     return result
 

@@ -88,6 +88,7 @@ class MockCompiler:
   static PORT-ENVIRONMENT-VARIABLE ::= "TOIT_MOCK_COMPILER_PORT"
   static ANALYZE ::= "ANALYZE"
   static COMPLETE ::= "COMPLETE"
+  static REFERENCES ::= "REFERENCES"
   /// How long $wait-for-waiting waits before giving up.
   static WAIT-TIMEOUT-MS ::= 10_000
 
@@ -134,6 +135,10 @@ class MockCompiler:
   /// Variant of $set-analysis-result for completion requests.
   set-completion-result answer/string="" --sync/bool=false --crash/bool=false --timeout/bool=false -> none:
     set-answer_ COMPLETE answer --sync=sync --crash=crash --timeout=timeout
+
+  /// Variant of $set-analysis-result for the searches that are done for renames.
+  set-references-result answer/string="" --sync/bool=false --crash/bool=false --timeout/bool=false -> none:
+    set-answer_ REFERENCES answer --sync=sync --crash=crash --timeout=timeout
 
   set-answer_ command/string answer/string --sync/bool --crash/bool --timeout/bool -> none:
     // The directives are understood by mock_compiler.cc.
