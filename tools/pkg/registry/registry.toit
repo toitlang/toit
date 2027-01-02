@@ -244,14 +244,14 @@ class Registries:
       { "registry" : registry, "descriptions": registry.list-all-descriptions }
 
   sync --clear-cache/bool:
+    // Don't save the registries. Syncing doesn't change them, and saving could
+    // undo the changes of another process.
     registries.do --values: | registry/Registry | registry.sync --clear-cache=clear-cache
-    save_
     should-sync_ = false
 
   sync --name/string --clear-cache/bool:
     registry/Registry := registries.get name --if-absent=: ui_.abort "Registry $name does not exist"
     registry.sync --clear-cache=clear-cache
-    save_
 
   save_:
     registries-map := {:}
