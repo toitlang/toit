@@ -47,5 +47,9 @@ send-trace-message message/ByteArray -> none:
     // We check for messages here in case there is no system process. This allows
     // the traces to be discovered in the message queue and handled right here.
     process-messages_
+    // The process might end now. The trace of the system process is in its own queue,
+    // possibly behind other messages.
+    if Process.current.id == SYSTEM-PROCESS-ID_ and not is-processing-messages_:
+      while task-has-messages_: process-messages_
     // Stop any unwinding by returning.
     return
