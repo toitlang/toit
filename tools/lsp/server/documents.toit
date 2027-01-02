@@ -89,7 +89,7 @@ class Documents:
   If the object doesn't exist yet, it is created.
   */
   analyzed-documents-for --project-uri/string -> AnalyzedDocuments:
-    return analyzed-documents_.get project-uri --init=: (AnalyzedDocuments --error-reporter=error-reporter_)
+    return analyzed-documents_.get project-uri --init=: (AnalyzedDocuments --project-uri=project-uri --error-reporter=error-reporter_)
 
   all-project-uris -> List:
     return analyzed-documents_.keys
@@ -108,8 +108,35 @@ class Documents:
     document.content = new-content
     document.revision = revision
 
-  did-save --uri/string -> none:
-    opened-documents_.remove uri
+  /**
+  Handles the save of the document with the given $uri.
+
+  The document stays open: the editor still owns it until it is closed, and
+    later changes are relative to its content.
+
+  The $saved-content is the content that was written to disk, or null if
+    it isn't known. It replaces the content of the document, which makes sure
+    that the document can't get out of sync with the editor for long.
+
+  The $revision is the revision of the first analysis that sees the
+    $saved-content.
+  */
+  did-save --uri/string --saved-content/string? revision/int -> none:
+    if not saved-content: return
+    document/OpenedDocument? := opened-documents_.get uri
+    if not document: return
+    document.content = saved-content
+    // Without a new revision, an analysis that started before the save would
+    // be taken as up to date for the saved content.
+    document.revision = revision
+
+  /**
+  Reports the given $message to the error reporter.
+
+  Used for notifications that can't be applied to the documents.
+  */
+  report-error message/string -> none:
+    error-reporter_.call message
 
   did-close --uri/string -> none:
     opened-documents_.remove uri
@@ -154,9 +181,12 @@ class AnalyzedDocuments:
   // Note that URIs might be in more than one project and thus $AnalyzedDocuments object.
   documents_ /Map/*<Map<string, AnalyzedDocument>>*/ ::= {:}
 
+  /** The project these documents were analyzed in. */
+  project-uri / string
+
   error-reporter_ / Lambda ::= ?
 
-  constructor --error-reporter/Lambda:
+  constructor --.project-uri --error-reporter/Lambda:
     error-reporter_ = error-reporter
 
   /**
@@ -243,6 +273,10 @@ class AnalyzedDocuments:
 
   get --uri/string -> AnalyzedDocument?: return documents_.get uri
   get --path/string -> AnalyzedDocument?: return get --uri=(translator.to-uri path)
+
+  /** Calls the given $block with the URI and the $AnalyzedDocument of each document. */
+  do [block] -> none:
+    documents_.do block
 
   /**
   Extracts the summaries of the documents.
