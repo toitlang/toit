@@ -568,7 +568,8 @@ Interpreter::Result Interpreter::run() {
     }
     PUSH(result);
     if (Flags::gc_a_lot) {
-      sp = gc(sp, false, 1, false, "'gc a lot'");
+      int attempts = 1;
+      sp = gc(sp, false, attempts, false, "'gc a lot'");
       process_->object_heap()->leave_primitive();
     }
   OPCODE_END();

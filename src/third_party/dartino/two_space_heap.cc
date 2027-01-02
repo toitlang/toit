@@ -31,6 +31,10 @@ word TwoSpaceHeap::max_external_allocation() {
   return process_heap_->max_external_allocation();
 }
 
+bool TwoSpaceHeap::may_use_native_reserve() {
+  return process_heap_->may_use_native_reserve();
+}
+
 Process* TwoSpaceHeap::process() {
   return process_heap_->owner();
 }

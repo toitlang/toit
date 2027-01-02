@@ -102,6 +102,15 @@ class ObjectHeap {
         two_space_heap_.cross_process_gc_needed();
   }
 
+  // Whether the last allocation failed because of the limit for this heap
+  // ('set_max_heap_size'), and not because the system had no memory. If
+  // 'malloc_failed' is true, then native code reported the failure.
+  bool failed_because_of_max_heap_size(bool malloc_failed) const {
+    if (!has_max_heap_size()) return false;
+    if (last_allocation_result_ == ALLOCATION_HIT_LIMIT) return true;
+    return !malloc_failed && !system_refused_memory();
+  }
+
   enum AllocationResult {
     ALLOCATION_SUCCESS,
     ALLOCATION_HIT_LIMIT,     // The process hit its self-imposed limit, we should run GC.
@@ -169,8 +178,14 @@ class ObjectHeap {
 
   bool retrying_primitive() const { return retrying_primitive_; }
 
+  // Lets the heap take pages that are otherwise reserved for native code.
+  // Reset when the current allocation or primitive ends.
+  void use_native_reserve() { may_use_native_reserve_ = true; }
+  bool may_use_native_reserve() const { return may_use_native_reserve_; }
+
   void leave_primitive() {
     retrying_primitive_ = false;
+    may_use_native_reserve_ = false;
     if (limit_ != pending_limit_) install_heap_limit();
   }
 
@@ -194,6 +209,7 @@ class ObjectHeap {
   void install_heap_limit();
 
   bool retrying_primitive_ = false;
+  bool may_use_native_reserve_ = false;
   AllocationResult last_allocation_result_ = ALLOCATION_SUCCESS;
 
   void process_registered_finalizers_helper(FinalizerNodeFifo* list, RootCallback* cb, LivenessOracle* oracle, bool in_closure_queue);

@@ -116,14 +116,16 @@ class Interpreter {
   void deactivate();
 
   // Garbage collection support.
+  // May decrease the number of attempts, if the caller should try more often.
   Object** gc(
       Object** sp,
       bool malloc_failed,
-      int attempts,
+      int& attempts,
       bool force_cross_process,
       const char* reason,
       int parameter1 = 0,
-      int parameter2 = 0);
+      int parameter2 = 0,
+      bool has_fallback = false);  // Whether the caller can continue without the memory.
 
   // Boot the interpreter on the current process.
   void prepare_process();
@@ -154,6 +156,10 @@ class Interpreter {
 
  private:
   Object** const PREEMPTION_MARKER = reinterpret_cast<Object**>(UINTPTR_MAX);
+  // The number of additional attempts for the current allocation.
+  int allocation_retries_ = 0;
+  int64 allocation_retry_start_us_ = 0;
+
   Process* process_;
 
   // Cached pointers into the stack object.
