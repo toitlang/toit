@@ -18,6 +18,7 @@
 #if defined(TOIT_LINUX) || defined(TOIT_DARWIN)
 
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -36,7 +37,8 @@ SubprocessEventSource::SubprocessEventSource()
       , Thread("ProcessWait")
       , subprocess_waits_changed_(OS::allocate_condition_variable(mutex()))
       , running_(false)
-      , stop_(false) {
+      , stop_(false)
+      , stopped_(false) {
   ASSERT(instance_ == null);
   instance_ = this;
 
@@ -49,31 +51,41 @@ SubprocessEventSource::SubprocessEventSource()
   }
 }
 
+// Does nothing, but interrupts the system call of the thread that gets the signal.
+static void interrupt_handler(int signal) {}
+
 SubprocessEventSource::~SubprocessEventSource() {
+  // The thread may be blocked in waitpid until a subprocess ends, which could
+  // take forever. A signal with a handler makes waitpid return. SIGURG is
+  // ignored by default, so nothing goes wrong if it's delivered late.
+  struct sigaction act{};
   struct sigaction previous_action;
+  sigemptyset(&act.sa_mask);
+  act.sa_handler = interrupt_handler;
+  act.sa_flags = 0;  // No SA_RESTART.
+  if (sigaction(SIGURG, &act, &previous_action) != 0) {
+    FATAL("unable to install signal handler during shutdown");
+  }
+
   { Locker locker(mutex());
     stop_ = true;
 
-    // Make waitpid exit by starting to ignore child signals.
-    struct sigaction act;
-    sigemptyset(&act.sa_mask);
-    act.sa_handler = SIG_IGN;
-    act.sa_flags = SA_NOCLDSTOP;
-    if (sigaction(SIGCHLD, &act, &previous_action) != 0) {
-      FATAL("unable to ignore child signals during shutdown");
-    }
-
     // In case it is waiting for work in the condition variable.
     OS::signal(subprocess_waits_changed_);
+
+    // The signal is lost if the thread is just about to call waitpid, so repeat
+    // it until the thread has noticed.
+    while (!stopped_) {
+      pthread_kill(thread_, SIGURG);
+      OS::wait_us(subprocess_waits_changed_, 5000);
+    }
   }
 
   // Wait for SubprocessEventSource thread to exit.
   join();
 
-  // Ignoring SIGCHLD also discards child exit statuses. Restore the caller's
-  // disposition before another VM or an exit-time tool starts children.
-  if (sigaction(SIGCHLD, &previous_action, null) != 0) {
-    FATAL("unable to restore child signals after shutdown");
+  if (sigaction(SIGURG, &previous_action, null) != 0) {
+    FATAL("unable to restore signal handler after shutdown");
   }
 
   while (ProcessWaitResult* r = ignores_.remove_first()) {
@@ -165,7 +177,14 @@ void SubprocessEventSource::on_unregister_resource(Locker& locker, Resource* r) 
 
 // The loop running on the dedicated thread.
 void SubprocessEventSource::entry() {
+  // The destructor uses SIGURG to interrupt this thread.
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGURG);
+  pthread_sigmask(SIG_UNBLOCK, &signals, null);
+
   Locker locker(mutex());
+  thread_ = pthread_self();
   // If we issue a signal before this lock is taken, we can lose a signal
   // and be stuck in OS::wait.
   running_ = true;
@@ -177,7 +196,7 @@ void SubprocessEventSource::entry() {
 
     // Loop over waitpid until waitpid returns -1, indicating no more
     // child processes are running.
-    while (true) {
+    while (!stop_) {
       int wstatus;
       pid_t pid;
       int waitpid_errno;
@@ -187,6 +206,7 @@ void SubprocessEventSource::entry() {
         waitpid_errno = errno;  // Save it while we do other syscalls.
       }
       if (pid == -1) {
+        if (waitpid_errno == EINTR) continue;
         if (waitpid_errno == ECHILD) {
           // There was no subprocess to wait for, but perhaps a subprocess terminated
           // after the waitpid, but before we grabbed the lock.  Do a non-blocking
@@ -223,6 +243,9 @@ void SubprocessEventSource::entry() {
       }
     }
   }
+
+  stopped_ = true;
+  OS::signal(subprocess_waits_changed_);
 }
 
 
