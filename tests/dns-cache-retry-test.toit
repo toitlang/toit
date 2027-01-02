@@ -23,7 +23,7 @@ test-mdns-mixed-caching:
       --port=port
   dns.default-mdns-client = client
 
-  // We want to test that if we ask for A and TXT, and get a single unsolicited packet
+  // We want to test that if we ask for A and AAAA, and get a single unsolicited packet
   // with BOTH, both are cached.
   //
   // Strategy:
@@ -34,22 +34,10 @@ test-mdns-mixed-caching:
   // 5. Verify caching by verifying looking up one type doesn't trigger a network request
   //    (we stop the server to prove this).
 
-  task::
-    msg := server.receive
-    // Respond with ID 0 (Unsolicited).
-    questions := []
-    answers := [
-      dns.AResource "mixed.local" 120 (net.IpAddress.parse "1.2.3.4"),
-      dns.StringResource "mixed.local" dns.RECORD-TXT 120 false "foo=bar"
-    ]
-    response := dns.create-dns-packet questions answers --id=0 --is-response --is-authoritative
-    server.send (udp.Datagram response msg.address)
-
   print "  Step 1: Querying for A and AAAA (IPv6)"
   // dns.dns-lookup-multi calls client.get_ with {A, AAAA} if configured.
 
   task::
-    // Server logic again for the A/AAAA test.
     msg := server.receive
     // ID 0.
     questions := []
@@ -118,24 +106,24 @@ test-standard-dns-retry:
   // Silent server logic.
   task::
     e := catch:
+      // Do nothing, let client timeout. Returns null if the socket is closed.
       while true:
-        msg := s1.receive
-        // Do nothing, let client timeout.
-    expect-not-null e
-    expect (e == "CLOSED" or e == "NOT_CONNECTED")
+        msg/udp.Datagram? := s1.receive
+        if not msg: break
+    expect (e == null or e == "CLOSED" or e == "NOT_CONNECTED")
 
   // Responsive server logic.
   task::
     e := catch:
       while true:
-        msg := s2.receive
+        msg/udp.Datagram? := s2.receive
+        if not msg: break  // The socket is closed.
         id := msg.data[0] << 8 | msg.data[1]
         questions := [dns.Question "retry.local" dns.RECORD-A]
         answers := [dns.AResource "retry.local" 120 (net.IpAddress.parse "5.6.7.8")]
         response := dns.create-dns-packet questions answers --id=id --is-response --is-authoritative
         s2.send (udp.Datagram response msg.address)
-    expect-not-null e
-    expect (e == "CLOSED" or e == "NOT_CONNECTED")
+    expect (e == null or e == "CLOSED" or e == "NOT_CONNECTED")
 
   // Configure Client with [Silent, Responsive].
   // Uses new SocketAddress support from our refactor.
