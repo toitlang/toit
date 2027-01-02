@@ -288,7 +288,7 @@ PRIMITIVE(init_nand_flash) {
       .queue_size = 1
   };
   spi_device_handle_t nand_spi_device;
-  esp_err_t ret = spi_bus_add_device(SPI3_HOST, &dev_cfg, &nand_spi_device);
+  esp_err_t ret = spi_bus_add_device(spi_bus->host_device(), &dev_cfg, &nand_spi_device);
   if (ret != ESP_OK) {
     group->tear_down();
     return Primitive::os_error(ret, process);
