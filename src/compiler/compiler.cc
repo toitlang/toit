@@ -476,9 +476,7 @@ class FindReferencesPipeline : public LocationLanguageServerPipeline {
   bool is_lsp_selection_identifier() override { return false; }
 
  private:
-  // State saved during post_resolve for deferred use in post_type_check.
-  // When the cursor is on a virtual call site, the target is not available
-  // until after type checking (when the call_virtual callback fires).
+  // State saved during post_resolve for use in post_type_check.
   ir::Program* program_ = null;
   UnorderedMap<ir::Node*, ast::Node*> ir_to_ast_map_;
 
@@ -1370,25 +1368,14 @@ void FindReferencesPipeline::setup_lsp_selection_handler() {
 
 void FindReferencesPipeline::post_resolve(Resolver* resolver, ir::Program* program) {
   if (lsp() == null || !lsp()->has_selection_handler()) return;
-  auto* handler = static_cast<FindReferencesHandler*>(lsp()->selection_handler());
-  auto* target = handler->target();
 
   // Capture resolver data before it goes out of scope.
+  // The references are only computed after type checking: the target of a
+  // virtual call isn't known earlier, and the types of the receivers are
+  // needed to find the calls of a method.
   show_export_references_ = resolver->show_export_references();
   class_hierarchy_references_ = resolver->class_hierarchy_references();
 
-  if (target != null) {
-    auto& ir_to_ast = resolver->ir_to_ast_map();
-    find_and_emit_all_references(target, program, source_manager(), ir_to_ast,
-                                 lsp()->protocol(), toitdocs(),
-                                 show_export_references_,
-                                 class_hierarchy_references_);
-    // Not reached — find_and_emit_all_references calls exit(0).
-  }
-
-  // Target not found during resolution. The cursor may be on a virtual call
-  // site whose target is only resolved during type checking (call_virtual
-  // callback). Save state and return to let type checking proceed.
   program_ = program;
   ir_to_ast_map_ = std::move(resolver->ir_to_ast_map());
 }
@@ -1400,7 +1387,8 @@ void FindReferencesPipeline::post_type_check() {
 
   if (target != null && program_ != null) {
     find_and_emit_all_references(target, program_, source_manager(),
-                                 ir_to_ast_map_, lsp()->protocol(),
+                                 ir_to_ast_map_, handler->receiver_classes(),
+                                 lsp()->protocol(),
                                  toitdocs(), show_export_references_,
                                  class_hierarchy_references_);
     // Not reached.
@@ -1458,6 +1446,8 @@ void PrepareRenamePipeline::emit_prepare_rename(ir::Node* target,
 
   // Operators cannot be meaningfully renamed.
   if (target->is_Method() && is_operator_name(target->as_Method()->name())) exit(0);
+  // Unnamed constructors only have the keyword.
+  if (target->is_Method() && is_unnamed_constructor_or_factory(target->as_Method())) exit(0);
 
   auto from = source_manager()->compute_location(range.from());
   auto to = source_manager()->compute_location(range.to());

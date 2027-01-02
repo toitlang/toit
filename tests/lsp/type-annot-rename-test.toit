@@ -9,13 +9,24 @@ class Foo:
 /*
       @ def
       ^
-  [def, param-type, return-type, instantiation]
+  [def, param-type, return-type, block-param-type, lambda-param-type, instantiation]
 */
 
 compute param/Foo -> Foo:
 /*            @ param-type */
 /*                   @ return-type */
   return param
+
+run value [block]:
+  block.call value
+
+blocks:
+  run null: | param/Foo |
+/*                  @ block-param-type */
+    param
+  return :: | param/Foo? |
+/*                  @ lambda-param-type */
+    param
 
 main:
   compute Foo

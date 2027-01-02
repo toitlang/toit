@@ -5,8 +5,9 @@
 // Test: when a method name+shape is unique across the program (no other
 // unrelated class defines it), all virtual call sites are included
 // unconditionally. When the name IS ambiguous (multiple unrelated hierarchies
-// define it), virtual calls are included only if they're in the same package
-// as the target method's holder class.
+// define it), virtual calls on typed receivers are included if the receiver is
+// in the hierarchy of the target. Calls on untyped receivers are included only
+// if they're in the same package as the target method's holder class.
 //
 // In this single-file test everything is in the same package, so ambiguous
 // calls from the same package are still included. Cross-package exclusion
