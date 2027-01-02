@@ -37,6 +37,11 @@ class Mount:
   Mounts an SD-card as a FAT file system under $mount-point on the $spi-bus and formats the SD-card
     with $max-files and $allocation-unit-size if it is not already formatted.
 
+  Cards of 64GB and more are usually sold with an exFAT file system, which isn't supported.
+    They are thus formatted when they are mounted for the first time. This can take more
+    than 10 seconds, during which no other task of this process runs. Other processes may
+    be blocked as well.
+
   The $cs is the chip select pin for the SD-card holder.
 
   Passing a $gpio.Pin as $cs is deprecated; provide the integer GPIO number
