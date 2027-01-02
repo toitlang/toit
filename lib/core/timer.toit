@@ -6,11 +6,28 @@ import monitor
 
 /** Makes the current task sleep for the $duration. */
 sleep duration/Duration:
-  sleeper_.sleep-until_ (Time.monotonic-us + duration.in-us)
+  sleeper_.sleep-until_ (monotonic-deadline_ --us=duration.in-us)
 
 /** Makes the current task sleep for the given $ms of milliseconds. */
 sleep --ms/int:
-  sleeper_.sleep-until_ (Time.monotonic-us + ms * 1000)
+  sleeper_.sleep-until_ (monotonic-deadline_ --ms=ms)
+
+/**
+Computes the time (as given by $Time.monotonic-us) that is $ms milliseconds from now.
+See $(monotonic-deadline_ --us).
+*/
+monotonic-deadline_ --ms/int -> int:
+  if ms > int.MAX / 1000: return int.MAX
+  // Any time in the past is as good as another.
+  return monotonic-deadline_ --us=(ms < 0 ? -1 : ms) * 1000
+
+/**
+Computes the time (as given by $Time.monotonic-us) that is $us microseconds from now.
+Durations that are too long give $int.MAX, which is never reached.
+*/
+monotonic-deadline_ --us/int -> int:
+  now := Time.monotonic-us
+  return us > int.MAX - now ? int.MAX : now + us
 
 /**
 Timer resource group.
