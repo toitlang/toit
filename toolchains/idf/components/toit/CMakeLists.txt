@@ -10,7 +10,7 @@ set(TOIT_COMPONENT_REQUIRES
         "esp_driver_i2s" "esp_driver_ledc" "esp_driver_pcnt" "esp_driver_rmt"
         "esp_driver_sdspi" "esp_driver_spi"
         "esp_driver_uart" "esp_driver_usb_serial_jtag" "esp_event"
-        "esp_hal_cam" "esp_hw_support" "esp_mm" "esp_partition" "esp_pm"
+        "esp_hal_cam" "esp_hw_support" "esp_mm" "esp_nn" "esp_partition" "esp_pm"
         "esp_psram" "esp_rom" "esp_timer" "fatfs" "mbedtls" "nvs_flash"
         "spi_flash" "ulp")
 
