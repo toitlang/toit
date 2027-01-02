@@ -7,5 +7,9 @@ import .imported show my-function
 main:
   my-function
   /* ^
+  ```toit
+  my-function -> none
+  ```
+
   Doc for my-function.
   */

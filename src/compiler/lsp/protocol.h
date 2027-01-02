@@ -154,12 +154,31 @@ class LspHoverProtocol : public LspProtocolBase {
   void emit_string(const char* content);
 };
 
+/// The references are followed by exactly one call to [emit_done] or
+/// [emit_refused]. Without it, the server knows that the compiler died, and
+/// that there might be more references.
 class LspFindReferencesProtocol : public LspProtocolBase {
  public:
   // Inherit constructor.
   using LspProtocolBase::LspProtocolBase;
 
-  void emit(const char* path, int start_line, int start_col, int end_line, int end_col);
+  /// Emits a reference.
+  ///
+  /// If [is_declaration] is true, the location is the name of a declaration
+  /// (the target itself, or one that overrides it), and not a use.
+  void emit(const char* path,
+            int start_line,
+            int start_col,
+            int end_line,
+            int end_col,
+            bool is_declaration);
+
+  /// Signals that all references have been emitted.
+  void emit_done();
+
+  /// Signals that the target can't be renamed. For example, because it has to
+  /// have the same name as a method of the SDK.
+  void emit_refused();
 };
 
 class LspPrepareRenameProtocol : public LspProtocolBase {
