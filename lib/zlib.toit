@@ -265,6 +265,9 @@ class RunLengthGzipEncoder extends Coder_:
 
 /**
 A compression/decompression implementation.
+
+If the data is damaged, then either the read or the write method detects it. From
+  then on both of them throw the error.
 */
 interface Backend_:
   /// Returns null on end of file.
@@ -277,6 +280,7 @@ interface Backend_:
 
 class ZlibBackend_ implements Backend_:
   zlib_ := ?  // When this is null, the native resource has been freed.
+  error_ := null  // Set when the native code rejected the written data.
 
   constructor .zlib_:
 
@@ -285,14 +289,27 @@ class ZlibBackend_ implements Backend_:
     result := zlib-read_ zlib_
     // The stream was closed, and everything has been read.
     if not result: uninit
+    else if result.is-empty and error_: throw error_
     return result
 
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
     if not zlib_: throw "ALREADY_CLOSED"
-    return zlib-write_ zlib_ (data.byte-slice from to)
+    if error_: throw error_
+    slice := data.byte-slice from to
+    catch --unwind=(: fail_ it; true):
+      return zlib-write_ zlib_ slice
+    unreachable
+
+  fail_ error -> none:
+    // If there wasn't enough memory for a copy of the data, then the native code hasn't
+    // seen it yet. The caller can write it again.
+    if identical error "OUT_OF_MEMORY" or identical error "ALLOCATION_FAILED": return
+    error_ = error
 
   close -> none:
-    if zlib_: zlib-close_ zlib_
+    // After an error the end of the input doesn't matter. The native code would
+    // report truncated data instead of the error.
+    if zlib_ and not error_: zlib-close_ zlib_
 
   /** Frees the native resource. */
   uninit -> none:
@@ -353,16 +370,32 @@ abstract class Coder_:
       result := buffered_
       buffered_ = null
       return result
-    result := backend_.read
+    result := read-backend_
     while result and result.size == 0:
       wait-for-more-data_
-      result = backend_.read
+      result = read-backend_
     if not result:
       // Everything after the end of the stream is ignored. Wake up the writer, in
       // case it is waiting for room.
-      state_ |= STATE-READY-TO-WRITE_
-      signal_.raise
+      wake-writer_
     return result
+
+  read-backend_ -> ByteArray?:
+    catch --unwind=(: wake-writer_; true):
+      return backend_.read
+    unreachable
+
+  // The writer might wait for room. If reading failed, then it has to try again to
+  // get the error.
+  wake-writer_ -> none:
+    state_ |= STATE-READY-TO-WRITE_
+    signal_.raise
+
+  // The reader might wait for data. If writing failed, then it has to try again to
+  // get the error.
+  wake-reader_ -> none:
+    state_ |= STATE-READY-TO-READ_
+    signal_.raise
 
   /**
   Whether the backend needs more input.
@@ -372,7 +405,7 @@ abstract class Coder_:
   */
   backend-needs-input_ -> bool:
     assert: not buffered_
-    data := backend_.read
+    data := read-backend_
     if not data:
       // The backend is closed.
       return false
@@ -386,8 +419,7 @@ abstract class Coder_:
   close-reader_ -> none:
     if out.is-closed:
       uninit_
-    state_ |= STATE-READY-TO-WRITE_
-    signal_.raise
+    wake-writer_
 
   /**
   Writes data to the compressor or decompressor.
@@ -408,7 +440,9 @@ abstract class Coder_:
 
   try-write_ data/io.Data from/int to/int -> int:
     if in.is-closed: throw "READER_CLOSED"
-    return backend_.write data from to
+    catch --unwind=(: wake-reader_; true):
+      return backend_.write data from to
+    unreachable
 
   wait-for-more-room_:
     state_ &= ~STATE-READY-TO-WRITE_
@@ -434,8 +468,7 @@ abstract class Coder_:
   close-writer_:
     backend_.close
     if in.is-closed: uninit_
-    state_ |= STATE-READY-TO-READ_
-    signal_.raise
+    wake-reader_
 
   /**
   Releases memory associated with this compressor.  This is called
@@ -674,6 +707,7 @@ class InflaterBackend implements Backend_:
   flags_/int := 0 // Gzip flags.
   is-closed_/bool := false  // Whether there won't be any more input.
   is-finished_/bool := false  // Whether we reached the end of the stream.
+  error_ := null  // Set when the data is damaged.
 
   static FIXED-SYMBOL-AND-LENGTH_ ::= create-fixed-symbol-and-length_
   static FIXED-DISTANCE_ ::= create-fixed-distance_
@@ -713,12 +747,20 @@ class InflaterBackend implements Backend_:
   // Returns null if there is no more data.
   // Throws if we need more input, but were closed.
   read -> ByteArray?:
-    result := read_
+    if error_: throw error_
+    result := null
+    catch --unwind=(: fail_ it; true):
+      result = read_
     if not result:
       is-finished_ = true
     else if result.is-empty and is-closed_:
       throw io.Reader.UNEXPECTED-END-OF-READER
     return result
+
+  fail_ error -> none:
+    // A history can take its time to look back. After a timeout the caller can read
+    // again.
+    if error != DEADLINE-EXCEEDED-ERROR: error_ = error
 
   read_ -> ByteArray?:
     get-pending-bits :=:
@@ -1036,6 +1078,8 @@ class InflaterBackend implements Backend_:
               copy-length_ -= copyable
               if pos == output-buffer_.size:
                 return flush-output-buffer_ pos
+              // The next call to the history might time out.
+              output-buffer-position_ = pos
           // Copy from the current output buffer.
           // Replace uses memmove semantics, which means it can't be used to do
           // the DEFLATE semantics of making repeated patterns.
@@ -1069,7 +1113,9 @@ class InflaterBackend implements Backend_:
   // Returns the byte array.
   record_ result/ByteArray -> ByteArray:
     if checksum_: checksum_.add result
-    history_.record result
+    // The result is lost if this fails, so nobody may continue afterwards.
+    catch --unwind=(: error_ = it; true):
+      history_.record result
     return result
 
   flush-output-buffer_ pos/int -> ByteArray:
@@ -1104,6 +1150,7 @@ class InflaterBackend implements Backend_:
   Ignores the data if the end of the stream was already reached.
   */
   write data/io.Data from/int=0 to/int=data.byte-size -> int:
+    if error_: throw error_
     if is-finished_: return to - from
     if buffer-pos_ != buffer_.size:
       return 0
