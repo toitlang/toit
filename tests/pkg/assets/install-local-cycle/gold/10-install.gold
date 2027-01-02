@@ -1,0 +1,20 @@
+OK
+[pkg, install, --local, other]
+Package 'other' installed with prefix 'other'.
+==================
+== package.lock
+prefixes:
+  other: other
+packages:
+  other:
+    path: other
+    prefixes:
+      this: this
+  this:
+    path: .
+    prefixes:
+      other: other
+==================
+exec main.toit
+other uses this
+Exit Code: 0

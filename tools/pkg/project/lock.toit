@@ -143,8 +143,27 @@ class LockFile:
 
 
   constructor.load specification/ProjectSpecification:
-    contents/Map := (yaml.decode (file.read-contents (file-name specification.root-dir))) or {:}
-    return LockFile.from-map contents specification
+    path := file-name specification.root-dir
+    error := catch:
+      contents/Map := (yaml.decode (file.read-contents path)) or {:}
+      result := LockFile.from-map contents specification
+      result.check-prefixes_
+      return result
+    specification.ui_.abort """
+        Invalid lock file '$path': $error.
+        If it contains the conflicts of a merge, resolve them. Otherwise, delete
+          the file and run 'toit pkg install' to create a new one."""
+    unreachable
+
+  /** Checks that all prefixes refer to packages of this lock file. */
+  check-prefixes_ -> none:
+    names := {}
+    packages.do: | package/Package | names.add package.name
+    check := : | prefixes/Map |
+      prefixes.do: | prefix/string name |
+        if not names.contains name: throw "Package '$name' for prefix '$prefix' not found"
+    check.call prefixes
+    packages.do: | package/Package | check.call package.prefixes
 
   constructor.from-map map/Map .specification:
     yaml-sdk-version/string? := map.get SDK-KEY_
@@ -191,7 +210,7 @@ class LockFile:
   save -> none:
     content := to-map_
     if content.is-empty:
-      file.write-contents "# Toit Package File.\n" --path=file-name
+      replace-file file-name "# Toit Package File.\n".to-byte-array
       return
 
     sorted := content.copy
@@ -199,7 +218,7 @@ class LockFile:
       sorted[LockFile.PREFIXES-KEY_] = sorted-deep-copy_ sorted[LockFile.PREFIXES-KEY_]
     if sorted.contains LockFile.PACKAGES-KEY_:
       sorted[LockFile.PACKAGES-KEY_] = sorted-deep-copy_ sorted[LockFile.PACKAGES-KEY_]
-    file.write-contents --path=file-name (yaml.encode sorted)
+    replace-file file-name (yaml.encode sorted)
 
   is-downloaded -> bool:
     repository-packages := packages.filter : it is RepositoryPackage
@@ -315,6 +334,7 @@ class LockFileBuilder:
         }
 
     prefixes := {:}
+    project-path/string? := null
     local-ids := {:}  // From absolute path to id.
 
     compute-local-id := : | path/string |
@@ -322,6 +342,9 @@ class LockFileBuilder:
         // Local packages have no version to distinguish them. Use their
         // basename and add a suffix when it collides with another package ID.
         id := (fs.split path).last
+        if path == project-path and project_.specification.has-name:
+          // The directory of the project can be different on every computer.
+          id = project_.specification.name
         counter := 2
         while used-ids.contains id:
           id = "$id-$counter"
@@ -347,12 +370,21 @@ class LockFileBuilder:
       if human-path == ".":
         // The entry package.
         prefixes = local-prefixes
+        project-path = absolute-path
       else:
         id := compute-local-id.call absolute-path
         packages[id] = {
           "path": to-compiler-path human-path,
           "prefixes": local-prefixes
         }
+
+    // A local package might depend on this project.
+    project-id := local-ids.get project-path
+    if project-id:
+      packages[project-id] = {
+        "path": ".",
+        "prefixes": prefixes
+      }
 
     result := {:}
     if min-sdk:

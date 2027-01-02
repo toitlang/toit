@@ -1,0 +1,4 @@
+name: other
+dependencies:
+  this:
+    path: ..
