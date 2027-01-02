@@ -72,6 +72,9 @@ class FirmwareServiceProvider extends FirmwareServiceProviderBase:
   config-ubjson_/ByteArray ::= #[]
   ota-dir-active_/string?
   ota-dir-inactive_/string?
+  // The firmware that is being written. An update can use several writers. For example, it
+  // continues with a new one when a download was interrupted.
+  image_/ByteArray := #[]
 
   constructor --ota-dir-active/string? --ota-dir-inactive/string?:
     catch:
@@ -128,19 +131,23 @@ class FirmwareServiceProvider extends FirmwareServiceProviderBase:
     return FirmwareWriter_ this client from to --ota-dir-inactive=ota-dir-inactive_
 
 class FirmwareWriter_ extends services.ServiceResource implements FirmwareWriter:
-  image/ByteArray := #[]
+  provider_/FirmwareServiceProvider
+  from_/int
   view_/ByteArray? := null
   cursor_/int := 0
   ota-dir-inactive_/string
 
-  constructor provider/FirmwareServiceProvider client/int from/int to/int --ota-dir-inactive/string:
+  constructor .provider_ client/int from/int to/int --ota-dir-inactive/string:
+    from_ = from
     ota-dir-inactive_ = ota-dir-inactive
+    // A writer that doesn't start at the beginning continues an update.
+    image := from == 0 ? #[] : provider_.image_
     if to > image.size:
-      // Grow the static image to the size this writer works on.
       // Replace the 0s with some value to avoid accidental use of uninitialized memory.
       image += ByteArray (to - image.size): it & 0xff
+    provider_.image_ = image
     view_ = image[from..to]
-    super provider client
+    super provider_ client
 
   write bytes/ByteArray from=0 to=bytes.size -> none:
     view_.replace cursor_ bytes[from..to]
@@ -156,6 +163,8 @@ class FirmwareWriter_ extends services.ServiceResource implements FirmwareWriter
     return 0
 
   commit checksum/ByteArray? -> none:
+    image := provider_.image_[..from_ + cursor_]
+    if image.size < 32: throw "Checksum mismatch"
     sha := sha256.Sha256
     sha.add image[..image.size - 32]
     actual := sha.get
@@ -163,6 +172,7 @@ class FirmwareWriter_ extends services.ServiceResource implements FirmwareWriter
     if actual != expected:
       throw "Checksum mismatch"
     (Firmware image).write-into --dir=ota-dir-inactive_
+    provider_.image_ = #[]
     view_ = null
 
   on-closed -> none:
