@@ -37,8 +37,8 @@ test-returns-argument tests/type_propagation/primitive-rules-test.toit
 test-decoded tests/type_propagation/primitive-rules-test.toit
   0[023] - load smi 0
   1[053] - invoke static create-byte-array_ <sdk>/core/collections.toit // [{SmallInteger_}] -> {ByteArray_}
-  4[053] - invoke static tison-decode_ tests/type_propagation/primitive-rules-test.toit // [{ByteArray_}] -> {String_|Null_|True|False|float|LargeInteger_|SmallInteger_|Map|ByteArray_|SmallArray_}
-  7[053] - invoke static id tests/type_propagation/primitive-rules-test.toit // [{String_|Null_|True|False|float|LargeInteger_|SmallInteger_|Map|ByteArray_|SmallArray_}] -> {*}
+  4[053] - invoke static tison-decode_ tests/type_propagation/primitive-rules-test.toit // [{ByteArray_}] -> {String_|Null_|True|False|float|LargeInteger_|SmallInteger_|Map|ByteArray_|LargeArray_|SmallArray_}
+  7[053] - invoke static id tests/type_propagation/primitive-rules-test.toit // [{String_|Null_|True|False|float|LargeInteger_|SmallInteger_|Map|ByteArray_|LargeArray_|SmallArray_}] -> {*}
  10[092] - return null S1 0
 
 test-always-fails tests/type_propagation/primitive-rules-test.toit
