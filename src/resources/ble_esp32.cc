@@ -29,8 +29,17 @@
 #include "../event_sources/ble_esp32.h"
 
 #include <esp_bt.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <nimble/nimble_port.h>
+#include <nimble/nimble_port_freertos.h>
+#include <soc/soc_caps.h>
+#include <os/queue.h>
+extern "C" {  // The header itself does not have it. Must come before "ble_hs.h".
+#include <host/ble_hs_stop.h>
+}
 #include <host/ble_hs.h>
 #undef min
 #undef max
@@ -44,6 +53,18 @@ namespace toit {
 
 const int kInvalidBle = -1;
 const int kInvalidHandle = UINT16_MAX;
+
+// The Bluetooth controllers and NimBLE don't check many of their small allocations. If one of
+// them fails while an adapter is opened, then the chip crashes. So don't even start if there
+// is too little memory.
+// Measured on an ESP32: `nimble_port_init` takes 37 KB, the stack of the NimBLE thread comes on
+// top, and with fragmented memory it still crashed with 41 KB. The controllers of the other
+// chips need about 20 KB more.
+#ifdef CONFIG_IDF_TARGET_ESP32
+const size_t kMinimumFreeMemory = 44 * KB;
+#else
+const size_t kMinimumFreeMemory = 60 * KB;
+#endif
 
 // Only allow one instance of BLE running.
 static ResourcePool<int, kInvalidBle> ble_pool(
@@ -1268,17 +1289,42 @@ class BleAdapterResource : public BleResource, public Thread {
       , state_(CREATED)
       , central_manager_(null)
       , peripheral_manager_(null) {
-    // It is important to call nimble_port_init before starting the nimble
-    // background thread that uses structures initialize by the init function.
-    nimble_port_init();
-
     for (uint16& entry : terminating_connections_) entry = BLE_HS_CONN_HANDLE_NONE;
 
     // The adapter creation is guaraded by the BLE pool (which only has one entry).
     // We can thus safely set the instance_ field.
     ASSERT(instance_ == null);
     instance_ = this;
-    spawn(CONFIG_NIMBLE_TASK_STACK_SIZE);
+  }
+
+  /// Starts the controller and the NimBLE thread.
+  /// If this fails the adapter must be deleted.
+  esp_err_t start() {
+    size_t free_memory = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (free_memory < kMinimumFreeMemory) return ESP_ERR_NO_MEM;
+
+    // It is important to call nimble_port_init before starting the nimble
+    // background thread that uses structures initialize by the init function.
+    esp_err_t err = nimble_port_init();
+    if (err != ESP_OK) {
+#if !SOC_ESP_NIMBLE_CONTROLLER
+      // If there isn't enough memory for the buffers, `nimble_port_init` returns without
+      // freeing the pools it has allocated before. The next call would overwrite the
+      // pointers to them. These functions do nothing if there isn't anything to free.
+      npl_freertos_mempool_deinit();
+      npl_freertos_funcs_deinit();
+#endif
+      return err;
+    }
+    // Everything that is needed for stopping is allocated here. See `stop`.
+    ble_npl_event_init(&stop_event_, on_stop_event, this);
+    if (!spawn(CONFIG_NIMBLE_TASK_STACK_SIZE)) {
+      ble_npl_event_deinit(&stop_event_);
+      nimble_port_deinit();
+      return ESP_ERR_NO_MEM;
+    }
+    running_ = true;
+    return ESP_OK;
   }
 
   /// Deletes the adapter resource.
@@ -1292,23 +1338,28 @@ class BleAdapterResource : public BleResource, public Thread {
     ASSERT(central_manager_ == null && peripheral_manager_ == null);
     group()->token_resource_map.compact();
 
-    wait_until_synced();
+    if (running_) {
+      wait_until_synced();
 
-    // The `nimble_port_stop` will potentially post an event on the
-    // toit-thread. However, contrary to all other callbacks, it will
-    // wait for that callback to finish. This means, that we are not allowed
-    // to hold the BLE lock when calling this function.
-    FATAL_IF_NOT_ESP_OK(nimble_port_stop());
+      // Stopping will potentially post an event on the toit-thread. However,
+      // contrary to all other callbacks, it will wait for that callback to
+      // finish. This means, that we are not allowed to hold the BLE lock when
+      // calling this function.
+      stop();
 
-    // We still aren't allowed to take the lock, since the BLE thread needs to be
-    // able to dispatch its last events.
-    join();
+      // We still aren't allowed to take the lock, since the BLE thread needs to be
+      // able to dispatch its last events.
+      join();
+    }
 
     if (nimble_services_ != null) {
       BleServiceResource::dispose_gatt_svcs(nimble_services_);
     }
 
-    nimble_port_deinit();
+    if (running_) {
+      ble_npl_event_deinit(&stop_event_);
+      nimble_port_deinit();
+    }
 
     ble_pool.put(id_);
 
@@ -1470,7 +1521,12 @@ class BleAdapterResource : public BleResource, public Thread {
 
  protected:
   void entry() override {
-    nimble_port_run();
+    // The same as `nimble_port_run`, but with our own event for stopping.
+    ble_npl_event* event;
+    do {
+      event = ble_npl_eventq_get(nimble_port_get_dflt_eventq(), BLE_NPL_TIME_FOREVER);
+      if (event) ble_npl_event_run(event);
+    } while (event != &stop_event_);
   }
 
  private:
@@ -1493,6 +1549,13 @@ class BleAdapterResource : public BleResource, public Thread {
   int nimble_services_count_ = 0;
   /// Whether the peripheral (GATTS) has been started.
   bool started_ = false;
+  /// Whether NimBLE has been initialized and its thread is running.
+  bool running_ = false;
+  // Used by `stop`.
+  StaticSemaphore_t stopped_storage_;
+  SemaphoreHandle_t stopped_ = xSemaphoreCreateBinaryStatic(&stopped_storage_);
+  ble_hs_stop_listener stop_listener_{};
+  ble_npl_event stop_event_{};
   /// Whether the NimBLE host has finished its start.
   /// Set by the NimBLE thread, and read without a lock.
   std::atomic<bool> synced_{false};
@@ -1501,6 +1564,24 @@ class BleAdapterResource : public BleResource, public Thread {
   uint16 terminating_connections_[CONFIG_BT_NIMBLE_MAX_CONNECTIONS];
 
   static BleAdapterResource* instance_;
+
+  static void on_host_stopped(int status, void* arg) {
+    xSemaphoreGive(static_cast<BleAdapterResource*>(arg)->stopped_);
+  }
+
+  static void on_stop_event(ble_npl_event* event) {
+    xSemaphoreGive(static_cast<BleAdapterResource*>(ble_npl_event_get_arg(event))->stopped_);
+  }
+
+  /// Stops the host and then the loop of the NimBLE thread.
+  /// Does the same as `nimble_port_stop`, but doesn't need any memory. That function
+  /// creates a semaphore, doesn't notice if that fails, and then crashes.
+  void stop() {
+    FATAL_IF_NOT_ESP_OK(ble_hs_stop(&stop_listener_, on_host_stopped, this));
+    xSemaphoreTake(stopped_, portMAX_DELAY);
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &stop_event_);
+    xSemaphoreTake(stopped_, portMAX_DELAY);
+  }
 
   /// Waits until the NimBLE host has finished its start.
   /// The host can't be stopped earlier. Before its thread has handled the start event,
@@ -2667,6 +2748,15 @@ PRIMITIVE(create_adapter) {
     FAIL(MALLOC_FAILED);
   }
 
+  esp_err_t err = adapter->start();
+  if (err != ESP_OK) {
+    delete adapter;  // Also gives the id back.
+    // The initialization of the host doesn't distinguish its errors, but almost all of
+    // them are failed allocations.
+    if (err == ESP_ERR_NO_MEM || err == ESP_FAIL) FAIL(MALLOC_FAILED);
+    return Primitive::os_error(err, process);
+  }
+
   group->register_resource(adapter);
   proxy->set_external_address(adapter);
   return proxy;
@@ -3099,6 +3189,7 @@ PRIMITIVE(discover_descriptors_result) {
     if (descriptor->is_returned()) continue;
 
     Array* descriptor_result = process->object_heap()->allocate_array(2, process->null_object());
+    if (!descriptor_result) FAIL(ALLOCATION_FAILED);
 
     Error* err;
     ByteArray* uuid_byte_array = byte_array_from_uuid(process, descriptor->uuid(), &err);
@@ -3772,8 +3863,10 @@ PRIMITIVE(get_bonded_peers) {
   }
 
   Array* result = process->object_heap()->allocate_array(num_peers, process->null_object());
+  if (!result) FAIL(ALLOCATION_FAILED);
   for (int i = 0; i < num_peers; i++) {
     ByteArray* id = process->object_heap()->allocate_internal_byte_array(7);
+    if (!id) FAIL(ALLOCATION_FAILED);
     ByteArray::Bytes id_bytes(id);
     id_bytes.address()[0] = bonds[i].type;
     memcpy_reverse(id_bytes.address() + 1, bonds[i].val, 6);
