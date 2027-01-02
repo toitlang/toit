@@ -556,16 +556,16 @@ static void fft_q15(uint8* scratch,
         uint8* odd = scratch + (start + j + half) * 4;
         int32 odd_real = read_int16_le(odd);
         int32 odd_imaginary = read_int16_le(odd + 2);
-        int32 product_real = (wr * odd_real - wi * odd_imaginary) >> 15;
-        int32 product_imaginary = (wr * odd_imaginary + wi * odd_real) >> 15;
-        int32 even_real = read_int16_le(even);
-        int32 even_imaginary = read_int16_le(even + 2);
-        put_int16_le(even, saturate_q15((even_real + product_real) >> 1));
-        put_int16_le(even + 2,
-                     saturate_q15((even_imaginary + product_imaginary) >> 1));
-        put_int16_le(odd, saturate_q15((even_real - product_real) >> 1));
-        put_int16_le(odd + 2,
-                     saturate_q15((even_imaginary - product_imaginary) >> 1));
+        int64 product_real = static_cast<int64>(wr * odd_real) - wi * odd_imaginary;
+        int64 product_imaginary = static_cast<int64>(wr * odd_imaginary) + wi * odd_real;
+        // Rounds once per step. Cutting off the bits would add a small negative
+        // value to every result, which hides quiet signals.
+        int64 even_real = (static_cast<int64>(read_int16_le(even)) << 15) + (1 << 15);
+        int64 even_imaginary = (static_cast<int64>(read_int16_le(even + 2)) << 15) + (1 << 15);
+        put_int16_le(even, saturate_q15((even_real + product_real) >> 16));
+        put_int16_le(even + 2, saturate_q15((even_imaginary + product_imaginary) >> 16));
+        put_int16_le(odd, saturate_q15((even_real - product_real) >> 16));
+        put_int16_le(odd + 2, saturate_q15((even_imaginary - product_imaginary) >> 16));
       }
     }
   }
