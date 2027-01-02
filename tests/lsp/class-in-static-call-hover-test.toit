@@ -13,6 +13,10 @@ call-it:
   Foo.bar
 /*
   ^
+```toit
+class Foo
+```
+
 This is Foo.
 */
 
