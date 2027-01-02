@@ -366,8 +366,10 @@ abstract class Specification:
       if sdk-entry:
         if sdk-entry is not string:
           ui_.abort "Invalid SDK constraint '$sdk-entry'."
-        Constraint.parse sdk-entry --on-error=: | error/string |
+        constraint := Constraint.parse sdk-entry --on-error=: | error/string |
           ui_.abort "Invalid SDK constraint '$sdk-entry': $error"
+        if not constraint.has-min-version:
+          ui_.abort "Invalid SDK constraint '$sdk-entry': Missing minimum version, like '^2.0.0'."
 
     dependencies-entry := contents_.get DEPENDENCIES-KEY_
     if dependencies-entry:

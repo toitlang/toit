@@ -1,0 +1,17 @@
+== package.yaml
+environment:
+  sdk: ">=1.20.0"
+dependencies:
+  local:
+    path: local
+==================
+OK
+[pkg, install, --recompute]
+==================
+== package.lock
+sdk: ^2.0.0-alpha.10
+prefixes:
+  local: local
+packages:
+  local:
+    path: local
