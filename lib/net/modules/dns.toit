@@ -90,7 +90,7 @@ dns-lookup-multi -> List
     --accept-ipv6/bool=false:
   if server and client: throw "INVALID_ARGUMENT"
   if not client:
-    if host.ends-with ".local":
+    if is-local-name_ host:
       client = default-mdns-client
     else if not server:
       client = default-client
@@ -186,6 +186,18 @@ stat_ name/string follow-links/bool -> List?:
 
 read-file-content-posix_ filename/string size/int -> ByteArray:
   #primitive.file.read-file-content-posix
+
+/**
+Whether the given $host ends with ".local".
+
+Names are case-insensitive. Without that, a lookup of "x.LOCAL" would go to
+  the regular DNS servers.
+*/
+is-local-name_ host/string -> bool:
+  dot := host.size - ".local".size
+  // The check for the dot also makes sure that the slice doesn't start inside
+  // a character.
+  return dot >= 0 and host[dot] == '.' and DnsClientBase_.case-compare_ host[dot..] ".local"
 
 CLASS-INTERNET ::= 1
 
