@@ -66,7 +66,9 @@ Object* windows_error(Process* process, DWORD err) {
       err == ERROR_ALREADY_EXISTS) {
     FAIL(ALREADY_EXISTS);
   }
-  if (err == ERROR_NO_DATA) {
+  // A write that is already waiting when the reader goes away gets the second one.
+  if (err == ERROR_NO_DATA ||
+      err == ERROR_BROKEN_PIPE) {
     return custom_error(process, "Broken pipe");
   }
   LPVOID lpMsgBuf = NULL;
