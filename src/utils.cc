@@ -17,6 +17,10 @@
 #include "objects.h"
 #include "process.h"
 
+#ifdef TOIT_WINDOWS
+#include <windows.h>
+#endif
+
 #ifndef TOIT_MODEL
 #error "TOIT_MODEL is not set"
 #endif
@@ -462,6 +466,25 @@ bool Utils::utf_8_equals_utf_16(const uint8* input1, word length1, const uint16*
   return match;
 }
 
+// Whether the two names refer to the same environment variable.
+static bool is_same_environment_variable(const uint8* name1, word length1, const uint16* name2, word length2) {
+#ifdef TOIT_WINDOWS
+  // Windows ignores the case. For example, the variable for the executables is
+  // usually called "Path", but most programs use "PATH".
+  word wide_length1 = Utils::utf_8_to_16(name1, length1);
+  if (wide_length1 != length2) return false;
+  uint16* wide_name1 = unvoid_cast<uint16*>(malloc(sizeof(uint16) * (wide_length1 + 1)));
+  Utils::utf_8_to_16(name1, length1, wide_name1, wide_length1);
+  int result = CompareStringOrdinal(reinterpret_cast<const wchar_t*>(wide_name1), wide_length1,
+                                    reinterpret_cast<const wchar_t*>(name2), length2,
+                                    TRUE);  // Ignore the case.
+  free(wide_name1);
+  return result == CSTR_EQUAL;
+#else
+  return Utils::utf_8_equals_utf_16(name1, length1, name2, length2);
+#endif
+}
+
 // For use on Windows.  Takes the old environment in the format returned by
 // GetEnvironmentStringsW() and an array of key-value pairs.  Returns a new
 // environment in the same format, which should be freed when done.  Assumes
@@ -494,7 +517,7 @@ uint16* Utils::create_new_environment(Process* process, uint16* previous_environ
       for (word i = 0; i < environment->length(); i += 2) {
         Blob key;
         environment->at(i)->byte_content(process->program(), &key, STRINGS_ONLY);
-        if (utf_8_equals_utf_16(key.address(), key.length(), p, utf_16_key_length)) {
+        if (is_same_environment_variable(key.address(), key.length(), p, utf_16_key_length)) {
           // Keys match, so we won't be taking this key-value pair from the old environment.
           in_new_environment = true;
           break;
