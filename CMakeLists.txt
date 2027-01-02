@@ -194,6 +194,39 @@ add_custom_target(
 set(EXTERNAL_TOIT_LIBS)
 include(tools/external.cmake)
 
+# Native code is built for the host with the SDK, and for now
+# it is only supported for the normal 64-bit release builds.
+set(TOIT_NATIVE_SUPPORTED FALSE)
+if (NOT ${TOIT_IS_EMBEDDED} AND NOT ${TOIT_IS_CROSS} AND NOT WIN32 AND
+    "${CMAKE_BUILD_TYPE}" STREQUAL "Release" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  set(TOIT_NATIVE_SUPPORTED TRUE)
+  include(CheckCXXCompilerFlag)
+  include(CheckCXXSourceCompiles)
+  # The runtime for native code is all tail calls.
+  check_cxx_source_compiles("
+    #if defined(__clang__) && !__has_cpp_attribute(clang::musttail)
+    #error
+    #endif
+    int main() { return 0; }" TOIT_HAS_TAIL_CALLS)
+  if (NOT TOIT_HAS_TAIL_CALLS)
+    set(TOIT_NATIVE_SUPPORTED FALSE)
+    message(WARNING "Building without support for native code, because the compiler can't guarantee tail calls")
+  endif()
+  # Users link native code with the libraries in the SDK, and their linker
+  # doesn't understand the files that compilers write for link-time optimization.
+  # With this flag, there is normal code in the files too.
+  if (TOIT_NATIVE_SUPPORTED AND "${CMAKE_CXX_FLAGS}" MATCHES "-flto")
+    check_cxx_compiler_flag("-ffat-lto-objects" TOIT_HAS_FAT_LTO_OBJECTS)
+    if (TOIT_HAS_FAT_LTO_OBJECTS)
+      set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -ffat-lto-objects")
+      set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffat-lto-objects")
+    else()
+      set(TOIT_NATIVE_SUPPORTED FALSE)
+      message(WARNING "Building without support for native code, because the compiler doesn't have -ffat-lto-objects")
+    endif()
+  endif()
+endif()
+
 add_subdirectory(src)
 if ("${CMAKE_SYSTEM_NAME}" MATCHES "Linux")
   add_subdirectory(third_party/libgpiod)
@@ -253,4 +286,8 @@ if (NOT "${TOIT_SYSTEM_NAME}" MATCHES "esp32")
     )
 
   set(CMAKE_POLICY_DEFAULT_CMP0076 NEW)
+endif()
+
+if (TOIT_NATIVE_SUPPORTED AND TARGET toit_native_main)
+  include(src/native-sdk.cmake)
 endif()

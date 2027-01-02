@@ -13,6 +13,14 @@
 # The license can be found in the file `LICENSE` in the top level
 # directory of this repository.
 
+# The compiler copies the interface for native code into the code it generates.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/native_abi.h")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/native_abi.h" TOIT_NATIVE_ABI_SOURCE)
+string(MD5 TOIT_NATIVE_ABI_HASH "${TOIT_NATIVE_ABI_SOURCE}")
+string(SUBSTRING "${TOIT_NATIVE_ABI_HASH}" 0 8 TOIT_NATIVE_ABI_HASH)
+configure_file(native_abi_source.h.in "${PROJECT_BINARY_DIR}/generated/native_abi_source.h" @ONLY)
+include_directories("${PROJECT_BINARY_DIR}/generated")
+
 # Must be before the add_subdirectory(compiler) below, as that one
 # uses the UTF_8_MANIFEST_LIB variable.
 if ("${CMAKE_SYSTEM_NAME}" MATCHES "Windows" OR "${CMAKE_SYSTEM_NAME}" MATCHES "MSYS")
@@ -69,8 +77,15 @@ file(GLOB run_SRC
 )
 
 # Exclude files with a main(), and files that are not used in the compiler.
-list(FILTER toit_core_SRC EXCLUDE REGEX "/(toit|toit_run|toit_run_image|vessel|vm|objects_runtime).cc$")
+list(FILTER toit_core_SRC EXCLUDE REGEX "/(toit|toit_run|toit_run_image|vessel|native_main|vm|objects_runtime).cc$")
 list(REMOVE_ITEM toit_core_SRC ${run_SRC})
+
+# Executables with native code have a replacement for the bytecode loop, and they
+# don't need the primitive tables, so they are in a library of their own.
+list(FILTER toit_core_SRC EXCLUDE REGEX "/(interpreter_native|native).cc$")
+if (TOIT_NATIVE_SUPPORTED)
+  list(FILTER toit_core_SRC EXCLUDE REGEX "/(interpreter_run|primitive_tables).cc$")
+endif()
 
 # Files that are used in the VM, but not in the compiler.
 file(GLOB toit_vm_runtime_SRC
@@ -133,6 +148,15 @@ add_library(
   ${toit_vm_SRC}
   ${toit_core_SRC}
   )
+
+if (TOIT_NATIVE_SUPPORTED)
+  add_library(
+    toit_interpreter
+    interpreter_run.cc
+    primitive_tables.cc
+    )
+  set(TOIT_INTERPRETER_LIB toit_interpreter)
+endif()
 
 add_library(
   toit_porting
@@ -269,6 +293,7 @@ set(TOIT_LINK_LIBS
   ${TOIT_LINK_GC_FLAGS}
   ${TOIT_LINK_GROUP_BEGIN_FLAGS}
   toit_vm
+  ${TOIT_INTERPRETER_LIB}
   ${TOIT_NETWORK_LIBS}
   ${TOIT_LINK_GROUP_END_FLAGS}
   toit_compiler          # TODO(florian): should not be here by default.
@@ -333,6 +358,44 @@ if (NOT ${TOIT_IS_EMBEDDED})
     DEPENDS ${ENVELOPE}
   )
   add_dependencies(build_tools build_envelope)
+
+  # Programs that have been compiled to native code are linked with
+  # this. They provide the snapshot that the vessels get patched with.
+  if (TOIT_NATIVE_SUPPORTED)
+    # One file with stubs for each of the modules in the MODULES macro.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS primitive.h)
+    file(READ primitive.h primitive_header)
+    string(REGEX MATCHALL "M\\([a-z0-9_]+, *MODULE_[A-Z0-9_]+\\)" primitive_modules "${primitive_header}")
+    if (NOT primitive_modules)
+      message(FATAL_ERROR "No primitive modules found in primitive.h")
+    endif()
+    set(native_stubs_SRC)
+    foreach(module ${primitive_modules})
+      string(REGEX REPLACE "M\\(([a-z0-9_]+),.*" "\\1" TOIT_STUB_MODULE "${module}")
+      string(REGEX REPLACE ".*(MODULE_[A-Z0-9_]+).*" "\\1" TOIT_STUB_ENTRIES "${module}")
+      set(stubs "${CMAKE_CURRENT_BINARY_DIR}/native_stubs/${TOIT_STUB_MODULE}_stubs.cc")
+      configure_file(native_module_stubs.cc.in "${stubs}" @ONLY)
+      list(APPEND native_stubs_SRC "${stubs}")
+    endforeach()
+    add_library(
+      toit_native_stubs
+      STATIC
+      ${native_stubs_SRC}
+    )
+    target_include_directories(toit_native_stubs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+    add_library(
+      toit_native_main
+      STATIC
+      native_main.cc
+      interpreter_native.cc
+      native.cc
+    )
+    target_link_libraries(toit_native_main PUBLIC ${TOIT_LINK_LIBS})
+    target_include_directories(toit_native_main PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    # This is the native counterpart of the bytecode loop.
+    set_source_files_properties(native.cc PROPERTIES COMPILE_OPTIONS "-O3")
+  endif()
 
   set(VESSEL_SIZES 128 256 512 1024 8192)
   foreach(VESSEL_SIZE ${VESSEL_SIZES})

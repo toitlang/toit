@@ -31,6 +31,7 @@
 #include <fcntl.h>
 
 #include "compiler.h"
+#include "native_generator.h"
 #include "diagnostic.h"
 #include "definite.h"
 #include "dep_writer.h"
@@ -2612,6 +2613,27 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
     delete types;
   }
 
+  // These are about the bytecodes, which native programs only have a few of left.
+  statistics.set(PipelineStatistics::BYTECODE_BYTES, program->bytecodes.length());
+  statistics.set(PipelineStatistics::DISPATCH_TABLE_ENTRIES, program->dispatch_table.length());
+  statistics.set(PipelineStatistics::UNUSED_DISPATCH_TABLE_ENTRIES,
+                 program->number_of_unused_dispatch_table_entries());
+
+  if (Flags::native != null) {
+    TypeDatabase* types = TypeDatabase::compute(program, &method_selector_offsets);
+    auto code = generate_native_code(program, types, source_mapper->methods());
+    delete types;
+    FILE* file = fopen(Flags::native, "wb");
+    if (file == null || fwrite(code.c_str(), 1, code.size(), file) != code.size()) {
+      perror(Flags::native);
+      exit(1);
+    }
+    if (fclose(file) != 0) {
+      perror(Flags::native);
+      exit(1);
+    }
+  }
+
   int method_count = ir_program->methods().length();
   for (auto klass : ir_program->classes()) {
     method_count += klass->methods().length();
@@ -2620,12 +2642,8 @@ Pipeline::Result Pipeline::run(List<const char*> source_paths, bool propagate) {
   statistics.set(PipelineStatistics::INSTANTIATED_CLASSES, program->class_bits.length());
   statistics.set(PipelineStatistics::METHODS, method_count);
   statistics.set(PipelineStatistics::GLOBALS, program->global_variables.length());
-  statistics.set(PipelineStatistics::BYTECODE_BYTES, program->bytecodes.length());
   statistics.set(PipelineStatistics::LITERALS, program->literals.length());
   statistics.set(PipelineStatistics::PROGRAM_OBJECT_BYTES, program->object_size());
-  statistics.set(PipelineStatistics::DISPATCH_TABLE_ENTRIES, program->dispatch_table.length());
-  statistics.set(PipelineStatistics::UNUSED_DISPATCH_TABLE_ENTRIES,
-                 program->number_of_unused_dispatch_table_entries());
 
   int source_map_size;
   uint8* source_map_data;

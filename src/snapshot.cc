@@ -1455,7 +1455,7 @@ void ProgramImage::do_pointers(PointerCallback* callback) const {
 
 #ifndef TOIT_EMBEDDED
 
-class RelocationBits : public PointerCallback {
+class RelocationBits final : public PointerCallback {
  public:
   RelocationBits(const ProgramImage& image)
       : relocation_bits_(_new word[image.byte_size() / PAYLOAD_SIZE])
@@ -1463,6 +1463,8 @@ class RelocationBits : public PointerCallback {
     ASSERT(image.byte_size() % PAYLOAD_SIZE == 0);
     memset(relocation_bits_, 0, WORD_SIZE * (image.byte_size() / PAYLOAD_SIZE));
   }
+
+  ~RelocationBits() { delete[] relocation_bits_; }
 
   bool get_bit_for(word* addr) {
     int word_index = word_index_for(addr);
@@ -1519,18 +1521,17 @@ class RelocationBits : public PointerCallback {
   }
 };
 
-RelocationBits* ImageInputStream::build_relocation_bits(const ProgramImage& image) {
-  RelocationBits* result = _new RelocationBits(image);
-  image.do_pointers(result);
-  return result;
+ImageInputStream::ImageInputStream(const ProgramImage& image)
+    : image_(image)
+    , relocation_bits(_new RelocationBits(image))
+    , current(image.begin())
+    , index(0) {
+  image.do_pointers(relocation_bits);
 }
 
-ImageInputStream::ImageInputStream(const ProgramImage& image,
-                                   RelocationBits* relocation_bits)
-    : image_(image)
-    , relocation_bits(relocation_bits)
-    , current(image.begin())
-    , index(0) {}
+ImageInputStream::~ImageInputStream() {
+  delete relocation_bits;
+}
 
 int ImageInputStream::words_to_read() {
   ASSERT(!eos());

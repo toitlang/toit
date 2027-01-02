@@ -350,7 +350,7 @@ void TypePropagator::propagate(TypeDatabase* types) {
 
   // Initialize Exception_.trace
   stack.push_byte_array(program(), true);
-  field(Smi::value(program()->task_class_id()), 1)->merge(this, stack.local(0));
+  field(Smi::value(program()->exception_class_id()), 1)->merge(this, stack.local(0));
   stack.pop();
 
   // Initialize Map fields. We allocate the map instances from within
@@ -1199,11 +1199,13 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_END();
 
   OPCODE_BEGIN_WITH_WIDE(STORE_FIELD, field_index);
+    propagator->add_input(bcp, stack, 2);
     propagator->store_field(method, stack, field_index);
   OPCODE_END();
 
   OPCODE_BEGIN(STORE_FIELD_POP);
     B_ARG1(field_index);
+    propagator->add_input(bcp, stack, 2);
     propagator->store_field(method, stack, field_index);
     stack->pop();
   OPCODE_END();
@@ -1353,6 +1355,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_BEGIN_WITH_WIDE(IS_CLASS, encoded);
     int class_index = encoded >> 1;
     bool is_nullable = (encoded & 1) != 0;
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     int result = top.remove_typecheck_class(program, class_index, is_nullable);
     stack->pop();
@@ -1362,6 +1365,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_BEGIN_WITH_WIDE(IS_INTERFACE, encoded);
     int interface_selector_index = encoded >> 1;
     bool is_nullable = (encoded & 1) != 0;
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     int result = top.remove_typecheck_interface(program, interface_selector_index, is_nullable);
     stack->pop();
@@ -1371,6 +1375,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_BEGIN_WITH_WIDE(AS_CLASS, encoded);
     int class_index = encoded >> 1;
     bool is_nullable = (encoded & 1) != 0;
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     int result = top.remove_typecheck_class(program, class_index, is_nullable);
     if (!propagator->handle_typecheck_result(scope, bcp, true, result)) return scope;
@@ -1379,6 +1384,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_BEGIN_WITH_WIDE(AS_INTERFACE, encoded);
     int interface_selector_index = encoded >> 1;
     bool is_nullable = (encoded & 1) != 0;
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     int result = top.remove_typecheck_interface(program, interface_selector_index, is_nullable);
     if (!propagator->handle_typecheck_result(scope, bcp, true, result)) return scope;
@@ -1390,6 +1396,9 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
     bool is_nullable = false;
     int class_index = encoded & 0x1F;
     TypeSet local = stack->local(stack_offset);
+    stack->push(local);
+    propagator->add_input(bcp, stack, 1);
+    stack->pop();
     int result = local.remove_typecheck_class(program, class_index, is_nullable);
     if (!propagator->handle_typecheck_result(scope, bcp, true, result)) return scope;
   OPCODE_END();
@@ -1511,6 +1520,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_END();
 
   OPCODE_BEGIN(BRANCH_IF_TRUE);
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     bool can_be_falsy = top.can_be_falsy(program);
     bool can_be_truthy = top.can_be_truthy(program);
@@ -1528,6 +1538,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_END();
 
   OPCODE_BEGIN(BRANCH_IF_FALSE);
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     bool can_be_falsy = top.can_be_falsy(program);
     bool can_be_truthy = top.can_be_truthy(program);
@@ -1564,6 +1575,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_END();
 
   OPCODE_BEGIN(BRANCH_BACK_IF_TRUE);
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     bool can_be_falsy = top.can_be_falsy(program);
     bool can_be_truthy = top.can_be_truthy(program);
@@ -1581,6 +1593,7 @@ static TypeScope* process(TypeScope* scope, uint8* bcp, std::vector<Worklist*>& 
   OPCODE_END();
 
   OPCODE_BEGIN(BRANCH_BACK_IF_FALSE);
+    propagator->add_input(bcp, stack, 1);
     TypeSet top = stack->local(0);
     bool can_be_falsy = top.can_be_falsy(program);
     bool can_be_truthy = top.can_be_truthy(program);

@@ -122,6 +122,7 @@ void FlashRegistry::tear_down() {
 }
 void FlashRegistry::flush() { barrier_dmem_fence_full(); }
 int FlashRegistry::allocations_size() { return registry_size; }
+word FlashRegistry::allocations_scan_end() { return allocations_size(); }
 
 bool FlashRegistry::write_chunk(const void* chunk, word offset, word size) {
   if (!area || !valid_range(offset, size)) return false;

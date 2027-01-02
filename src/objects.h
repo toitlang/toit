@@ -425,6 +425,8 @@ class HeapObject : public Object {
 
 class Array : public HeapObject {
  public:
+  friend class NativeRuntime;
+
   word length() const { return _word_at(LENGTH_OFFSET); }
 
   static INLINE word max_length_in_process();
@@ -775,6 +777,8 @@ class ByteArray : public HeapObject {
 
 class LargeInteger : public HeapObject {
  public:
+  friend class NativeRuntime;
+
   int64 value() { return _int64_at(VALUE_OFFSET); }
 
   static LargeInteger* cast(Object* value) {
@@ -847,6 +851,9 @@ class Method {
   // The biggest arity and maximum stack height a method can have.
   static int max_arity() { return ARITY_MASK; }
   static int max_encodable_height() { return ((1 << HEIGHT_BITS) - 1) * 4; }
+
+  // The height is rounded up to what can be encoded.
+  void set_max_height(int max_height) { _set_kind_height(kind_(), max_height); }
 
   uint8* bcp_from_bci(word bci) const { return &bytes_[ENTRY_OFFSET + bci]; }
   uint8* header_bcp() const { return bytes_; }
@@ -978,7 +985,8 @@ class Stack : public HeapObject {
   word length() const { return _word_at(LENGTH_OFFSET); }
   word top() const { return _word_at(TOP_OFFSET); }
   word try_top() const { return _word_at(TRY_TOP_OFFSET); }
-  word absolute_bci_at_preemption(Program* program);
+  // Returns the $method_bci if the stack belongs to native code.
+  word absolute_bci_at_preemption(Program* program, int method_bci);
 
   // We keep track of a single method that we have invoked, but where the
   // check for stack overflow and any necessary growth of the stack hasn't
@@ -1004,6 +1012,11 @@ class Stack : public HeapObject {
   void copy_to(Stack* other);
 
   void roots_do(Program* program, RootCallback* cb);
+
+  // The marker of the frames in native code. It's a constant, because loading
+  // the one from the program takes code and time at every call. The tag makes
+  // it different from all real values, so it can't be confused with anything.
+  static Object* native_frame_marker() { return reinterpret_cast<Object*>(Object::MARKED_TAG); }
 
   // Iterates over all frames on this stack and returns the number of frames.
   int frames_do(Program* program, FrameCallback* cb);
@@ -1132,6 +1145,7 @@ class Double : public HeapObject {
   }
 
  private:
+  friend class NativeRuntime;
   static const word VALUE_OFFSET = HeapObject::SIZE;
   static const word SIZE = VALUE_OFFSET + DOUBLE_SIZE;
 
@@ -1356,6 +1370,7 @@ class String : public HeapObject {
   };
 
  private:
+  friend class NativeRuntime;
   // Two representations
   // in heap content:  [class:w][hash_code:h][length:h][content:byte*length][0][padding]
   // off heap content: [class:w][hash_code:h][-1:h]    [length:w][external_address:w]
@@ -1451,6 +1466,8 @@ class String : public HeapObject {
 
 class Instance : public HeapObject {
  public:
+  friend class NativeRuntime;
+
   Object* at(word index) const {
     return _at(_offset_from(index));
   }

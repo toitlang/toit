@@ -42,6 +42,8 @@
 
 namespace toit {
 
+class ProgramImage;
+
 typedef double (double_op)(double a, double b);
 
 class Interpreter {
@@ -182,7 +184,7 @@ class Interpreter {
   Object** push_error(Object** sp, Object* type, const char* message);
   Object** push_out_of_memory_error(Object** sp);
 
-  Object* hash_do(Program* program, Object* current, Object* backing, int step, Object* block, Object** entry_return) INTERPRETER_HELPER;
+  Object* hash_do(Program* program, Object* current, Object* backing, int step, Object* block, Object** entry_return, bool check_block = true) INTERPRETER_HELPER;
   Object** hash_find(Object** sp, Program* program, HashFindAction* action_return, Method* block_return, Object** result_return) INTERPRETER_HELPER;
 
   inline bool is_true_value(Program* program, Object* value) const;
@@ -211,6 +213,32 @@ class Interpreter {
 
 
   friend class Stack;
+  friend class NativeRuntime;
+
+  // The rest is implemented by the engine that runs the code. Executables
+  // have one of them: the bytecode loop in interpreter_run.cc, or native code
+  // in interpreter_native.cc. Run above is also part of it.
+
+  // The return address that processes and tasks start from.
+  Object* start_address(uint8* bcp);
+
+ public:
+  // Whether the executable has the bytecode loop, so it can run programs
+  // that aren't compiled into it.
+  static bool has_bytecodes();
+
+  // The bci that stack traces show for a return address in a frame. The one
+  // for bytecodes is a weak default in objects.cc, because the compiler also
+  // walks stacks.
+  static int return_bci(Program* program, uint8* return_address);
+
+  // The bci of the method that a process is preempted in. Only the scheduler
+  // needs it, so it doesn't have a default.
+  static int method_bci(Program* program, uint8* method_header);
+
+  // The image of a program that is spawned from a snapshot. It is invalid if
+  // the engine can't run the program, or if the snapshot is malformed.
+  static ProgramImage spawn_image(const uint8* id, const uint8* snapshot, word length);
 };
 
 // We push the exception and two elements for the unwinding implementation

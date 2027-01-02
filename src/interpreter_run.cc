@@ -14,6 +14,7 @@
 // directory of this repository.
 
 #include "interpreter.h"
+#include "snapshot.h"
 
 #include <math.h>
 
@@ -283,6 +284,25 @@ inline bool intrinsic_ushr(Object* a, Object* b, Smi** result) {
   *result = Smi::from(a_value >> bits_to_shift);
   return true;
 }
+
+bool Interpreter::has_bytecodes() {
+  return true;
+}
+
+// Bytecodes start where the code of the method starts.
+Object* Interpreter::start_address(uint8* bcp) {
+  return reinterpret_cast<Object*>(bcp);
+}
+
+int Interpreter::method_bci(Program* program, uint8* method_header) {
+  return program->absolute_bci_from_bcp(method_header);
+}
+
+#ifndef TOIT_EMBEDDED
+ProgramImage Interpreter::spawn_image(const uint8* id, const uint8* snapshot, word length) {
+  return Snapshot(snapshot, length).read_image(id);
+}
+#endif
 
 Interpreter::Result Interpreter::run() {
 #define LABEL(opcode, length, format, print) &&interpret_##opcode,

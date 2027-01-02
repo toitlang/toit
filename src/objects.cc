@@ -14,6 +14,7 @@
 // directory of this repository.
 
 #include "flags.h"
+#include "interpreter.h"
 #include "memory.h"
 #include "objects_inline.h"
 #include "encoder.h"
@@ -253,9 +254,11 @@ void Array::roots_do(RootCallback* cb) {
   cb->do_roots(_root_at(_offset_from(0)), length());
 }
 
-word Stack::absolute_bci_at_preemption(Program* program) {
+word Stack::absolute_bci_at_preemption(Program* program, int method_bci) {
   // Check that the stack has both words.
   if (_stack_sp_addr() + 1 >= _stack_base_addr()) return -1;
+  // Native code doesn't know where in the method it was preempted.
+  if (at(0) == native_frame_marker()) return method_bci;
   // Check that the frame marker is correct.
   if (at(0) != program->frame_marker()) return -1;
   // Get the bytecode pointer and convert it to an index.
@@ -308,8 +311,16 @@ void Stack::roots_do(Program* program, RootCallback* cb) {
   for (word i = 0; i < used_length; i++) {
     Object* root_object = roots[i];
     if (bytecodes_from <= root_object && root_object < bytecodes_to) continue;
+    if (root_object == native_frame_marker()) continue;
     cb->do_root(&roots[i]);
   }
+}
+
+// The bytecode engine's translation from return addresses to bcis, which is
+// what the compiler and the interpreter use. Native executables replace it
+// with the one in interpreter_native.cc.
+__attribute__((weak)) int Interpreter::return_bci(Program* program, uint8* return_address) {
+  return program->absolute_bci_from_bcp(return_address);
 }
 
 int Stack::frames_do(Program* program, FrameCallback* cb) {
@@ -321,7 +332,7 @@ int Stack::frames_do(Program* program, FrameCallback* cb) {
   bool is_first_frame = true;
   for (word index = 0; index < stack_length - 1; index++) {
     Object* probe = at(index);
-    if (probe != program->frame_marker()) continue;
+    if (probe != program->frame_marker() && probe != native_frame_marker()) continue;
     uint8* return_bcp = reinterpret_cast<uint8*>(at(index + 1));
     if (last_return_bcp == null) {
       // Drop the primitive call.
@@ -330,8 +341,11 @@ int Stack::frames_do(Program* program, FrameCallback* cb) {
       // Don't report the `throw` frame.
       is_first_frame = false;
     } else {
-      cb->do_frame(this, frame_no, program->absolute_bci_from_bcp(last_return_bcp));
-      frame_no++;
+      int bci = Interpreter::return_bci(program, last_return_bcp);
+      if (bci >= 0) {
+        cb->do_frame(this, frame_no, bci);
+        frame_no++;
+      }
     }
     last_return_bcp = return_bcp;
   }

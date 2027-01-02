@@ -18,6 +18,7 @@
 #ifndef TOIT_EMBEDDED
 
 #include "../heap.h"
+#include "../interpreter.h"
 #include "../objects_inline.h"
 #include "../primitive.h"
 #include "../process.h"
@@ -40,6 +41,14 @@ PRIMITIVE(launch) {
     size = size_encoder.size();
   }
 
+  ProgramImage image = Interpreter::spawn_image(program_id.address(), bytes.address(), bytes.length());
+  if (!image.is_valid()) {
+    // Without the bytecode loop, only the programs that are compiled into the
+    // executable can run. Otherwise, the snapshot is malformed.
+    if (!Interpreter::has_bytecodes()) FAIL(UNSUPPORTED);
+    FAIL(INVALID_ARGUMENT);
+  }
+
   uint8* buffer = null;
   { HeapTagScope scope(ITERATE_CUSTOM_TAGS + EXTERNAL_BYTE_ARRAY_MALLOC_TAG);
     buffer = unvoid_cast<uint8*>(malloc(size));
@@ -53,9 +62,6 @@ PRIMITIVE(launch) {
   USE(ok);
   ASSERT(ok);
 
-  Snapshot snapshot(bytes.address(), bytes.length());
-  auto image = snapshot.read_image(program_id.address());
-  if (!image.is_valid()) FAIL(INVALID_ARGUMENT);
   Program* program = image.program();
   ProcessGroup* process_group = ProcessGroup::create(gid, program, image.memory());
   ASSERT(process_group);  // Allocations only fail on devices.

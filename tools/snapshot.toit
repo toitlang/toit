@@ -29,7 +29,7 @@ import uuid show Uuid
   ```
 **/
 class Program:
-  header / ProgramHeader ::= ?
+  header / ProgramHeader? ::= ?
   // Program graph.
   roots                     / List ::= ?  // List of ToitObject
   built-in-class-ids        / List ::= ?  // List of integers
@@ -45,8 +45,8 @@ class Program:
   literals                  / List ::= ?  // List of ToitObject
   heap-objects              / List ::= ?  // List of ToitObject
                                           // Contains all objects extracted from program heap.
-  heap32                    / Heap ::= ?
-  heap64                    / Heap ::= ?
+  heap32                    / Heap? ::= ?
+  heap64                    / Heap? ::= ?
   all-bytecodes             / ByteArray ::= ?
   global-max-stack-height   / int ::= ?
 
@@ -101,6 +101,35 @@ class Program:
       method := ToitMethod all-bytecodes current-offset method-info.bytecode-size
       current-offset += method.allocation-size
       method
+
+  // Programs that are compiled to native code are stored as images, so
+  // all we have is the information that is needed for decoding stack traces.
+  constructor.from-source-map source-map/SourceMap:
+    header                    = null
+    roots                     = []
+    built-in-class-ids        = []
+    invoke-bytecode-offsets   = []
+    class-tags                = []
+    class-instance-sizes      = []
+    entry-point-indexes       = []
+    global-variables          = []
+    class-check-ids           = []
+    interface-check-selectors = []
+    dispatch-table            = []
+    literals                  = []
+    heap-objects              = []
+    heap32                    = null
+    heap64                    = null
+    all-bytecodes             = #[]
+    global-max-stack-height   = 0
+    method-table_             = source-map.method-segment.content
+    class-table_              = source-map.class-segment.content
+    primitive-table           = source-map.primitive-segment.content
+    selector-names_           = source-map.selector-names-segment.content
+    global-table              = source-map.global-segment.content
+    selectors_                = source-map.selectors-segment.content
+    ids := method-table_.keys.sort
+    methods = List ids.size: ToitMethod.without-bytecodes ids[it]
 
   // Extract selector name from the dispatch offset used in invoke virtual byte codes.
   selector-from-dispatch-offset offset/int -> string:
@@ -167,7 +196,7 @@ class SnapshotBundle:
 
   bytes            / ByteArray
   file-name        / string?
-  program-snapshot / ProgramSnapshot
+  program-snapshot / ProgramSnapshot?
   source-map       / SourceMap?
   uuid             / Uuid
   sdk-version      / string
@@ -181,7 +210,9 @@ class SnapshotBundle:
   constructor .file-name .bytes:
     if not is-bundle-content bytes: throw "Invalid snapshot bundle"
     program-snapshot-offsets := extract-ar-offsets_ bytes SNAPSHOT-NAME
-    program-snapshot = ProgramSnapshot bytes program-snapshot-offsets.from program-snapshot-offsets.to
+    program-snapshot = program-snapshot-offsets.from == program-snapshot-offsets.to
+        ? null
+        : ProgramSnapshot bytes program-snapshot-offsets.from program-snapshot-offsets.to
     source-map-offsets := extract-ar-offsets_ --silent bytes SOURCE-MAP-NAME
     source-map = source-map-offsets
         ? SourceMap bytes source-map-offsets.from source-map-offsets.to
@@ -192,6 +223,16 @@ class SnapshotBundle:
     sdk-version = sdk-version-offsets
         ? bytes[sdk-version-offsets.from..sdk-version-offsets.to].to-string-non-throwing
         : ""
+
+  /**
+  Returns the source map in the given bundle, or null if it doesn't have one.
+
+  The source map is all that is needed for decoding stack traces, so
+    programs that decode them don't need to know how to parse snapshots.
+  */
+  static source-map-in byte-array/ByteArray -> SourceMap?:
+    offsets := extract-ar-offsets_ --silent byte-array SOURCE-MAP-NAME
+    return offsets ? SourceMap byte-array offsets.from offsets.to : null
 
   static is-bundle-content buffer/ByteArray -> bool:
     catch:
@@ -210,6 +251,7 @@ class SnapshotBundle:
 
   decode -> Program:
     if not source-map: throw "The snapshot has no source map. It was compiled with '--strip'."
+    if not program-snapshot: return Program.from-source-map source-map
     return Program this
 
   stringify -> string:
@@ -519,6 +561,9 @@ class ToitMethod:
     assert: at - id == HEADER-SIZE
     bytecodes = all-bytecodes.copy at (at + bytecode-size)
 
+  constructor.without-bytecodes .id:
+    bytecodes = #[]
+
   is-normal-method -> bool: return kind == METHOD
   is-field-accessor -> bool: return kind == FIELD-ACCESSOR
   is-lambda -> bool: return kind == LAMBDA
@@ -540,7 +585,8 @@ class ToitMethod:
     // For method calls the return-bci is just after the call. If a method
     // is known not to return, then there might not be any bytecodes left and
     // the bci is equal to the bytecode size.
-    assert: 0 <= bci <= bytecodes.size
+    // Programs that are made from source maps have no bytecodes.
+    assert: 0 <= bci and (bytecodes.is-empty or bci <= bytecodes.size)
     return bci
 
   absolute-bci-from-bci bci/int -> int:
