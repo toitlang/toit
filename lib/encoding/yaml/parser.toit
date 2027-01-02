@@ -83,6 +83,10 @@ STANDARD-MAP-TAG_   ::= "!!map"
 STANDARD-SEQ-TAG_  ::= "!!seq"
 STANDARD-INT-TAG_   ::= "!!int"
 class ValueNode_:
+  static NULL-KEYS-UNSUPPORTED ::= "NULL_KEYS_UNSUPPORTED"
+  static FLOAT-KEYS-UNSUPPORTED ::= "FLOAT_KEYS_UNSUPPORTED"
+  static BOOL-KEYS-UNSUPPORTED ::= "BOOL_KEYS_UNSUPPORTED"
+
   tag/string? := null
   value/any
   force-string/bool
@@ -125,9 +129,10 @@ class ValueNode_:
 
       if as-int := int.parse value --if-error=(: null): return as-int
 
-      catch:
-        // TODO(florian): Fix when float.parse takes an --on-error argument
-        return float.parse value
+      if starts-like-number_ value:
+        catch:
+          // TODO(florian): Fix when float.parse takes an --on-error argument
+          return float.parse value
 
       if INFINITY.contains value or
          value.size > 1 and value[0] == '+' and INFINITY.contains value[1..]:
@@ -151,14 +156,31 @@ class ValueNode_:
 
     if value is Map:
       map := {:}
-      value.do:| key/ValueNode_  value/ValueNode_| map[key.resolve] = value.resolve
+      value.do:| key/ValueNode_  value/ValueNode_|
+        resolved-key := key.resolve
+        // The key might be a "null" or "~".
+        if resolved-key == null: throw (ParseError_ NULL-KEYS-UNSUPPORTED)
+        // Floats and booleans don't have a hash code.
+        if resolved-key is float: throw (ParseError_ FLOAT-KEYS-UNSUPPORTED)
+        if resolved-key is bool: throw (ParseError_ BOOL-KEYS-UNSUPPORTED)
+        map[resolved-key] = value.resolve
       return map
 
     return value
 
+  /**
+  Whether the $str starts with a digit or a '.', after an optional sign.
+
+  The core library also accepts "nan", "inf", and "infinity" as floats, but
+    these are strings in YAML.
+  */
+  static starts-like-number_ str/string -> bool:
+    index := (str.starts-with "-" or str.starts-with "+") ? 1 : 0
+    return index < str.size and (str[index] == '.' or '0' <= str[index] <= '9')
+
   check-key -> string?:
     if value == null:
-      return "NULL_KEYS_UNSUPPORTED"
+      return NULL-KEYS-UNSUPPORTED
     if value is List:
       return "LIST_KEYS_UNSUPPORTED"
     if value is Map:
@@ -433,6 +455,11 @@ class Parser_ extends PegParserBase_:
     value.tag = props and props.tag
     return value
 
+  /** Returns the node for $props that aren't followed by any content. */
+  empty-node-with-props props/NodeProperty_ -> ValueNode_:
+    // An empty node with a string tag is the empty string.
+    return apply-props props (ValueNode_ (props.tag == STANDARD-STR-TAG_ ? "" : null))
+
   /**
   Finds the forbidden "---" and "..." that separate the documents from directives.
   Updates the $forbidden-mark mark if it finds one.
@@ -466,6 +493,7 @@ class Parser_ extends PegParserBase_:
   // Overall structure.
   l-yaml-stream [--if-error] -> any:
     documents := []
+    parsed-value/List? := null
     error/ParseError_? := catch --unwind=(: it is not ParseError_):
       repeat: l-document-prefix
       if document := l-any-document: documents.add document
@@ -476,7 +504,8 @@ class Parser_ extends PegParserBase_:
       if not l-eof:
         throw (ParseError_ "INVALID_YAML_DOCUMENT")
 
-    parsed-value := documents.map: | node/ValueNode_ | node.resolve
+      parsed-value = documents.map: | node/ValueNode_ | node.resolve
+
     return error
         ? if-error.call error.message
         : ParseResult_ parsed-value
@@ -643,10 +672,32 @@ class Parser_ extends PegParserBase_:
 
   s-l-plus-block-collection n/int c/int -> ValueNode_?:
     try-parse:
-      props := optional --or-null: s-separate n + 1 c ? c-ns-properties n + 1 c : null
+      props := block-collection-properties n c
       if s-l-comments:
         if node := (seq-space n c or l-plus-block-mapping n):
           return apply-props props node
+    return null
+
+  /**
+  Parses the properties of a block collection.
+
+  The properties of a collection are followed by a line break. Otherwise, they
+    belong to the first key of a mapping:
+  ```
+  &collection
+  &key key: value
+  ```
+  */
+  block-collection-properties n/int c/int -> NodeProperty_?:
+    try-parse:
+      if s-separate n + 1 c:
+        if props := c-ns-properties n + 1 c:
+          if (lookahead: s-l-comments): return props
+    // The second property might already belong to the key.
+    try-parse:
+      if s-separate n + 1 c:
+        if props := c-ns-properties n + 1 c --single:
+          if (lookahead: s-l-comments): return props
     return null
 
   s-l-plus-block-scalar n/int c/int -> ValueNode_?:
@@ -656,7 +707,7 @@ class Parser_ extends PegParserBase_:
           p := c-ns-properties n + 1 c
           s-separate n + 1 c ? p : null
         if node := (c-l-plus-literal n or c-l-plus-folded n):
-          return apply-props props (ValueNode_ node)
+          return apply-props props (ValueNode_ node --force-string)
     return null
 
   seq-space n c/int -> ValueNode_?:
@@ -737,10 +788,21 @@ class Parser_ extends PegParserBase_:
     return null
 
   c-l-block-map-explicit-key n/int -> ValueNode_?:
-    return try-parse: match-char C-MAPPING-KEY_ and s-l-plus-block-indented n BLOCK-OUT_
+    return try-parse:
+      match-char C-MAPPING-KEY_ and is-at-separator and s-l-plus-block-indented n BLOCK-OUT_
 
   l-block-map-explicit-value n/int -> ValueNode_?:
-    return try-parse: s-indent n and match-char C-MAPPING-VALUE_ and s-l-plus-block-indented n BLOCK-OUT_
+    return try-parse:
+      s-indent n and match-char C-MAPPING-VALUE_ and is-at-separator and s-l-plus-block-indented n BLOCK-OUT_
+
+  /**
+  Whether an indicator that was just read is followed by a space or a line break.
+
+  Otherwise, it is part of a plain scalar.
+  */
+  is-at-separator -> bool?:
+    // Return null instead of false, so it can be used in productions that return a node.
+    return (lookahead: not ns-char) ? true : null
 
   ns-l-block-map-implicit-entry n/int -> List?:
     try-parse:
@@ -774,8 +836,13 @@ class Parser_ extends PegParserBase_:
           if s-separate n c:
             if node := ns-flow-yaml-content n c:
               return apply-props props node
-        if e-node: return EMPTY-NODE_
+        // If the properties belong to a quoted string or a flow collection, then
+        // the node isn't empty, but must be parsed by $c-flow-json-node.
+        if not (lookahead: s-separate n c and match-chars JSON-NODE-START_):
+          return empty-node-with-props props
     return null
+
+  static JSON-NODE-START_ ::= { C-SEQUENCE-START_, C-MAPPING-START_, C-SINGLE-QUOTE_, C-DOUBLE-QUOTE_ }
 
   c-flow-json-node n/int c/int -> ValueNode_?:
     try-parse:
@@ -793,7 +860,7 @@ class Parser_ extends PegParserBase_:
         try-parse:
           if s-separate n c:
             if node := ns-flow-content n c: return apply-props props node
-        if e-node: return EMPTY-NODE_
+        return empty-node-with-props props
     return null
 
   c-ns-alias-node -> ValueNode_?:
@@ -879,7 +946,13 @@ class Parser_ extends PegParserBase_:
     return entry and ValueNode_.map-from-collection entry
 
   ns-flow-map-explicit-entry n/int c/int -> List?:
-    return ns-flow-map-implicit-entry n c or [EMPTY-NODE_, EMPTY-NODE_]
+    if entry := ns-flow-map-implicit-entry n c: return entry
+    // Only complain about a missing key if there really is none. A key that can't be
+    // parsed in this context, like a multi-line string, might be valid in another one.
+    if (lookahead: match-chars FLOW-ENTRY-END_): check-valid-key EMPTY-NODE_
+    return null
+
+  static FLOW-ENTRY-END_ ::= { C-COLLECT-ENTRY_, C-SEQUENCE-END_, C-MAPPING-END_ }
 
   ns-flow-map-implicit-entry n/int c/int -> List?:
     return ns-flow-map-yaml-key-entry n c or c-ns-flow-map-empty-key-entry n c or c-ns-flow-map-json-key-entry n c
@@ -928,13 +1001,14 @@ class Parser_ extends PegParserBase_:
     return null
 
   c-ns-flow-map-empty-key-entry n/int c/int -> List?:
-    if value := c-ns-flow-map-separate-value n c: return [EMPTY-NODE_, value]
+    if c-ns-flow-map-separate-value n c: check-valid-key EMPTY-NODE_
     return null
 
   c-ns-flow-map-separate-value n/int c/int -> ValueNode_?:
-    return try-parse:
-      match-char C-MAPPING-VALUE_ and (lookahead: not ns-plain-safe c) and
-          ((try-parse: s-separate n c and ns-flow-node n c) or e-node and EMPTY-NODE_)
+    try-parse:
+      if match-char C-MAPPING-VALUE_ and (lookahead: not ns-plain-safe c):
+        return (try-parse: s-separate n c and ns-flow-node n c) or EMPTY-NODE_
+    return null
 
   ns-plain n/int c/int -> string?:
     if c == FLOW-OUT_:  return ns-plain-multi-line n c
@@ -1019,14 +1093,18 @@ class Parser_ extends PegParserBase_:
     return null
 
 
-  c-ns-properties n/int c/int -> NodeProperty_?:
+  /**
+  Parses a tag, an anchor, or both.
+  If $single is true, then only parses the first one.
+  */
+  c-ns-properties n/int c/int --single/bool=false -> NodeProperty_?:
     try-parse:
       if tag := c-ns-tag-property:
-        anchor := optional --or-null: s-separate n c ? c-ns-anchor-property : null
+        anchor := single ? null : optional --or-null: s-separate n c ? c-ns-anchor-property : null
         return NodeProperty_ tag anchor
     try-parse:
       if anchor := c-ns-anchor-property:
-        tag := optional --or-null: s-separate n c ? c-ns-tag-property : null
+        tag := single ? null : optional --or-null: s-separate n c ? c-ns-tag-property : null
         return NodeProperty_ tag anchor
     return null
 
@@ -1395,12 +1473,12 @@ class Parser_ extends PegParserBase_:
     return null
 
   static SIMPLE-ESCAPES ::= { '0': 0, 'a': '\a', 'b': '\b', 't': '\t', '\t': '\t', 'n': '\n',
-                              'v': '\v', 'f': '\f', 'r': '\r', 'e': 0x18, ' ': ' ', '"': '"',
-                              '/': '/', '\\': '\\', 'N': 0x85, '_': 0x0a, 'L': 0x2028,
+                              'v': '\v', 'f': '\f', 'r': '\r', 'e': 0x1b, ' ': ' ', '"': '"',
+                              '/': '/', '\\': '\\', 'N': 0x85, '_': 0xa0, 'L': 0x2028,
                               'P': 0x2029 }
   static SIMPLE-ESCAPE-KEYS ::= keys-as-set_ SIMPLE-ESCAPES
 
-  c-ns-esc-char -> int?:
+  c-ns-esc-char --is-second-surrogate/bool=false -> int?:
     try-parse:
       if match-char C-ESCAPE_:
         if rune := match-chars SIMPLE-ESCAPE-KEYS:
@@ -1411,13 +1489,20 @@ class Parser_ extends PegParserBase_:
             if 0xd800 <= res <= 0xdbff:
               // The spec does not mention anything about surrogates, but we assume that since YAML is an
               // extension of JSON that 16-bit surrogates shoud be supported.
-              if part-2 := c-ns-esc-char:
+              if part-2 := c-ns-esc-char --is-second-surrogate:
                 if not 0xdc00 <= part-2 <= 0xdfff:
                   throw (ParseError_ "INVALID_SURROGATE_PAIR")
                 return 0x10000 + ((res & 0x3ff) << 10) | (part-2 & 0x3ff)
+            else if 0xdc00 <= res <= 0xdfff:
+              // Low surrogates are only valid after a high surrogate.
+              if not is-second-surrogate: throw (ParseError_ "INVALID_SURROGATE_PAIR")
+              return res
             else:
               return res
-        if match-char 'U': if res := match-hex 8: return res
+        if match-char 'U':
+          if res := match-hex 8:
+            if res > 0x10ffff or 0xd800 <= res <= 0xdfff: throw (ParseError_ "INVALID_CODE_POINT")
+            return res
     return null
 
   // Space.
