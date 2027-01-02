@@ -86,6 +86,14 @@ class ValueNode_:
   tag/string? := null
   value/any
   force-string/bool
+  /**
+  The resolved list or map.
+
+  All aliases of a node share it. Otherwise, a small document with nested
+    aliases could expand to a huge object.
+  */
+  resolved-collection_ := null
+
   constructor .value --.force-string=false:
 
   constructor.map-from-collection list/List:
@@ -102,7 +110,9 @@ class ValueNode_:
   // the core schema tag resolution
   resolve -> any:
     if tag and tag == STANDARD-STR-TAG_ and value is string: return value
+    if resolved-collection_: return resolved-collection_
     model-value := canonical-value
+    if value is List or value is Map: resolved-collection_ = model-value
     if tag:
       if tag == STANDARD-FLOAT-TAG_ and model-value is int:
         return model-value.to-float
