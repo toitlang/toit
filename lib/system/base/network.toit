@@ -198,6 +198,18 @@ interface NetworkModule:
   connect -> none
   disconnect -> none
 
+/**
+A $NetworkModule that can close on its own, for example because the connection
+  is lost.
+
+$NetworkState doesn't hand out such a module once it is closed.
+*/
+interface ClosableNetworkModule extends NetworkModule:
+  /**
+  Whether the module is closed and has released everything a new module needs.
+  */
+  is-closed -> bool
+
 class NetworkResource extends ServiceResource:
   state_/NetworkState ::= ?
   constructor provider/ServiceProvider client/int .state_ --notifiable/bool=false:
@@ -221,6 +233,7 @@ monitor NetworkState:
     return module_
 
   up [create] -> NetworkModule:
+    drop-closed-module_
     usage_++
     module := module_
     if module: return module
@@ -241,6 +254,7 @@ monitor NetworkState:
           critical-do: module.disconnect
 
   up [--if-unconnected] -> NetworkModule?:
+    drop-closed-module_
     module := module_
     if module:
       usage_++
@@ -256,6 +270,17 @@ monitor NetworkState:
     finally:
       // Assume the module is off even if turning
       // it off threw an exception.
+      module_ = null
+
+  /**
+  Forgets the module if it closed on its own.
+
+  The users of the closed module might not have called $down yet. They still
+    count, so a new module is only turned off when they are gone, too.
+  */
+  drop-closed-module_ -> none:
+    module := module_
+    if module is ClosableNetworkModule and (module as ClosableNetworkModule).is-closed:
       module_ = null
 
 // ----------------------------------------------------------------------------
