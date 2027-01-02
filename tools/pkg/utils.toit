@@ -106,6 +106,17 @@ to-compiler-path path/string -> string:
   return slashed
 
 /**
+Converts a path in a lock file to one for the file system.
+
+On Windows, $to-compiler-path writes absolute paths with a leading '/', as in
+  '/C:/foo'. This function removes it again.
+*/
+from-compiler-path path/string -> string:
+  if system.platform == system.PLATFORM-WINDOWS and path.starts-with "/" and fs.is-absolute path[1..]:
+    return path[1..]
+  return path
+
+/**
 Escapes the given $path so it's valid.
 Escapes '\' even if the platform is Windows, where it's a valid
   path separator.

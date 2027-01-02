@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -391,7 +392,7 @@ class Freer {
   char** ptr_;
 };
 
-// o can be an IntResource, a Smi or null (which returns -1).
+// obj can be an IntResource or a Smi (-1 means inherited).
 // -2 is returned otherwise.
 static int get_fd(Object* obj) {
   if (is_smi(obj)) {
@@ -403,25 +404,6 @@ static int get_fd(Object* obj) {
     return ba->as_external<IntResource>()->id();
   }
   return -2;
-}
-
-// Move the given fd to stdin/out/err or another known fd number, and remove
-// the close-on-exec flag for the new process.  This function is only called
-// after fork, but before exec.
-static int dup_down(int from, int to) {
-  if (from < 0) {
-    // The subprocess inherits our stdxx handle, and no error is possible.
-    return 0;
-  }
-  if (from == to) return 0;
-  // Close any unrelated fds that happen to be already on the desired number.
-  // This is after fork, so only happens in the child, and they would have been
-  // closed on exec anyway.
-  close(to);  // Ignore errors.
-  if (dup2(from, to) < 0) return -1;
-  if (close(from) < 0) return -1;
-  int old_flags = fcntl(to, F_GETFL, 0);
-  return fcntl(to, F_SETFL, old_flags & ~O_CLOEXEC);
 }
 
 // Any argument that was a normal string need not be freed because it is
@@ -437,10 +419,12 @@ static void free_args(char** argv, Array* args) {
 }
 
 // Forks and execs a program (optionally found using the PATH environment
-// variable.  The given file descriptors should be open file descriptors.  They
-// are attached to the stdin, stdout and stderr of the launched program, and
-// are closed in the parent program.  If you pass -1 for any of these then the
-// forked program inherits the stdin/out/err of this Toit program.
+// variable).  The given file descriptors should be open file descriptors.  They
+// are attached to the stdin, stdout, stderr, fd 3, and fd 4 of the launched
+// program.  If close_passed_fds is true (fork/fork2), they are closed in the
+// parent process on success; if false (fork3), the parent retains ownership.
+// Passing -1 for any of these causes the forked program to inherit the
+// corresponding descriptor of this Toit program.
 static Object* fork_helper(
     Process* process,
     SubprocessResourceGroup* resource_group,
@@ -448,14 +432,25 @@ static Object* fork_helper(
     Object* in_obj,
     Object* out_obj,
     Object* err_obj,
-    int fd_3,
-    int fd_4,
+    Object* fd_3_obj,
+    Object* fd_4_obj,
     const char* command,
     Array* args,
-    Object* environment_object) {
+    Object* environment_object,
+    bool close_passed_fds) {
   HeapObject* null_object = process->null_object();
 
   if (args->length() > 1000000) FAIL(OUT_OF_BOUNDS);
+
+  int data_fds[5];
+  data_fds[0] = get_fd(in_obj);
+  data_fds[1] = get_fd(out_obj);
+  data_fds[2] = get_fd(err_obj);
+  data_fds[3] = get_fd(fd_3_obj);
+  data_fds[4] = get_fd(fd_4_obj);
+  for (int i = 0; i < 5; i++) {
+    if (data_fds[i] < -1) FAIL(WRONG_OBJECT_TYPE);
+  }
 
   Array* environment = null;
   if (environment_object != null_object) {
@@ -496,6 +491,7 @@ static Object* fork_helper(
     } else {
       Blob blob;
       if (!args->at(i)->byte_content(process->program(), &blob, STRINGS_ONLY)) {
+        free_args(argv, args);
         FAIL(WRONG_OBJECT_TYPE);
       }
       word len = blob.length();
@@ -519,23 +515,6 @@ static Object* fork_helper(
   int control_read = control_fds[0];
   int control_write = control_fds[1];
 
-  int data_fds[5];
-  data_fds[0] = get_fd(in_obj);
-  data_fds[1] = get_fd(out_obj);
-  data_fds[2] = get_fd(err_obj);
-  data_fds[3] = fd_3;
-  data_fds[4] = fd_4;
-  int highest_child_fd = -1;
-  for (int i = 4; i >= 0; i--) {
-    if (data_fds[i] > 0) {
-      if (highest_child_fd < 0) highest_child_fd = i;
-      if (data_fds[i] < -1) {
-        free_args(argv, args);
-        FAIL(WRONG_OBJECT_TYPE);
-      }
-    }
-  }
-
   int child_pid = fork();
 
   if (child_pid == -1) {
@@ -556,13 +535,24 @@ static Object* fork_helper(
     int child_errno;
     const int child_errno_size = sizeof(child_errno);
     int control_status = read(control_read, &child_errno, child_errno_size);
+    close(control_read);
     if (control_status < child_errno_size) {
       // Child process did a successful execvp call, closing the control pipe.
-      // This is the success case, so we close the file descriptors that were
-      // given to the child process.  (Harmlessly tries to close fd -1
-      // sometimes.)
-      for (int i = 0; i <= highest_child_fd; i++) close(data_fds[i]);
-      close(control_read);
+      if (close_passed_fds) {
+        // Legacy fork/fork2 semantics: close each unique non-negative file
+        // descriptor that was given to the child process.
+        for (int i = 0; i < 5; i++) {
+          if (data_fds[i] < 0) continue;
+          bool already_closed = false;
+          for (int j = 0; j < i; j++) {
+            if (data_fds[j] == data_fds[i]) {
+              already_closed = true;
+              break;
+            }
+          }
+          if (!already_closed) close(data_fds[i]);
+        }
+      }
       // Use the preallocated memory here for the resource, so we can be sure
       // the allocation will not fail.
       IntResource* pid = new (resource_allocation.keep_result()) IntResource(resource_group, child_pid);
@@ -570,7 +560,8 @@ static Object* fork_helper(
       return proxy;
     }
     // Child failed to exec its program, and sent us the errno through the
-    // control pipe.  Report the error as our own.
+    // control pipe.  Report the error as our own.  The descriptors for the
+    // child stay open, so that the caller can retry.
     return Primitive::os_error(child_errno, process);
   }
 
@@ -600,64 +591,60 @@ static Object* fork_helper(
     int current_directory_fd = current_dir(process);
     if (fchdir(current_directory_fd) < 0) break;
 
-    // We want to move in, out, err, fd_3 and fd_4 to fds 0-4 so that they will be used
-    // as stdin, stdout, stderr, 3 and 4 by the child process.  If one of those is already
-    // < 5 then an awkward dance needs to be done to shuffle them around.
-    bool need_shuffle = false;
-    for (int i = 0; i <= highest_child_fd; i++) {
-      if (0 <= data_fds[i] && data_fds[i] <= highest_child_fd && data_fds[i] != i) {
-        need_shuffle = true;
-        break;
-      }
-    }
+    // Move the control pipe out of 0..4 so it cannot be overwritten when
+    // installing the child's descriptors.  The original has FD_CLOEXEC set.
+    int high_control_write = fcntl(control_write, F_DUPFD_CLOEXEC, 5);
+    if (high_control_write < 0) break;
+    control_write = high_control_write;
+
+    // Duplicate every requested descriptor to a temporary fd >= 5 with
+    // FD_CLOEXEC before modifying any of 0..4.  This handles low descriptors,
+    // permutations, shared descriptors (--stdout=s --stderr=s), and redirecting
+    // onto an inherited standard stream (--stderr=pipe.stdout) uniformly.
+    int tmp_fds[5] = { -1, -1, -1, -1, -1 };
     bool failed = false;
-    if (need_shuffle) {
-      int blocking_fds[4];
-      for (int i = 0; i < highest_child_fd; i++) {
-        blocking_fds[i] = open("/", O_RDONLY);
-        if (blocking_fds[i] < 0) failed = true;
-      }
-      if (failed) break;
-
-      // Now all the low fds are certainly taken, since open takes the lowest free fd.
-      // Use dup to move them up to higher numbers.
-      int old_fds[5];
-      for (int i = 0; i <= highest_child_fd; i++) {
-        old_fds[i] = data_fds[i];
-        if (old_fds[i] >= 0) {
-          data_fds[i] = dup(old_fds[i]);
-          if (data_fds[i] < 0) {
-            failed = true;
-            break;
-          }
-        }
-      }
-      if (failed) break;
-
-      // Now the data fds are all certainly high.  Close the copies.
-      for (int i = 0; i <= highest_child_fd; i++) {
-        if (old_fds[i] >= 0 && close(old_fds[i])) {
+    for (int i = 0; i < 5; i++) {
+      if (data_fds[i] >= 0) {
+        tmp_fds[i] = fcntl(data_fds[i], F_DUPFD_CLOEXEC, 5);
+        if (tmp_fds[i] < 0) {
           failed = true;
           break;
         }
-      }
-      if (failed) break;
-      for (int i = 0; i < highest_child_fd; i++) {
-        if (close(blocking_fds[i] < 0)) {
-          failed = true;
-          break;
-        }
-      }
-      if (failed) break;
-    }
-
-    for (int i = 0; i <= highest_child_fd; i++) {
-      if (data_fds[i] != i && dup_down(data_fds[i], i)) {
-        failed = true;
-        break;
       }
     }
     if (failed) break;
+
+    // Ensure any passed descriptors >= 5 are closed on exec so they do not
+    // leak into the child.  Descriptors < 5 are either overwritten below or
+    // intentionally inherited (when data_fds[fd] == -1).
+    for (int i = 0; i < 5; i++) {
+      if (data_fds[i] >= 5) {
+        int old_flags = fcntl(data_fds[i], F_GETFD, 0);
+        if (old_flags < 0 || fcntl(data_fds[i], F_SETFD, old_flags | FD_CLOEXEC) < 0) {
+          failed = true;
+          break;
+        }
+      }
+    }
+    if (failed) break;
+
+    // Install each temporary descriptor onto its target slot 0..4.  Because
+    // tmp_fds[i] >= 5 != i, dup2 atomically replaces slot i and clears
+    // FD_CLOEXEC on it.
+    for (int i = 0; i < 5; i++) {
+      if (tmp_fds[i] >= 0) {
+        if (dup2(tmp_fds[i], i) < 0) {
+          failed = true;
+          break;
+        }
+        close(tmp_fds[i]);
+      }
+    }
+    if (failed) break;
+
+    // The VM ignores SIGPIPE.  Ignored signals stay ignored when executing a
+    // program, but most programs rely on the default behavior.
+    signal(SIGPIPE, SIG_DFL);
 
     // Exec the actual program.  If this succeeds, then control_write is closed
     // automatically, and the parent is unblocked on its read.
@@ -679,8 +666,9 @@ static Object* fork_helper(
   // because the program we tried to exec does not exist.  This is an anomalous
   // exit for the VM (but the parent process VM is still running).
   // Don't use exit() here, because it will check for memory leaks with address
-  // sanitizer, which is pointless.
-  abort();
+  // sanitizer, which is pointless.  Don't use abort() either, because it can
+  // leave a core dump.
+  _exit(127);
 
   return null;  // We never get here.
 }
@@ -696,7 +684,8 @@ PRIMITIVE(fork) {
        cstring, command,
        Array, args);
   return fork_helper(process, resource_group, use_path, in_obj, out_obj, err_obj,
-                     fd_3, fd_4, command, args, process->null_object());
+                     Smi::from(fd_3), Smi::from(fd_4), command, args,
+                     process->null_object(), /*close_passed_fds=*/true);
 }
 
 PRIMITIVE(fork2) {
@@ -711,7 +700,24 @@ PRIMITIVE(fork2) {
        Array, args,
        Object, environment_object);
   return fork_helper(process, resource_group, use_path, in_obj, out_obj, err_obj,
-                     fd_3, fd_4, command, args, environment_object);
+                     Smi::from(fd_3), Smi::from(fd_4), command, args,
+                     environment_object, /*close_passed_fds=*/true);
+}
+
+PRIMITIVE(fork3) {
+  ARGS(SubprocessResourceGroup, resource_group,
+       bool, use_path,
+       Object, in_obj,
+       Object, out_obj,
+       Object, err_obj,
+       Object, fd_3_obj,
+       Object, fd_4_obj,
+       cstring, command,
+       Array, args,
+       Object, environment_object);
+  return fork_helper(process, resource_group, use_path, in_obj, out_obj, err_obj,
+                     fd_3_obj, fd_4_obj, command, args,
+                     environment_object, /*close_passed_fds=*/false);
 }
 
 } // namespace toit

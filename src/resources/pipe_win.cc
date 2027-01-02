@@ -17,13 +17,18 @@
 
 #if defined(TOIT_WINDOWS)
 
-#include <algorithm>
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+
 #include <fcntl.h>
 #include <io.h>
 #include <sys/types.h>
 #include <windows.h>
 
 #include "../error_win.h"
+#include "../event_sources/stdin_win.h"
 #include "../objects.h"
 #include "../objects_inline.h"
 #include "../primitive_file.h"
@@ -42,7 +47,6 @@ enum {
 static const int READ_BUFFER_SIZE = 1 << 16;
 
 class HandlePipeResource;
-class StandardInputPipeResource;
 class WritePipeResource;
 
 // Must only be called while holding OS::global_mutex() and only when `fd` has
@@ -104,214 +108,6 @@ class HandlePipeResource : public WindowsResource {
   WindowsOverlapped overlapped_;
   int standard_fd_ = -1;
 };
-
-// Shared, demand-driven reader for standard input (fd 0).
-//
-// Windows standard handles are typically synchronous (non-overlapped), so
-// reading requires a dedicated thread. Using a single shared reader that only
-// issues ReadFile when a process actually calls `read` lets multiple Toit
-// processes open `pipe.stdin` without an idle process stealing input from a
-// process that reads.
-class StandardInputReader {
- public:
-  static StandardInputReader* instance() {
-    Locker locker(OS::global_mutex());
-    if (instance_ == null) {
-      instance_ = _new StandardInputReader();
-    }
-    return instance_;
-  }
-
-  // Takes ownership of `dup_handle` (closing it if another handle is already
-  // held by this reader).
-  void attach(StandardInputPipeResource* resource, HANDLE dup_handle) {
-    bool close_extra = false;
-    EnterCriticalSection(&cs_);
-    while (stopping_) {
-      SleepConditionVariableCS(&cv_, &cs_, INFINITE);
-    }
-    if (dup_handle_ == INVALID_HANDLE_VALUE) {
-      dup_handle_ = dup_handle;
-    } else {
-      close_extra = true;
-    }
-    resources_.push_back(resource);
-    LeaveCriticalSection(&cs_);
-    if (close_extra) {
-      CloseHandle(dup_handle);
-    }
-  }
-
-  void detach(StandardInputPipeResource* resource, bool reset_state) {
-    HANDLE thread_to_join = NULL;
-    HANDLE handle_to_close = INVALID_HANDLE_VALUE;
-
-    EnterCriticalSection(&cs_);
-    resources_.erase(std::remove(resources_.begin(), resources_.end(), resource), resources_.end());
-    if (resources_.empty()) {
-      read_requested_ = false;
-      if (thread_ != NULL && !stopping_) {
-        stopping_ = true;
-        thread_to_join = thread_;
-        WakeAllConditionVariable(&cv_);
-      } else if (reset_state) {
-        buffered_offset_ = 0;
-        buffered_length_ = 0;
-        eof_ = false;
-        error_ = 0;
-      }
-      handle_to_close = dup_handle_;
-      dup_handle_ = INVALID_HANDLE_VALUE;
-    }
-    LeaveCriticalSection(&cs_);
-
-    if (thread_to_join != NULL) {
-      CancelSynchronousIo(thread_to_join);
-      while (WaitForSingleObject(thread_to_join, 10) == WAIT_TIMEOUT) {
-        CancelSynchronousIo(thread_to_join);
-      }
-      CloseHandle(thread_to_join);
-      EnterCriticalSection(&cs_);
-      thread_ = NULL;
-      if (reset_state) {
-        buffered_offset_ = 0;
-        buffered_length_ = 0;
-        eof_ = false;
-        error_ = 0;
-      }
-      stopping_ = false;
-      WakeAllConditionVariable(&cv_);
-      LeaveCriticalSection(&cs_);
-    }
-    if (handle_to_close != INVALID_HANDLE_VALUE) {
-      CloseHandle(handle_to_close);
-    }
-  }
-
-  // Checks if data, EOF, or an error is ready without consuming the buffer, so
-  // the caller can allocate a Toit ByteArray first (allowing GC retries).
-  // Returns:
-  //   > 0: number of buffered bytes currently available.
-  //   0: EOF.
-  //   -1: no data yet; a read has been requested on the reader thread.
-  //   -2: OS error; *out_error is set to the Win32 error code.
-  int prepare_read(DWORD* out_error) {
-    EnterCriticalSection(&cs_);
-    if (buffered_length_ > buffered_offset_) {
-      int available = static_cast<int>(buffered_length_ - buffered_offset_);
-      LeaveCriticalSection(&cs_);
-      return available;
-    }
-    if (eof_) {
-      LeaveCriticalSection(&cs_);
-      return 0;
-    }
-    if (error_ != 0) {
-      *out_error = error_;
-      error_ = 0;
-      LeaveCriticalSection(&cs_);
-      return -2;
-    }
-    if (thread_ == NULL) {
-      stopping_ = false;
-      thread_ = CreateThread(NULL, 0, reader_thread_entry, this, 0, NULL);
-      if (thread_ == NULL) {
-        *out_error = GetLastError();
-        LeaveCriticalSection(&cs_);
-        return -2;
-      }
-    }
-    read_requested_ = true;
-    WakeAllConditionVariable(&cv_);
-    LeaveCriticalSection(&cs_);
-    return -1;
-  }
-
-  // Copies up to `max_length` buffered bytes into `destination`.
-  int consume(uint8* destination, int max_length) {
-    EnterCriticalSection(&cs_);
-    DWORD available = buffered_length_ - buffered_offset_;
-    DWORD count = Utils::min<DWORD>(available, static_cast<DWORD>(max_length));
-    if (count > 0) {
-      memcpy(destination, buffer_ + buffered_offset_, count);
-      buffered_offset_ += count;
-      if (buffered_offset_ == buffered_length_) {
-        buffered_offset_ = 0;
-        buffered_length_ = 0;
-      }
-    }
-    LeaveCriticalSection(&cs_);
-    return static_cast<int>(count);
-  }
-
- private:
-  StandardInputReader() {
-    InitializeCriticalSection(&cs_);
-    InitializeConditionVariable(&cv_);
-  }
-
-  static DWORD __attribute__((stdcall)) reader_thread_entry(void* data) {
-    reinterpret_cast<StandardInputReader*>(data)->reader_loop();
-    return 0;
-  }
-
-  void notify_all_locked();
-
-  void reader_loop() {
-    EnterCriticalSection(&cs_);
-    while (!stopping_) {
-      while (!stopping_ && (!read_requested_ || buffered_length_ > buffered_offset_ || eof_ || error_ != 0)) {
-        SleepConditionVariableCS(&cv_, &cs_, INFINITE);
-      }
-      if (stopping_) break;
-
-      HANDLE handle = dup_handle_;
-      LeaveCriticalSection(&cs_);
-
-      DWORD read_count = 0;
-      BOOL success = ReadFile(handle, buffer_, READ_BUFFER_SIZE, &read_count, NULL);
-      DWORD last_error = success ? 0 : GetLastError();
-
-      EnterCriticalSection(&cs_);
-      read_requested_ = false;
-      // Commit any bytes or EOF already consumed from stdin before checking
-      // stopping_, so a tear_down() racing with ReadFile does not drop data
-      // for a subsequent process.
-      if (success) {
-        if (read_count == 0) {
-          eof_ = true;
-        } else {
-          buffered_offset_ = 0;
-          buffered_length_ = read_count;
-        }
-      } else if (last_error == ERROR_BROKEN_PIPE || last_error == ERROR_HANDLE_EOF) {
-        eof_ = true;
-      } else if (last_error != ERROR_OPERATION_ABORTED) {
-        error_ = last_error;
-      }
-      if (stopping_) break;
-      notify_all_locked();
-    }
-    LeaveCriticalSection(&cs_);
-  }
-
-  static StandardInputReader* instance_;
-
-  CRITICAL_SECTION cs_;
-  CONDITION_VARIABLE cv_;
-  std::vector<StandardInputPipeResource*> resources_;
-  HANDLE dup_handle_ = INVALID_HANDLE_VALUE;
-  HANDLE thread_ = NULL;
-  bool stopping_ = false;
-  bool read_requested_ = false;
-  char buffer_[READ_BUFFER_SIZE]{};
-  DWORD buffered_offset_ = 0;
-  DWORD buffered_length_ = 0;
-  bool eof_ = false;
-  DWORD error_ = 0;
-};
-
-StandardInputReader* StandardInputReader::instance_ = null;
 
 class ReadPipeResource : public HandlePipeResource {
  public:
@@ -397,7 +193,7 @@ class StandardInputPipeResource : public ReadPipeResource {
   Object* read(Process* process) override {
     while (true) {
       DWORD error = 0;
-      int available = StandardInputReader::instance()->prepare_read(&error);
+      int available = StandardInputReader::instance()->prepare_read(READ_BUFFER_SIZE, &error);
       if (available == -1) return Smi::from(-1);
       if (available == 0) return process->null_object();
       if (available == -2) {
@@ -417,12 +213,6 @@ class StandardInputPipeResource : public ReadPipeResource {
     }
   }
 };
-
-void StandardInputReader::notify_all_locked() {
-  for (auto resource : resources_) {
-    SetEvent(resource->overlapped().event());
-  }
-}
 
 class WritePipeResource : public HandlePipeResource {
  public:
@@ -539,13 +329,12 @@ class PipeResourceGroup : public ResourceGroup {
 
   static void unregister_standard_fd(HandlePipeResource* resource, bool close_original) {
     int fd = -1;
-    bool was_last = false;
     { Locker locker(OS::global_mutex());
       fd = resource->take_standard_fd();
       if (fd >= 0) {
         ASSERT(fd <= 2);
         ASSERT(standard_pipe_counts_[fd] > 0);
-        was_last = (--standard_pipe_counts_[fd] == 0);
+        bool was_last = (--standard_pipe_counts_[fd] == 0);
         if (close_original && was_last && !standard_fd_closed_[fd]) {
           standard_fd_closed_[fd] = true;
           close_original_standard_fd_locked(locker, fd);
@@ -555,9 +344,7 @@ class PipeResourceGroup : public ResourceGroup {
     if (fd < 0) return;
 
     if (fd == 0) {
-      StandardInputReader::instance()->detach(
-          static_cast<StandardInputPipeResource*>(resource),
-          /*reset_state=*/close_original && was_last);
+      StandardInputReader::instance()->detach(resource->overlapped().event());
     }
   }
 
@@ -775,7 +562,7 @@ PRIMITIVE(fd_to_pipe) {
   if (fd == 0) {
     auto stdin_resource = _new StandardInputPipeResource(resource_group, event);
     ASSERT(stdin_resource);  // Can't fail on host platforms.
-    StandardInputReader::instance()->attach(stdin_resource, dup_handle);
+    StandardInputReader::instance()->attach(event, dup_handle);
     pipe_resource = stdin_resource;
   } else {
     // Standard handles are typically synchronous (non-overlapped), and Windows
@@ -908,30 +695,71 @@ PRIMITIVE(read) {
   return read_resource->read(process);
 }
 
-HANDLE handle_from_object(Object* object, DWORD std_handle) {
+static bool resolve_handle(Object* object, DWORD std_handle, HANDLE* out_handle) {
   if (is_smi(object)) {
-    int fd = static_cast<int>(Smi::value(object));
-    if (fd == -1) return GetStdHandle(std_handle);
-    return reinterpret_cast<HANDLE>(fd);
+    word raw = Smi::value(object);
+    if (raw == -1) {
+      *out_handle = GetStdHandle(std_handle);
+      return true;
+    }
+    if (raw < -1) return false;
+    if (raw == 0) {
+      *out_handle = GetStdHandle(STD_INPUT_HANDLE);
+      return true;
+    }
+    if (raw == 1) {
+      *out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
+      return true;
+    }
+    if (raw == 2) {
+      *out_handle = GetStdHandle(STD_ERROR_HANDLE);
+      return true;
+    }
+    *out_handle = reinterpret_cast<HANDLE>(raw);
+    return true;
   } else if (is_byte_array(object)) {
     ByteArray* array = ByteArray::cast(object);
-    if (!array->has_external_address()) return INVALID_HANDLE_VALUE;
-    if (array->external_tag() != IntResource::tag) return INVALID_HANDLE_VALUE;
-    return reinterpret_cast<HANDLE>(array->as_external<IntResource>()->id());
+    if (!array->has_external_address()) return false;
+    if (array->external_tag() == IntResource::tag) {
+      *out_handle = reinterpret_cast<HANDLE>(array->as_external<IntResource>()->id());
+      return true;
+    }
+    if (array->external_tag() == HandlePipeResource::tag) {
+      auto pipe_res = array->as_external<HandlePipeResource>();
+      int std_fd = pipe_res->standard_fd();
+      if (std_fd == 0) {
+        *out_handle = GetStdHandle(STD_INPUT_HANDLE);
+        return true;
+      }
+      if (std_fd == 1) {
+        *out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        return true;
+      }
+      if (std_fd == 2) {
+        *out_handle = GetStdHandle(STD_ERROR_HANDLE);
+        return true;
+      }
+      *out_handle = pipe_res->handle();
+      return true;
+    }
+    return false;
   }
-  return INVALID_HANDLE_VALUE;
+  return false;
 }
 
-bool is_inherited(Object* object) {
-  return is_smi(object) && static_cast<int>(Smi::value(object)) == -1;
+static bool is_inherited(Object* object) {
+  return is_smi(object) && Smi::value(object) == -1;
 }
 const int MAX_COMMAND_LINE_LENGTH = 32768;
 
 // Forks and execs a program (optionally found using the PATH environment
-// variable.  The given file descriptors should be open file descriptors.  They
-// are attached to the stdin, stdout and stderr of the launched program, and
-// are closed in the parent program.  If you pass -1 for any of these then the
-// forked program inherits the stdin/out/err of this Toit program.
+// variable).  The given handles should be open handles (or 0/1/2 for standard
+// handles, or -1 to inherit the corresponding standard handle).  If
+// close_passed_fds is true (fork/fork2), passed pipe handles are closed in the
+// parent on success.  If false (fork3), the handles are duplicated as
+// inheritable handles for the child using PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+// only the temporary duplicates are closed after CreateProcessW, and the parent
+// retains ownership of the original handles.
 static Object* fork_helper(
     Process* process,
     SubprocessResourceGroup* resource_group,
@@ -939,11 +767,27 @@ static Object* fork_helper(
     Object* in_object,
     Object* out_object,
     Object* err_object,
-    int fd_3,
-    int fd_4,
+    Object* fd_3_object,
+    Object* fd_4_object,
     Array* arguments,
-    Object* environment_object) {
+    Object* environment_object,
+    bool close_passed_fds) {
   if (arguments->length() > 1000000) FAIL(OUT_OF_BOUNDS);
+
+  // FD_3 and FD_4 are not supported on Windows.
+  if (!is_inherited(fd_3_object) || !is_inherited(fd_4_object)) FAIL(INVALID_ARGUMENT);
+
+  // Clearing environment not supported on Windows, yet.
+  if (!use_path) FAIL(INVALID_ARGUMENT);
+
+  HANDLE in_handle = INVALID_HANDLE_VALUE;
+  HANDLE out_handle = INVALID_HANDLE_VALUE;
+  HANDLE err_handle = INVALID_HANDLE_VALUE;
+  if (!resolve_handle(in_object, STD_INPUT_HANDLE, &in_handle) ||
+      !resolve_handle(out_object, STD_OUTPUT_HANDLE, &out_handle) ||
+      !resolve_handle(err_object, STD_ERROR_HANDLE, &err_handle)) {
+    FAIL(WRONG_OBJECT_TYPE);
+  }
 
   Object* null_object = process->null_object();
   Array* environment = null;
@@ -967,12 +811,6 @@ static Object* fork_helper(
 
   ByteArray* proxy = process->object_heap()->allocate_proxy();
   if (proxy == null) FAIL(ALLOCATION_FAILED);
-
-  // FD_3 and FD_4 is not supported on Windows.
-  if (fd_3 != -1 || fd_4 != -1) FAIL(INVALID_ARGUMENT);
-
-  // Clearing environment not supported on windows, yet.
-  if (!use_path) FAIL(INVALID_ARGUMENT);
 
   WideCharAllocationManager allocation(process);
   auto command_line = allocation.wcs_alloc(MAX_COMMAND_LINE_LENGTH + 1);
@@ -1005,15 +843,6 @@ static Object* fork_helper(
     FAIL(ALLOCATION_FAILED);
   }
 
-  PROCESS_INFORMATION process_information{};
-  STARTUPINFOW startup_info{};
-
-  startup_info.cb = sizeof(STARTUPINFOW);
-  startup_info.hStdInput = handle_from_object(in_object, STD_INPUT_HANDLE);
-  startup_info.hStdOutput = handle_from_object(out_object, STD_OUTPUT_HANDLE);
-  startup_info.hStdError = handle_from_object(err_object, STD_ERROR_HANDLE);
-  startup_info.dwFlags |= STARTF_USESTDHANDLES;
-
   const wchar_t* current_directory = current_dir(process);
 
   wchar_t* new_environment = NULL;
@@ -1023,29 +852,179 @@ static Object* fork_helper(
     FreeEnvironmentStringsW(reinterpret_cast<wchar_t*>(old_environment));
   }
 
-  if (!CreateProcessW(NULL,
-                      command_line,
-                      NULL,
-                      NULL,
-                      TRUE,  // inherit handles.
-                      CREATE_UNICODE_ENVIRONMENT,     // creation flags
-                      new_environment,
-                      current_directory,
-                      &startup_info,
-                      &process_information)) {
+  PROCESS_INFORMATION process_information{};
+
+  if (!close_passed_fds) {
+    // Borrow semantics (fork3): duplicate each distinct valid handle as an
+    // inheritable handle, restrict inheritance with
+    // PROC_THREAD_ATTRIBUTE_HANDLE_LIST, and close only the temporary
+    // duplicates after CreateProcessW.
+    HANDLE raw_handles[3] = { in_handle, out_handle, err_handle };
+    HANDLE child_handles[3] = { NULL, NULL, NULL };
+    HANDLE inherit_list[3] = { NULL, NULL, NULL };
+    int inherit_count = 0;
+
+    HANDLE current_process = GetCurrentProcess();
+    bool dup_failed = false;
+    DWORD dup_error = 0;
+    for (int i = 0; i < 3; i++) {
+      HANDLE h = raw_handles[i];
+      if (h == NULL || h == INVALID_HANDLE_VALUE) {
+        child_handles[i] = h;
+        continue;
+      }
+      bool reused = false;
+      for (int j = 0; j < i; j++) {
+        if (raw_handles[j] == h) {
+          child_handles[i] = child_handles[j];
+          reused = true;
+          break;
+        }
+      }
+      if (reused) continue;
+      HANDLE dup = NULL;
+      if (!DuplicateHandle(current_process,
+                           h,
+                           current_process,
+                           &dup,
+                           0,
+                           TRUE,  // Inheritable for the child process.
+                           DUPLICATE_SAME_ACCESS)) {
+        dup_error = GetLastError();
+        dup_failed = true;
+        break;
+      }
+      child_handles[i] = dup;
+      inherit_list[inherit_count++] = dup;
+    }
+
+    if (dup_failed) {
+      if (new_environment) free(new_environment);
+      for (int i = 0; i < inherit_count; i++) CloseHandle(inherit_list[i]);
+      SetLastError(dup_error);
+      WINDOWS_ERROR;
+    }
+
+    STARTUPINFOEXW startup_info_ex{};
+    startup_info_ex.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+    startup_info_ex.StartupInfo.hStdInput = child_handles[0];
+    startup_info_ex.StartupInfo.hStdOutput = child_handles[1];
+    startup_info_ex.StartupInfo.hStdError = child_handles[2];
+    startup_info_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = NULL;
+    bool attr_list_initialized = false;
+    DWORD creation_flags = CREATE_UNICODE_ENVIRONMENT;
+    BOOL inherit_handles = FALSE;
+
+    if (inherit_count > 0) {
+      SIZE_T attr_list_size = 0;
+      InitializeProcThreadAttributeList(NULL, 1, 0, &attr_list_size);
+      if (attr_list_size == 0) {
+        DWORD err = GetLastError();
+        if (new_environment) free(new_environment);
+        for (int i = 0; i < inherit_count; i++) CloseHandle(inherit_list[i]);
+        SetLastError(err);
+        WINDOWS_ERROR;
+      }
+      attr_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(malloc(attr_list_size));
+      if (attr_list == NULL) {
+        if (new_environment) free(new_environment);
+        for (int i = 0; i < inherit_count; i++) CloseHandle(inherit_list[i]);
+        FAIL(MALLOC_FAILED);
+      }
+      if (!InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_list_size)) {
+        DWORD err = GetLastError();
+        free(attr_list);
+        if (new_environment) free(new_environment);
+        for (int i = 0; i < inherit_count; i++) CloseHandle(inherit_list[i]);
+        SetLastError(err);
+        WINDOWS_ERROR;
+      }
+      attr_list_initialized = true;
+      if (!UpdateProcThreadAttribute(attr_list,
+                                     0,
+                                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                     inherit_list,
+                                     inherit_count * sizeof(HANDLE),
+                                     NULL,
+                                     NULL)) {
+        DWORD err = GetLastError();
+        DeleteProcThreadAttributeList(attr_list);
+        free(attr_list);
+        if (new_environment) free(new_environment);
+        for (int i = 0; i < inherit_count; i++) CloseHandle(inherit_list[i]);
+        SetLastError(err);
+        WINDOWS_ERROR;
+      }
+      startup_info_ex.lpAttributeList = attr_list;
+      creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+      inherit_handles = TRUE;
+    }
+
+    BOOL created = CreateProcessW(NULL,
+                                  command_line,
+                                  NULL,
+                                  NULL,
+                                  inherit_handles,
+                                  creation_flags,
+                                  new_environment,
+                                  current_directory,
+                                  &startup_info_ex.StartupInfo,
+                                  &process_information);
+    DWORD create_error = created ? 0 : GetLastError();
+
     if (new_environment) free(new_environment);
-    WINDOWS_ERROR;
+    if (attr_list_initialized) DeleteProcThreadAttributeList(attr_list);
+    if (attr_list) free(attr_list);
+    for (int i = 0; i < inherit_count; i++) CloseHandle(inherit_list[i]);
+
+    if (!created) {
+      SetLastError(create_error);
+      WINDOWS_ERROR;
+    }
+  } else {
+    STARTUPINFOW startup_info{};
+    startup_info.cb = sizeof(STARTUPINFOW);
+    startup_info.hStdInput = in_handle;
+    startup_info.hStdOutput = out_handle;
+    startup_info.hStdError = err_handle;
+    startup_info.dwFlags |= STARTF_USESTDHANDLES;
+
+    if (!CreateProcessW(NULL,
+                        command_line,
+                        NULL,
+                        NULL,
+                        TRUE,  // inherit handles.
+                        CREATE_UNICODE_ENVIRONMENT,     // creation flags
+                        new_environment,
+                        current_directory,
+                        &startup_info,
+                        &process_information)) {
+      if (new_environment) free(new_environment);
+      WINDOWS_ERROR;
+    }
+
+    if (new_environment) free(new_environment);
+
+    // Release any handles that are pipes and are passed down to the child.
+    HANDLE passed[3] = { startup_info.hStdInput, startup_info.hStdOutput, startup_info.hStdError };
+    bool inherited[3] = { is_inherited(in_object), is_inherited(out_object), is_inherited(err_object) };
+    for (int i = 0; i < 3; i++) {
+      if (inherited[i]) continue;
+      if (GetFileType(passed[i]) != FILE_TYPE_PIPE) continue;
+      bool already_closed = false;
+      for (int j = 0; j < i; j++) {
+        if (!inherited[j] && passed[j] == passed[i]) {
+          already_closed = true;
+          break;
+        }
+      }
+      if (!already_closed) CloseHandle(passed[i]);
+    }
   }
 
-  if (new_environment) free(new_environment);
-
-  // Release any handles that are pipes and are parsed down to the child
-  if (GetFileType(startup_info.hStdInput) == FILE_TYPE_PIPE && !is_inherited(in_object))
-    CloseHandle(startup_info.hStdInput);
-  if (GetFileType(startup_info.hStdOutput) == FILE_TYPE_PIPE && !is_inherited(out_object))
-    CloseHandle(startup_info.hStdOutput);
-  if (GetFileType(startup_info.hStdError) == FILE_TYPE_PIPE && !is_inherited(err_object))
-    CloseHandle(startup_info.hStdError);
+  if (process_information.hThread) CloseHandle(process_information.hThread);
 
   if (!process_information.hProcess) {
     // We are running on Wine, and we have started a Linux executable,
@@ -1077,7 +1056,8 @@ PRIMITIVE(fork) {
        Array, args);
   USE(command);  // Not used on Windows.
   return fork_helper(process, resource_group, use_path, in_obj, out_obj, err_obj,
-                     fd_3, fd_4, args, process->null_object());
+                     Smi::from(fd_3), Smi::from(fd_4), args,
+                     process->null_object(), /*close_passed_fds=*/true);
 }
 
 PRIMITIVE(fork2) {
@@ -1093,7 +1073,25 @@ PRIMITIVE(fork2) {
        Object, environment_object);
   USE(command);  // Not used on Windows.
   return fork_helper(process, resource_group, use_path, in_obj, out_obj, err_obj,
-                     fd_3, fd_4, args, environment_object);
+                     Smi::from(fd_3), Smi::from(fd_4), args,
+                     environment_object, /*close_passed_fds=*/true);
+}
+
+PRIMITIVE(fork3) {
+  ARGS(SubprocessResourceGroup, resource_group,
+       bool, use_path,
+       Object, in_obj,
+       Object, out_obj,
+       Object, err_obj,
+       Object, fd_3_obj,
+       Object, fd_4_obj,
+       CStringBlob, command,
+       Array, args,
+       Object, environment_object);
+  USE(command);  // Not used on Windows.
+  return fork_helper(process, resource_group, use_path, in_obj, out_obj, err_obj,
+                     fd_3_obj, fd_4_obj, args,
+                     environment_object, /*close_passed_fds=*/false);
 }
 
 } // namespace toit

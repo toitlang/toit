@@ -39,10 +39,14 @@ Map the current firmware into memory, so the content
 The mapping is only valid while executing the given
   $block.
 
+If the firmware can't be mapped, for example because the program is not
+  running as firmware, then the $block is called with null.
+
 # Examples
 
 ```
-map: | mapping/FirmwareMapping |
+map: | mapping/FirmwareMapping? |
+  if not mapping: throw "Not running as firmware"
   print "Size of firmware: $mapping.size"
   print "First byte of firmware: $mapping[0]"
   bytes := ByteArray 128
@@ -128,7 +132,11 @@ Once the firmware has been built, the firmware must be
   start running it.
 
 It is common that newly installed firmware boots with
-  pending validation; see $is-validation-pending.
+  pending validation; see $is-validation-pending. On devices,
+  no other firmware can be written before the running one has
+  been validated (see $validate), as that would overwrite the
+  firmware the device rolls back to. The constructor then
+  throws "FIRMWARE_NOT_VALIDATED".
 */
 class FirmwareWriter extends ServiceResourceProxy:
   static BUFFER-SIZE_ ::= 4096
@@ -198,6 +206,18 @@ class FirmwareWriter extends ServiceResourceProxy:
     flush_
     return _client_.firmware-writer-flush handle_
 
+  /**
+  Commits the firmware.
+
+  Verifies the written firmware. If it is valid, then the device runs it after
+    the next reboot (see $upgrade).
+
+  Throws if the firmware is incomplete or corrupt. In that case the current
+    firmware stays active.
+
+  If a $checksum is given, then it must be the SHA-256 checksum of the
+    written bytes.
+  */
   commit --checksum/ByteArray?=null -> none:
     flush_
     _client_.firmware-writer-commit handle_ checksum
