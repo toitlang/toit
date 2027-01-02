@@ -82,7 +82,9 @@ class GitProtocol_:
 
 
   load-capabilities url/string:
-    host := url[0..url.index-of "/"]
+    // The key has to include the host, and not just the scheme of the URL.
+    host-start := (url.index-of "://") + 3
+    host := url[0..url.index-of "/" host-start --if-absent=: url.size]
     return server-capabilities-cache_.get host
         --init=:
             capabilities-response :=
@@ -98,10 +100,10 @@ class GitProtocol_:
             lines.do:
               if it is ByteArray:
                 capability/string := it.to-string
-                if capability.contains "=":
-                  split := capability.split "="
-                  if split.size != 2: throw "Unrecognized capability pack line: $capability"
-                  capabilities[split[0]] = split[1]
+                // The value may contain "=" as well.
+                equals := capability.index-of "="
+                if equals > 0:
+                  capabilities[capability[..equals]] = capability[equals + 1..]
 
             capabilities
 

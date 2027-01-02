@@ -165,9 +165,10 @@ class DescribeCommand extends PkgCommand:
     // protects against DNS resolvers that don't handle mixed-case host
     // names reliably.
     url := url-path.to-ascii-lower
-    git := Repository url
+    git/Repository? := null
     ref-hash/string? := null
     e := catch:
+      git = Repository url
       ref-hash = git.refs.get "refs/tags/$version"
     if e:
       error "Failed to contact repository '$url': $e"

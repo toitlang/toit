@@ -29,7 +29,7 @@ test tester/GoldTester:
   ]
 
   tester.gold "not-found" [
-    ["pkg", "describe", "https://toit.io/testing/not_exist", "v1.0.0"],
+    ["pkg", "describe", "localhost:$tester.port/not_exist", "v1.0.0"],
     ["pkg", "describe", "github.com/toitware/toit-morse", "v99.0.0"],
   ]
 
