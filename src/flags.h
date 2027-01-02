@@ -57,6 +57,11 @@ namespace toit {
   FLAG_BOOL(debug,   gc_a_lot,              false, "Garbage collect after each allocation in the interpreter") \
   FLAG_BOOL(debug,   preempt_a_lot,         false, "Preempt process after each pop bytecode") \
   FLAG_BOOL(debug,   shrink_stacks_a_lot,   false, "Shrink stacks on every GC")     \
+  FLAG_INT(debug,    fail_allocation_at,    0,     "Let the n-th allocation of the applications fail") \
+  FLAG_INT(debug,    fail_allocation_every, 0,     "Let every n-th allocation of the applications fail") \
+  FLAG_INT(debug,    fail_allocation_count, 1,     "Number of consecutive allocations that fail") \
+  FLAG_INT(debug,    fail_allocation_kinds, 7,     "Allocations that fail: 1 = malloc, 2 = pages, 4 = objects") \
+  FLAG_BOOL(debug,   trace_failed_allocations, false, "Print a stack trace for each injected allocation failure") \
   FLAG_BOOL(debug,   lookup,                false, "Trace lookup")                  \
   FLAG_BOOL(debug,   allocation,            false, "Trace object allocation")       \
   FLAG_BOOL(debug,   print_nodes,           false, "Print AST nodes")               \
